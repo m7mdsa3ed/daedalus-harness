@@ -289,6 +289,10 @@ export class SessionQueue {
    *
    * `reclaimed` absent means no row was taken: an ordinary stop, or a queue
    * that was empty. Nothing is lost either way.
+   *
+   * The rows left queued are sent once the stopped turn settles, oldest
+   * first, as they would be after a clean end (`drainQueue`) — a Stop ends
+   * the turn they were waiting for, it does not shelve them.
    */
   async stop(session: Session, reclaim: boolean): Promise<{ reclaimed?: QueuedMessage }> {
     const bridge = session.bridge;
@@ -296,7 +300,7 @@ export class SessionQueue {
     /* The cancel still goes out when nothing was reclaimed: Escape means stop
        first and take back second, never "stop only if there was something to
        take". */
-    if (bridge) await bridge.cancel();
+    if (bridge) await bridge.cancel({ drainQueue: true });
     if (reclaimed) await this.emitQueue(session);
     return reclaimed ? { reclaimed } : {};
   }

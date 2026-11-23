@@ -310,9 +310,13 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   turn, and the turn's own `continued` re-drains for the next — it used to combine everything
   queued into one blank-line-separated prompt. It starts one turn with no origin peer, so every device draws the user bubble
   from `turn_started`. It hooks `AcpBridge.settleTurn` → `host.onTurnSettled`, after
-  `turn_ended` is journaled, and only after a turn that ended **cleanly**: a Stop or a failure
-  parks the queue on the shelf (`stopReason: "cancelled"` is a *success* on the wire, which is
-  why the bridge reads it now), and nothing drains on revive either — a profile-change respawn
+  `turn_ended` is journaled, and only after a turn that ended **cleanly or was stopped by a
+  person**: a failure, and any cancel that is not the reader's Stop (a deadline, a hold given
+  up on, a routine), parks the queue on the shelf (`stopReason: "cancelled"` is a *success* on
+  the wire, which is why the bridge reads it now). A Stop (`SessionQueue.stop` →
+  `bridge.cancel({drainQueue:true})`) ends the turn the rows were waiting for, so its settle
+  drains them oldest first like a clean end — after the reclaim took the newest back, and
+  unlike a sent steer, which the runtime keeps inside the stopped turn. Nothing drains on revive either — a profile-change respawn
   must not fire a parked queue. The `turn_ended` before a drain carries `continued: true`, so
   neither the toast nor the push says "Turn finished" about a turn that is about to continue.
   "Send now" (`itemIds` — one row, a picked few, or none for all, combined into one prompt
@@ -331,8 +335,9 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
 
 - **Escape stops the turn AND takes back the message that has not landed** — `cancel
   {reclaim:true}`, answered `CancelReply {reclaimed?}`, and the words go back in the composer.
-  A send made a second ago costs one key to undo, and a cancelled turn no longer leaves a
-  queued row parked behind it that nothing will drain.
+  A send made a second ago costs one key to undo, and the rows older than it are sent once the
+  stopped turn settles rather than parked behind it. A held steer's row wears a warning
+  (`SentSteerWarning`): it cannot be undone, and a Stop will not resend it as its own message.
 
   Atomic and server-side for `sendNow`'s reason, and the **ordering is the mechanism**: a
   cancel settles the turn, `settleTurn` treats a settle as a step boundary and `flushSteers`

@@ -941,6 +941,10 @@ export class AcpBridge implements ConnectionRoute {
       updates it produces are journaled as history rather than as news. */
   private historyReplay = false;
   private closed = false;
+  /** The turn in flight was stopped by a person (`SessionQueue.stop`), so
+      its settle drains the queue like a clean end instead of parking it.
+      Cleared when the turn settles. */
+  private stopDrainsQueue = false;
   /** Aborted by `close()`. Every `session/prompt` this bridge sends carries it
       (`stopWaitingOnCancel`), so a prompt a dead or discarded session still
       owed is released at once — and on a shared process the SDK sends the
@@ -2313,9 +2317,15 @@ export class AcpBridge implements ConnectionRoute {
     if (!turnId) throw new Error("logical turn ended without an id");
     /* A cancelled turn is a SUCCESS on the wire — the agent answers the prompt
        with `stopReason: "cancelled"` — which is why the reason is read here and
-       not only the error: a Stop must park the queue, not drain it. */
+       not only the error. Any other cancel (a deadline, a hold given up on,
+       a routine) parks the queue; a person's Stop drains it, because the
+       queued rows were waiting for this turn to end and it has. A failure
+       parks it either way. */
+    const stopDrains = this.stopDrainsQueue;
+    this.stopDrainsQueue = false;
     const interrupted = failed !== undefined || stopReason === "cancelled";
-    const continued = !interrupted && !this.closed && (await this.host.hasQueued());
+    const continued =
+      (!interrupted || (stopDrains && failed === undefined)) && !this.closed && (await this.host.hasQueued());
     this.host.emit({
       ev: "turn_ended",
       seq: 0,
@@ -2737,8 +2747,11 @@ export class AcpBridge implements ConnectionRoute {
     return { ev: "paused", ...this.hold() };
   }
 
-  async cancel(): Promise<void> {
+  /** `drainQueue`: the stopped turn's settle sends what is queued, as a clean
+      end would — a person's Stop. Every other caller leaves it parked. */
+  async cancel(opts: { drainQueue?: boolean } = {}): Promise<void> {
     if (!this.acpSessionId) return;
+    if (opts.drainQueue && this.promptActive) this.stopDrainsQueue = true;
     await this.connection.agent.notify(acp.methods.agent.session.cancel, {
       sessionId: this.acpSessionId,
     });

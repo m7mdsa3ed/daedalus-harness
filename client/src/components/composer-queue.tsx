@@ -29,6 +29,7 @@ import { useAttachmentUrl } from "@/components/composer-attachments"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/busy-button"
 import { Checkbox } from "@/components/ui/checkbox"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 import { useLayoutOptionsContext } from "@/lib/layout-options"
 import { useNow } from "@/components/composer/agents-indicator"
@@ -270,6 +271,7 @@ function QueuedMessageRow({
           >
             {steerIn !== null ? `Steering in ${steerIn}s` : item.steer ? "Steering" : next ? "Next" : "Queued"}
           </span>
+          {item.steer && <SentSteerWarning />}
           <span aria-hidden className="size-0.5 shrink-0 rounded-full bg-muted-foreground/40" />
           <Timestamp at={item.createdAt} className="shrink-0 text-xs text-muted-foreground" />
         </div>
@@ -351,6 +353,31 @@ function QueuedMessageRow({
         <UserMessageText text={item.text} />
       </div>
     </li>
+  )
+}
+
+/** A steer past its undo window is on the wire: the runtime has the words, so
+    nothing here can take them back, and a Stop does not turn them into a
+    message of their own — the runtime keeps them inside the stopped turn. */
+function SentSteerWarning() {
+  const text =
+    "Sent to the agent, so it can't be undone. If the turn stops, it won't be sent again as a separate message: the runtime keeps it as part of the stopped turn."
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            role="img"
+            tabIndex={0}
+            aria-label={text}
+            className="inline-flex shrink-0 text-warning"
+          />
+        }
+      >
+        <TriangleAlertIcon aria-hidden className="size-3.5" />
+      </TooltipTrigger>
+      <TooltipContent className="text-pretty">{text}</TooltipContent>
+    </Tooltip>
   )
 }
 
