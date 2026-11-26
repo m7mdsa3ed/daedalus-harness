@@ -7,7 +7,10 @@ import { emptyThread, type State, type ThreadState } from "./thread"
 export const initialState: State = {
   sessions: [],
   sessionWindow: { ids: [], total: 0 },
+  sessionWindows: {},
+  servers: {},
   threads: {},
+  liveStatus: {},
 }
 
 // ---- context ----
@@ -104,12 +107,35 @@ export function useStoreSelect<T>(selector: (state: State) => T): T {
   return React.useSyncExternalStore(handle.subscribe, getSnapshot)
 }
 
+/**
+ * True under a chat panel that is mounted but not on screen (another tab of
+ * its group is in front). `useThread` holds its last snapshot there: the dock
+ * keeps every opened thread mounted, and a hidden transcript re-rendering and
+ * re-deriving its rows on every token of its own stream is work nobody can
+ * see — with several threads running in background tabs it was most of the
+ * main thread. Showing the panel flips this back, and the one render that
+ * follows reads the thread as it is now.
+ */
+export const StoreFrozenContext = React.createContext(false)
+
 /** This thread's state and nothing else: re-renders exactly when the reducer
     replaces this thread's object. The one hook every transcript-path consumer
     should be on — the dock keeps every opened transcript mounted, and this is
-    what keeps a streamed token in thread A from re-rendering thread B. */
+    what keeps a streamed token in thread A from re-rendering thread B.
+    Frozen under `StoreFrozenContext`, which is what keeps it from
+    re-rendering a hidden thread A too. */
 export function useThread(sessionId: string): ThreadState {
-  return useStoreSelect((state) => state.threads[sessionId] ?? emptyThread)
+  const frozen = React.useContext(StoreFrozenContext)
+  const held = React.useRef<{ id: string; thread: ThreadState } | null>(null)
+  return useStoreSelect((state) => {
+    /* Idempotent while frozen (the same held object every call) and the live
+       value otherwise, so the store's `Object.is` stops every notify a
+       hidden panel would otherwise render. */
+    if (frozen && held.current?.id === sessionId) return held.current.thread
+    const thread = state.threads[sessionId] ?? emptyThread
+    held.current = { id: sessionId, thread }
+    return thread
+  })
 }
 
 /** One session's row. Stable across other sessions' changes: every reducer
@@ -117,38 +143,6 @@ export function useThread(sessionId: string): ThreadState {
     row keeps its identity and only a full list refresh replaces them all. */
 export function useSessionMeta(sessionId: string): SessionMeta | undefined {
   return useStoreSelect((state) => state.sessions.find((s) => s.id === sessionId))
-}
-
-/**
- * Which threads are mid-turn, for a list that draws a running mark per row.
- *
- * `threads` is replaced on every streamed token, so a list that reads it to
- * answer one boolean per row re-rendered thousands of times a turn to draw
- * the same marks. The derivation runs on each notify (one pass, no parsing)
- * and the map is *reused by identity* while its contents are unchanged, so
- * the store's own `Object.is` stops the render at the subscription.
- *
- * A missing entry means this client has never connected the thread, which is
- * not the same as a connected thread sitting idle: the caller falls back to
- * the server's `promptActive` for the first and must not for the second.
- */
-export function useLiveTurnActive(): Map<string, boolean> {
-  const prev = React.useRef<Map<string, boolean>>(new Map())
-  return useStoreSelect((state) => {
-    const next = new Map<string, boolean>()
-    for (const [id, thread] of Object.entries(state.threads)) next.set(id, thread.turnActive)
-    let same = next.size === prev.current.size
-    if (same) {
-      for (const [id, value] of next) {
-        if (prev.current.get(id) !== value) {
-          same = false
-          break
-        }
-      }
-    }
-    if (!same) prev.current = next
-    return prev.current
-  })
 }
 
 /** Stable for the life of the reducer, so a consumer that reads only this

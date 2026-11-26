@@ -1542,3 +1542,65 @@ export type ThreadEvent =
   | { ev: "task_event"; transcriptDir: string; event: Record<string, unknown> }
   | { ev: "reply"; id: number; result?: unknown; error?: undefined }
   | { ev: "reply"; id: number; error: WireError; result?: undefined };
+
+/* ---- server events (`/events`) ----
+   One socket per device for the whole server, beside the per-thread `/ws`:
+   what a list needs to draw a thread nobody has open, and when to re-ask a
+   route. Server to client, but for the client's liveness `ping`. See
+   `server-events.ts`. */
+
+/** The running state of one thread, as the session row reads it off the
+    bridge (`readThreadStatus` in sessions.ts is the one reader of both).
+    **Absolute**: a `thread_status` replaces whatever a device held for the id,
+    never patches it. The field names are the `SessionMeta` row's own, so a
+    client can lay one over a row it already has. */
+export interface ThreadStatus {
+  /** A turn is in flight. */
+  promptActive: boolean;
+  /** Work this thread started is still going with no turn open: a native
+      workflow, or a harness run (`WorkflowRunner.hasLive`). */
+  backgroundActive: boolean;
+  /** The agent is blocked on a permission or a question (`bridge.pending`). */
+  waiting: boolean;
+  /** The turn is held at a failure (`paused` with reason `"error"`). */
+  held: boolean;
+  /** No process behind the thread, or one mid-respawn: it cannot take a
+      prompt until it is revived. */
+  exited: boolean;
+  /** Epoch ms of the newest turn, falling back to creation — exactly what the
+      row carries, so a list re-sorts and its unread dots move without a
+      refetch. */
+  lastActivityAt: number;
+}
+
+/** A query family to re-ask. A hint, never data: the GET routes stay the
+    owners of what they answer, so a frame lost to a reconnect costs only a
+    late refresh, never a wrong one. */
+export type InvalidateHint =
+  /** The thread list: a create, delete, restore, rename or title, pin, hide,
+      mute or import, from any device or from no device at all. */
+  | { key: "sessions" }
+  /** The cross-thread inbox (`GET /api/pending`). */
+  | { key: "pending" }
+  /** Automation runs: one became unread, or runs were marked read. */
+  | { key: "automations" }
+  /** The sidebar's git summary: a turn ended, so the agent may have edited. */
+  | { key: "gitSummary" }
+  /** One workflow run's journal moved. */
+  | { key: "workflowRun"; sessionId: string; runId: string };
+
+export type ServerEvent =
+  /** The first frame on every connection: one status per listed (not
+      trashed) thread. A reconnect is just another `hello` — nothing resumes
+      and nothing has a cursor. */
+  | { ev: "hello"; statuses: Record<string, ThreadStatus> }
+  /** One thread's status changed. Said only when it differs from the last one
+      sent, and never for a streamed token. */
+  | { ev: "thread_status"; id: string; status: ThreadStatus }
+  /** The thread was trashed or purged: drop whatever was held for it. */
+  | { ev: "thread_gone"; id: string }
+  /** Query families to refetch, merged and deduplicated per tick. */
+  | { ev: "invalidate"; hints: InvalidateHint[] }
+  /** The answer to the client's `ping` text frame — its liveness check, the
+      one thing a client sends on this socket. */
+  | { ev: "pong" };

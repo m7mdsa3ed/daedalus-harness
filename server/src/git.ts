@@ -254,7 +254,21 @@ const isRepoDir = (dir: string): boolean => existsSync(join(dir, ".git"));
  * includes a worktree rooted *above* it — the project is a subtree of a larger
  * checkout, and its status is that checkout's, scoped.
  */
-export async function repositories(projectId: string): Promise<GitRepo[]> {
+const REPOS_TTL_MS = 10_000;
+const reposCache = new Map<string, { at: number; value: Promise<GitRepo[]> }>();
+
+export function repositories(projectId: string): Promise<GitRepo[]> {
+  const hit = reposCache.get(projectId);
+  if (hit && Date.now() - hit.at < REPOS_TTL_MS) return hit.value;
+  const value = discoverRepositories(projectId).catch((err) => {
+    reposCache.delete(projectId);
+    throw err;
+  });
+  reposCache.set(projectId, { at: Date.now(), value });
+  return value;
+}
+
+async function discoverRepositories(projectId: string): Promise<GitRepo[]> {
   const root = await projectRoot(projectId);
   const found: string[] = [];
   if (await toplevelOf(root)) found.push("");
@@ -300,21 +314,30 @@ export async function repositories(projectId: string): Promise<GitRepo[]> {
   return Promise.all(
     named.map(async (repo) => {
       const dir = join(root, repo.path.split("/").join(sep));
-      const [branch, worktree] = await Promise.all([currentBranch(dir), isLinkedWorktree(dir)]);
+      const { branch, worktree } = await repoMeta(dir);
       return { ...repo, branch, worktree };
     }),
   );
 }
 
-/** A linked worktree keeps its own git dir under the main one's `worktrees/`,
-    so the two paths differ; in a main checkout they are the same. */
-async function isLinkedWorktree(dir: string): Promise<boolean> {
+/** Branch + linked-worktree check in one `rev-parse` process; falls back to
+    `currentBranch` on git older than 2.31 (no `--path-format=absolute`). */
+async function repoMeta(dir: string): Promise<{ branch: string | null; worktree: boolean }> {
   try {
-    const { stdout } = await run(dir, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]);
-    const [gitDir, common] = stdout.trim().split("\n");
-    return !!gitDir && !!common && gitDir !== common;
+    const { stdout } = await run(dir, [
+      "rev-parse",
+      "--abbrev-ref",
+      "HEAD",
+      "--path-format=absolute",
+      "--git-dir",
+      "--git-common-dir",
+    ]);
+    const [rawBranch, gitDir, common] = stdout.trim().split("\n");
+    const branch = rawBranch && rawBranch !== "HEAD" ? rawBranch : null;
+    const worktree = !!gitDir && !!common && gitDir !== common;
+    return { branch, worktree };
   } catch {
-    return false; // git older than 2.31, or not a repository: say nothing
+    return { branch: await currentBranch(dir), worktree: false };
   }
 }
 

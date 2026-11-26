@@ -14,12 +14,7 @@ import { BellIcon, BookTextIcon, KanbanIcon, PlusIcon, RepeatIcon, Trash2Icon } 
 import { Empty } from "@/components/empty"
 import { INSET } from "@/components/settings/primitives"
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelTrigger } from "@/components/ui/panel"
 import { Input } from "@/components/ui/input"
 import {
   Select,
@@ -209,8 +204,8 @@ export function OnFinishEditor({
         )
       })}
 
-      <DropdownMenu>
-        <DropdownMenuTrigger
+      <Panel>
+        <PanelTrigger
           render={
             <Button type="button" size="sm" variant="outline">
               <PlusIcon data-icon="inline-start" />
@@ -218,22 +213,22 @@ export function OnFinishEditor({
             </Button>
           }
         />
-        <DropdownMenuContent align="start" className="w-64">
+        <PanelContent align="start" className="w-64">
           {(Object.keys(KIND_META) as OnFinishAction["kind"][]).map((kind) => {
             const meta = KIND_META[kind]
             const Icon = meta.icon
             return (
-              <DropdownMenuItem key={kind} onClick={() => add(kind)}>
+              <PanelItem key={kind} onClick={() => add(kind)}>
                 <Icon className="size-4 text-muted-foreground" />
                 <span className="flex min-w-0 flex-col">
                   <span className="truncate">{meta.label}</span>
                   <span className="truncate text-xs text-muted-foreground">{meta.blurb}</span>
                 </span>
-              </DropdownMenuItem>
+              </PanelItem>
             )
           })}
-        </DropdownMenuContent>
-      </DropdownMenu>
+        </PanelContent>
+      </Panel>
     </div>
   )
 }

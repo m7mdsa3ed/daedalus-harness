@@ -11,12 +11,7 @@ import {
 import { MenuRow } from "@/components/config-menu"
 import { AgentIcon, ModelIcon, ProfileIcon } from "@/components/entity-icon"
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenuPortal,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-} from "@/components/ui/dropdown-menu"
+import { PanelSection, PanelSubmenu } from "@/components/ui/panel"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { useAgents, useAgentsStatus, useProfiles } from "@/lib/queries/catalog"
@@ -134,41 +129,26 @@ export function AskAgentsSub({
   }
   const count = agents.filter((a) => value[a.id]).length
   return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
-        <span className="flex-1">Ask agents</span>
-        {count > 0 && <span className="text-xs tabular-nums text-muted-foreground">{count}</span>}
-      </DropdownMenuSubTrigger>
-      <DropdownMenuPortal>
-        <DropdownMenuSubContent className="w-72 no-scrollbar">
-          {agents.map((agent) => {
-            const choice = value[agent.id]
-            const profile = agent.profiles.find((p) => p.id === choice?.profileId)
-            return (
-              <DropdownMenuSub key={agent.id}>
-                <DropdownMenuSubTrigger>
-                  <AgentIcon agentId={agent.id} className="size-4" />
-                  <span className="min-w-0 flex-1 truncate">{agent.name}</span>
-                  <span className="max-w-28 truncate text-xs text-muted-foreground">
-                    {profile ? profile.name : "Ask me"}
-                  </span>
-                </DropdownMenuSubTrigger>
-                <DropdownMenuPortal>
-                  <DropdownMenuSubContent className="max-w-80 no-scrollbar">
-                    <AskRows
-                      agent={agent}
-                      choice={choice}
-                      optional
-                      onChange={(next) => set(agent.id, next)}
-                    />
-                  </DropdownMenuSubContent>
-                </DropdownMenuPortal>
-              </DropdownMenuSub>
-            )
-          })}
-        </DropdownMenuSubContent>
-      </DropdownMenuPortal>
-    </DropdownMenuSub>
+    <PanelSubmenu label="Ask agents" value={count > 0 ? count : undefined}>
+      <PanelSection>
+        {agents.map((agent) => {
+          const choice = value[agent.id]
+          const profile = agent.profiles.find((p) => p.id === choice?.profileId)
+          return (
+            <PanelSubmenu
+              key={agent.id}
+              leading={<AgentIcon agentId={agent.id} className="size-4" />}
+              label={agent.name}
+              value={profile ? profile.name : "Ask me"}
+            >
+              <PanelSection>
+                <AskRows agent={agent} choice={choice} optional onChange={(next) => set(agent.id, next)} />
+              </PanelSection>
+            </PanelSubmenu>
+          )
+        })}
+      </PanelSection>
+    </PanelSubmenu>
   )
 }
 

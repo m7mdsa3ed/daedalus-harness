@@ -22,9 +22,11 @@ import { navigateTo, threadPath } from "@/lib/router"
 import { openInNewTab } from "@/lib/workspace/open-threads"
 import { safeAreaState } from "@/lib/safe-area-inset"
 import { useSessionMeta, useStoreSelect } from "@/lib/store"
+import { useHotkey } from "@/hooks/use-hotkey"
 import { useThreadConnection } from "@/lib/thread/use-thread-connection"
 import { ThreadLinksProvider } from "@/lib/workspace/thread-links"
 import { useThreadLinksFor } from "@/lib/workspace/use-thread-links"
+import { ThreadServerProvider } from "@/lib/server-context"
 
 const WIDTH = 440
 const HEIGHT = 540
@@ -81,13 +83,7 @@ export function AsideWindow({
     if (exists) seen.current = true
     else if (seen.current) onClose()
   }, [exists, onClose])
-  React.useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) onClose()
-    }
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
-  }, [onClose])
+  useHotkey("Escape", () => onClose(), { scope: "modal" })
 
   /* Placed once, where it was opened; then it is wherever it was dragged. */
   const [box, setBox] = React.useState(() => place(at.x, at.y))
@@ -149,7 +145,9 @@ export function AsideWindow({
       <div className="flex min-h-0 flex-1 flex-col">
         <ErrorBoundary name="this aside" resetKeys={[at.id]}>
           <ThreadLinksProvider value={links}>
-            <ThreadView key={at.id} sessionId={at.id} actions={actions} pinComposer />
+            <ThreadServerProvider sessionId={at.id}>
+              <ThreadView key={at.id} sessionId={at.id} actions={actions} pinComposer />
+            </ThreadServerProvider>
           </ThreadLinksProvider>
         </ErrorBoundary>
       </div>

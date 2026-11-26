@@ -11,7 +11,7 @@
    leave aborts the request. A dropped connection retries with a backoff and
    reports `overflow` on the way back, because anything that happened while it
    was down is exactly what "resync" means. */
-import { loadSettings } from "@/lib/settings"
+import { serverForProject } from "@/lib/server-map"
 
 export interface WatchEvent {
   path: string
@@ -53,7 +53,9 @@ function emit(connection: Connection, batch: WatchBatch): void {
 async function run(projectId: string, connection: Connection): Promise<void> {
   while (!connection.closed) {
     try {
-      const settings = loadSettings()
+      /* Re-resolved per retry: a project whose server was forgotten ends the
+         stream instead of reconnecting to the primary. */
+      const settings = serverForProject(projectId)
       if (!settings) return
       const response = await fetch(
         new URL(`/api/projects/${encodeURIComponent(projectId)}/watch`, settings.url),

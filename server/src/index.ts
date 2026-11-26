@@ -36,6 +36,7 @@ import { stopWatching } from "./workspace-watch.js";
 import { attachTerminal, killProjectTerminals } from "./terminals.js";
 import { attachBrowserViewer, killProjectBrowsers } from "./browsers.js";
 import { BROWSER_CLOSE, BROWSER_SOCKET_PATH } from "./browser-protocol.js";
+import { serverEvents } from "./server-events.js";
 import { getProject } from "./projects.js";
 import { configureGatewayShim } from "./gateway-shim.js";
 import { configureMcpShim } from "./mcp-shim.js";
@@ -196,6 +197,8 @@ const sessions = new SessionManager(
   config.sessionIdleMinutes,
   config.sessionJournalRetentionDays,
 );
+/* The events socket reads every thread's status from here. */
+serverEvents.bind(sessions);
 /* No turn survives a restart, so a turn row still open at boot is one the
    old process never closed (turn-changes.ts, `closeOrphans`). */
 await sessions.turnChanges.closeOrphans();
@@ -429,7 +432,12 @@ const heartbeat = setInterval(() => {
 heartbeat.unref();
 server.on("upgrade", (req, socket, head) => {
   const url = new URL(req.url ?? "/", "http://localhost");
-  if (url.pathname !== "/ws" && url.pathname !== "/terminal" && url.pathname !== BROWSER_SOCKET_PATH) {
+  if (
+    url.pathname !== "/ws" &&
+    url.pathname !== "/terminal" &&
+    url.pathname !== "/events" &&
+    url.pathname !== BROWSER_SOCKET_PATH
+  ) {
     // Destroying the socket leaves the browser with a bare "connection failed".
     // An HTTP response at least names the problem in the network panel.
     socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
@@ -441,6 +449,12 @@ server.on("upgrade", (req, socket, head) => {
   }
   wss.handleUpgrade(req, socket, head, (ws) => {
     trackLiveness(ws);
+    /* The server-wide events socket (server-events.ts): a subscriber to the
+       whole server, never a peer of any thread — a peer would silence push. */
+    if (url.pathname === "/events") {
+      serverEvents.attach(ws);
+      return;
+    }
     // The refusal reason rides the close frame — the client shows it verbatim
     // rather than guessing from the code.
     if (url.pathname === "/terminal") {

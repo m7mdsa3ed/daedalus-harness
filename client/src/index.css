@@ -162,6 +162,19 @@
      queries written against those numbers. */
   --container-panel-lg: 64rem;
   --container-panel-xl: 80rem;
+  /* Four more, and they are the *composer's*, not the dock's: the settings chip
+     shares its row with whatever the send side needs at that moment (a
+     completion, the length, an expand key, voice, Send), so what it has room for
+     is read off that row rather than off the panel — a panel only 200px wider
+     than its own controls leaves the chip no more room than a phone does. The
+     toolbar's group is the container (`composer.tsx`), and these are the steps
+     it climbs, one fact each: the effort's meter, the effort's word, the
+     permission mode's word, then the profile the model is billed through (see
+     `PillLabel`, config-menu.tsx). */
+  --container-pill-md: 12rem;
+  --container-pill-lg: 18rem;
+  --container-pill-xl: 23rem;
+  --container-pill-2xl: 26rem;
   /* Every `transition*` and `ease-*` utility wears IPTV's motion tokens
      (:root, by the streaming reveal), resolved at paint like the colours. */
   --default-transition-duration: var(--dur-fast);
@@ -766,15 +779,9 @@
       @apply shadow-glass-lg backdrop-blur-[calc(var(--app-blur)*2)] backdrop-saturate-[calc(1.45*var(--app-saturate))];
     }
 
-    [data-slot="popover-content"],
-    [data-slot="dropdown-menu-content"],
-    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="panel-content"],
     [data-slot="select-content"],
-    [data-slot="command-dialog"],
-    [data-slot="context-menu-content"],
-    [data-slot="context-menu-sub-content"],
-    [data-slot="menubar-content"],
-    [data-slot="menubar-sub-content"] {
+    [data-slot="command-dialog"] {
       @apply shadow-glass-lg backdrop-blur-[calc(var(--app-blur)*1.85)] backdrop-saturate-[calc(1.5*var(--app-saturate))];
     }
 
@@ -788,15 +795,9 @@
   /* Fallback shadow when backdrop-filter isn't supported at all. */
   [data-slot="dialog-content"],
   [data-slot="sheet-content"],
-  [data-slot="popover-content"],
-  [data-slot="dropdown-menu-content"],
-  [data-slot="dropdown-menu-sub-content"],
+  [data-slot="panel-content"],
   [data-slot="select-content"],
-  [data-slot="command-dialog"],
-  [data-slot="context-menu-content"],
-  [data-slot="context-menu-sub-content"],
-  [data-slot="menubar-content"],
-  [data-slot="menubar-sub-content"] {
+  [data-slot="command-dialog"] {
     @apply shadow-glass-lg;
   }
 
@@ -846,15 +847,9 @@
     background-color: color-mix(in oklch, var(--popover) calc(78% + 22% * var(--app-solid)), transparent);
   }
 
-  [data-slot="popover-content"],
-  [data-slot="dropdown-menu-content"],
-  [data-slot="dropdown-menu-sub-content"],
+  [data-slot="panel-content"],
   [data-slot="select-content"],
-  [data-slot="command-dialog"],
-  [data-slot="context-menu-content"],
-  [data-slot="context-menu-sub-content"],
-  [data-slot="menubar-content"],
-  [data-slot="menubar-sub-content"] {
+  [data-slot="command-dialog"] {
     background-color: color-mix(in oklch, var(--popover) calc(72% + 28% * var(--app-solid)), transparent);
   }
 }
@@ -876,12 +871,8 @@
    surface that opens over flat ground. `backdrop-filter` goes with the
    opacity: with an opaque background there is nothing for it to show, and it
    would still cost a compositing layer. */
-[data-slot="popover-content"][data-surface="solid"],
-[data-slot="dropdown-menu-content"][data-surface="solid"],
-[data-slot="dropdown-menu-sub-content"][data-surface="solid"],
-[data-slot="select-content"][data-surface="solid"],
-[data-slot="context-menu-content"][data-surface="solid"],
-[data-slot="menubar-content"][data-surface="solid"] {
+[data-slot="panel-content"][data-surface="solid"],
+[data-slot="select-content"][data-surface="solid"] {
   background-color: var(--popover);
   /* Standard property only — the build adds the `-webkit-` prefix from its own
      browser targets, and hand-writing both had it keep the prefixed one and
@@ -1063,6 +1054,27 @@
   background-position: 100% 0;
   background-size: 250% 100%;
   animation: skeleton-shimmer 2.6s linear infinite;
+}
+
+/* A panel view's rows rise into place one after another when it is drawn
+   (`useReveal`, `ui/panel.tsx`): each row carries its place as `--panel-i`, and
+   the view is marked `data-panel-reveal` only for the length of the sweep, so
+   a row that changes later (a check, a filter) is never re-animated. `both`
+   holds the start frame during each row's delay. */
+@keyframes panel-row-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+[data-panel-reveal] :is([data-panel-row], [data-panel-reveal-item]) {
+  animation: panel-row-reveal 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(var(--panel-i, 0) * 18ms);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-panel-reveal] :is([data-panel-row], [data-panel-reveal-item]) {
+    animation: none;
+  }
 }
 
 /* A passage an aside was started on (`aside-highlights.ts`). Only colours
@@ -2794,39 +2806,224 @@ html .dv-groupview > .dv-content-container {
 }
 
 /* ── Tab groups ──
-   Dockview's own chip over a run of tabs (`dock.tsx`, `TAB_GROUP_COLORS`). It
-   paints the chip in the group's colour with white text, which is unreadable on
-   the palettes whose `--chart-*` steps are light — the default greys among them.
-   So the chip is a *tint* of its colour with the foreground on it, and the
-   colour itself is the dot in front of the label: the same "a state is a dot"
-   rule the tab's reading follows, and legible in every generated palette
-   without a foreground per chart token. The radius and height are a tab's, so
-   the chip sits on the strip's one line rather than as a pill beside it. */
-html .dv-tab-group-chip:not(.dv-tab-group-chip--accent-off) {
-  gap: 0.375rem;
-  height: calc(var(--dock-chip-h) - 0.5rem);
-  margin: 0 0.25rem;
-  padding: 0 0.5rem;
-  border-radius: var(--dock-corner);
-  font-size: var(--text-xs);
+   Our chip over a run of tabs (`workspace/tab-group-chip.tsx`) inside the
+   wrapper dockview inserts and drags. Dockview's own painted the group's colour
+   with white text, unreadable on the palettes whose `--chart-*` steps are light
+   — the default greys among them. So the chip is a *tint* of its colour with
+   the foreground on it, and the colour itself is the dot in front of the label:
+   the same "a state is a dot" rule the tab's reading follows, legible in every
+   generated palette. Two buttons in one pill: the label collapses the run, the
+   arrow opens the menu — split by a hairline in the group's colour, and the
+   arrow turns while its menu is open.
+
+   **It is a tab's size, read off the tab's own tokens**, so it is one more
+   cell on the strip's line rather than a badge beside them: the slab height
+   (`--dock-tab-h`, which "Second row on tabs" and a phone's strip already
+   move), the pill round (`--frame-r`, half that height), the tab's `mx-0.5`
+   gutter and `text-sm`, and the `.dv-tab` cell's 2px of air above and below
+   (`py-0.5` in panel-tab.tsx). The leading inset is a tab's too, so the dot
+   stands where a tab's mark does.
+
+   **A group is a tray, not a label beside some tabs.** Dockview's own answer
+   was a 2px underline at 60%, which on a strip of bare titles read as a stray
+   rule and said nothing about where the run ended. So the run's cells — the
+   chip's wrapper and every grouped `.dv-tab` — share one faint wash of the
+   group's colour, rounded at the two ends, concentric with the slabs inside it
+   (their round plus the 2px of air). The chip is the tray's head, a step
+   stronger; a folded group is a tray of one. Wide strips only: a phone draws
+   one tab and no chip. */
+html .tab-group-chip {
+  --frame-r: calc(var(--dock-tab-h) / 2);
+  display: inline-flex;
+  align-items: stretch;
+  align-self: center;
+  box-sizing: border-box;
+  height: var(--dock-tab-h);
+  margin: 0.125rem 0.125rem;
+  border-radius: var(--frame-r);
+  font-size: var(--text-sm);
   font-weight: 500;
+  line-height: 1rem;
+  white-space: nowrap;
   color: var(--foreground);
-  background-color: color-mix(in oklab, var(--dv-tab-group-color) 22%, transparent);
+  background-color: color-mix(in oklab, var(--dv-tab-group-color, var(--muted-foreground)) 22%, transparent);
+  transition: background-color 150ms ease;
+  user-select: none;
+  touch-action: none;
+}
+/* Dockview's wrapper for our chip (`dv-react-part`), a sibling of each
+   `.dv-tab` in the tab list: a cell of the strip's full height that centres the
+   pill, as a `.dv-tab` centres its slab. */
+html .dv-tabs-container > .dv-react-part:has(> .tab-group-chip) {
+  flex: none;
+  align-items: center;
+  height: 100%;
+}
+html .tab-group-chip:hover,
+html .tab-group-chip[data-open] {
+  background-color: color-mix(in oklab, var(--dv-tab-group-color, var(--muted-foreground)) 32%, transparent);
 }
 
-html .dv-tab-group-chip:not(.dv-tab-group-chip--accent-off)::before {
-  content: "";
+@media (width >= 48rem) {
+  html .dv-tabs-container:not(.dock-nested *) {
+    --tab-tray-r: calc(var(--dock-tab-h) / 2 + 0.125rem);
+  }
+  html .dv-tabs-container:not(.dock-nested *) > .dv-react-part:has(> .tab-group-chip),
+  html .dv-tabs-container:not(.dock-nested *) > .dv-tab.dv-tab--grouped:not(.dv-tab-ghost-drag) {
+    /* Over dockview's per-group tab grounds (six classes deep, all transparent
+       in our theme), which would otherwise cut a hole at the tab in front. */
+    background-color: color-mix(in oklab, var(--dv-tab-group-color, var(--muted-foreground)) 10%, transparent) !important;
+    transition: background-color 150ms ease;
+  }
+  html .dv-tabs-container:not(.dock-nested *) > .dv-react-part:has(> .tab-group-chip) {
+    margin-inline-start: 0.25rem;
+    border-start-start-radius: var(--tab-tray-r);
+    border-end-start-radius: var(--tab-tray-r);
+  }
+  /* The tray ends at the run's last tab — or at the chip, when the run is folded. */
+  html .dv-tabs-container:not(.dock-nested *) > .dv-react-part:has(> .tab-group-chip[data-collapsed]),
+  html .dv-tabs-container:not(.dock-nested *) > .dv-tab.dv-tab--group-last {
+    margin-inline-end: 0.25rem;
+    border-start-end-radius: var(--tab-tray-r);
+    border-end-end-radius: var(--tab-tray-r);
+  }
+  html .dv-tabs-container:not(.dock-nested *) > .dv-react-part:first-child:has(> .tab-group-chip) {
+    margin-inline-start: 0;
+  }
+  /* The tray's edges are boundaries already: no divider between the chip and
+     the first tab, nor just past the run's end. */
+  html .dv-tab.dv-tab--group-first .dock-tab:not(.dock-nested *)::before,
+  html .dv-tab.dv-tab--group-last + .dv-tab .dock-tab:not(.dock-nested *)::before,
+  html .dv-tab.dv-tab--group-collapsed + .dv-tab .dock-tab:not(.dock-nested *)::before,
+  html .dv-react-part:has(> .tab-group-chip) + .dv-tab .dock-tab:not(.dock-nested *)::before {
+    opacity: 0;
+  }
+}
+
+/* Dockview's underline (and the pips it adds on a wrapped row) says what the
+   tray already says, worse. */
+html .dv-tab-group-underline,
+html .dv-tab-group-chip-continuation {
+  display: none;
+}
+
+/* ── A folded group holding the tab in front ──
+   A tab opened from the group's list stays behind the fold, so the chip
+   stands in for it (`data-front`): the tab-in-front material — the same
+   ground, edge and lift — with the group's name as a small lead-in and the
+   tab's title after it, at a tab's width. */
+html .tab-group-chip[data-front]:not(.dock-nested *) {
+  background-color: var(--background);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklch, var(--foreground) var(--app-edge), transparent),
+    var(--shadow-glass);
+}
+html:not([data-sidebar-layout="inset"]) .tab-group-chip[data-front]:not(.dock-nested *) {
+  background-color: var(--composer);
+}
+html .tab-group-chip[data-front] .tab-group-chip-label {
+  max-width: 18rem;
+}
+html .tab-group-chip-name {
+  flex: none;
+  max-width: 7rem;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: color-mix(in oklab, var(--dv-tab-group-color, var(--muted-foreground)) 55%, var(--foreground));
+}
+html .tab-group-chip-front {
+  min-width: 0;
+  font-weight: 500;
+}
+html .tab-group-chip[data-front] .tab-group-chip-arrow {
+  border-inline-start-color: color-mix(in oklch, var(--foreground) var(--app-edge), transparent);
+}
+
+/* The menu's mark for the tab in front: the group's colour, as a dot. */
+html .group-tab-row-front {
+  flex: none;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 9999px;
+  background-color: var(--dv-tab-group-color, var(--foreground));
+}
+html .tab-group-chip > button {
+  display: inline-flex;
+  align-items: center;
+  border-radius: inherit;
+  outline: none;
+  cursor: pointer;
+}
+html .tab-group-chip > button:focus-visible {
+  box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--ring) 70%, transparent);
+}
+html .tab-group-chip-label {
+  gap: 0.375rem;
+  min-width: 0;
+  max-width: 14rem;
+  padding-inline: calc(var(--frame-r) - 7px) 0.375rem;
+  border-start-end-radius: 0 !important;
+  border-end-end-radius: 0 !important;
+}
+html .tab-group-chip-untitled {
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+html .tab-group-chip-dot {
   flex: none;
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 9999px;
-  background-color: var(--dv-tab-group-color);
+  background-color: var(--dv-tab-group-color, var(--muted-foreground));
+}
+html .tab-group-chip-count {
+  min-width: 1.125rem;
+  padding: 0.125rem 0.3125rem;
+  border-radius: 9999px;
+  font-size: var(--text-xs);
+  line-height: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  background-color: color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+html .tab-group-chip-arrow {
+  justify-content: center;
+  /* The round end of the pill: as wide as the corner is deep, so the chevron
+     sits in its centre the way a tab's ✕ sits in its `--frame-p` inset. */
+  width: max(1.5rem, var(--frame-r));
+  padding-inline-end: 0.125rem;
+  color: var(--muted-foreground);
+  border-start-start-radius: 0 !important;
+  border-end-start-radius: 0 !important;
+  border-inline-start: 1px solid color-mix(in oklab, var(--dv-tab-group-color, var(--border)) 35%, transparent);
+  transition: color 150ms ease, background-color 150ms ease;
+}
+html .tab-group-chip-arrow:hover,
+html .tab-group-chip[data-open] .tab-group-chip-arrow {
+  color: var(--foreground);
+  background-color: color-mix(in oklab, var(--foreground) 6%, transparent);
+}
+@media (pointer: coarse) {
+  html .tab-group-chip-arrow {
+    width: max(2rem, var(--frame-r));
+  }
+}
+
+/* A thread dock's title bar draws its tabs as bare text (below), so its chip
+   drops the pill too: the colour stays the dot, the slab goes flat. */
+html .dock-nested .tab-group-chip {
+  border-radius: 0;
+  background-color: transparent;
+}
+html .dock-nested .tab-group-chip:hover,
+html .dock-nested .tab-group-chip[data-open] {
+  background-color: color-mix(in oklch, var(--foreground) 6%, transparent);
 }
 
 /* A phone's strip is the one tab you are on (below), so a chip labelling a run
    of tabs that are not drawn is a label for nothing. */
 @media (width < 48rem) {
-  html .dv-tab-group-chip {
+  html .tab-group-chip {
     display: none;
   }
 }
@@ -2854,10 +3051,18 @@ html .dock-nested {
    does every `@xyflow/react` node (inline `visibility: visible` once measured)
    — a Thread graph in a background tab drew its project pills and thread cards
    over the chat beside it, edges and canvas still hidden. A hidden overlay
-   hides everything in it. */
-html .dv-render-overlay[style*="visibility: hidden"] * {
-  visibility: hidden !important;
-  pointer-events: none !important;
+   hides everything in it.
+
+   `content-visibility: hidden` and never `[style*=...] *`: the descendant
+   form put the overlay's `style` attribute in an invalidation set for its
+   whole subtree, and dockview rewrites that attribute on every reposition —
+   every frame of a sash drag, for every visible panel — so each write was a
+   style recalc of the entire transcript under it, whether anything was hidden
+   or not. Skipped content cannot paint through or be hit-tested, whatever
+   `visibility` a descendant writes, and a hidden tab stops doing style and
+   layout work for a stream nobody is watching. */
+html .dv-render-overlay[style*="visibility: hidden"] {
+  content-visibility: hidden;
 }
 
 html .dock-nested .dv-groupview {
@@ -2907,6 +3112,44 @@ html .dock-nested .dock-tab[data-active] {
 
 html .dock-nested .dock-tab[data-active] {
   box-shadow: inset 0 -2px 0 var(--primary);
+}
+
+/* ── A nested dock's edge column (Source Control's Locations) ──
+   Its strip stands at the left as a rail: the title bar's ground and rule turned
+   on their side, the tab's label running down it. The tab is the collapse, so it
+   carries no slab and no underline - only the label's weight says which way it
+   is folded. Every tab rule above is written for a horizontal strip; the phone
+   one in particular gives the tab in front a width, which here is its height. */
+html .dock-nested .dv-groupview.dv-groupview-edge > .dv-tabs-and-actions-container {
+  padding: 4px 0;
+  border-bottom: 0;
+  border-right: 1px solid var(--border);
+}
+
+/* The strip's actions box is `height: 100%` so a horizontal strip's + is
+   centred; on its side that is the whole column, and it sat over the tab. */
+html .dock-nested .dv-groupview.dv-groupview-edge .dv-right-actions-container {
+  height: auto;
+}
+
+html .dock-nested .dv-groupview.dv-groupview-edge .dv-tab,
+html .dock-nested .dv-groupview.dv-groupview-edge .dv-tab.dv-active-tab {
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  height: auto;
+  flex: 0 0 auto;
+  padding: 0;
+  background-color: transparent;
+}
+
+html .dock-nested .dv-groupview.dv-groupview-edge .dv-tab:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+html .dock-nested .dv-groupview.dv-groupview-edge .dv-tab:focus-visible::after {
+  content: none;
 }
 
 /* ── Dragging a tab over a target ──
@@ -3789,7 +4032,7 @@ html[data-sidebar-layout="inset"] .dv-render-overlay:not(.dock-nested *) {
    re-install cannot reach it — the `has()` is the point: a shortcut holding a
    plain string is left exactly as shadcn draws it. */
 [data-slot="command-shortcut"]:has([data-slot="kbd-group"]),
-[data-slot="dropdown-menu-shortcut"]:has([data-slot="kbd-group"]) {
+[data-slot="panel-shortcut"]:has([data-slot="kbd-group"]) {
   display: flex;
   flex-shrink: 0;
   align-items: center;
@@ -4072,13 +4315,8 @@ html[data-sidebar-layout="inset"] .dv-render-overlay:not(.dock-nested *) {
    is applied here instead: unlayered, so it beats the utility layer, and
    `--menu-max-height` (:root) is the one knob. Never taller than
    `--available-height`, so a short viewport still wins. */
-[data-slot="dropdown-menu-content"],
-[data-slot="dropdown-menu-sub-content"],
+[data-slot="panel-content"][data-layout="menu"],
 [data-slot="select-content"],
-[data-slot="context-menu-content"],
-[data-slot="context-menu-sub-content"],
-[data-slot="menubar-content"],
-[data-slot="menubar-sub-content"],
 [data-slot="combobox-content"] {
   max-height: min(var(--available-height, 100dvh), var(--menu-max-height));
 }
@@ -4188,6 +4426,30 @@ html[data-sidebar-layout="inset"] .dv-render-overlay:not(.dock-nested *) {
 }
 @utility pr-safe {
   padding-right: env(safe-area-inset-right, 0px);
+}
+
+/* A pinned tab asked to go somewhere: it stays, the place opens beside it, and
+   the pin says why with one pulse (`flashPin` in `dock.tsx`). */
+@keyframes tab-pin-flash {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+  35% {
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 55%, transparent);
+  }
+}
+html .dv-tab[data-pin-flash] .dock-tab {
+  animation: tab-pin-flash 900ms ease-out;
+}
+html .dv-tab[data-pin-flash] [data-tab-action="pin"] {
+  color: var(--primary);
+}
+@media (prefers-reduced-motion: reduce) {
+  html .dv-tab[data-pin-flash] .dock-tab {
+    animation: none;
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 55%, transparent);
+  }
 }
 
 /* A thread slid to by a swipe (`chat-panel.tsx`): enters from the side the

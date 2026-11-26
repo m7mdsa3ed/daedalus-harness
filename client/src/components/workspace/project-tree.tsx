@@ -51,13 +51,7 @@ import {
 import { useConfirm } from "@/components/confirm-dialog"
 import { Empty } from "@/components/empty"
 import { Button } from "@/components/ui/button"
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from "@/components/ui/context-menu"
+import { Panel, PanelContent, PanelContextTrigger, PanelItem, PanelSeparator } from "@/components/ui/panel"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
 import { Skeleton } from "@/components/ui/skeleton"
 import { describeError } from "@/lib/errors"
@@ -360,24 +354,24 @@ export function ProjectFiles({
     )
     if (!editable) return button
     return (
-      <ContextMenu>
-        <ContextMenuTrigger render={button} />
-        <ContextMenuContent>
-          <ContextMenuItem onClick={() => startCreate("file", dirFor(entry))}>
+      <Panel>
+        <PanelContextTrigger render={button} />
+        <PanelContent>
+          <PanelItem onClick={() => startCreate("file", dirFor(entry))}>
             <FilePlusIcon /> New file
-          </ContextMenuItem>
-          <ContextMenuItem onClick={() => startCreate("dir", dirFor(entry))}>
+          </PanelItem>
+          <PanelItem onClick={() => startCreate("dir", dirFor(entry))}>
             <FolderPlusIcon /> New folder
-          </ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem onClick={() => setNaming({ mode: "rename", entry })}>
+          </PanelItem>
+          <PanelSeparator />
+          <PanelItem onClick={() => setNaming({ mode: "rename", entry })}>
             <PencilIcon /> Rename
-          </ContextMenuItem>
-          <ContextMenuItem variant="destructive" onClick={() => void remove(entry)}>
+          </PanelItem>
+          <PanelItem variant="destructive" onClick={() => void remove(entry)}>
             <Trash2Icon /> Delete
-          </ContextMenuItem>
-        </ContextMenuContent>
-      </ContextMenu>
+          </PanelItem>
+        </PanelContent>
+      </Panel>
     )
   }
 

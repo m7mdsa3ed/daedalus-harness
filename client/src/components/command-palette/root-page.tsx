@@ -77,6 +77,7 @@ import { SETTINGS_SECTIONS } from "@/components/settings/sections"
 import { useSidebar } from "@/components/ui/sidebar"
 import { useIsMobile } from "@/hooks/use-device"
 import { LAYOUT_PRESETS } from "@/components/workspace/panel-items"
+import { PanelIcon } from "@/components/workspace/panel-kinds"
 import { openTerminal } from "@/lib/workspace/open-terminal"
 import { threadDock } from "@/lib/workspace/thread-docks"
 import { HOME_PROJECT_ID } from "@/lib/workspace/panels"
@@ -85,7 +86,7 @@ import { currentChoiceLabel } from "@/lib/session-options"
 import { requestComposerFocus } from "@/lib/composer-focus"
 import { useKeybindings } from "@/lib/keybindings"
 import { KEYS } from "@/lib/shortcuts"
-import { boardPath, newAutomationPath, settingsPath, settingsRootPath, threadPath } from "@/lib/router"
+import { boardPath, navigateTo, newAutomationPath, settingsPath, settingsRootPath, threadPath } from "@/lib/router"
 import { runShortcut } from "@/hooks/use-hotkey"
 import {
   activityAt,
@@ -95,13 +96,13 @@ import {
   loadSettings,
   setActiveServer,
 } from "@/lib/settings"
-import { useAgents, useProfiles, useProjects } from "@/lib/queries/catalog"
+import { useAgents, useProfiles, useAllProjects } from "@/lib/queries/catalog"
 import { recordPaletteCommand, usePaletteRecents } from "@/lib/palette-recents"
 import { usePins } from "@/lib/pins"
 import { emptyDefaults, loadThreadDefaults, resolveThreadStart } from "@/lib/thread-defaults"
 import { useAutomations } from "@/lib/queries/automations"
 import { useBrowserAvailable } from "@/lib/queries/browser"
-import { useLiveTurnActive, useStoreSelect } from "@/lib/store"
+import { useLiveSessions, useTurnActive } from "@/lib/thread/statuses"
 import { toast } from "@/lib/toast"
 import { usePrompt } from "@/components/prompt-dialog"
 import { FONT_SIZE_DEFAULT, useFontSize, useTheme } from "@/lib/theme"
@@ -127,17 +128,20 @@ const RECENT_LIMIT = 6
     them here would spend the recently-used group on rows that are already one
     click away. */
 const NOT_A_COMMAND = "Recent threads"
+/** The tabs already open: a destination too, and the first one — going to a
+    tab you have is cheaper than opening a second copy of it. */
+const OPEN_TABS = "Open tabs"
 
 export function RootPage() {
   const palette = usePalette()
-  const sessions = useStoreSelect((store) => store.sessions)
-  const projects = useProjects()
+  const sessions = useLiveSessions()
+  const projects = useAllProjects()
   const profiles = useProfiles()
   const agents = useAgents()
   const automations = useAutomations().data ?? []
   /* See search-page: a running mark per row, without subscribing to the
      stream that produces it. */
-  const liveTurnActive = useLiveTurnActive()
+  const turnActive = useTurnActive()
   const navigate = useNavigate()
   const confirm = useConfirm()
   const prompt = usePrompt()
@@ -179,7 +183,7 @@ export function RootPage() {
     palette.run(() => {
       setOpenMobile(false)
       requestComposerFocus(id)
-      void navigate(threadPath(id))
+      navigateTo(threadPath(id), { pick: true })
     })
 
   const copyTranscript = () => {
@@ -245,10 +249,44 @@ export function RootPage() {
      anything, because a thread list that filters here is exactly what pulled
      the server into every keystroke; typing reaches threads through the search
      page, which can say that it is still asking. */
+  /* ── Open tabs ── Threads and pages with a tab, and the row brings that tab
+     forward rather than navigating the one in front. Matched as you type, so
+     "settings" or a thread's title finds the tab before it finds a command. */
+  const openTabs = palette.dock
+    .listPanels()
+    .filter((entry) => entry.panel.kind === "chat" || entry.panel.kind === "page")
+    .filter((entry) => !(entry.panel.kind === "page" && entry.panel.path === "/"))
+  const tabbed = new Set(openTabs.flatMap((entry) => (entry.panel.kind === "chat" ? [entry.panel.sessionId] : [])))
+  for (const entry of openTabs) {
+    const descriptor = entry.panel
+    if (descriptor.kind === "chat") {
+      const session = sessions.find((candidate) => candidate.id === descriptor.sessionId)
+      if (!session || session.draft) continue
+      const row = threadItem({
+        session,
+        group: OPEN_TABS,
+        project: projects.find((project) => project.id === session.projectId) ?? "Other",
+        running: turnActive.get(session.id) ?? session.promptActive,
+        onSelect: () => palette.run(() => palette.dock.focusPanel(entry.id)),
+      })
+      items.push({ ...row, id: `tab:${entry.id}`, keywords: `${row.keywords ?? ""} tab open switch` })
+    } else if (descriptor.kind === "page") {
+      items.push({
+        id: `tab:${entry.id}`,
+        group: OPEN_TABS,
+        title: entry.title,
+        keywords: `tab open switch page ${descriptor.path}`,
+        icon: <PanelIcon panel={descriptor} className="size-5" />,
+        subtitle: descriptor.path,
+        onSelect: () => palette.run(() => palette.dock.focusPanel(entry.id)),
+      })
+    }
+  }
+
   if (!query) {
     const recents = sessions
       .filter(isListed)
-      .filter((session) => !session.deletedAt && session.id !== sessionId)
+      .filter((session) => !session.deletedAt && session.id !== sessionId && !tabbed.has(session.id))
       .sort((a, b) => activityAt(b) - activityAt(a))
       .slice(0, RECENT_LIMIT)
     for (const session of recents) {
@@ -257,7 +295,7 @@ export function RootPage() {
           session,
           group: NOT_A_COMMAND,
           project: projects.find((project) => project.id === session.projectId) ?? "Other",
-          running: liveTurnActive.get(session.id) ?? session.promptActive,
+          running: turnActive.get(session.id) ?? session.promptActive,
           onSelect: () => openThread(session.id),
         })
       )
@@ -670,6 +708,32 @@ export function RootPage() {
       onSelect: () => palette.run(() => palette.dock.applyPreset(id)),
     }))
   )
+  /* The tab's own history, offered where it exists so the chords can be found. */
+  const history = palette.dock.tabHistory()
+  if (history.back.length > 0) {
+    items.push({
+      id: "dock:back",
+      group: "Workspace",
+      title: "Back in this tab",
+      keywords: "history previous return undo navigate",
+      icon: <ChevronLeft />,
+      subtitle: history.back.at(-1),
+      chord: binds.tabBack.chords[0],
+      onSelect: () => palette.run(() => void palette.dock.goBack()),
+    })
+  }
+  if (history.forward.length > 0) {
+    items.push({
+      id: "dock:forward",
+      group: "Workspace",
+      title: "Forward in this tab",
+      keywords: "history next redo navigate",
+      icon: <ChevronRight />,
+      subtitle: history.forward.at(-1),
+      chord: binds.tabForward.chords[0],
+      onSelect: () => palette.run(() => void palette.dock.goForward()),
+    })
+  }
   if (palette.dock.hasClosedPanels()) {
     items.push({
       id: "dock:reopen",
@@ -958,7 +1022,7 @@ export function RootPage() {
      `onSelect` rather than recording in the row keeps `ItemList` a renderer,
      and keeps the rule about *which* rows are commands beside the rows. */
   const rows = items.map((item) =>
-    item.always || item.group === NOT_A_COMMAND
+    item.always || item.group === NOT_A_COMMAND || item.group === OPEN_TABS
       ? item
       : {
           ...item,

@@ -19,7 +19,10 @@ export const SCM_PANES: readonly { id: ScmPaneId; title: string }[] = [
 ]
 
 const store = createLocalStore<SerializedDockview | null>(
-  "daedalus.scm.dock.v1",
+  /* v3: the default is diff-first with Locations a collapsible left column (an
+     edge group); a layout kept under an older key was cut around a default
+     that is gone, and would hide this one on every device that opened the panel. */
+  "daedalus.scm.dock.v3",
   (raw) => (raw && typeof raw === "object" && "grid" in raw && "panels" in raw ? (raw as SerializedDockview) : null),
   null
 )

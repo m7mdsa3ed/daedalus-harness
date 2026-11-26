@@ -3,7 +3,8 @@
    `server/src/mentions/git-search.ts`) and `@kb:` / `@run:` / `@term:` (the
    project's own records, `local-search.ts`). Names and one-line facts, never
    content. Shared by the sources. */
-import { api, loadSettings, ApiError } from "@/lib/settings"
+import { api, ApiError } from "@/lib/settings"
+import { serverForProject, serverForSession } from "@/lib/server-map"
 import type { KindMatch, MentionCtx } from "../types"
 
 export interface GitKindMatch extends KindMatch {
@@ -17,7 +18,8 @@ export async function searchGit(
   ctx: MentionCtx,
   signal: AbortSignal,
 ): Promise<GitKindMatch[]> {
-  const settings = loadSettings()
+  // The thread's own server, else its project's.
+  const settings = ctx.sessionId ? serverForSession(ctx.sessionId) : serverForProject(ctx.projectId ?? "")
   if (!settings) throw new ApiError({ status: 0, path: "/api", serverMessage: "not connected" })
   const params = new URLSearchParams({ kind, q: query })
   if (ctx.sessionId) params.set("session", ctx.sessionId)

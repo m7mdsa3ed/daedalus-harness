@@ -8,6 +8,21 @@
 .claude/.daedalus-models.json
 .claude/settings.local.json
 
+# Skills the harness links into this cwd from a library row (`materialize.ts`):
+# the manifest is rewritten per spawn and the links point into one machine's
+# home directory.
+.claude/skills/.daedalus-managed.json
+.claude/skills/algorithmic-art
+
+# Crash dumps from an agent or server process.
+core
+core.[0-9]*
+
+# A local npm prefix (`npm i -g --prefix server`): its `lib/` and the `bin/`
+# shims that point into it exist on one machine only.
+server/lib/
+server/bin/
+
 node_modules/
 
 # Desktop build settings (DAEDALUS_UPDATE_URL)

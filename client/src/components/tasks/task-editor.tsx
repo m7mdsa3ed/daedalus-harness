@@ -23,9 +23,8 @@ import {
   Unlink,
 } from "lucide-react"
 import { Button } from "@/components/ui/busy-button"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelTrigger } from "@/components/ui/panel"
 import { Input } from "@/components/ui/input"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Separator } from "@/components/ui/separator"
 import { Skeleton } from "@/components/ui/skeleton"
 import { enhanceDraft, resolveEnhanceModelId, resolveEnhanceProfile } from "@/lib/enhance"
@@ -97,17 +96,17 @@ function LinkButton({ editor }: { editor: Editor }) {
     setOpen(false)
   }
   return (
-    <Popover
+    <Panel
       open={open}
       onOpenChange={(next) => {
         if (next) setUrl((editor.getAttributes("link").href as string | undefined) ?? "https://")
         setOpen(next)
       }}
     >
-      <PopoverTrigger render={<ToolbarButton title="Link" active={editor.isActive("link")} />}>
+      <PanelTrigger render={<ToolbarButton title="Link" active={editor.isActive("link")} />}>
         <Link2 />
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 gap-2 p-2">
+      </PanelTrigger>
+      <PanelContent layout="card" align="start" className="w-80 gap-2 p-2">
         <form
           className="flex items-center gap-2"
           onSubmit={(e) => {
@@ -125,8 +124,8 @@ function LinkButton({ editor }: { editor: Editor }) {
             <Unlink data-icon="inline-start" /> Remove link
           </Button>
         )}
-      </PopoverContent>
-    </Popover>
+      </PanelContent>
+    </Panel>
   )
 }
 
@@ -267,18 +266,18 @@ export function TaskEditor({ value, onChange, placeholder, className, title }: T
                 )}
               </React.Fragment>
             ))}
-            <DropdownMenu>
-              <DropdownMenuTrigger render={<ToolbarButton title="More formatting" className="@panel-sm:hidden" />}>
+            <Panel>
+              <PanelTrigger render={<ToolbarButton title="More formatting" className="@panel-sm:hidden" />}>
                 <MoreHorizontal />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-48">
+              </PanelTrigger>
+              <PanelContent align="start" className="w-48">
                 {groups.flat().filter((t) => !t.core).map((tool) => (
-                  <DropdownMenuItem key={tool.title} onClick={tool.run} className={cn(tool.active && "bg-muted")}>
+                  <PanelItem key={tool.title} onClick={tool.run} className={cn(tool.active && "bg-muted")}>
                     {tool.icon} {tool.title}
-                  </DropdownMenuItem>
+                  </PanelItem>
                 ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
+              </PanelContent>
+            </Panel>
           </>
         )}
         <span className="ml-auto flex shrink-0 items-center gap-0.5">

@@ -42,7 +42,7 @@ export type {
   PendingElicitation,
 } from "./store/items"
 
-export type { ThreadState, State } from "./store/thread"
+export type { ThreadState, State, ServerStatus, LiveStatus } from "./store/thread"
 export { emptyThread, configView, stagedPicks, threadIsEmpty, workLive } from "./store/thread"
 
 export { applySessionUpdate } from "./store/session-update"
@@ -60,7 +60,7 @@ export {
   useStoreHandle,
   useStoreSelect,
   useThread,
+  StoreFrozenContext,
   useSessionMeta,
-  useLiveTurnActive,
   useDispatch,
 } from "./store/provider"

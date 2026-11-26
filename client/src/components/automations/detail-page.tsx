@@ -41,13 +41,7 @@ import {
   type Tone,
 } from "@/components/settings/primitives"
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { Switch } from "@/components/ui/switch"
 import type { Actions } from "@/lib/actions"
 import { captureError, inlineFromQuery, reportError, type InlineError } from "@/lib/errors"
@@ -724,8 +718,8 @@ export function AutomationDetailPage({ automationId, actions }: { automationId: 
               <PlayIcon data-icon="inline-start" />
               Run now
             </Button>
-            <DropdownMenu>
-              <DropdownMenuTrigger
+            <Panel>
+              <PanelTrigger
                 render={
                   <Button variant="outline" size="icon" className="shrink-0 pointer-coarse:size-11" title="More">
                     <MoreVerticalIcon />
@@ -733,29 +727,29 @@ export function AutomationDetailPage({ automationId, actions }: { automationId: 
                   </Button>
                 }
               />
-              <DropdownMenuContent align="end" className="w-52">
+              <PanelContent align="end" className="w-52">
                 {!session && (
-                  <DropdownMenuItem disabled={firing} onClick={() => void run(true)}>
+                  <PanelItem disabled={firing} onClick={() => void run(true)}>
                     <ShieldCheckIcon />
                     Run, forced to ask
-                  </DropdownMenuItem>
+                  </PanelItem>
                 )}
                 {last?.sessionId && (
-                  <DropdownMenuItem onClick={() => void navigate(threadPath(last.sessionId!))}>
+                  <PanelItem onClick={() => void navigate(threadPath(last.sessionId!))}>
                     <HistoryIcon />
                     Open last run&rsquo;s thread
-                  </DropdownMenuItem>
+                  </PanelItem>
                 )}
-                <DropdownMenuItem onClick={() => void go("settings")}>
+                <PanelItem onClick={() => void go("settings")}>
                   <PencilIcon />
                   Edit settings
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => duplicate(routine)}>
+                </PanelItem>
+                <PanelItem onClick={() => duplicate(routine)}>
                   <CopyIcon />
                   Duplicate
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
+                </PanelItem>
+                <PanelSeparator />
+                <PanelItem
                   variant="destructive"
                   onClick={() => {
                     void remove(routine).then((gone) => gone && back())
@@ -763,9 +757,9 @@ export function AutomationDetailPage({ automationId, actions }: { automationId: 
                 >
                   <Trash2Icon />
                   Delete automation
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                </PanelItem>
+              </PanelContent>
+            </Panel>
           </div>
         }
       />

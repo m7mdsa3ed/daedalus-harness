@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Plus, Server, Trash2, Pencil, ArrowRightLeft, Unplug } from "lucide-react"
+import { Plus, Server, Trash2, Pencil, ArrowRightLeft, Unplug, Layers } from "lucide-react"
 import { useConfirm } from "@/components/confirm-dialog"
 import { Button } from "@/components/ui/button"
 import { Empty } from "@/components/empty"
@@ -7,12 +7,17 @@ import { usePrompt } from "@/components/prompt-dialog"
 import { teardownPush } from "@/lib/push"
 import {
   loadServers,
+  loadUnifiedView,
   removeServer,
   renameServer,
   serverName,
   setActiveServer,
+  setUnifiedView,
+  subscribeServers,
   type ServerSettings,
 } from "@/lib/settings"
+import { Switch } from "@/components/ui/switch"
+import { useStoreSelect } from "@/lib/store"
 import { InstallGroup, SecurityGroup, SiteDataGroup } from "./app"
 import { DataTable, TitleCell } from "@/components/ui/data-table"
 import type { ColumnDef } from "@/lib/table"
@@ -64,6 +69,12 @@ function ServersGroup({ active, onAdd }: { active: ServerSettings; onAdd: () => 
   const confirm = useConfirm()
   const prompt = usePrompt()
   const [servers, setServers] = React.useState(loadServers)
+  /* The stored list moves from other tabs and from the connect screen too. */
+  React.useEffect(() => subscribeServers(() => setServers(loadServers())), [])
+  const unified = React.useSyncExternalStore(subscribeServers, loadUnifiedView, loadUnifiedView)
+  /* How each connected server's list is doing — only the unified view connects
+     more than the primary. */
+  const statuses = useStoreSelect((state) => state.servers)
 
   const switchTo = (server: ServerSettings) => {
     if (server.id === active.id) return
@@ -85,12 +96,12 @@ function ServersGroup({ active, onAdd }: { active: ServerSettings; onAdd: () => 
       setServers(loadServers())
     }
   }
-  /* Forgetting the active server has to drop this device from its push list
-     first — the token outlives the connection, so a server nobody is connected
-     to any more would go on notifying this device with no way left in the UI
-     to stop it. The navigation waits, but only briefly, since an unreachable
-     server is one of the reasons to disconnect. A stored-but-inactive server
-     was never registered for push from this session, so it just goes. */
+  /* Forgetting a server has to drop this device from its push list first —
+     the token outlives the connection, so a server nobody is connected to any
+     more would go on notifying this device with no way left in the UI to stop
+     it. The navigation waits, but only briefly, since an unreachable server is
+     one of the reasons to disconnect. With the unified view every stored
+     server was registered, so a non-active one is torn down too. */
   const forget = async (server: ServerSettings) => {
     const isActive = server.id === active.id
     const ok = await confirm({
@@ -111,6 +122,7 @@ function ServersGroup({ active, onAdd }: { active: ServerSettings; onAdd: () => 
       )
       return
     }
+    void Promise.race([teardownPush(server), new Promise((resolve) => setTimeout(resolve, 2000))])
     removeServer(server.id)
     setServers(loadServers())
   }
@@ -141,26 +153,29 @@ function ServersGroup({ active, onAdd }: { active: ServerSettings; onAdd: () => 
         id: "status",
         header: "Status",
         meta: { align: "end" },
-        cell: ({ row }) =>
-          row.original.id === active.id ? (
-            <StatusBadge tone="ok">Connected</StatusBadge>
-          ) : (
-            <StatusBadge tone="neutral" dot={false}>Saved</StatusBadge>
-          ),
+        cell: ({ row }) => {
+          if (row.original.id === active.id)
+            return <StatusBadge tone="ok">{unified && servers.length > 1 ? "Primary" : "Connected"}</StatusBadge>
+          const status = unified ? statuses[row.original.id] : undefined
+          if (status === "online") return <StatusBadge tone="ok">Connected</StatusBadge>
+          if (status === "offline") return <StatusBadge tone="warn">Offline</StatusBadge>
+          if (status === "loading") return <StatusBadge tone="neutral">Connecting</StatusBadge>
+          return <StatusBadge tone="neutral" dot={false}>Saved</StatusBadge>
+        },
       },
     ],
-    [active.id, version]
+    [active.id, version, unified, statuses, servers.length]
   )
 
   /* Memoised: the table memoises each row against its actions. The handlers close over
      `active` and `confirm` only (the rest is setState), so those are the deps. */
   /* eslint-disable react-hooks/exhaustive-deps */
   const actions = React.useMemo<TableAction<ServerSettings>[]>(() => [
-    { id: "switch", label: "Switch", icon: <ArrowRightLeft />, onClick: switchTo, hidden: (s) => s.id === active.id, position: "left" },
+    { id: "switch", label: unified ? "Make primary" : "Switch", icon: <ArrowRightLeft />, onClick: switchTo, hidden: (s) => s.id === active.id, position: "left" },
     { id: "rename", label: "Rename", icon: <Pencil />, onClick: (s) => void startRename(s), position: "left" },
     { id: "disconnect", label: "Disconnect", icon: <Unplug />, tone: "danger", onClick: (s) => void forget(s), hidden: (s) => s.id !== active.id },
     { id: "forget", label: "Forget", icon: <Trash2 />, tone: "danger", onClick: (s) => void forget(s), hidden: (s) => s.id === active.id },
-  ], [active, confirm, prompt])
+  ], [active, confirm, prompt, unified])
   /* eslint-enable react-hooks/exhaustive-deps */
 
   const f = useTableFilter(servers, {
@@ -170,10 +185,15 @@ function ServersGroup({ active, onAdd }: { active: ServerSettings; onAdd: () => 
   })
 
   return (
+    <>
     <Section
       label="Servers"
       count={servers.length}
-      hint="Each server keeps its own threads; this device stores the URL and token of every one it knows."
+      hint={
+        unified
+          ? "Every server's threads and projects are listed together, and each thread runs on its own server. The primary is the one settings, the library and imports are about."
+          : "Each server keeps its own threads; this device stores the URL and token of every one it knows."
+      }
     >
       {servers.length === 0 ? (
         <Empty
@@ -200,6 +220,20 @@ function ServersGroup({ active, onAdd }: { active: ServerSettings; onAdd: () => 
         />
       )}
     </Section>
+    {/* Only worth offering with something to combine. A device-local choice:
+        which servers this device stores is already its own. */}
+    {servers.length > 1 && (
+      <Group label="Unified view">
+        <Row
+          icon={Layers}
+          title="Show all servers together"
+          subtitle="Lists every stored server's threads and projects in one sidebar. Nothing is copied: a thread keeps running on the server it was started on."
+        >
+          <Switch checked={unified} onCheckedChange={setUnifiedView} aria-label="Show all servers together" />
+        </Row>
+      </Group>
+    )}
+    </>
   )
 }
 

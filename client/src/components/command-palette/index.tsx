@@ -105,7 +105,7 @@ export function useCommandPalette() {
   useShortcut("palette", () => {
     setAt("root")
     setOpenState((previous) => !previous)
-  })
+  }, { scope: "modal" })
 
   const openAt = React.useCallback((page: PageId) => {
     setAt(page)
@@ -300,9 +300,13 @@ export function CommandPalette({
     >
       <PaletteContext.Provider value={palette}>
         <PaletteRowsProvider value={publish}>
+          {/* `max-h-[inherit]` is load-bearing: the menu caps its column with
+              `max-h-[inherit]` (it springs its height to the column's), so a box
+              here without one hands it `none` and the rows are clipped by the
+              panel instead of scrolling. */}
           <div
             onKeyDownCapture={onKeyDownCapture}
-            className="flex min-h-0 flex-1 flex-col"
+            className="flex max-h-[inherit] min-h-0 flex-1 flex-col"
           >
             {/* Filtering and ordering are this file's, not the menu's — the
                 rows arrive already ranked (see `rank.ts`), and a second filter

@@ -11,14 +11,9 @@
  */
 import * as React from "react"
 
-import {
-  DropdownMenuItem,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-} from "@/components/ui/dropdown-menu"
+import { PanelNote, PanelSection, PanelSubmenu } from "@/components/ui/panel"
 
-import { MenuSearchInput, menuFilter } from "@/components/config-menu"
+import { menuFilter } from "@/components/config-menu"
 
 import { ToolRow } from "./tool-row"
 
@@ -66,12 +61,7 @@ export function ToolSection<T extends { id: string; name: string }>({
     ? items
     : items.filter((item) => inherited.has(item.id) || own.includes(item.id))
   if (!editable && !alwaysAvailable && shown.length === 0) return null
-  const [open, setOpen] = React.useState(false)
   const [query, setQuery] = React.useState("")
-  // The box is about *this* opening of the submenu, never the last one.
-  React.useEffect(() => {
-    if (!open) setQuery("")
-  }, [open])
   const searchable = shown.length > SEARCH_THRESHOLD
   const matching = searchable
     ? menuFilter(
@@ -81,45 +71,34 @@ export function ToolSection<T extends { id: string; name: string }>({
     : shown
   const on = shown.filter((item) => inherited.has(item.id) || own.includes(item.id)).length
   return (
-    <DropdownMenuSub open={open} onOpenChange={setOpen}>
-      <DropdownMenuSubTrigger className="gap-2.5">
-        {icon}
-        <span className="min-w-0 flex-1 truncate">{title}</span>
-        {/* The count is the point of the row: it is what the flat menu made
-            you open a group to learn. "2 of 9" while picking, a bare figure
-            once the thread has spawned and the library is no longer a
-            choice. It takes the label's leftover space rather than its own
-            `ml-auto` — the trigger's chevron is the one auto margin, so the
-            figures sit in a single column beside it instead of being pushed
-            to a midpoint that depends on how wide each count happens to be. */}
-        <span className="text-xs tabular-nums text-muted-foreground">
-          {alwaysAvailable ? shown.length : editable ? (on === 0 ? `${shown.length}` : `${on} of ${shown.length}`) : on}
-        </span>
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="w-64">
-        {unreadable && (
-          <div className="px-3 py-2 text-xs text-muted-foreground">
-            {alwaysAvailable
-              ? `${agentName} does not support library ${unreadable}.`
-              : `${agentName} does not read ${unreadable} from the project — these are linked, but it will not see them.`}
-          </div>
-        )}
-        {alwaysAvailable && !unreadable && (
-          <div className="px-3 py-2 text-xs text-muted-foreground">
-            Available to invoke with /name; command text is only sent when invoked.
-          </div>
-        )}
-        {searchable && <MenuSearchInput label={title} value={query} onChange={setQuery} />}
-        {shown.length === 0 ? (
-          <DropdownMenuItem disabled>
-            None in the library.
-          </DropdownMenuItem>
-        ) : matching.length === 0 ? (
-          <DropdownMenuItem disabled>
-            No match
-          </DropdownMenuItem>
-        ) : (
-          matching.map((item) => {
+    <PanelSubmenu
+      leading={icon}
+      label={title}
+      /* The count is the point of the row: it is what the flat menu made you
+         open a group to learn. "2 of 9" while picking, a bare figure once the
+         thread has spawned and the library is no longer a choice. */
+      value={alwaysAvailable ? shown.length : editable ? (on === 0 ? `${shown.length}` : `${on} of ${shown.length}`) : on}
+      /* The box is about *this* opening of the view, never the last one. */
+      onOpenChange={(open) => !open && setQuery("")}
+      search={searchable ? { label: title, value: query, onChange: setQuery } : undefined}
+    >
+      {unreadable && (
+        <PanelNote>
+          {alwaysAvailable
+            ? `${agentName} does not support library ${unreadable}.`
+            : `${agentName} does not read ${unreadable} from the project — these are linked, but it will not see them.`}
+        </PanelNote>
+      )}
+      {alwaysAvailable && !unreadable && (
+        <PanelNote>Available to invoke with /name; command text is only sent when invoked.</PanelNote>
+      )}
+      {shown.length === 0 ? (
+        <PanelNote>None in the library.</PanelNote>
+      ) : matching.length === 0 ? (
+        <PanelNote>No match</PanelNote>
+      ) : (
+        <PanelSection>
+          {matching.map((item) => {
             const from = inherited.has(item.id)
             return (
               <ToolRow
@@ -132,13 +111,13 @@ export function ToolSection<T extends { id: string; name: string }>({
                 needsAuth={needsAuth(item)}
                 hint={hint(item)}
                 onCheckedChange={(checked) => {
-                  if (editable) onToggle(item.id, checked === true)
+                  if (editable) onToggle(item.id, checked)
                 }}
               />
             )
-          })
-        )}
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
+          })}
+        </PanelSection>
+      )}
+    </PanelSubmenu>
   )
 }

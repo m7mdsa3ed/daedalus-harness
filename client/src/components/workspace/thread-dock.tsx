@@ -49,13 +49,7 @@ import {
 import { AgentIcon } from "@/components/entity-icon"
 import { useIsMobile } from "@/hooks/use-device"
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { ThreadSection, type ThreadSectionKind } from "@/components/thread-view/thread-inspector"
 import { ThreadView } from "@/components/thread-view/thread-view"
 import {
@@ -69,7 +63,7 @@ import { subscribeDockLayout } from "@/lib/workspace/panel-overlap"
 import type { Actions } from "@/lib/actions"
 import { reportError } from "@/lib/errors"
 import { InspectorContext, ThreadJumpContext, type InspectorTab } from "@/lib/inspector"
-import { useProjects } from "@/lib/queries/catalog"
+import { useAllProjects } from "@/lib/queries/catalog"
 import { useFeature } from "@/lib/queries/surfaces"
 import { useBrowserAvailable } from "@/lib/queries/browser"
 import { useLayoutOptions } from "@/lib/layout-options"
@@ -222,7 +216,7 @@ export { useThreadDockHandle, useThreadDockSession }
 export function ThreadDock({ sessionId, actions }: { sessionId: string; actions: Actions }) {
   const outer = useDock()
   const meta = useSessionMeta(sessionId)
-  const projects = useProjects()
+  const projects = useAllProjects()
   const { resolved } = useTheme()
   const stacked = useIsMobile()
   const stackedRef = React.useRef(stacked)
@@ -642,16 +636,16 @@ function ThreadPanelsMenu() {
   const row = (kind: ThreadPanelKind, label = KINDS[kind].title) => {
     const Icon = KINDS[kind].icon
     return (
-      <DropdownMenuItem key={kind} onClick={() => ctx.handle.open(kind, kind !== "terminal")}>
+      <PanelItem key={kind} onClick={() => ctx.handle.open(kind, kind !== "terminal")}>
         {Icon && <Icon />}
         {label}
-      </DropdownMenuItem>
+      </PanelItem>
     )
   }
   return (
     <div className="absolute right-3 top-[var(--dock-content-overlap,0px)] z-30 mt-2">
-      <DropdownMenu>
-        <DropdownMenuTrigger
+      <Panel>
+        <PanelTrigger
           render={
             <Button
               size="icon-sm"
@@ -664,20 +658,20 @@ function ThreadPanelsMenu() {
             </Button>
           }
         />
-        <DropdownMenuContent align="end" className={MENU_WIDTH}>
+        <PanelContent align="end" className={MENU_WIDTH}>
           {SECTIONS.filter((kind) => kind !== "trace" || modelCalls).map((kind) => row(kind))}
-          <DropdownMenuSeparator />
+          <PanelSeparator />
           {/* The thread's own files, beside the transcript. Labelled "Files"
               because with nothing open that is exactly what it is; the tab takes
               the name of the file once one is opened, and keeps the Preview's
               own mark (`KINDS.web`) because it is that one panel. */}
-          <DropdownMenuItem onClick={() => ctx.handle.open("web", true)}>
+          <PanelItem onClick={() => ctx.handle.open("web", true)}>
             <FolderTreeIcon /> Files
-          </DropdownMenuItem>
+          </PanelItem>
           {browser && row("browser")}
           {row("terminal", "New terminal")}
-        </DropdownMenuContent>
-      </DropdownMenu>
+        </PanelContent>
+      </Panel>
     </div>
   )
 }

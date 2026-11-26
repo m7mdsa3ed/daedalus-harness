@@ -9,7 +9,7 @@ import { ArchiveIcon, ChevronDownIcon, ChevronRightIcon, CheckIcon, LogInIcon, P
 
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu"
+import { Panel, PanelContent, PanelContextTrigger, PanelItem, PanelSeparator } from "@/components/ui/panel"
 import { Input } from "@/components/ui/input"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { useConfirm } from "@/components/confirm-dialog"
@@ -146,17 +146,17 @@ function Place({ name, current, onReveal, onCheckout, coarse, menu = [], tick, p
   )
   if (menu.length === 0) return row
   return (
-    <ContextMenu>
-      <ContextMenuTrigger render={row} />
-      <ContextMenuContent>
+    <Panel>
+      <PanelContextTrigger render={row} />
+      <PanelContent>
         {menu.map((item) => (
           <React.Fragment key={item.label}>
-            {item.rule && <ContextMenuSeparator />}
-            <ContextMenuItem variant={item.destructive ? "destructive" : "default"} onClick={item.run}>{item.label}</ContextMenuItem>
+            {item.rule && <PanelSeparator />}
+            <PanelItem variant={item.destructive ? "destructive" : "default"} onClick={item.run}>{item.label}</PanelItem>
           </React.Fragment>
         ))}
-      </ContextMenuContent>
-    </ContextMenu>
+      </PanelContent>
+    </Panel>
   )
 }
 

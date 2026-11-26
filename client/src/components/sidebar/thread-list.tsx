@@ -4,7 +4,7 @@ import { ChevronRight, Loader2, WorkflowIcon } from "lucide-react"
 import { useNavigate } from "react-router"
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
 import { useThreadRowActions } from "@/components/thread-menu"
-import { threadPath } from "@/lib/router"
+import { navigateTo, threadPath } from "@/lib/router"
 import { useActiveChat } from "@/lib/workspace/open-threads"
 import { useLayoutOptions } from "@/lib/layout-options"
 import { activityAt, type SessionMeta } from "@/lib/settings"
@@ -201,7 +201,7 @@ export const ThreadList = React.memo(function ThreadList({
 
   const open = React.useCallback((session: SessionMeta) => {
     if (isMobile) setOpenMobile(false)
-    void navigate(threadPath(session.id))
+    navigateTo(threadPath(session.id), { pick: true })
   }, [isMobile, setOpenMobile, navigate])
 
   const handlers = React.useMemo<ThreadRowHandlers>(

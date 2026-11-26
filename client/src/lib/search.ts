@@ -27,6 +27,27 @@ export interface SearchResult {
   turnSeq: number | null
 }
 
+/** Every connected server's transcripts at once. Ordered by time — an index's
+    rank is that server's own and means nothing beside another's — and capped
+    as one server's answer is. A server that fails is left out; only every
+    server failing is a failure, so the search page keeps its error note for
+    the case it was written for. One abort covers all of them. */
+export async function searchAllThreads(
+  servers: ServerSettings[],
+  query: string,
+  signal?: AbortSignal,
+  sessionId?: string
+): Promise<SearchResult[]> {
+  if (servers.length <= 1) return servers[0] ? searchThreads(servers[0], query, signal, sessionId) : []
+  const answers = await Promise.allSettled(servers.map((server) => searchThreads(server, query, signal, sessionId)))
+  const ok = answers.flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : []))
+  if (ok.length === 0) throw (answers[0] as PromiseRejectedResult).reason
+  return ok
+    .flat()
+    .sort((a, b) => b.at - a.at)
+    .slice(0, 30)
+}
+
 /** Search every thread's transcript on the given server. Throws ApiError like
     every other call; an abort rethrows as the caller's own AbortError. */
 export async function searchThreads(

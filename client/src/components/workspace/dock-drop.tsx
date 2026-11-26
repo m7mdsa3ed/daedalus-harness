@@ -4,7 +4,9 @@
    answer is read off the group under the pointer, never off a drop zone drawn
    for it:
 
-     - over a group's **strip**, or its middle, it joins that strip as a tab;
+     - over a group's **strip** it joins that strip as a tab *between the two
+       tabs under the pointer*, marked by a caret in the slot; over its middle,
+       it joins after the tab in front;
      - near an **edge**, it makes a column or a row beside that group, which is
        the only way to see two things at once.
 
@@ -23,22 +25,48 @@ import type { DockviewApi, DockviewGroupPanel } from "dockview-react"
 import type { DockController } from "@/components/workspace/dock"
 import type { SplitSide } from "@/components/workspace/dock-context"
 import { carriesRoute, draggedRoute, endRouteDrag } from "@/lib/workspace/route-drag"
+import { isPanelPinned } from "@/lib/workspace/panel-pins"
 
-/** Where a drop would put the place, and the box it was asked of. */
+/** Where a drop would put the place, and the box it was asked of. `index` is
+    the slot between two tabs a drop over the strip lands in, with `slotX` the
+    line drawn there; a drop on the body has neither and lands after the tab in
+    front, as a click would. */
 export interface DropPlan {
   group: DockviewGroupPanel
   side: SplitSide | "within"
   rect: DOMRect
+  strip?: DOMRect
+  index?: number
+  slotX?: number
 }
 
 /** How much of a group's width or height counts as "beside" rather than "in". */
 const EDGE = 0.25
-/** The strip at the top of a group — its tabs and their two controls. Measured
-    rather than asked of dockview: it is one band high at every width. */
-const STRIP_PX = 56
 
-function sideAt(rect: DOMRect, x: number, y: number): SplitSide | "within" {
-  if (y - rect.top <= STRIP_PX) return "within"
+/** The group's tab strip, measured: its height follows the one- or two-row
+    tab setting and the header band, and it is gone while strips are hidden. */
+function stripOf(group: DockviewGroupPanel): DOMRect | undefined {
+  const strip = group.element.querySelector<HTMLElement>(".dv-tabs-and-actions-container")
+  const rect = strip?.getBoundingClientRect()
+  return rect && rect.height > 0 ? rect : undefined
+}
+
+/** The slot between two tabs the pointer is over: the first tab whose middle
+    is right of it, else the end. Never ahead of a pinned tab, which keeps the
+    front of its strip. */
+function slotAt(group: DockviewGroupPanel, x: number): { index: number; x: number } {
+  const panels = group.panels
+  const pinned = panels.filter((panel) => isPanelPinned(panel.id)).length
+  const rects = panels.map((panel) => panel.view.tab.element.getBoundingClientRect())
+  let index = rects.findIndex((rect) => x < rect.left + rect.width / 2)
+  if (index < 0) index = panels.length
+  index = Math.max(index, pinned)
+  const at = rects[index]?.left ?? rects.at(-1)?.right ?? group.element.getBoundingClientRect().left
+  return { index, x: at }
+}
+
+function sideAt(rect: DOMRect, strip: DOMRect | undefined, x: number, y: number): SplitSide | "within" {
+  if (strip && y <= strip.bottom) return "within"
   const dx = Math.min(x - rect.left, rect.right - x) / Math.max(rect.width, 1)
   const dy = Math.min(y - rect.top, rect.bottom - y) / Math.max(rect.height, 1)
   /* The nearer edge wins, within the margin — a drop in a corner is a column
@@ -55,13 +83,19 @@ export function planDrop(api: DockviewApi | null, x: number, y: number): DropPla
     if (group.api.location.type !== "grid") continue
     const rect = group.element.getBoundingClientRect()
     if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue
-    return { group, side: sideAt(rect, x, y), rect }
+    const strip = stripOf(group)
+    const side = sideAt(rect, strip, x, y)
+    if (side === "within" && strip && y <= strip.bottom) {
+      const slot = slotAt(group, x)
+      return { group, side, rect, strip, index: slot.index, slotX: slot.x }
+    }
+    return { group, side, rect }
   }
   return null
 }
 
 const samePlan = (a: DropPlan | null, b: DropPlan | null) =>
-  a === b || (!!a && !!b && a.group.id === b.group.id && a.side === b.side)
+  a === b || (!!a && !!b && a.group.id === b.group.id && a.side === b.side && a.index === b.index)
 
 /**
  * The dock's drop target: the handlers for the box the dock is drawn in, the ref
@@ -122,7 +156,12 @@ export function useRouteDrop(dock: DockController) {
         event.preventDefault()
         dock.openRoute(
           path,
-          at ? { group: at.group.id, ...(at.side === "within" ? {} : { side: at.side }) } : undefined
+          at
+            ? {
+                group: at.group.id,
+                ...(at.side === "within" ? (at.index !== undefined ? { index: at.index } : {}) : { side: at.side }),
+              }
+            : undefined
         )
       },
     }),
@@ -139,6 +178,21 @@ export function useRouteDrop(dock: DockController) {
 function RouteDropMark({ plan, box }: { plan: DropPlan; box: HTMLDivElement | null }) {
   if (!box) return null
   const outer = box.getBoundingClientRect()
+  /* Over the strip the drop is a tab between two others, so the mark is the
+     slot it lands in — a caret the strip's height, not a tint over a group. */
+  if (plan.strip && plan.slotX !== undefined) {
+    return (
+      <div
+        aria-hidden
+        className="pointer-events-none absolute z-20 w-0.5 rounded-full bg-primary shadow-[0_0_0_3px_color-mix(in_oklab,var(--primary)_20%,transparent)] transition-[left] duration-100 motion-reduce:transition-none"
+        style={{
+          left: plan.slotX - outer.left - 1,
+          top: plan.strip.top - outer.top + 6,
+          height: Math.max(plan.strip.height - 12, 12),
+        }}
+      />
+    )
+  }
   const r = plan.rect
   /* The half the drop would take. `within` takes the group. */
   const half = (() => {

@@ -14,7 +14,8 @@
 import { Plug } from "lucide-react"
 import { McpIcon } from "@/components/entity-icon"
 import { useMcpServers } from "@/lib/queries/catalog"
-import { api, ApiError, loadSettings, type McpServerDef, type ThreadMcpServer } from "@/lib/settings"
+import { api, ApiError, type McpServerDef, type ThreadMcpServer } from "@/lib/settings"
+import { serverForSession } from "@/lib/server-map"
 import { defineKindSource } from "../kind"
 import type { KindMatch, MentionCtx } from "../types"
 
@@ -45,7 +46,7 @@ function tail(uri: string): string {
 const live = (ctx: MentionCtx) => (ctx.mcpServers ?? []).filter((s) => s.ok)
 
 async function complete(ctx: MentionCtx, server: ThreadMcpServer, template: string, argument: string, value: string, signal: AbortSignal) {
-  const settings = loadSettings()
+  const settings = ctx.sessionId ? serverForSession(ctx.sessionId) : null
   if (!settings || !ctx.sessionId) throw new ApiError({ status: 0, path: "/api", serverMessage: "not connected" })
   const params = new URLSearchParams({ template, argument, value })
   const { values } = await api<{ values: string[] }>(

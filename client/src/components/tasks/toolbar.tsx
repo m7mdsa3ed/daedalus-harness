@@ -6,20 +6,11 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelContent, PanelGroup, PanelItem, PanelLabel, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { FiltersBar, type FilterFieldDef, type FilterSchemaValue } from "@/components/ui/filters-bar"
 import { Segmented } from "@/components/settings/primitives"
 import { useConfirm } from "@/components/confirm-dialog"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
 import { COLOR_DOT, type BoardStatus, type BoardView, type Sprint } from "@/lib/boards"
 import { PRIORITY_LABEL, TASK_PRIORITIES, TASK_TYPES, TYPE_LABEL, taskKey, type Task, type TaskPriority, type TaskType } from "@/lib/tasks-board"
 import {
@@ -162,8 +153,8 @@ function TaskFiltersBar({
 function DisplayPopover({ mode, view, onChange, narrow }: { mode: WorkspaceMode; view: ViewState; onChange: (patch: Partial<ViewState>) => void; narrow: boolean }) {
   const groupLabel = (g: GroupBy) => (g === "none" ? "Status (default)" : GROUP_LABEL[g])
   return (
-    <Popover>
-      <PopoverTrigger
+    <Panel>
+      <PanelTrigger
         render={
           <Button type="button" variant="outline" size="sm" title="Display" className="pointer-coarse:h-11">
             <SlidersHorizontal data-icon="inline-start" />
@@ -171,7 +162,7 @@ function DisplayPopover({ mode, view, onChange, narrow }: { mode: WorkspaceMode;
           </Button>
         }
       />
-      <PopoverContent align="end" className="grid w-72 gap-4 p-4">
+      <PanelContent layout="card" align="end" className="grid w-72 gap-4 p-4">
         {mode === "list" && (
           <div className="grid gap-2">
             <Label>Group</Label>
@@ -234,8 +225,8 @@ function DisplayPopover({ mode, view, onChange, narrow }: { mode: WorkspaceMode;
             {narrow && <p className="text-xs text-muted-foreground">Listed under each row at this width.</p>}
           </div>
         )}
-      </PopoverContent>
-    </Popover>
+      </PanelContent>
+    </Panel>
   )
 }
 
@@ -256,8 +247,8 @@ function ViewsMenu({
   const confirm = useConfirm()
   const active = savedViews.find((v) => v.id === activeViewId) ?? null
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
+    <Panel>
+      <PanelTrigger
         render={
           <Button type="button" variant="outline" size="sm" className="max-w-48 pointer-coarse:h-11">
             <Bookmark data-icon="inline-start" />
@@ -265,35 +256,35 @@ function ViewsMenu({
           </Button>
         }
       />
-      <DropdownMenuContent align="end" className="w-60">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>Saved views</DropdownMenuLabel>
+      <PanelContent align="end" className="w-60">
+        <PanelGroup>
+          <PanelLabel>Saved views</PanelLabel>
           {savedViews.length === 0 && <p className="px-2 py-1.5 text-xs text-muted-foreground">None yet. Set up filters, then save.</p>}
           {savedViews.map((v) => {
             const Icon = MODES.find((m) => m.id === v.kind)?.icon ?? Bookmark
             return (
-              <DropdownMenuItem key={v.id} onClick={() => onPickView(v)}>
+              <PanelItem key={v.id} onClick={() => onPickView(v)}>
                 <Icon />
                 <span className="flex-1 truncate">{v.name}</span>
                 {v.id === activeViewId && <Check className="text-primary" />}
-              </DropdownMenuItem>
+              </PanelItem>
             )
           })}
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => onSaveView(false)}>
+        </PanelGroup>
+        <PanelSeparator />
+        <PanelItem onClick={() => onSaveView(false)}>
           <Plus /> Save view…
-        </DropdownMenuItem>
+        </PanelItem>
         {active && (
           <>
-            <DropdownMenuItem onClick={() => onSaveView(true)}>
+            <PanelItem onClick={() => onSaveView(true)}>
               <Save /> Update “{active.name}”…
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => onPickView(null)}>
+            </PanelItem>
+            <PanelItem onClick={() => onPickView(null)}>
               <LogOut /> Leave view
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
+            </PanelItem>
+            <PanelSeparator />
+            <PanelItem
               variant="destructive"
               onClick={async () => {
                 if (await confirm({ title: `Delete “${active.name}”?`, description: "The saved view goes for everyone. Tasks are not touched.", confirmLabel: "Delete", destructive: true }))
@@ -301,11 +292,11 @@ function ViewsMenu({
               }}
             >
               <Trash2 /> Delete “{active.name}”…
-            </DropdownMenuItem>
+            </PanelItem>
           </>
         )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PanelContent>
+    </Panel>
   )
 }
 

@@ -91,6 +91,12 @@ export const FEATURES = [
   /** `builtin:browser`, the harness's own browser MCP, and the live-only
       `browser_activity` thread event that opens a thread's browser panel. */
   "browserMcp",
+  /** The server-wide `/events` socket (`server-events.ts`, `ServerEvent` in
+      protocol.ts): a `hello` snapshot of every listed thread's status, then
+      absolute `thread_status`/`thread_gone` frames and `invalidate` hints
+      for the list, the pending inbox, automation runs, the git summary and
+      workflow runs. A client without this name keeps its polls. */
+  "serverEvents",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

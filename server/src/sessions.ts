@@ -1,5 +1,6 @@
 import { durable, type Handle } from "./sandbox/index.js";
 import { killSessionTerminals } from "./terminals.js";
+import { serverEvents } from "./server-events.js";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -77,6 +78,7 @@ import {
   type PromptReply,
   type StagedConfig,
   type ThreadEvent,
+  type ThreadStatus,
   type TpsStats,
   type WireError,
 } from "./protocol.js";
@@ -1465,9 +1467,45 @@ export class SessionManager {
     const out = JOURNALED.has(event.ev) ? this.log.append(session, event) : event;
     const subs = this.subscribers.get(session.id);
     if (subs) for (const fn of subs) fn(out);
+    this.publishStatus(session, event);
     if (session.peers.size === 0) return;
     const line = JSON.stringify(out);
     for (const peer of session.peers) if (peer !== except) sendToPeer(peer, line);
+  }
+
+  /**
+   * The events socket's half of `emit` (`server-events.ts`). Only the kinds
+   * that can move a thread's status mark it dirty — never `update`, which is
+   * the token stream — and the reading is taken off the bridge at the end of
+   * the tick, not off the event. After the quiet-load and load-buffer returns
+   * above, which carry history and move nothing.
+   */
+  private publishStatus(session: Session, event: ThreadEvent): void {
+    switch (event.ev) {
+      case "turn_ended":
+        serverEvents.invalidate({ key: "gitSummary" });
+        serverEvents.markDirty(session.id);
+        return;
+      case "turn_started":
+      case "background":
+      case "paused":
+      case "restart":
+        serverEvents.markDirty(session.id);
+        return;
+      case "permission":
+      case "elicitation":
+      case "request_answered":
+        /* Including a child's question repeated on its parent: the parent's
+           inbox row is the one a person answers. */
+        serverEvents.invalidate({ key: "pending" });
+        serverEvents.markDirty(session.id);
+        return;
+      case "session_title":
+        serverEvents.invalidate({ key: "sessions" });
+        return;
+      default:
+        return;
+    }
   }
 
   /**
@@ -1531,6 +1569,9 @@ export class SessionManager {
       background work, so the thread does not read done between turns. */
   setRunsActive(id: string, active: boolean): void {
     this.sessions.get(id)?.bridge?.setRunsActive(active);
+    /* Marked whatever the bridge did: `backgroundActive` also reads the
+       runner's own `hasLive`, which can move with no bridge to say so. */
+    serverEvents.markDirty(id);
   }
 
   /** A server-side subsystem putting an `update` on a thread's log — the
@@ -1565,6 +1606,8 @@ export class SessionManager {
       after the bridge's own rejections have had their microtask, so a turn the
       close itself ended is reported as that turn's error, not as this. */
   private processGone(session: Session, reason: string): void {
+    // Every way a process goes ends here: a collapse, a retire, a failed spawn.
+    serverEvents.markDirty(session.id);
     this.events.onProcessGone?.(session);
     session.calls?.attached?.stop();
     session.calls = null;
@@ -1717,6 +1760,7 @@ export class SessionManager {
     const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
       if (session.bridge !== bridge) return;
       session.exited = true;
+      serverEvents.markDirty(session.id);
       setTimeout(() => finish(code, signal), EXIT_DRAIN_MS).unref();
     };
     proc.on("exit", onExit);
@@ -1915,6 +1959,7 @@ export class SessionManager {
        ours to undo: the id's owner keeps its row, links and worktree. */
     if (this.sessions.has(session.id)) throw new HttpError("session already exists", 409);
     this.sessions.set(session.id, session);
+    serverEvents.invalidate({ key: "sessions" });
     try {
       // Before the bridge: the event rows reference this one, so the session has
       // to exist by the time the agent's first update arrives.
@@ -2149,6 +2194,7 @@ export class SessionManager {
     // openThread — which is the one that revives it.
     session.exited = true;
     this.sessions.set(session.id, session);
+    serverEvents.invalidate({ key: "sessions" });
     void this.createRow(session);
     this.persistLinks(session);
     return session;
@@ -2347,6 +2393,7 @@ export class SessionManager {
     session.proc = proc;
     session.bridge = bridge; // flips the generation guard
     session.exited = false;
+    serverEvents.markDirty(session.id);
     /* `runsActive` is the bridge's, and this bridge starts with it false: a respawn, a revive
        or a boot adoption would otherwise read idle with an ask or run still going, and the
        idle sweep would retire the thread that is owed their answer. */
@@ -3422,6 +3469,7 @@ export class SessionManager {
        — or, with nothing running, what last did. */
     const prev = { profileId: session.profileId, agentId: session.agentId, model: session.model, effort: session.effort };
     session.bridge = null; // stale generation from here on
+    serverEvents.markDirty(session.id);
     session.unwire?.();
     /* Closing the bridge is what ends the process — or, on a shared one, this
        session on it (`AcpConnection.detach`). */
@@ -3751,6 +3799,7 @@ export class SessionManager {
        names that cwd, and so do the files the fork point describes. */
     child.worktree = session.worktree;
     this.sessions.set(child.id, child);
+    serverEvents.invalidate({ key: "sessions" });
     // Before the bridge, for the same reason `create` does it this way: the
     // event rows reference this row, and the load replay starts arriving the
     // moment the process answers its handshake.
@@ -3944,6 +3993,7 @@ export class SessionManager {
     if (text && session.title === "New thread") {
       session.title = text.slice(0, TITLE_SNIFF_MAX);
       session.titleFromPrompt = session.title;
+      serverEvents.invalidate({ key: "sessions" });
       /* The name is taken in memory — which is what every reader of the thread
          reads — and written down without holding the answer to the command that
          caused it. The reply here means "the turn started", and by this line it
@@ -4155,6 +4205,47 @@ export class SessionManager {
     return this.turnChanges.revert(id, turnId, force, partial);
   }
 
+  /**
+   * A thread's running state, read off the bridge and never stored — the one
+   * reading both the session row (`list`) and the events socket
+   * (`server-events.ts`) take, so the two cannot drift.
+   */
+  private readThreadStatus(s: Session): ThreadStatus {
+    return {
+      promptActive: s.bridge?.promptActive ?? false,
+      /* Work this thread started that is still going with no turn open — a
+         Claude Code workflow, which answers its prompt at "launched" and runs
+         on, or a harness run. A list with no socket to the thread has nothing
+         else to go on, and without it the thread reads done while its
+         workflow works. */
+      backgroundActive: (s.bridge?.background ?? false) || (this.workflowRunner?.hasLive?.(s.id) ?? false),
+      /* Live state for a list that has never opened the thread (the agents
+         dashboard): a permission or a question the agent is blocked on, and a
+         turn held at a failure. */
+      waiting: (s.bridge?.pending.size ?? 0) > 0,
+      held: !!s.bridge?.paused && s.bridge.pausedReason === "error",
+      /* A collapsed process keeps its bridge object (the generation token),
+         so `exited` alone is the answer — but a thread mid-respawn has no
+         bridge at all, and neither can take a prompt. */
+      exited: s.exited || !s.bridge,
+      lastActivityAt: s.lastActivityAt || s.createdAt,
+    };
+  }
+
+  /** One listed thread's status for the events socket; null once it is
+      trashed or gone, which is what turns into `thread_gone`. */
+  threadStatus(id: string): ThreadStatus | null {
+    const s = this.sessions.get(id);
+    return s && s.deletedAt === null ? this.readThreadStatus(s) : null;
+  }
+
+  /** Every listed thread's status — the events socket's `hello`. */
+  threadStatuses(): Record<string, ThreadStatus> {
+    const out: Record<string, ThreadStatus> = {};
+    for (const s of this.sessions.values()) if (s.deletedAt === null) out[s.id] = this.readThreadStatus(s);
+    return out;
+  }
+
   list() {
     return [...this.sessions.values()].map((s) => ({
       id: s.id,
@@ -4176,7 +4267,6 @@ export class SessionManager {
          with no process. */
       acpSessionId: s.liveAcpSessionId ?? s.acpSessionId,
       createdAt: s.createdAt,
-      lastActivityAt: s.lastActivityAt || s.createdAt,
       lastTurnError: s.lastTurnError,
       deletedAt: s.deletedAt,
       pinnedAt: s.pinnedAt,
@@ -4185,22 +4275,9 @@ export class SessionManager {
       askProfiles: s.askProfiles,
       attached: s.peers.size > 0,
       peerCount: s.peers.size,
-      /* A collapsed process keeps its bridge object (the generation token),
-         so `exited` alone is the answer — but a thread mid-respawn has no
-         bridge at all, and neither can take a prompt. */
-      exited: s.exited || !s.bridge,
-      promptActive: s.bridge?.promptActive ?? false,
-      /* Live state for a list that has never opened the thread (the agents
-         dashboard): read off the bridge, never stored. A permission or a
-         question the agent is blocked on, a turn held at a failure, and the
-         newest context reading. */
-      waiting: (s.bridge?.pending.size ?? 0) > 0,
-      held: !!s.bridge?.paused && s.bridge.pausedReason === "error",
-      /* Work this thread started that is still going with no turn open — a
-         Claude Code workflow, which answers its prompt at "launched" and runs
-         on. A list with no socket to the thread has nothing else to go on, and
-         without it the thread reads done while its workflow works. */
-      backgroundActive: (s.bridge?.background ?? false) || (this.workflowRunner?.hasLive?.(s.id) ?? false),
+      /* The running state, through the one reader the events socket uses
+         too, so the row and `thread_status` cannot disagree. */
+      ...this.readThreadStatus(s),
       context: s.context ? { used: s.context.used, size: s.context.size } : null,
       cursor: s.eventCount,
       parentSessionId: s.parentSessionId,
@@ -4247,6 +4324,7 @@ export class SessionManager {
     session.title = next;
     session.titleFromPrompt = null;
     this.persist(session);
+    serverEvents.invalidate({ key: "sessions" });
     return next;
   }
 
@@ -4259,6 +4337,7 @@ export class SessionManager {
     if (!session) return undefined;
     session.pinnedAt = pinned ? Date.now() : null;
     this.persist(session);
+    serverEvents.invalidate({ key: "sessions" });
     return session.pinnedAt;
   }
 
@@ -4268,6 +4347,7 @@ export class SessionManager {
     if (!session) return undefined;
     session.hiddenAt = hidden ? Date.now() : null;
     this.persist(session);
+    serverEvents.invalidate({ key: "sessions" });
     return session.hiddenAt;
   }
 
@@ -4277,6 +4357,7 @@ export class SessionManager {
     if (!session) return undefined;
     session.notify = notify;
     this.persist(session);
+    serverEvents.invalidate({ key: "sessions" });
     return session.notify;
   }
 
@@ -4332,6 +4413,8 @@ export class SessionManager {
       "This thread was moved to Trash, so its agent process was stopped. Restoring the thread brings the conversation back.",
     );
     this.persist(session);
+    serverEvents.markGone(session.id);
+    serverEvents.invalidate({ key: "sessions" });
     trashed.push(session);
     for (const child of this.childrenOf(id)) this.trashTree(child.id, trashed);
     return true;
@@ -4355,6 +4438,8 @@ export class SessionManager {
     // Still process-less: the client revives it the same way it revives any
     // retired thread.
     this.persist(session);
+    serverEvents.markDirty(session.id);
+    serverEvents.invalidate({ key: "sessions" });
     restored.push(session);
     for (const child of this.childrenOf(id)) this.restoreTree(child.id, restored);
     return true;
@@ -4439,6 +4524,8 @@ export class SessionManager {
     killSessionTerminals(id);
     this.retire(session, "This thread was deleted for good, so its agent process was stopped.");
     this.sessions.delete(id);
+    serverEvents.markGone(id);
+    serverEvents.invalidate({ key: "sessions" });
     // ON DELETE CASCADE takes the event rows with it; the FTS rows have no
     // foreign key (virtual table), so they go by hand — and so do the
     // attachments, whose rows are deliberately not cascaded either (a cascade

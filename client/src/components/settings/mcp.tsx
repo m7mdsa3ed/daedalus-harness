@@ -50,12 +50,7 @@ import { ErrorNote } from "@/components/error-note"
 import { Empty } from "@/components/empty"
 import { PickerSkeleton, SkeletonText } from "@/components/ui/skeletons"
 import { useConfirm } from "@/components/confirm-dialog"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelTrigger } from "@/components/ui/panel"
 import { DataTable, TitleCell, type TableAction } from "@/components/ui/data-table"
 import type { ColumnDef } from "@/lib/table"
 import { useCatalogState, useInvalidateCatalog, useMcpServers } from "@/lib/queries/catalog"
@@ -409,8 +404,8 @@ export function McpPage() {
     </Button>
   )
   const builtins = missing.length > 0 && (
-    <DropdownMenu>
-      <DropdownMenuTrigger
+    <Panel>
+      <PanelTrigger
         render={
           <Button variant="outline" title="Add one of the harness's own MCP servers">
             <PlusIcon data-icon="inline-start" /> Add built-in
@@ -418,14 +413,14 @@ export function McpPage() {
           </Button>
         }
       />
-      <DropdownMenuContent align="end" className="w-64">
+      <PanelContent align="end" className="w-64">
         {missing.map(({ kind, label, hint }) => (
-          <DropdownMenuItem key={kind} onClick={() => void inject(kind)} title={hint}>
+          <PanelItem key={kind} onClick={() => void inject(kind)} title={hint}>
             <McpIcon server={{ id: `builtin:${kind}`, type: "builtin", builtin: kind, name: label }} className="size-4" /> {label}
-          </DropdownMenuItem>
+          </PanelItem>
         ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PanelContent>
+    </Panel>
   )
 
   return (

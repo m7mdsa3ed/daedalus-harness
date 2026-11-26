@@ -1,7 +1,10 @@
 // Server connections live in localStorage — the web build ships with no
 // baked-in server; the user enters URL + token on the connect screen. Several
 // servers can be stored at once; one of them is active (switched in the
-// sidebar), and the active one is what every request in the app talks to.
+// sidebar). With the unified view on (`unifiedView`) every stored server's
+// threads and projects are listed together and each thread talks to its own
+// server (lib/server-map); the active one is then the *primary* — the server
+// settings, the library and every management surface are about.
 
 import type { PeakSchedule as ModelPeak } from "@daedalus/peak"
 import { uuid } from "./uuid"
@@ -76,8 +79,52 @@ function read(): ServerStore {
   return EMPTY
 }
 
+/* Read once per change, not per call: the unified view asks for the stored
+   list on every row lookup, and a parse per row is a parse per render. The
+   cache is keyed by the raw string, so another tab's write is picked up the
+   next time anything asks. */
+let cachedRaw: string | null | undefined
+let cachedStore: ServerStore = EMPTY
+
+function readCached(): ServerStore {
+  let raw: string | null = null
+  try {
+    raw = localStorage.getItem(KEY)
+  } catch {
+    return EMPTY
+  }
+  if (raw !== cachedRaw || raw === null) {
+    cachedStore = read()
+    cachedRaw = localStorage.getItem(KEY)
+  }
+  return cachedStore
+}
+
+/** Told when the stored list or the unified switch changes — this tab's
+    writes and another tab's — so the app can boot or forget a server in
+    place. */
+const serverListeners = new Set<() => void>()
+
+function notifyServers(): void {
+  for (const fn of serverListeners) fn()
+}
+
+export function subscribeServers(fn: () => void): () => void {
+  serverListeners.add(fn)
+  return () => {
+    serverListeners.delete(fn)
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key === KEY || event.key === UNIFIED_KEY) notifyServers()
+  })
+}
+
 function write(store: ServerStore): void {
   localStorage.setItem(KEY, JSON.stringify(store))
+  notifyServers()
 }
 
 function newId(): string {
@@ -85,7 +132,48 @@ function newId(): string {
 }
 
 export function loadServers(): ServerSettings[] {
-  return read().servers
+  return readCached().servers
+}
+
+/** One stored server by id — what a thread's own connection is resolved to. */
+export function serverById(id: string | undefined): ServerSettings | null {
+  if (!id) return null
+  return readCached().servers.find((s) => s.id === id) ?? null
+}
+
+/* ── The unified view ──
+   A device preference, not a server one: which servers this device stores is
+   already the device's, and so is whether it shows them together. Off by
+   default — every one-server device behaves exactly as before, and a device
+   holding several opts in from Settings › General. */
+const UNIFIED_KEY = "daedalus.servers.unified"
+
+export function loadUnifiedView(): boolean {
+  try {
+    return localStorage.getItem(UNIFIED_KEY) === "1"
+  } catch {
+    return false
+  }
+}
+
+export function setUnifiedView(on: boolean): void {
+  try {
+    if (on) localStorage.setItem(UNIFIED_KEY, "1")
+    else localStorage.removeItem(UNIFIED_KEY)
+  } catch {
+    return
+  }
+  notifyServers()
+}
+
+/** Every server whose threads this page lists: the primary first, then the
+    rest in stored order — or the primary alone when the unified view is off
+    or there is nothing else to show. */
+export function connectedServers(): ServerSettings[] {
+  const primary = loadSettings()
+  if (!primary) return []
+  if (!loadUnifiedView()) return [primary]
+  return [primary, ...readCached().servers.filter((s) => s.id !== primary.id)]
 }
 
 /** The connection every request in the app uses, or null when there is none. */
@@ -108,7 +196,7 @@ export const connectLink: { url: string; token: string } | null = (() => {
 })()
 
 export function loadSettings(): ServerSettings | null {
-  const { servers, activeId } = read()
+  const { servers, activeId } = readCached()
   return servers.find((s) => s.id === activeId) ?? servers[0] ?? null
 }
 
@@ -924,6 +1012,9 @@ export interface Project {
   id: string
   name: string
   cwd: string
+  /** Client-only: the stored server this project lives on, stamped by the
+      unified project list (`useAllProjects`). Absent reads as the primary. */
+  serverId?: string
   /** The spaces this project is filed under (`Space.id`s), in the switcher's
       order. A project may be in several. Absent only on a stub; every row the
       server answers names at least one. */
@@ -1109,6 +1200,10 @@ export interface SessionMeta {
       authority — the dock, the tab strip, the pruning in `refreshSessions` —
       has to let these through; see `lib/drafts.ts` for the sibling problem. */
   draft?: boolean
+  /** Client-only: the stored server this thread lives on, stamped when its row
+      is read (`lib/server-map`). Never sent by a server. Absent reads as the
+      primary — the only server there is with the unified view off. */
+  serverId?: string
   /** Client-only, draft-only: settings picked against the option set the agent
       last advertised (`lib/agent-options`), replayed once session/new answers. */
   configChoices?: Record<string, string | boolean>
@@ -1279,6 +1374,7 @@ export function sameRow(a: SessionMeta, b: SessionMeta): boolean {
     (a.pinnedAt ?? null) === (b.pinnedAt ?? null) &&
     (a.hiddenAt ?? null) === (b.hiddenAt ?? null) &&
     (a.notify ?? null) === (b.notify ?? null) &&
+    a.serverId === b.serverId &&
     JSON.stringify(a.askProfiles ?? {}) === JSON.stringify(b.askProfiles ?? {}) &&
     a.attached === b.attached &&
     a.peerCount === b.peerCount &&

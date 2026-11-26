@@ -2,8 +2,9 @@
 import * as React from "react"
 import { AgentIcon, ProjectIcon } from "@/components/entity-icon"
 import { activityAt, type SessionMeta } from "@/lib/settings"
-import { useAgents, useProfiles, useProjects } from "@/lib/queries/catalog"
+import { useAgents, useProfiles, useAllProjects } from "@/lib/queries/catalog"
 import { useStoreSelect } from "@/lib/store"
+import { useConnectedServers, useServer } from "@/lib/server-context"
 import type { ThreadStatus } from "./thread-row"
 
 /** The reading's one shape: a title over a two-column list of label → value.
@@ -52,9 +53,15 @@ export function ThreadInfoCard({
   /* Three catalog reads. This card is rendered per row of the sidebar; the
      catalog lives in the query cache, so only a refresh of one of these three
      re-renders it — never a token from some other open thread. */
-  const project = useProjects().find((p) => p.id === session.projectId)
+  const project = useAllProjects().find((p) => p.id === session.projectId)
   const profile = useProfiles().find((p) => p.id === session.profileId)?.name
   const agent = useAgents().find((a) => a.id === session.agentId)?.name ?? session.agentId
+  /* Named only when several are connected — with one there is nothing to
+     tell apart. */
+  const servers = useConnectedServers()
+  const own = useServer()
+  const server = servers.length > 1 ? own : null
+  const serverStatus = useStoreSelect((s) => (server ? s.servers[server.id] : undefined))
   /* The parent's title, not the row: a string compares by value, so this stays
      quiet through the parent thread's own stream. */
   const parentTitle = useStoreSelect((s) =>
@@ -111,6 +118,7 @@ export function ThreadInfoCard({
       </span>,
     ],
   ]
+  if (server) rows.push(["Server", serverStatus === "offline" ? `${server.name} · offline` : server.name])
   /* The path is what tells two projects of one name apart, and it is the thing
      a person copies out of here — the name alone is the least useful half. */
   if (project?.cwd)

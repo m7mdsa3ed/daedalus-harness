@@ -20,7 +20,7 @@ import { AutomationRunPage } from "./run-page"
    layout; the selector reaches the page body through it. Portalled menus are
    outside it and keep their own sizing. */
 const TOUCH_FLOOR =
-  "contents [&_:is([data-slot=button],[data-slot=dropdown-menu-trigger],[data-slot=popover-trigger])]:pointer-coarse:min-h-11 [&_:is([data-slot=button],[data-slot=dropdown-menu-trigger],[data-slot=popover-trigger])]:pointer-coarse:min-w-11"
+  "contents [&_:is([data-slot=button],[data-slot=panel-trigger])]:pointer-coarse:min-h-11 [&_:is([data-slot=button],[data-slot=panel-trigger])]:pointer-coarse:min-w-11"
 
 export function AutomationsPage({ actions }: { actions: Actions }) {
   const location = useLocation()

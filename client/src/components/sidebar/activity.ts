@@ -9,18 +9,17 @@ import * as React from "react"
 import { createLocalStore } from "@/lib/local-store"
 import { activityAt, type SessionMeta } from "@/lib/settings"
 import { useStoreSelect } from "@/lib/store"
+import { heldOf, liveOf } from "@/lib/thread/statuses"
 
-/** Every thread held at a failure. Identity-stable until a membership changes,
-    for the reason `useThreadStatuses` is: `state.threads` moves per token. */
+/** Every thread held at a failure: the live socket, then the events socket,
+    then the row (`heldOf`). Identity-stable until a membership changes, for
+    the reason `useThreadStatuses` is: `state.threads` moves per token. */
 export function useHeldIds(): ReadonlySet<string> {
   const prev = React.useRef<ReadonlySet<string>>(new Set())
   return useStoreSelect((state) => {
     const next = new Set<string>()
     for (const session of state.sessions) {
-      const thread = state.threads[session.id]
-      const held =
-        thread?.phase.kind === "live" ? thread.paused && thread.pausedReason === "error" : !!session.held
-      if (held) next.add(session.id)
+      if (heldOf(session, state.threads[session.id], liveOf(state.liveStatus, session))) next.add(session.id)
     }
     const same = next.size === prev.current.size && [...next].every((id) => prev.current.has(id))
     if (!same) prev.current = next
@@ -29,7 +28,9 @@ export function useHeldIds(): ReadonlySet<string> {
 }
 
 /* `seen[id]` is the `activityAt` the reader last had in front of them — the
-   server's own number, so there is no clock skew to argue with. `since` is the
+   server's own number, so there is no clock skew to argue with. The rows
+   handed in are the overlaid ones (`useLiveSessions`), so a turn ending on a
+   thread nobody has open moves its dot as the events socket says so. `since` is the
    first time this device looked at all: without it every thread the server has
    ever run would read unread on the first launch. */
 interface Seen {

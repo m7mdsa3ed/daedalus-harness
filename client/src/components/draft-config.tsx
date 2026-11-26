@@ -20,18 +20,7 @@ import { AvatarGroup } from "@/components/ui/avatar";
 import { levelOf, withEffortIcons, withModeIcons } from "@/components/composer/option-icons";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { Panel, PanelContent, PanelGroup, PanelItem, PanelLabel, PanelNote, PanelRadioGroup, PanelRadioItem, PanelRow, PanelSection, PanelSeparator, PanelSkeleton, PanelTrigger } from "@/components/ui/panel";
 import {
   MenuAddItem,
   type ChoicePick,
@@ -42,7 +31,6 @@ import {
   PillLabel,
   RecentConfigsGroup,
   SessionSettingsSub,
-  MenuSearchInput,
   menuFilter,
   modelChoiceDetails,
   selectChoices,
@@ -79,10 +67,10 @@ import {
   useAgents,
   useAgentsStatus,
   useProfiles,
-  useProjects,
+  useAllProjects,
 } from "@/lib/queries/catalog";
 import { gitReposKey } from "@/lib/queries/keys";
-import { useServer } from "@/lib/server-context";
+import { useConnectedServers, useServer } from "@/lib/server-context";
 import { useModelRoles } from "@/lib/queries/model-roles";
 import { gitRepos } from "@/lib/workspace/git-api";
 import { DEFAULT_SUGGEST_KINDS } from "@/lib/suggestions";
@@ -96,7 +84,7 @@ function useDraft(meta: SessionMeta, actions: Actions, remember = true) {
   /* The four catalogs this menu lists, each on its own subscription rather
      than the whole state: these controls sit on the composer strip of a live
      pane, and a catalog is replaced only by its own action. */
-  const projects = useProjects();
+  const projects = useAllProjects();
   const profiles = useProfiles();
   const agents = useAgents();
   const project = projects.find((p) => p.id === meta.projectId);
@@ -188,10 +176,23 @@ export function DraftScopeRow({
   /* Only the space in front of you — plus the draft's own project, so the
      picker still marks what the thread is on. */
   const { id: spaceId } = useActiveSpace();
+  /* Another server's project names no space of the primary's, so it is in
+     every one — picking it moves the draft to that server. */
   const pickable = projects.filter(
-    (p) => inSpace(p, spaceId) || p.id === meta.projectId,
+    (p) =>
+      !!p.serverId ||
+      /* Under another server's thread the space in front is that server's,
+         which files none of the primary's projects — so none is narrowed. */
+      !!meta.serverId ||
+      inSpace(p, spaceId) ||
+      p.id === meta.projectId,
   );
   const newProject = useNewProject();
+  /* Which server a row is on, named only when the list spans several — the
+     picker files its rows under these. */
+  const servers = useConnectedServers();
+  const serverNameOf = (serverId: string | undefined) =>
+    servers.length > 1 ? (servers.find((s) => s.id === (serverId ?? servers[0].id))?.name ?? "") : undefined;
   return (
     /* px-2 py-1, not the shelf's px-3: every control in here is an h-6
        trigger with its own px-1, so 8px + 4px puts each mark on the 12px
@@ -221,6 +222,7 @@ export function DraftScopeRow({
               value: p.id,
               name: p.name,
               icon: <ProjectIcon project={p} className="size-4" />,
+              group: serverNameOf(p.serverId),
             }))}
             onSelect={(id) => configure({ projectId: id })}
             shortcut={keys ? "changeProject" : undefined}
@@ -377,6 +379,10 @@ export function PickerMenu({
     value: string;
     name: string;
     icon?: React.ReactNode;
+    /** A heading the row is filed under — the server a project lives on.
+        Drawn only when the rows span more than one, because two projects of
+        one name on two machines are told apart by nothing else. */
+    group?: string;
   }[];
   onSelect: (value: string) => void;
   /** The row that makes this catalog longer — see `MenuAdd`. */
@@ -398,9 +404,29 @@ export function PickerMenu({
      a control asking to be used for nothing. */
   const searchable = options.length > 8;
   const shown = searchable ? menuFilter(options, query) : options;
+  /* Filed by group, in the order the groups first appear — the caller lists
+     the primary's rows first. One group (or none) is a plain list. */
+  const sections = React.useMemo(() => {
+    const out: { group: string; rows: typeof shown }[] = [];
+    for (const option of shown) {
+      const group = option.group ?? "";
+      const at = out.find((section) => section.group === group);
+      if (at) at.rows.push(option);
+      else out.push({ group, rows: [option] });
+    }
+    return out;
+  }, [shown]);
+  const row = (option: (typeof shown)[number]) => (
+    <PanelRadioItem key={option.value} value={option.value}>
+      {option.icon}
+      <span className="min-w-0 truncate" title={option.name}>
+        {option.name}
+      </span>
+    </PanelRadioItem>
+  );
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
-      <DropdownMenuTrigger
+    <Panel open={open} onOpenChange={setOpen}>
+      <PanelTrigger
         render={
           /* The reading shape the rest of the footer wears — one 24px pill, a
              16px mark, and the value as a badge on a wide panel. The words are
@@ -426,40 +452,47 @@ export function PickerMenu({
           </Button>
         }
       />
-      <DropdownMenuContent
+      <PanelContent
         align="start"
         className="w-56 max-w-[var(--available-width)]"
         finalFocus={finalFocus}
+      
+        search={searchable ? { label: title, value: query, onChange: setQuery } : undefined}
       >
-        {/* DropdownMenuLabel is Base UI's Menu.GroupLabel: it reads its group
-            from context and throws outside one, so the label and its items are
-            wrapped together rather than sitting loose in the content. */}
-        {/* Outside the group: `DropdownMenuLabel` is Base UI's GroupLabel and
-            names the group's *items*, and a textbox is not one of them. */}
-        {searchable && (
-          <MenuSearchInput label={title} value={query} onChange={setQuery} />
+        {sections.length > 1 ? (
+          /* One labelled group per server, each its own radio group on the
+             same value: only the row that is picked is checked, wherever it is
+             filed. */
+          sections.map((section, i) => (
+            <React.Fragment key={section.group}>
+              {i > 0 && <PanelSeparator />}
+              <PanelGroup>
+                <PanelLabel>{section.group}</PanelLabel>
+                <PanelRadioGroup
+                  value={value}
+                  onValueChange={(next) => next && next !== value && onSelect(next)}
+                >
+                  {section.rows.map(row)}
+                </PanelRadioGroup>
+              </PanelGroup>
+            </React.Fragment>
+          ))
+        ) : (
+          <PanelGroup>
+            <PanelLabel>{title}</PanelLabel>
+            <PanelRadioGroup
+              value={value}
+              onValueChange={(next) => next && next !== value && onSelect(next)}
+            >
+              {shown.map(row)}
+            </PanelRadioGroup>
+            {shown.length === 0 && (
+              <PanelItem disabled>
+                No match
+              </PanelItem>
+            )}
+          </PanelGroup>
         )}
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{title}</DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            value={value}
-            onValueChange={(next) => next && next !== value && onSelect(next)}
-          >
-            {shown.map((option) => (
-              <DropdownMenuRadioItem key={option.value} value={option.value}>
-                {option.icon}
-                <span className="min-w-0 truncate" title={option.name}>
-                  {option.name}
-                </span>
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-          {shown.length === 0 && (
-            <DropdownMenuItem disabled>
-              No match
-            </DropdownMenuItem>
-          )}
-        </DropdownMenuGroup>
         {add && (
           <MenuAddItem
             add={{
@@ -471,8 +504,8 @@ export function PickerMenu({
             }}
           />
         )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PanelContent>
+    </Panel>
   );
 }
 
@@ -567,10 +600,10 @@ export function DraftConfigPopover({
      its own — the profile only overrides model and effort, so the rest of the
      agent's options are the same set whichever profile is selected. */
   const known = useAgentOptions(
-    optionKey(meta.profileId, meta.agentId),
+    optionKey(meta.profileId, meta.agentId, meta.serverId),
     agentProfiles
       .filter((p) => p.id !== meta.profileId)
-      .map((p) => optionKey(p.id, meta.agentId)),
+      .map((p) => optionKey(p.id, meta.agentId, meta.serverId)),
   );
   /* Ask this agent on this profile directly, once ever — the action no-ops
      when its own set is already known or the question is in flight. A
@@ -627,6 +660,9 @@ export function DraftConfigPopover({
     : liveEffort
       ? currentChoiceLabel(liveEffort)
       : null;
+  /* The provider pair's name — the chip's widest rung and the tooltip's last
+     fact. A virtual Default has no credentials of its own, so it names nothing. */
+  const profileName = profile?.virtual ? null : (profile?.name ?? null);
 
   const choose = (configId: string, value: string | boolean) =>
     actions.chooseDraftConfigOption(meta.id, configId, value);
@@ -634,7 +670,7 @@ export function DraftConfigPopover({
   /* Why the menu is empty, not just that it is: the probe above is a spawn, so
      "asking" is a real wait, and a failed one is worth a retry rather than a
      sentence that reads like a design decision. */
-  const probeStatus = useProbeStatus(optionKey(meta.profileId, meta.agentId));
+  const probeStatus = useProbeStatus(optionKey(meta.profileId, meta.agentId, meta.serverId));
   const profilePick: ChoicePick = {
     label: "Profile",
     value: profile?.id ?? "",
@@ -721,11 +757,11 @@ export function DraftConfigPopover({
       : null;
 
   return (
-    <DropdownMenu
+    <Panel
       open={shell?.open}
       onOpenChange={(open) => shell?.setOpen(open)}
     >
-      <DropdownMenuTrigger
+      <PanelTrigger
         render={
           <Button
             variant="ghost"
@@ -733,12 +769,12 @@ export function DraftConfigPopover({
                panel — same rule as SessionConfigPopover's trigger, which
                replaces this one the moment the thread starts. */
             className={cn(PILL, iconOnly && "pe-1 pointer-coarse:pe-2")}
-            title={[modelLabel, effortLabel, modeLabel]
+            title={[modelLabel, effortLabel, modeLabel, profileName]
               .filter(Boolean)
               .join(" · ")}
             aria-label={
               iconOnly
-                ? [modelLabel, effortLabel, modeLabel].filter(Boolean).join(" · ") ||
+                ? [modelLabel, effortLabel, modeLabel, profileName].filter(Boolean).join(" · ") ||
                   "Session settings"
                 : undefined
             }
@@ -788,6 +824,7 @@ export function DraftConfigPopover({
             {!iconOnly && (
               <PillLabel
                 model={modelLabel}
+                profile={profileName ?? undefined}
                 effort={effortLabel}
                 effortLevel={
                   profileEffort
@@ -803,7 +840,7 @@ export function DraftConfigPopover({
           </Button>
         }
       />
-      <DropdownMenuContent align="start" className="w-60" finalFocus={shell?.finalFocus}>
+      <PanelContent side="top" sideOffset={8} aria-label="Thread settings" finalFocus={shell?.finalFocus} className="w-[min(20rem,calc(100vw-2rem))]">
         {/* No agent filter: a draft can still pick its runtime. */}
         <RecentConfigsGroup
           current={{
@@ -814,8 +851,7 @@ export function DraftConfigPopover({
           }}
           onPick={(config) => configure(config)}
         />
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>Start this thread with</DropdownMenuLabel>
+        <PanelSection label="Start this thread with">
           {/* First, because it decides what every row below it even means —
               switching it resets model and effort (`chooseAgent`). */}
           <MenuRow
@@ -855,16 +891,14 @@ export function DraftConfigPopover({
           )}
           {nothingYet &&
             (!profile ? (
-              <DropdownMenuItem disabled className="whitespace-normal">
-                Pick a profile to start this thread.
-              </DropdownMenuItem>
+              <PanelNote>Pick a profile to start this thread.</PanelNote>
             ) : probeStatus === "failed" ? (
-              /* The one row here that is not disabled: a failed probe is the
+              /* The one row here that is not a note: a failed probe is the
                  only state the reader can do something about. */
-              <DropdownMenuItem
-                className="whitespace-normal"
-                onSelect={(event) => {
-                  event.preventDefault();
+              <PanelRow
+                icon={RefreshCwIcon}
+                label={`Couldn't reach ${agent?.name ?? "this agent"} — try again`}
+                onSelect={() => {
                   void actions.learnAgentOptions(
                     meta.profileId,
                     meta.agentId,
@@ -872,22 +906,18 @@ export function DraftConfigPopover({
                     true,
                   );
                 }}
-              >
-                <RefreshCwIcon className="size-4 text-muted-foreground" />
-                Couldn't reach {agent?.name ?? "this agent"} — try again
-              </DropdownMenuItem>
+              />
             ) : probeStatus === "asking" ? (
-              <DropdownMenuItem disabled className="whitespace-normal">
-                <Spinner />
-                Asking {agent?.name ?? "the agent"} what it supports…
-              </DropdownMenuItem>
+              /* The rows this agent is about to offer, waiting in their own
+                 shape — the probe is a spawn, so this is a real wait. */
+              <PanelSkeleton rows={3} icon={false} value label={`Asking ${agent?.name ?? "the agent"} what it supports`} />
             ) : (
-              <DropdownMenuItem disabled className="whitespace-normal">
+              <PanelNote>
                 {agent?.name ?? "This agent"} offers nothing to configure before
                 the thread starts.
-              </DropdownMenuItem>
+              </PanelNote>
             ))}
-        </DropdownMenuGroup>
+        </PanelSection>
         {/* What the thread will carry — still a choice on a draft. */}
         <ThreadToolsSections
           meta={meta}
@@ -895,23 +925,21 @@ export function DraftConfigPopover({
           editable
           remember={remember}
         />
-        <DropdownMenuSeparator />
-        <SessionSettingsSub
-          suggestions={{
-            kinds: meta.suggestKinds ?? DEFAULT_SUGGEST_KINDS,
-            onChange: (suggestKinds) => configure({ suggestKinds }),
-          }}
-          ui={{
-            groups: meta.uiGroups ?? DEFAULT_UI_GROUPS,
-            onChange: (uiGroups) => configure({ uiGroups }),
-          }}
-        />
+        <PanelSection>
+          <SessionSettingsSub
+            suggestions={{
+              kinds: meta.suggestKinds ?? DEFAULT_SUGGEST_KINDS,
+              onChange: (suggestKinds) => configure({ suggestKinds }),
+            }}
+            ui={{
+              groups: meta.uiGroups ?? DEFAULT_UI_GROUPS,
+              onChange: (uiGroups) => configure({ uiGroups }),
+            }}
+          />
+        </PanelSection>
         {/* Never touched by the profile: mode and the rest are the agent's. */}
         {(modes || agentOptions.rest.length > 0) && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>Agent options</DropdownMenuLabel>
+            <PanelSection label="Agent options">
               {/* Remembered on the draft rather than replayed as a config
                   choice, because a mode travels over `session/set_mode`. */}
               {modes && (
@@ -937,24 +965,29 @@ export function DraftConfigPopover({
                     onSelect={(value) => choose(option.id, value)}
                   />
                 ) : (
-                  <DropdownMenuCheckboxItem
+                  <PanelRow
                     key={option.id}
-                    checked={option.currentValue}
-                    onCheckedChange={(checked) =>
-                      choose(option.id, checked === true)
-                    }
-                  >
-                    {option.name}
-                  </DropdownMenuCheckboxItem>
+                    label={option.name}
+                    multiple
+                    selected={option.currentValue}
+                    onSelect={() => choose(option.id, !option.currentValue)}
+                  />
                 ),
               )}
               {/* The probe is cached on both ends, keyed on what the harness
                   can see — an upgraded binary or a new login is not in it. */}
-              <DropdownMenuItem
+              <PanelRow
                 className="text-muted-foreground"
+                leading={
+                  probeStatus === "asking" ? (
+                    <Spinner />
+                  ) : (
+                    <RefreshCwIcon className="size-4" />
+                  )
+                }
+                label="Refresh options"
                 disabled={probeStatus === "asking"}
-                onSelect={(event) => {
-                  event.preventDefault();
+                onSelect={() => {
                   void actions.learnAgentOptions(
                     meta.profileId,
                     meta.agentId,
@@ -962,18 +995,10 @@ export function DraftConfigPopover({
                     true,
                   );
                 }}
-              >
-                {probeStatus === "asking" ? (
-                  <Spinner />
-                ) : (
-                  <RefreshCwIcon className="size-4" />
-                )}
-                Refresh options
-              </DropdownMenuItem>
-            </DropdownMenuGroup>
-          </>
+              />
+            </PanelSection>
         )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PanelContent>
+    </Panel>
   );
 }

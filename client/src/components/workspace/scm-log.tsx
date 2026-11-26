@@ -30,7 +30,7 @@ import { CommitGraph } from "@/components/workspace/scm/commit-graph"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu"
+import { Panel, PanelContent, PanelContextTrigger, PanelItem, PanelSeparator } from "@/components/ui/panel"
 import { PanelRowsSkeleton } from "@/components/ui/skeletons"
 import { Empty } from "@/components/empty"
 import { Notice } from "@/components/notice"
@@ -294,8 +294,8 @@ export function StashSection({
         <Empty className="m-1">Nothing is stashed.</Empty>
       ) : (
         list.items.map((entry) => (
-          <ContextMenu key={entry.ref}>
-          <ContextMenuTrigger
+          <Panel key={entry.ref}>
+          <PanelContextTrigger
             render={<div
             className={cn(
               "group flex items-center gap-1 rounded-md pr-1 pl-2 text-sm hover:bg-muted",
@@ -340,14 +340,14 @@ export function StashSection({
                 onClick={() => void act("drop", entry)}
               />
             </div>
-          </ContextMenuTrigger>
-          <ContextMenuContent>
-            <ContextMenuItem disabled={writing} onClick={() => void act("apply", entry)}>Apply (keep the stash)</ContextMenuItem>
-            <ContextMenuItem disabled={writing} onClick={() => void act("pop", entry)}>Pop</ContextMenuItem>
-            <ContextMenuSeparator />
-            <ContextMenuItem variant="destructive" disabled={writing} onClick={() => void act("drop", entry)}>Drop…</ContextMenuItem>
-          </ContextMenuContent>
-          </ContextMenu>
+          </PanelContextTrigger>
+          <PanelContent>
+            <PanelItem disabled={writing} onClick={() => void act("apply", entry)}>Apply (keep the stash)</PanelItem>
+            <PanelItem disabled={writing} onClick={() => void act("pop", entry)}>Pop</PanelItem>
+            <PanelSeparator />
+            <PanelItem variant="destructive" disabled={writing} onClick={() => void act("drop", entry)}>Drop…</PanelItem>
+          </PanelContent>
+          </Panel>
         ))
       )}
     </Section>

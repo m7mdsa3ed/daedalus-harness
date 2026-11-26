@@ -7,13 +7,7 @@ import { Progress } from "@/components/ui/progress"
 import { Empty } from "@/components/empty"
 import { useConfirm } from "@/components/confirm-dialog"
 import { SectionHead, StatusBadge } from "@/components/settings/primitives"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import type { Sprint } from "@/lib/boards"
 import type { Task } from "@/lib/tasks-board"
 import { sprintProgress } from "@/lib/tasks-view"
@@ -60,20 +54,20 @@ function SprintActions({ sprint, ops }: { sprint: Sprint; ops: SprintOps }) {
           <CircleCheck /> Complete
         </Button>
       )}
-      <DropdownMenu>
-        <DropdownMenuTrigger
+      <Panel>
+        <PanelTrigger
           render={
             <Button type="button" variant="ghost" size="icon-sm" title={`${sprint.name} options`} className={cn(ICON_BTN, "text-muted-foreground")}>
               <MoreHorizontal />
             </Button>
           }
         />
-        <DropdownMenuContent align="end" className={MENU_WIDTH}>
-          <DropdownMenuItem onClick={() => ops.onEdit(sprint)}>
+        <PanelContent align="end" className={MENU_WIDTH}>
+          <PanelItem onClick={() => ops.onEdit(sprint)}>
             <Pencil className="size-4" /> Edit sprint…
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
+          </PanelItem>
+          <PanelSeparator />
+          <PanelItem
             variant="destructive"
             onClick={async () => {
               const ok = await confirm({
@@ -86,9 +80,9 @@ function SprintActions({ sprint, ops }: { sprint: Sprint; ops: SprintOps }) {
             }}
           >
             <Trash2 className="size-4" /> Delete sprint…
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+          </PanelItem>
+        </PanelContent>
+      </Panel>
     </span>
   )
 }

@@ -27,7 +27,7 @@ export function sendActions(
   config: Pick<ReturnType<typeof configActions>, "flushThreadConfig">
 ) {
   const {
-    settings,
+    serverOf,
     dispatch,
     getState,
     threads,
@@ -140,7 +140,7 @@ export function sendActions(
              landed on another tab, or long enough ago that the server no
              longer answers the retry for it. The refresh adopts the server's
              row, so this stops being a draft that 409s on every retry. */
-          if (error instanceof ApiError && error.status === 409) await refreshSessions().catch(() => {})
+          if (error instanceof ApiError && error.status === 409) await refreshSessions(serverOf(sessionId)).catch(() => {})
           recordUnsent(error, "Couldn't start this thread")
           throw error
         }
@@ -464,7 +464,9 @@ export function sendActions(
         exitCode: number | null
         timedOut: boolean
       }>(
-        settings,
+        /* A draft's line runs on the server its project lives on, which is the
+           server the draft was stamped with when it was minted. */
+        serverOf(sessionId),
         draftProjectId ? "/api/shell" : `/api/sessions/${sessionId}/shell`,
         draftProjectId ? { command, projectId: draftProjectId } : { command, shellId }
       ).catch((err) => {
@@ -508,7 +510,7 @@ export function sendActions(
         said back as a journaled `_daedalus/workflow_state` on the thread,
         which is what moves the card. */
     async setWorkflowPaused(sessionId: string, runId: string, paused: boolean) {
-      await postJson(settings, `/api/sessions/${sessionId}/workflows/${runId}/${paused ? "pause" : "resume"}`, {})
+      await postJson(serverOf(sessionId), `/api/sessions/${sessionId}/workflows/${runId}/${paused ? "pause" : "resume"}`, {})
     },
 
     /**

@@ -16,6 +16,7 @@ import type {
   ServerSettings,
 } from "@/lib/settings"
 import { useServer } from "@/lib/server-context"
+import { useServerEventsLive } from "@/lib/server-events"
 import {
   allAutomationRunsKey,
   automationRunsFamilyKey,
@@ -135,17 +136,19 @@ export function useCancelAutomationRun() {
 /**
  * How many runs finished and have not been read — the sidebar's badge.
  *
- * Polled, and the one query here that is: nothing else tells this client a run
- * ended. An automation settles on the server with no socket event and nobody
- * in a thread to see it, so the count has to be asked for. Half a minute and
- * the focus refetch (TanStack asks again when the window comes back) is the
- * right amount for "you were away": it costs one number, and it is honest the
- * moment you look.
+ * An automation settles on the server with nobody in a thread to see it, so no
+ * thread socket says so. The server's events socket does (lib/server-events):
+ * an `automations` hint when a run closes unread or runs are marked read, from
+ * any device, which invalidates this key. A server without that socket, or one
+ * whose socket is down, is polled every half minute instead, as it always was;
+ * the focus refetch (TanStack asks again when the window comes back) stays
+ * either way, and is honest the moment you look.
  */
 export function useUnreadAutomationRuns() {
   const settings = useServer()
+  const pushed = useServerEventsLive(settings)
   return useApiQuery<{ count: number }>(unreadAutomationRunsKey(settings), "/api/routines/runs/unread", {
-    refetchInterval: 30_000,
+    refetchInterval: pushed ? false : 30_000,
     refetchIntervalInBackground: false,
   })
 }

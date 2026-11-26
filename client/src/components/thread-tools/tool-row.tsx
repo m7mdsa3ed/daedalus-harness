@@ -7,7 +7,7 @@
 import { KeyRoundIcon } from "lucide-react"
 import type { ReactNode } from "react"
 
-import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu"
+import { PanelRow } from "@/components/ui/panel"
 import { cn } from "@/lib/utils"
 
 /** The status dot's ground, per state. A server's listing is a thing the
@@ -46,14 +46,13 @@ export function ToolRow({
   onCheckedChange: (checked: boolean) => void
 }) {
   return (
-    <DropdownMenuCheckboxItem
-      checked={checked}
+    <PanelRow
+      leading={icon}
+      multiple
+      selected={checked}
       disabled={disabled}
-      closeOnClick={false}
-      onCheckedChange={onCheckedChange}
-    >
-      {icon}
-      <span className="flex min-w-0 flex-col">
+      onSelect={() => onCheckedChange(!checked)}
+      label={
         <span className="flex min-w-0 items-center gap-1.5">
           <span className="truncate">{name}</span>
           {dot && (
@@ -73,14 +72,12 @@ export function ToolRow({
             <KeyRoundIcon className="size-3 shrink-0 text-destructive" aria-label="needs authorization" />
           )}
         </span>
-        <span className="truncate font-mono text-xs text-muted-foreground">
-          {needsAuth
-            ? "needs authorization — Settings › MCP servers"
-            : from
-              ? "from profile"
-              : hint}
+      }
+      description={
+        <span className="font-mono">
+          {needsAuth ? "needs authorization — Settings › MCP servers" : from ? "from profile" : hint}
         </span>
-      </span>
-    </DropdownMenuCheckboxItem>
+      }
+    />
   )
 }

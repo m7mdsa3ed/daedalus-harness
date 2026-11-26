@@ -28,12 +28,7 @@ import { ChevronDownIcon, HistoryIcon, LayoutGrid, PinIcon, PlusIcon, XIcon } fr
 
 import { Count } from "@/components/settings/primitives"
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelTrigger } from "@/components/ui/panel"
 import {
   ResponsiveDialog,
   ResponsiveDialogContent,
@@ -41,7 +36,7 @@ import {
   ResponsiveDialogHeader,
   ResponsiveDialogTitle,
 } from "@/components/ui/responsive-dialog"
-import { useStoreSelect } from "@/lib/store"
+import { useLiveSessions } from "@/lib/thread/statuses"
 import { useChord } from "@/lib/keybindings"
 import { formatChord } from "@/lib/shortcuts"
 import { useIsMobile } from "@/hooks/use-device"
@@ -95,7 +90,7 @@ function TabGrid({
   const [open, setOpen] = React.useState(false)
   /* Recents, as the sidebar draws them: listed threads with no tab open, newest
      activity first. Only read while the grid is open. */
-  const sessions = useStoreSelect((state) => state.sessions)
+  const sessions = useLiveSessions()
   const openIds = useOpenThreads()
   const recent = React.useMemo(() => {
     if (!open) return []
@@ -268,8 +263,8 @@ function TabCard({ panel, onPick, onClose }: { panel: IDockviewPanel; onPick: ()
     header beside the sidebar toggle rather than in every strip. */
 export function LayoutMenu({ onPick, className }: { onPick: (preset: PresetId) => void; className?: string }) {
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
+    <Panel>
+      <PanelTrigger
         title="Layout"
         render={
           <Button size="icon-xs" variant="ghost" aria-label="Arrange this dock" className={className}>
@@ -277,14 +272,14 @@ export function LayoutMenu({ onPick, className }: { onPick: (preset: PresetId) =
           </Button>
         }
       />
-      <DropdownMenuContent align="start" className={MENU_WIDTH}>
+      <PanelContent align="start" className={MENU_WIDTH}>
         {LAYOUT_PRESETS.map(({ id, label, Icon }) => (
-          <DropdownMenuItem key={id} onClick={() => onPick(id)} className={MENU_ROW}>
+          <PanelItem key={id} onClick={() => onPick(id)} className={MENU_ROW}>
             <MenuRow icon={<Icon />} label={label} />
-          </DropdownMenuItem>
+          </PanelItem>
         ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PanelContent>
+    </Panel>
   )
 }
 

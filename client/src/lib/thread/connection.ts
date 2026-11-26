@@ -1,5 +1,6 @@
 import { ThreadSocket, type ThreadCallbacks } from "../thread-socket"
 import { api, ApiError, type Project, type ServerSettings, type SessionMeta } from "../settings"
+import { stampSessions } from "../server-map"
 import type { Action, State } from "../store"
 import { makeThreadCallbacks } from "./callbacks"
 import { newFoldState, type FoldState } from "./fold-context"
@@ -73,17 +74,20 @@ export interface ConnectOpts {
  * See `ThreadRegistry.repoint`.
  */
 export interface ThreadDeps {
-  settings: ServerSettings
+  /** The server a thread lives on — its own, resolved per call, because with
+      the unified view every connection in the registry may be on a different
+      one and a stored server can be re-pointed (a new URL, a new token). */
+  serverOf: (sessionId: string) => ServerSettings
   dispatch: (action: Action) => void
   getState: () => State
-  /** The project catalog, read out of the query cache the same way
-      `getState` reads the reducer: inside a callback, last-committed. It
-      lives there rather than in the store, so a connection that needs to know
+  /** A server's project catalog, read out of the query cache the same way
+      `getState` reads the reducer: inside a callback, last-committed — or
+      `undefined` while that server's first read is still in flight. It lives
+      there rather than in the store, so a connection that needs to know
       whether its project still exists has to be handed a reader. */
-  projects: () => Project[]
-  /** The same list, or `undefined` while the first read is still in flight. */
-  projectsLoaded: () => Project[] | undefined
-  refreshSessions: () => Promise<void>
+  projectsLoaded: (server: ServerSettings) => Project[] | undefined
+  /** Re-read the list of the server this thread is on. */
+  refreshSessions: (server: ServerSettings) => Promise<void>
   /** Told when this thread stops being reachable at all, so the registry can
       forget it. The connection cannot remove itself from a map it does not
       own. */
@@ -162,6 +166,10 @@ export class ThreadConnection {
       from inside `onStatus` gates on it exactly as an explicit reconnect does.
       One question between every thread, rather than one per thread per rung. */
   probe?: () => Promise<boolean>
+  /** The server this thread's socket and requests go to, asked fresh. */
+  private get server(): ServerSettings {
+    return this.deps.serverOf(this.id)
+  }
   /** What this connection is doing, and the only copy of it. The store's is a
       mirror this object writes; nothing else may. */
   private phase: ConnPhase = IDLE_PHASE
@@ -500,9 +508,10 @@ export class ThreadConnection {
            rather than re-read, because `getState()` is the last *committed*
            state and would not show them until after this chain has moved on. */
         try {
-          const rows = await api<SessionMeta[]>(
-            this.deps.settings,
-            `/api/sessions?ids=${encodeURIComponent(this.id)}`
+          const server = this.server
+          const rows = stampSessions(
+            server.id,
+            await api<SessionMeta[]>(server, `/api/sessions?ids=${encodeURIComponent(this.id)}`)
           )
           if (rows.length > 0) this.deps.dispatch({ type: "session-extra", sessions: rows })
           meta = rows.find((s) => s.id === this.id)
@@ -626,7 +635,7 @@ export class ThreadConnection {
        it stuck on the connecting skeleton forever — but a list that has not
        been read yet is not an empty one, so this waits for the answer rather
        than failing every thread on a cold boot. */
-    const known = this.deps.projectsLoaded()
+    const known = this.deps.projectsLoaded(this.server)
     if (known && !known.some((p) => p.id === meta.projectId)) {
       throw new Error(
         "This thread's project no longer exists, so there is no working directory to run the agent in."
@@ -729,7 +738,7 @@ export class ThreadConnection {
     this.apply({ type: "revive-begin", because: "revive" })
     const abort = (this.waitAbort = new AbortController())
     try {
-      await api(this.deps.settings, `/api/sessions/${this.id}/respawn`, {
+      await api(this.server, `/api/sessions/${this.id}/respawn`, {
         method: "POST",
         signal: abort.signal,
         body: JSON.stringify({
@@ -741,7 +750,7 @@ export class ThreadConnection {
     } finally {
       if (this.waitAbort === abort) this.waitAbort = null
     }
-    await this.deps.refreshSessions()
+    await this.deps.refreshSessions(this.server)
     /* Respawn cleared the server's journal; a saved cursor now points past its
        end. Dropping it makes the attach that follows a clean `from: 0` rebuild
        rather than leaning on the server's clamp. */
@@ -796,7 +805,7 @@ export class ThreadConnection {
        one session are two peers folding every event into the same store — which
        is what a duplicated transcript is. */
     this.socket?.close()
-    const socket = new ThreadSocket(this.id, this.deps.settings, this.callbacks(() => socket))
+    const socket = new ThreadSocket(this.id, this.server, this.callbacks(() => socket))
     this.socket = socket
     let archived = false
     let read = false
@@ -902,9 +911,10 @@ export class ThreadConnection {
        and a reconnect is about one thread — walking every rung of the ladder
        with the whole list was the cost this reads around, and with a window it
        would not even answer for a thread past it. By id, it always does. */
-    const rows = await api<SessionMeta[]>(
-      this.deps.settings,
-      `/api/sessions?ids=${encodeURIComponent(this.id)}`
+    const server = this.server
+    const rows = stampSessions(
+      server.id,
+      await api<SessionMeta[]>(server, `/api/sessions?ids=${encodeURIComponent(this.id)}`)
     )
     if (rows.length > 0) this.deps.dispatch({ type: "session-extra", sessions: rows })
     const meta = rows.find((s) => s.id === this.id)

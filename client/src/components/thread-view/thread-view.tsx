@@ -31,7 +31,7 @@ import { openInNewTab } from "@/lib/workspace/open-threads"
 import { useDispatch, useSessionMeta, useThread, threadIsEmpty, workLive, type PendingPermission, type ThreadItem, type ToolItem } from "@/lib/store"
 import { FilePreviewContext, type FilePreviewValue } from "@/lib/file-preview"
 import { DockContext, useIsFrontPanel } from "@/components/workspace/dock-context"
-import { useProfiles, useProjects } from "@/lib/queries/catalog"
+import { useProfiles, useAllProjects } from "@/lib/queries/catalog"
 import { useProjectScripts } from "@/lib/queries"
 import { DEFAULT_SUGGEST_KINDS, type SuggestGroup } from "@/lib/suggestions"
 import { HOME_PROJECT_ID } from "@/lib/workspace/panels"
@@ -579,7 +579,7 @@ export function ThreadView({
      outer dock's otherwise. Null in a popout, which has no dock. */
   const dock = React.useContext(DockContext)
   const projectId = meta?.projectId ?? HOME_PROJECT_ID
-  const projectRoot = useProjects().find((project) => project.id === projectId)?.cwd
+  const projectRoot = useAllProjects().find((project) => project.id === projectId)?.cwd
   const worktree = meta?.worktree?.path
   const filePreview = React.useMemo<FilePreviewValue | null>(
     () =>
@@ -724,7 +724,7 @@ export function ThreadView({
      `useProjects` and one query). A recommendation is filtered against this set
      before it is drawn (`SuggestKindDef.keep`), so a line that names nothing
      defined never becomes a command the user could click and watch fail. */
-  const suggestionProject = useProjects().find((candidate) => candidate.id === meta?.projectId)
+  const suggestionProject = useAllProjects().find((candidate) => candidate.id === meta?.projectId)
   const suggestionScripts =
     useProjectScripts(meta?.projectId ?? "", Boolean(meta?.projectId)).data ?? NO_SCRIPTS
   const definedCommands = React.useMemo(

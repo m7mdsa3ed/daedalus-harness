@@ -384,6 +384,108 @@ test("viewer protocol on the fake: hello, tabs, front, bad commands, tab select"
   await until(() => s.json.some((m) => m.type === "error" && m.code === "no_tab" && m.command === "navigate"));
 });
 
+/** A viewer on the fake's launch tab, with that tab's CDP session. */
+async function watchedTab(projectId: string) {
+  const s = socket();
+  await attachBrowserViewer(projectId, null, asWs(s));
+  const tabId = (s.json.find((m) => m.type === "front") as Extract<BrowserServerMessage, { type: "front" }>).tabId!;
+  const cdp = findTab(projectId, tabId)!.cdp as unknown as FakeCdp;
+  await until(() => cdp.sent.some((c) => c.method === "Page.startScreencast"));
+  return { s, tabId, cdp };
+}
+
+const castFrame = (cdp: FakeCdp, sessionId: number) =>
+  cdp.emit("Page.screencastFrame", {
+    data: Buffer.from([0xff, 0xd8, sessionId]).toString("base64"),
+    sessionId,
+    metadata: { offsetTop: 0, pageScaleFactor: 1, deviceWidth: 800, deviceHeight: 600, scrollOffsetX: 0, scrollOffsetY: 0 },
+  });
+const chromeAcks = (cdp: FakeCdp) =>
+  cdp.sent.filter((c) => c.method === "Page.screencastFrameAck").map((c) => (c.params as { sessionId: number }).sessionId);
+
+test("frames are paced by the viewer's acks, and Chrome waits with them", async () => {
+  await resetFake();
+  const { s, cdp } = await watchedTab("pace");
+  const hello = s.json[0] as Extract<BrowserServerMessage, { type: "hello" }>;
+  assert.equal(hello.frameAcks, true);
+  const start = cdp.sent.find((c) => c.method === "Page.startScreencast")!.params as { everyNthFrame: number; quality: number };
+  assert.equal(start.everyNthFrame, 2);
+
+  // Before the first ack the viewer may be an old panel: frames flow, Chrome is acked at once.
+  castFrame(cdp, 1);
+  assert.equal(s.frames.length, 1);
+  assert.deepEqual(chromeAcks(cdp), [1]);
+
+  // Its first ack opts it in. Two frames fill the window; Chrome's second ack is held.
+  s.command({ type: "frameAck" });
+  await until(() => true);
+  castFrame(cdp, 2);
+  castFrame(cdp, 3);
+  assert.equal(s.frames.length, 3);
+  assert.deepEqual(chromeAcks(cdp), [1, 2]);
+
+  // A frame that arrives anyway (a new viewer, a tab switch) is held, newest wins.
+  castFrame(cdp, 4);
+  assert.equal(s.frames.length, 3, "a full window holds the frame");
+
+  // One ack sends the held frame, which fills the window again; the next one
+  // makes room, and only then does Chrome go on.
+  s.command({ type: "frameAck" });
+  await until(() => s.frames.length === 4);
+  assert.equal(decodeBrowserFrame(s.frames[3]!)!.jpeg[2], 4);
+  assert.ok(!chromeAcks(cdp).includes(4));
+  s.command({ type: "frameAck" });
+  await until(() => chromeAcks(cdp).includes(4));
+
+  // The viewer leaving releases anything Chrome was waiting on.
+  castFrame(cdp, 5);
+  assert.ok(!chromeAcks(cdp).includes(5));
+  s.close(1000, "bye");
+  await until(() => chromeAcks(cdp).includes(5));
+});
+
+test("motion queued behind a busy Chrome is merged, a press is not", async () => {
+  await resetFake();
+  const { s, tabId, cdp } = await watchedTab("merge");
+  // Hold the first dispatch, as a Chrome still drawing would.
+  let release!: () => void;
+  const busy = new Promise<void>((resolve) => (release = resolve));
+  const send = cdp.send.bind(cdp);
+  let first = true;
+  cdp.send = async (method: string, params?: unknown) => {
+    const result = await send(method, params);
+    if (method === "Input.dispatchMouseEvent" && first) {
+      first = false;
+      await busy;
+    }
+    return result;
+  };
+  const wheel = (deltaY: number) => ({ type: "wheel", tabId, x: 10, y: 10, deltaX: 0, deltaY, modifiers: 0 });
+  const move = (x: number, event = "mouseMoved") => ({ type: "mouse", tabId, event, x, y: 0, button: "none", buttons: 0, clickCount: event === "mouseMoved" ? 0 : 1, modifiers: 0 });
+  s.command(wheel(1));
+  await until(() => cdp.sent.some((c) => c.method === "Input.dispatchMouseEvent"));
+  for (let i = 0; i < 10; i++) s.command(wheel(10));
+  s.command(move(1));
+  s.command(move(2));
+  s.command(move(3, "mousePressed"));
+  s.command(wheel(5));
+  s.command(wheel(5));
+  release();
+  const dispatched = await until(() => {
+    const d = cdp.sent.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => c.params as { type: string; deltaY?: number; x: number });
+    return d.length >= 5 ? d : null;
+  });
+  await sleep(50);
+  assert.deepEqual(
+    cdp.sent.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => {
+      const p = c.params as { type: string; deltaY?: number; x: number };
+      return p.type === "mouseWheel" ? `wheel ${p.deltaY}` : `${p.type} ${p.x}`;
+    }),
+    ["wheel 1", "wheel 100", "mouseMoved 2", "mousePressed 3", "wheel 10"],
+  );
+  assert.equal(dispatched.length, 5);
+});
+
 // ---------------------------------------------------------------------------
 // Real Chrome
 // ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@ import * as React from "react";
 import { Check, ChevronsUpDown, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel";
 import { Badge } from "@/components/ui/badge";
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 
@@ -88,8 +88,8 @@ export function MultiSelect({
   }, [open]);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
+    <Panel open={open} onOpenChange={setOpen}>
+      <PanelTrigger
         render={<Button
           variant="outline"
           role="combobox"
@@ -140,8 +140,8 @@ export function MultiSelect({
           </div>
           <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
         
-      </PopoverTrigger>
-      <PopoverContent className="w-[280px] p-0" align="start">
+      </PanelTrigger>
+      <PanelContent layout="card" className="w-[280px] p-0" align="start">
         <Command shouldFilter={false}>
           <CommandInput placeholder={searchPlaceholder} value={query} onValueChange={setQuery} />
           <CommandList className="max-h-[300px]">
@@ -174,7 +174,7 @@ export function MultiSelect({
             </CommandGroup>
           </CommandList>
         </Command>
-      </PopoverContent>
-    </Popover>
+      </PanelContent>
+    </Panel>
   );
 }

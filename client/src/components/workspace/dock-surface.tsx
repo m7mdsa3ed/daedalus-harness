@@ -10,7 +10,6 @@ import {
   themeAbyss,
   themeLight,
   type DockviewApi,
-  type GetTabGroupChipContextMenuItemsParams,
   type IDockviewPanelProps,
 } from "dockview-react"
 import "dockview-react/dist/styles/dockview.css"
@@ -20,7 +19,6 @@ import {
   DockContext,
   DockOpenersContext,
   TAB_GROUP_COLORS,
-  useDock,
   type DockOpeners,
 } from "@/components/workspace/dock-context"
 import type { DockController } from "@/components/workspace/dock"
@@ -32,6 +30,8 @@ import { PagePanel } from "@/components/workspace/page-panel"
 import { WebPanel } from "@/components/workspace/web-panel"
 import { UnsupportedPanel } from "@/components/workspace/unsupported-panel"
 import { TAB_GRID_EVENT, TabActions } from "@/components/workspace/tab-actions"
+import { TabGroupChip } from "@/components/workspace/tab-group-chip"
+import { onTabGroupChipMenu, TabGroupMenuHost } from "@/components/workspace/tab-group-menu"
 import type { Actions } from "@/lib/actions"
 import { navigateTo } from "@/lib/router"
 import { MOBILE_BREAKPOINT, useIsMobile } from "@/hooks/use-device"
@@ -70,7 +70,6 @@ export function DockSurface({
   onReady: (api: DockviewApi) => void | (() => void)
 }) {
   const { resolved } = useTheme()
-  const dock = useDock()
   const isMobile = useIsMobile()
   const teardownRef = React.useRef<(() => void) | void>(undefined)
   React.useEffect(
@@ -99,30 +98,19 @@ export function DockSurface({
     [resolved]
   )
 
-  /* The chip's own menu is dockview's (rename, colour, collapse) except for
-     Close, which has to be ours: dockview's removes the panels outright, past
-     a terminal's guard and the reopen stack. "Ungroup" keeps the tabs. */
-  const chipMenu = React.useCallback(
-    ({ tabGroup, group, api }: GetTabGroupChipContextMenuItemsParams) => [
-      "rename" as const,
-      "colorPicker" as const,
-      "collapse" as const,
-      "separator" as const,
-      {
-        label: "Ungroup",
-        action: () => api.dissolveTabGroup({ groupId: group.id, tabGroupId: tabGroup.id }),
-      },
-      { label: "Close group", action: () => void dock.closeTabGroup(group.id, tabGroup.id) },
-    ],
-    [dock]
-  )
-
+  /* The chip and its menu are ours (`tab-group-chip.tsx`,
+     `tab-group-menu.tsx`): dockview's menu hook only opens the menu. Its own
+     was raw DOM (a bare input, swatches no keyboard could reach) and its Close
+     removed panels past a terminal's guard. */
   return (
+    <>
+    <TabGroupMenuHost />
     <DockviewReact
       className="session-dock h-full min-h-0 flex-1"
       components={components}
       tabGroupColors={TAB_GROUP_COLORS}
-      getTabGroupChipContextMenuItems={chipMenu}
+      tabGroupChipComponent={TabGroupChip}
+      getTabGroupChipContextMenuItems={onTabGroupChipMenu}
       defaultRenderer="always"
       /* A phone never drags a tab (see the stack rule below). Left on, the
          downward drag that opens the tab grid started dockview's own drag: the
@@ -155,6 +143,7 @@ export function DockSurface({
       rightHeaderActionsComponent={TabActions}
       theme={theme}
     />
+    </>
   )
 }
 

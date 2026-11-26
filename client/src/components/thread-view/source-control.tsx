@@ -18,7 +18,7 @@ import {
   Undo2Icon,
   XIcon,
 } from "lucide-react"
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query"
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { Button } from "@/components/ui/busy-button"
 import { Badge } from "@/components/ui/badge"
@@ -39,15 +39,10 @@ import { CommitDetailView } from "@/components/workspace/scm/commit-detail"
 import { CommitTable } from "@/components/workspace/scm/commit-table"
 import { HunkDiff, type DiffSource, type HunkVerb } from "@/components/workspace/scm/hunk-diff"
 import { Locations } from "@/components/workspace/scm/locations"
-import { ScmDock } from "@/components/workspace/scm/scm-dock"
+import { ScmDock, type ScmDockControls } from "@/components/workspace/scm/scm-dock"
+import { SCM_PANES } from "@/lib/workspace/scm-dock"
 import { LineCounts } from "@/components/workspace/scm/shared"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { Tracking } from "@/components/workspace/scm/branch-menu"
 import { useConfirm } from "@/components/confirm-dialog"
 import { captureError, inlineFromQuery, type InlineError } from "@/lib/errors"
@@ -92,8 +87,9 @@ interface OpenDiff {
 }
 
 /* ── The Git half ──
-   Sublime Merge's shape: a Locations pane (branches, remotes, tags, stashes) at
-   the left, the commit table above and a detail pane below. The table's first
+   A diff-first shape: the changed files in a narrow column with the commit
+   table under them (Locations - branches, remotes, tags, stashes - a tab behind
+   it), and the diff filling the rest at full height. The table's first
    row is the Working Directory; selecting it makes the detail the staging area
    (files at the left, the file's hunks at the right, the commit box under the
    files), and selecting a commit makes it the commit's message, files and
@@ -104,9 +100,8 @@ function GitWorkspace({ projectId, pinnedRepo }: { projectId: string; pinnedRepo
   const queryClient = useQueryClient()
   const coarse = useCoarsePointer()
   const confirm = useConfirm()
-  const [repos, setRepos] = React.useState<GitRepo[] | null>(null)
-  const [repoError, setRepoError] = React.useState<InlineError | null>(null)
   const [repoPath, setRepoPath] = React.useState(pinnedRepo ?? "")
+  const [scmControls, setScmControls] = React.useState<ScmDockControls | null>(null)
   const [busy, setBusy] = React.useState(false)
   const act = useActionState<"fetch" | "pull" | "push" | "commit">()
   const [error, setError] = React.useState<InlineError | null>(null)
@@ -132,7 +127,27 @@ function GitWorkspace({ projectId, pinnedRepo }: { projectId: string; pinnedRepo
   const [collapsed, setCollapsed] = React.useState<ReadonlySet<GroupId>>(() => new Set())
   /* An undone commit's message, handed back to the box it came from. */
   const [prefill, setPrefill] = React.useState<{ text: string; id: number } | null>(null)
-  const statusQuery = useGitStatus(projectId, repoPath)
+  const pinnedList = React.useMemo<GitRepo[] | undefined>(
+    () => pinnedRepo !== undefined ? [{ path: pinnedRepo, name: pinnedRepo.split("/").pop() || "Project", branch: null, worktree: false }] : undefined,
+    [pinnedRepo]
+  )
+  const reposQuery = useQuery({
+    queryKey: projectReposKey(settings, projectId),
+    queryFn: ({ signal }) => gitRepos(settings, projectId, signal),
+    enabled: pinnedRepo === undefined,
+    initialData: pinnedList,
+    staleTime: 30_000,
+  })
+  const repos = pinnedList ?? reposQuery.data ?? null
+  const repoError = reposQuery.error ? captureError(reposQuery.error, "Repository scan failed") : null
+
+  React.useEffect(() => {
+    if (!repos) return
+    setRepoPath((current) => repos.some((r) => r.path === current) ? current : (repos[0]?.path ?? ""))
+  }, [repos])
+
+  const repoReady = repos !== null
+  const statusQuery = useGitStatus(projectId, repoPath, repoReady)
   const status = statusQuery.data ?? null
   /* The history loads a page at a time as the table's foot scrolls into view. */
   const log = useInfiniteQuery({
@@ -140,28 +155,12 @@ function GitWorkspace({ projectId, pinnedRepo }: { projectId: string; pinnedRepo
     queryFn: ({ pageParam, signal }) => gitLog(settings, projectId, { limit: LOG_PAGE, skip: pageParam, all: true, repo: repoPath || undefined }, signal),
     initialPageParam: 0,
     getNextPageParam: (last, pages) => (last.length < LOG_PAGE ? undefined : pages.reduce((sum, page) => sum + page.length, 0)),
+    enabled: repoReady,
     staleTime: 30_000,
   })
   const commits = React.useMemo(() => log.data?.pages.flat() ?? [], [log.data])
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = log
   const moreLog = React.useCallback(() => void fetchNextPage(), [fetchNextPage])
-
-  React.useEffect(() => {
-    let active = true
-    const read = pinnedRepo !== undefined
-      ? Promise.resolve([{ path: pinnedRepo, name: pinnedRepo.split("/").pop() || "Project", branch: null, worktree: false }])
-      : gitRepos(settings, projectId)
-    void read.then((found) => {
-      if (!active) return
-      setRepos(found)
-      setRepoError(null)
-      setRepoPath((current) => found.some((repo) => repo.path === current) ? current : (found[0]?.path ?? ""))
-      queryClient.setQueryData(projectReposKey(settings, projectId), found)
-    }).catch((err: unknown) => {
-      if (active) setRepoError(captureError(err, "Repository scan failed"))
-    })
-    return () => { active = false }
-  }, [projectId, pinnedRepo, queryClient, settings])
 
   React.useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null
@@ -171,11 +170,7 @@ function GitWorkspace({ projectId, pinnedRepo }: { projectId: string; pinnedRepo
         timer = null
         if (batch.overflow || batch.events.some((event) => event.path === ".git" || event.path.endsWith("/.git"))) {
           if (pinnedRepo === undefined) {
-            void gitRepos(settings, projectId).then((found) => {
-              setRepos(found)
-              queryClient.setQueryData(projectReposKey(settings, projectId), found)
-              setRepoPath((current) => found.some((repo) => repo.path === current) ? current : (found[0]?.path ?? ""))
-            }).catch((err: unknown) => setRepoError(captureError(err, "Repository scan failed")))
+            void queryClient.invalidateQueries({ queryKey: projectReposKey(settings, projectId) })
           }
         }
         void queryClient.invalidateQueries({ queryKey: projectGitStatusKey(settings, projectId, repoPath) })
@@ -592,55 +587,90 @@ function GitWorkspace({ projectId, pinnedRepo }: { projectId: string; pinnedRepo
       <PanelToolbar className="flex-wrap">
         <div className="contents">
           {repos.length > 1 ? (
-            <Select value={repoPath} onValueChange={(value) => { setRepoPath(value as string); setPicks(new Set()); setDiff(null); setSelected(null); setOpenFile(null) }}>
-              <SelectTrigger size="sm" aria-label="Repository" title={repoTitle(repo)} className="order-1 h-6 min-w-0 max-w-44 shrink font-medium">
-                <SelectValue>
-                  <span className="truncate">{repoLabel(repo)}</span>
-                  {repo.worktree && <WorktreeBadge />}
-                </SelectValue>
-              </SelectTrigger>
+            <Panel>
+              <PanelTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    aria-label="Repository"
+                    title={repoTitle(repo)}
+                    className="order-1 h-6 min-w-0 max-w-44 shrink gap-1.5 px-2 font-medium"
+                  >
+                    <span className="truncate">{repoLabel(repo)}</span>
+                    {repo.worktree && <WorktreeBadge />}
+                    <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  </Button>
+                }
+              />
               {/* A project of several checkouts names the same repository twice —
                   `mawared/attendance-fe` beside `mawared/worktrees/t03/attendance-fe`
                   — so a row carries where the checkout is, not just its
-                  directory name. That is also why the popup is not the trigger's
-                  width: an 11rem anchor held two lines of path and branch. */}
-              <SelectContent className={MENU_WIDTH}>
-                {menuRepos?.map((item) => (
-                  <SelectItem key={item.path || "."} value={item.path} className="py-1.5 [&>span]:min-w-0">
-                    <div className="flex w-full min-w-0 flex-col gap-0.5">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate text-sm">{item.name}</span>
-                        {item.worktree && <WorktreeBadge />}
-                      </span>
-                      <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-                        <span className="truncate font-mono">{item.path || "."}</span>
-                        {item.branch && (
-                          <>
-                            <span aria-hidden>·</span>
-                            <span className="truncate font-mono">{item.branch}</span>
-                          </>
-                        )}
-                      </span>
-                    </div>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+                  directory name. */}
+              <PanelContent align="start" className="min-w-72 w-auto max-w-[26rem]">
+                {menuRepos?.map((item) => {
+                  const active = item.path === repoPath
+                  return (
+                    <PanelItem
+                      key={item.path || "."}
+                      onClick={() => { setRepoPath(item.path); setPicks(new Set()); setDiff(null); setSelected(null); setOpenFile(null) }}
+                      className="py-1.5"
+                    >
+                      <div className="flex w-full min-w-0 items-center gap-2">
+                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate text-sm font-medium">{item.name}</span>
+                            {item.worktree && <WorktreeBadge />}
+                          </span>
+                          <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                            <span className="min-w-0 truncate font-mono">{item.path || "."}</span>
+                            {item.branch && (
+                              <>
+                                <span aria-hidden className="shrink-0">·</span>
+                                <span className="min-w-0 truncate font-mono">{item.branch}</span>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        <CheckIcon className={cn("size-3.5 shrink-0", active ? "opacity-100" : "opacity-0")} />
+                      </div>
+                    </PanelItem>
+                  )
+                })}
+              </PanelContent>
+            </Panel>
           ) : <div className="order-1 flex min-w-0 max-w-44 shrink items-center gap-2 text-sm font-medium" title={repoTitle(repo)}><span className="truncate">{repoLabel(repo)}</span>{repo.worktree && <WorktreeBadge />}</div>}
           <Button variant="ghost" size="icon-xs" title="Refresh repository status" aria-label="Refresh repository status" loading={statusQuery.isFetching} onClick={() => void statusQuery.refetch()} className={cn(iconButton, "order-5")}>
             <RefreshCwIcon className={cn(statusQuery.isFetching && "animate-spin")} />
           </Button>
           {status?.repository && (
-            <DropdownMenu>
-              <DropdownMenuTrigger render={<Button variant="ghost" size="icon-xs" aria-label={`More for ${repo.name}`} className={cn(iconButton, "order-6")}><MoreHorizontalIcon /></Button>} />
-              <DropdownMenuContent align="end" className={MENU_WIDTH}>
-                <DropdownMenuItem disabled={busy} onClick={() => void write({ action: "fetch" })}><CloudDownloadIcon />Fetch all remotes</DropdownMenuItem>
-                <DropdownMenuItem disabled={busy || counts.staged === 0} onClick={() => void write({ action: "unstage", paths: files.filter((file) => file.staged !== "no").map((file) => file.path) })}><MinusIcon />Unstage everything</DropdownMenuItem>
-                <DropdownMenuItem disabled={busy || counts.total === 0} onClick={() => void stash("")}><ArchiveIcon />Stash everything</DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem disabled={busy || status.unborn} onClick={() => void undo()}><Undo2Icon />Undo last commit</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <Panel>
+              <PanelTrigger render={<Button variant="ghost" size="icon-xs" aria-label={`More for ${repo.name}`} className={cn(iconButton, "order-6")}><MoreHorizontalIcon /></Button>} />
+              <PanelContent align="end" className={MENU_WIDTH}>
+                <PanelItem disabled={busy} onClick={() => void write({ action: "fetch" })}><CloudDownloadIcon />Fetch all remotes</PanelItem>
+                <PanelItem disabled={busy || counts.staged === 0} onClick={() => void write({ action: "unstage", paths: files.filter((file) => file.staged !== "no").map((file) => file.path) })}><MinusIcon />Unstage everything</PanelItem>
+                <PanelItem disabled={busy || counts.total === 0} onClick={() => void stash("")}><ArchiveIcon />Stash everything</PanelItem>
+                {scmControls && (
+                  <>
+                    <PanelSeparator />
+                    {SCM_PANES.map((pane) => {
+                      const open = scmControls.openIds.includes(pane.id)
+                      return (
+                        <PanelItem key={pane.id} onClick={() => scmControls.toggle(pane.id)}>
+                          <CheckIcon className={cn("size-3.5", open ? "opacity-100" : "opacity-0")} />
+                          {pane.title}
+                        </PanelItem>
+                      )
+                    })}
+                    <PanelItem onClick={() => scmControls.reset()}>
+                      <Undo2Icon />Reset layout
+                    </PanelItem>
+                  </>
+                )}
+                <PanelSeparator />
+                <PanelItem disabled={busy || status.unborn} onClick={() => void undo()}><Undo2Icon />Undo last commit</PanelItem>
+              </PanelContent>
+            </Panel>
           )}
         </div>
         <div className="contents">
@@ -684,7 +714,7 @@ function GitWorkspace({ projectId, pinnedRepo }: { projectId: string; pinnedRepo
         </Notice>
       )}
 
-      <ScmDock
+      <ScmDock onControls={setScmControls}
         panes={{
           locations: locationsPane,
           history: historyPane,

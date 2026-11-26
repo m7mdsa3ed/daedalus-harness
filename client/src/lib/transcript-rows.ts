@@ -58,11 +58,21 @@ export interface ToolRunGroup {
 export interface ToolGroup {
   kind: "tool-group"
   id: string
+  /** The steps at this level: a script stands here as its own call (its head),
+      so the counting line counts it once, as the one step it was. */
   items: RunItem[]
-  /** A nested tool group is only ever a parallel batch of mixed kinds. */
-  children: Array<RunItem | ToolRunGroup | ToolGroup>
+  /** A nested tool group is only ever a parallel batch of mixed kinds; a script
+      is one step of the run, with its own calls folded inside it. */
+  children: Array<RunItem | ToolRunGroup | ToolGroup | ScriptGroup>
   parallel?: true
 }
+
+/** What a stretch of work holds before it is folded: the run's items, and a
+    `repl` script, which is one step of the run however many calls it made. */
+type StretchItem = RunItem | ScriptGroup
+
+/** The item a stretch entry stands for at its own level. */
+const stepOf = (entry: StretchItem): RunItem => (entry.kind === "script" ? entry.head : entry)
 
 /**
  * A subagent and everything it did. `head` is what announced it: the Task
@@ -1161,6 +1171,12 @@ const isConfigNotice = (row: Row): row is NoticeItem => row.kind === "notice" &&
  * thinking in progress. What a group cannot be is a group of one call: that is
  * still a step, not a fold.
  *
+ * **A script is one step of the run.** A `repl` row (`ScriptGroup`) already
+ * holds the calls it made; between two other calls, or beside another script,
+ * it is still the agent's work and not something said, so it joins the run as a
+ * single step with its own fold inside — breaking on it drew every script as a
+ * card of its own and undid the grouping around it.
+ *
  * A setting changed mid-turn goes *inside* the run when it is between two of
  * its calls, and nowhere else. Between them the agent changed nothing about the
  * work it was doing: drawn as a rule across the transcript it split one run in
@@ -1172,22 +1188,22 @@ const isConfigNotice = (row: Row): row is NoticeItem => row.kind === "notice" &&
  */
 export function groupToolRuns(rows: Row[], groupEdits = false, parallelBurstMs?: number): Row[] {
   const out: Row[] = []
-  let items: RunItem[] = []
+  let items: StretchItem[] = []
   /* A setting change that arrived between two steps and has not been placed
      yet: it rides inside the run when it is between two of its calls, and is a
      break anywhere else (see `settle`). */
   let held: (NoticeItem | ThoughtItem)[] = []
 
   const flush = () => {
-    const tools = items.filter((item): item is ToolItem => item.kind === "tool")
-    if (tools.length > 1) {
+    const steps = items.filter((item) => item.kind === "tool" || item.kind === "script")
+    if (steps.length > 1) {
       /* One fold standing for the whole stretch — every call of one kind, or
          one parallel batch — is the stretch's row; anything else is a group of
          the parts. */
       const children = foldStretch(items, parallelBurstMs)
       const only = children.length === 1 ? children[0] : undefined
       if (only && (only.kind === "run" || only.kind === "tool-group")) out.push(only)
-      else out.push({ kind: "tool-group", id: items[0].id, items, children })
+      else out.push({ kind: "tool-group", id: items[0].id, items: items.map(stepOf), children })
     } else out.push(...items)
     items = []
   }
@@ -1204,7 +1220,7 @@ export function groupToolRuns(rows: Row[], groupEdits = false, parallelBurstMs?:
   }
 
   for (const row of rows) {
-    if (row.kind === "tool" && (groupEdits || toolViewOf(row) !== "edit")) {
+    if ((row.kind === "tool" && (groupEdits || toolViewOf(row) !== "edit")) || row.kind === "script") {
       /* Held before a run's first step, a notice is a break rather than a line
          inside the work: this run starts after it. */
       if (items.length === 0 && held.length > 0) {
@@ -1271,12 +1287,15 @@ function runKeyOf(item: ToolItem): string {
  * tool group with the same by-key folding inside it. The calls around a batch,
  * and the whole stretch when there is no window, fold by key as before.
  */
-function foldStretch(items: RunItem[], burstMs?: number): ToolGroup["children"] {
+function foldStretch(items: StretchItem[], burstMs?: number): ToolGroup["children"] {
   const batches =
     burstMs === undefined
       ? null
       : layoutBatches(
-          items.map((item) => (item.kind === "tool" ? batchSpanOf(item) : {})),
+          items.map((item) => {
+            const step = stepOf(item)
+            return step.kind === "tool" ? batchSpanOf(step) : {}
+          }),
           { burstMs, gapMinMs: null }
         )
   const out: ToolGroup["children"] = []
@@ -1291,7 +1310,7 @@ function foldStretch(items: RunItem[], burstMs?: number): ToolGroup["children"] 
       out.push(
         one && one.kind === "run"
           ? { ...one, parallel: true }
-          : { kind: "tool-group", id: members[0].id, items: members, children: folded, parallel: true }
+          : { kind: "tool-group", id: members[0].id, items: members.map(stepOf), children: folded, parallel: true }
       )
     } else {
       while (end + 1 < items.length && batches?.[end + 1].edge !== "start") end++
@@ -1302,9 +1321,10 @@ function foldStretch(items: RunItem[], burstMs?: number): ToolGroup["children"] 
   return out
 }
 
-/** Split one consecutive sequence into same-key expandable subgroups. */
-function groupSameViewRuns(items: RunItem[]): Array<RunItem | ToolRunGroup> {
-  const out: Array<RunItem | ToolRunGroup> = []
+/** Split one consecutive sequence into same-key expandable subgroups. A script
+    is never folded with its neighbours: it is already a fold of its own. */
+function groupSameViewRuns(items: StretchItem[]): Array<RunItem | ToolRunGroup | ScriptGroup> {
+  const out: Array<RunItem | ToolRunGroup | ScriptGroup> = []
   let run: RunItem[] = []
   let runKey: string | null = null
 
@@ -1317,7 +1337,10 @@ function groupSameViewRuns(items: RunItem[]): Array<RunItem | ToolRunGroup> {
   }
 
   for (const item of items) {
-    if (item.kind === "tool") {
+    if (item.kind === "script") {
+      flush()
+      out.push(item)
+    } else if (item.kind === "tool") {
       const key = runKeyOf(item)
       if (runKey !== null && runKey !== key) flush()
       run.push(item)

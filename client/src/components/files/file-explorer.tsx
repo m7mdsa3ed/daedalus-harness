@@ -59,25 +59,7 @@ import { GridView, ListView, type ItemHandlers, type ListedItem } from "@/compon
 import { FileDetails, PreviewPanel } from "@/components/files/file-preview"
 import { FolderTree, type DropProps } from "@/components/files/file-tree"
 import { Button } from "@/components/ui/button"
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuShortcut,
-  ContextMenuTrigger,
-} from "@/components/ui/context-menu"
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelCheckboxItem, PanelContent, PanelContextTrigger, PanelItem, PanelLabel, PanelRadioGroup, PanelRadioItem, PanelSeparator, PanelShortcut, PanelTrigger } from "@/components/ui/panel"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { Separator } from "@/components/ui/separator"
@@ -571,46 +553,46 @@ export function FileExplorer({
     selectedItems.length > 0 ? (
       <>
         {single && (
-          <ContextMenuItem onClick={() => open(single)}>
+          <PanelItem onClick={() => open(single)}>
             <FolderOpenIcon /> {single.kind === "folder" ? "Open" : onPick ? pickLabel : "Preview"}
-            <ContextMenuShortcut>{single.kind === "file" && !onPick ? "Space" : "Enter"}</ContextMenuShortcut>
-          </ContextMenuItem>
+            <PanelShortcut>{single.kind === "file" && !onPick ? "Space" : "Enter"}</PanelShortcut>
+          </PanelItem>
         )}
         {multiple && chosen.length > 1 && (
-          <ContextMenuItem onClick={() => onPick?.(chosen)}>
+          <PanelItem onClick={() => onPick?.(chosen)}>
             <SquareCheckIcon /> {pickLabel} {chosen.length} files
-          </ContextMenuItem>
+          </PanelItem>
         )}
         {single?.kind === "file" && onPick && (
-          <ContextMenuItem onClick={() => setWide(true)}>
-            <EyeIcon /> Preview <ContextMenuShortcut>Space</ContextMenuShortcut>
-          </ContextMenuItem>
+          <PanelItem onClick={() => setWide(true)}>
+            <EyeIcon /> Preview <PanelShortcut>Space</PanelShortcut>
+          </PanelItem>
         )}
         {searching && single && (
-          <ContextMenuItem onClick={() => go(single.parentId, single.id)}>
+          <PanelItem onClick={() => go(single.parentId, single.id)}>
             <FolderUpIcon /> Show in folder
-          </ContextMenuItem>
+          </PanelItem>
         )}
         {selectedItems.some((item) => item.kind === "file") && (
-          <ContextMenuItem onClick={() => download(selectedItems)}>
+          <PanelItem onClick={() => download(selectedItems)}>
             <DownloadIcon /> Download
-          </ContextMenuItem>
+          </PanelItem>
         )}
-        <ContextMenuSeparator />
+        <PanelSeparator />
         {!onPick && (
-          <ContextMenuItem onClick={() => setClipboard({ mode: "cut", items: selectedItems })}>
-            <ScissorsIcon /> Cut <ContextMenuShortcut>{MOD}X</ContextMenuShortcut>
-          </ContextMenuItem>
+          <PanelItem onClick={() => setClipboard({ mode: "cut", items: selectedItems })}>
+            <ScissorsIcon /> Cut <PanelShortcut>{MOD}X</PanelShortcut>
+          </PanelItem>
         )}
-        <ContextMenuItem onClick={() => setClipboard({ mode: "copy", items: selectedItems })}>
-          <CopyIcon /> Copy <ContextMenuShortcut>{MOD}C</ContextMenuShortcut>
-        </ContextMenuItem>
+        <PanelItem onClick={() => setClipboard({ mode: "copy", items: selectedItems })}>
+          <CopyIcon /> Copy <PanelShortcut>{MOD}C</PanelShortcut>
+        </PanelItem>
         {single?.kind === "folder" && clipboard && (
-          <ContextMenuItem onClick={() => paste(single.id)}>
+          <PanelItem onClick={() => paste(single.id)}>
             <ClipboardPasteIcon /> Paste into folder
-          </ContextMenuItem>
+          </PanelItem>
         )}
-        <ContextMenuItem
+        <PanelItem
           onClick={() =>
             void actions
               .copy(
@@ -621,61 +603,61 @@ export function FileExplorer({
           }
         >
           <CopyPlusIcon /> Duplicate
-        </ContextMenuItem>
+        </PanelItem>
         {!onPick && (
-          <ContextMenuItem onClick={() => setDestination({ mode: "move", items: selectedItems })}>
+          <PanelItem onClick={() => setDestination({ mode: "move", items: selectedItems })}>
             <FolderInputIcon /> Move to…
-          </ContextMenuItem>
+          </PanelItem>
         )}
-        <ContextMenuItem onClick={() => setDestination({ mode: "copy", items: selectedItems })}>
+        <PanelItem onClick={() => setDestination({ mode: "copy", items: selectedItems })}>
           <FolderInputIcon /> Copy to…
-        </ContextMenuItem>
+        </PanelItem>
         {single && (
           <>
-            <ContextMenuSeparator />
-            <ContextMenuItem onClick={() => setRenamingId(single.id)}>
-              <PencilIcon /> Rename <ContextMenuShortcut>F2</ContextMenuShortcut>
-            </ContextMenuItem>
+            <PanelSeparator />
+            <PanelItem onClick={() => setRenamingId(single.id)}>
+              <PencilIcon /> Rename <PanelShortcut>F2</PanelShortcut>
+            </PanelItem>
           </>
         )}
         {!onPick && (
           <>
-            <ContextMenuSeparator />
-            <ContextMenuItem variant="destructive" onClick={() => void remove(selectedItems)}>
+            <PanelSeparator />
+            <PanelItem variant="destructive" onClick={() => void remove(selectedItems)}>
               <Trash2Icon /> Delete
               {selectedItems.length > 1 ? ` ${selectedItems.length} items` : ""}
-              <ContextMenuShortcut>Del</ContextMenuShortcut>
-            </ContextMenuItem>
+              <PanelShortcut>Del</PanelShortcut>
+            </PanelItem>
           </>
         )}
       </>
     ) : (
       <>
-        <ContextMenuItem disabled={searching} onClick={() => void newFolder()}>
+        <PanelItem disabled={searching} onClick={() => void newFolder()}>
           <FolderPlusIcon /> New folder
-        </ContextMenuItem>
-        <ContextMenuItem disabled={searching} onClick={() => fileInput.current?.click()}>
+        </PanelItem>
+        <PanelItem disabled={searching} onClick={() => fileInput.current?.click()}>
           <UploadIcon /> Upload files…
-        </ContextMenuItem>
-        <ContextMenuItem disabled={searching} onClick={() => folderInput.current?.click()}>
+        </PanelItem>
+        <PanelItem disabled={searching} onClick={() => folderInput.current?.click()}>
           <FolderUpIcon /> Upload a folder…
-        </ContextMenuItem>
-        <ContextMenuItem disabled={!clipboard || searching} onClick={() => paste(nav.cwd)}>
+        </PanelItem>
+        <PanelItem disabled={!clipboard || searching} onClick={() => paste(nav.cwd)}>
           <ClipboardPasteIcon /> Paste{clipboard ? ` ${clipboard.items.length} ${clipboard.items.length === 1 ? "item" : "items"}` : ""}
-          <ContextMenuShortcut>{MOD}V</ContextMenuShortcut>
-        </ContextMenuItem>
-        <ContextMenuSeparator />
+          <PanelShortcut>{MOD}V</PanelShortcut>
+        </PanelItem>
+        <PanelSeparator />
         {!singlePick && (
-          <ContextMenuItem disabled={items.length === 0} onClick={() => setSelected(new Set(items.map((item) => item.id)))}>
-            <SquareCheckIcon /> Select all <ContextMenuShortcut>{MOD}A</ContextMenuShortcut>
-          </ContextMenuItem>
+          <PanelItem disabled={items.length === 0} onClick={() => setSelected(new Set(items.map((item) => item.id)))}>
+            <SquareCheckIcon /> Select all <PanelShortcut>{MOD}A</PanelShortcut>
+          </PanelItem>
         )}
-        <ContextMenuItem onClick={() => setPrefs({ view: prefs.view === "list" ? "grid" : "list" })}>
+        <PanelItem onClick={() => setPrefs({ view: prefs.view === "list" ? "grid" : "list" })}>
           {prefs.view === "list" ? <LayoutGridIcon /> : <ListIcon />} {prefs.view === "list" ? "Show as grid" : "Show as list"}
-        </ContextMenuItem>
-        <ContextMenuItem onClick={() => void actions.refresh()}>
+        </PanelItem>
+        <PanelItem onClick={() => void actions.refresh()}>
           <RefreshCwIcon /> Refresh
-        </ContextMenuItem>
+        </PanelItem>
       </>
     )
 
@@ -752,19 +734,19 @@ export function FileExplorer({
         <Button type="button" variant="ghost" size="sm" title="New folder" disabled={searching} onClick={() => void newFolder()}>
           <FolderPlusIcon data-icon="inline-start" /> <span className="hidden @panel-sm:inline">New folder</span>
         </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger render={<Button type="button" size="sm" disabled={searching} />}>
+        <Panel>
+          <PanelTrigger render={<Button type="button" size="sm" disabled={searching} />}>
             <UploadIcon data-icon="inline-start" /> Upload
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuItem onClick={() => fileInput.current?.click()}>
+          </PanelTrigger>
+          <PanelContent align="start">
+            <PanelItem onClick={() => fileInput.current?.click()}>
               <UploadIcon /> Files…
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => folderInput.current?.click()}>
+            </PanelItem>
+            <PanelItem onClick={() => folderInput.current?.click()}>
               <FolderUpIcon /> A folder…
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+            </PanelItem>
+          </PanelContent>
+        </Panel>
         <div className="flex-1" />
         <InputGroup className="order-last w-full @min-[34rem]:order-none @min-[34rem]:w-56">
           <InputGroupAddon>
@@ -834,61 +816,61 @@ export function FileExplorer({
             </Button>
           </div>
         )}
-        <DropdownMenu>
-          <DropdownMenuTrigger render={<Button type="button" variant="ghost" size="icon-sm" title="View options" />}>
+        <Panel>
+          <PanelTrigger render={<Button type="button" variant="ghost" size="icon-sm" title="View options" />}>
             <SlidersHorizontalIcon />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-56">
-            <DropdownMenuLabel>Sort by</DropdownMenuLabel>
-            <DropdownMenuRadioGroup value={prefs.sort} onValueChange={(sort) => setPrefs({ sort: sort as SortKey })}>
+          </PanelTrigger>
+          <PanelContent align="end" className="w-56">
+            <PanelLabel>Sort by</PanelLabel>
+            <PanelRadioGroup value={prefs.sort} onValueChange={(sort) => setPrefs({ sort: sort as SortKey })}>
               {SORTS.map((s) => (
-                <DropdownMenuRadioItem key={s.key} value={s.key}>
+                <PanelRadioItem key={s.key} value={s.key}>
                   {s.label}
-                </DropdownMenuRadioItem>
+                </PanelRadioItem>
               ))}
-            </DropdownMenuRadioGroup>
-            <DropdownMenuCheckboxItem checked={prefs.desc} onCheckedChange={(desc) => setPrefs({ desc })}>
+            </PanelRadioGroup>
+            <PanelCheckboxItem checked={prefs.desc} onCheckedChange={(desc) => setPrefs({ desc })}>
               Descending
-            </DropdownMenuCheckboxItem>
-            <DropdownMenuCheckboxItem checked={prefs.foldersFirst} onCheckedChange={(foldersFirst) => setPrefs({ foldersFirst })}>
+            </PanelCheckboxItem>
+            <PanelCheckboxItem checked={prefs.foldersFirst} onCheckedChange={(foldersFirst) => setPrefs({ foldersFirst })}>
               Folders first
-            </DropdownMenuCheckboxItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel>Panes</DropdownMenuLabel>
-            <DropdownMenuCheckboxItem checked={prefs.tree} onCheckedChange={(tree) => setPrefs({ tree })}>
+            </PanelCheckboxItem>
+            <PanelSeparator />
+            <PanelLabel>Panes</PanelLabel>
+            <PanelCheckboxItem checked={prefs.tree} onCheckedChange={(tree) => setPrefs({ tree })}>
               Folder tree
-            </DropdownMenuCheckboxItem>
-            <DropdownMenuCheckboxItem checked={prefs.info} onCheckedChange={(info) => setPrefs({ info })}>
+            </PanelCheckboxItem>
+            <PanelCheckboxItem checked={prefs.info} onCheckedChange={(info) => setPrefs({ info })}>
               Details
-            </DropdownMenuCheckboxItem>
-            <DropdownMenuSeparator />
+            </PanelCheckboxItem>
+            <PanelSeparator />
             {prefs.view === "list" ? (
               <>
-                <DropdownMenuLabel>List</DropdownMenuLabel>
-                <DropdownMenuCheckboxItem checked={prefs.listThumbs} onCheckedChange={(listThumbs) => setPrefs({ listThumbs })}>
+                <PanelLabel>List</PanelLabel>
+                <PanelCheckboxItem checked={prefs.listThumbs} onCheckedChange={(listThumbs) => setPrefs({ listThumbs })}>
                   Image thumbnails
-                </DropdownMenuCheckboxItem>
+                </PanelCheckboxItem>
                 {LIST_COLUMNS.map((column) => (
-                  <DropdownMenuCheckboxItem
+                  <PanelCheckboxItem
                     key={column.id}
                     checked={prefs.columns[column.id]}
                     onCheckedChange={(on) => setPrefs({ columns: { ...prefs.columns, [column.id]: on } })}
                   >
                     {column.label} column
-                  </DropdownMenuCheckboxItem>
+                  </PanelCheckboxItem>
                 ))}
-                <DropdownMenuItem onClick={() => setPrefs({ columnWidths: DEFAULT_COLUMN_WIDTHS })}>Reset column widths</DropdownMenuItem>
+                <PanelItem onClick={() => setPrefs({ columnWidths: DEFAULT_COLUMN_WIDTHS })}>Reset column widths</PanelItem>
               </>
             ) : (
               <>
-                <DropdownMenuLabel>Grid</DropdownMenuLabel>
-                <DropdownMenuCheckboxItem checked={prefs.gridLabels} onCheckedChange={(gridLabels) => setPrefs({ gridLabels })}>
+                <PanelLabel>Grid</PanelLabel>
+                <PanelCheckboxItem checked={prefs.gridLabels} onCheckedChange={(gridLabels) => setPrefs({ gridLabels })}>
                   Names under tiles
-                </DropdownMenuCheckboxItem>
-                <DropdownMenuCheckboxItem checked={prefs.cropThumbs} onCheckedChange={(cropThumbs) => setPrefs({ cropThumbs })}>
+                </PanelCheckboxItem>
+                <PanelCheckboxItem checked={prefs.cropThumbs} onCheckedChange={(cropThumbs) => setPrefs({ cropThumbs })}>
                   Fill tiles (crop images)
-                </DropdownMenuCheckboxItem>
-                <DropdownMenuRadioGroup
+                </PanelCheckboxItem>
+                <PanelRadioGroup
                   value={String(prefs.gridSize)}
                   onValueChange={(size) => setPrefs({ gridSize: Number(size) })}
                 >
@@ -900,15 +882,15 @@ export function FileExplorer({
                       [256, "Extra large tiles"],
                     ] as const
                   ).map(([size, label]) => (
-                    <DropdownMenuRadioItem key={size} value={String(size)}>
+                    <PanelRadioItem key={size} value={String(size)}>
                       {label}
-                    </DropdownMenuRadioItem>
+                    </PanelRadioItem>
                   ))}
-                </DropdownMenuRadioGroup>
+                </PanelRadioGroup>
               </>
             )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+          </PanelContent>
+        </Panel>
         {rootWidth >= TREE_MIN_WIDTH && (
           <Button
             type="button"
@@ -1002,8 +984,8 @@ export function FileExplorer({
 
         {/* ── The listing ── */}
         <ResizablePanel id="main" minSize={240}>
-        <ContextMenu>
-          <ContextMenuTrigger
+        <Panel>
+          <PanelContextTrigger
             ref={pane}
             tabIndex={0}
             role="listbox"
@@ -1070,9 +1052,9 @@ export function FileExplorer({
                 Drop into {folderName}
               </div>
             )}
-          </ContextMenuTrigger>
-          <ContextMenuContent className="w-56">{menu}</ContextMenuContent>
-        </ContextMenu>
+          </PanelContextTrigger>
+          <PanelContent className="w-56">{menu}</PanelContent>
+        </Panel>
         </ResizablePanel>
 
         {/* ── Details ── */}

@@ -406,7 +406,7 @@ export function withStepTurnUsage(
  * Shallow, and that is exact rather than approximate: the values are the very
  * `acp.Usage` objects `thread.turnUsage` holds, so two runs of the walk over an
  * unchanged store put the identical references in. The same pattern, for the
- * same reason, as `useLiveTurnActive` in `lib/store/provider.tsx`.
+ * same reason, as `useTurnActive` in `lib/thread/statuses.ts`.
  */
 export function useStepTurnUsage(
   items: ThreadItem[],

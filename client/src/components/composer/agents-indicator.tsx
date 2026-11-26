@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from "react"
 import { NetworkIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Popover, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelTrigger } from "@/components/ui/panel"
 import {
   READING_MARK,
   READING_TRIGGER,
@@ -93,8 +93,8 @@ export function AgentsIndicator({ thread }: { thread: ThreadState }) {
   const label = `${count} ${count === 1 ? "agent" : "agents"} running`
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
+    <Panel open={open} onOpenChange={setOpen}>
+      <PanelTrigger
         render={
           <Button
             variant="ghost"
@@ -144,6 +144,6 @@ export function AgentsIndicator({ thread }: { thread: ThreadState }) {
           ))}
         </ul>
       </ReadingPopoverContent>
-    </Popover>
+    </Panel>
   )
 }

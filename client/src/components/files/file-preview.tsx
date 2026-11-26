@@ -17,6 +17,7 @@
    step, a filmstrip shows where you are, Esc comes back) and full screen (the
    browser's Fullscreen API on the panel itself, from either size). */
 import * as React from "react"
+import { useHotkey } from "@/hooks/use-hotkey"
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -171,21 +172,17 @@ function ImageViewer({ url, name }: { url: string; name: string }) {
 
   /* + − 0 1 while the preview holds the focus — not the listing beside it,
      whose type-ahead wants every letter and digit. */
-  React.useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const panel = box.current?.closest("[data-preview-root]")
-      if (!panel || !(e.target instanceof Node) || !panel.contains(e.target)) return
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
-      if (e.key === "+" || e.key === "=") zoomBy(1.25)
-      else if (e.key === "-" || e.key === "_") zoomBy(0.8)
-      else if (e.key === "0") zoomTo("fit")
-      else if (e.key === "1") zoomTo(1)
-      else return
-      e.preventDefault()
-    }
-    document.addEventListener("keydown", onKey)
-    return () => document.removeEventListener("keydown", onKey)
-  })
+  useHotkey(["+", "=", "-", "_", "0", "1"], (e) => {
+    const panel = box.current?.closest("[data-preview-root]")
+    if (!panel || !(e.target instanceof Node) || !panel.contains(e.target)) return
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+    if (e.key === "+" || e.key === "=") zoomBy(1.25)
+    else if (e.key === "-" || e.key === "_") zoomBy(0.8)
+    else if (e.key === "0") zoomTo("fit")
+    else if (e.key === "1") zoomTo(1)
+    else return
+    e.preventDefault()
+  }, { scope: "panel" })
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">

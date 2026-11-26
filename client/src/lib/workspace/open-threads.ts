@@ -17,10 +17,7 @@ import * as React from "react"
 const EMPTY: readonly string[] = Object.freeze([])
 let open: readonly string[] = EMPTY
 let activeChat: string | null = null
-let lastChat: string | null = null
 let routeless = false
-let focusChat: ((id: string) => boolean) | null = null
-let leave: (() => boolean) | null = null
 const listeners = new Set<() => void>()
 
 /** Replace the list. A no-op when it says the same thing — the dock calls this
@@ -39,7 +36,6 @@ export function openThreadIds(): readonly string[] {
 export function setActiveChat(id: string | null): void {
   if (activeChat === id) return
   activeChat = id
-  if (id) lastChat = id
   for (const listener of [...listeners]) listener()
 }
 
@@ -54,30 +50,6 @@ export function setRouteless(value: boolean): void {
 
 export function activeChatId(): string | null {
   return activeChat
-}
-
-/** The chat that was last in front, kept while a page covers it: where "Back to
-    threads" returns when the page replaced nothing. */
-export function lastActiveChatId(): string | null {
-  return lastChat
-}
-
-/** Let sidebar rows focus an existing tab without depending on route changes. */
-export function setChatFocusHandler(handler: ((id: string) => boolean) | null): void {
-  focusChat = handler
-}
-
-export function focusOpenChat(id: string): boolean {
-  return focusChat?.(id) ?? false
-}
-
-/** Send the page in front back to the route it replaced (see `cameFrom` in dock.tsx). */
-export function setLeaveHandler(handler: (() => boolean) | null): void {
-  leave = handler
-}
-
-export function leavePage(): boolean {
-  return leave?.() ?? false
 }
 
 function subscribe(listener: () => void): () => void {

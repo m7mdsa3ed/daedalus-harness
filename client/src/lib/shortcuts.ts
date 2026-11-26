@@ -211,6 +211,8 @@ export type ShortcutId =
   | "sendTab"
   | "equalizePanes"
   | "reopenPanel"
+  | "tabBack"
+  | "tabForward"
   | "terminal"
   | "changeModel"
   | "cycleSetup"
@@ -234,6 +236,14 @@ export type ShortcutId =
   | "questionSkip"
   | "questionChoose"
   | "questionAccept"
+  | "openSettings"
+  | "openInbox"
+  | "copyLastReply"
+  | "scrollToBottom"
+  | "pinThread"
+  | "forkThread"
+  | "focusComposer"
+  | "attachFile"
 
 export interface ShortcutDef {
   /** Stable name. What a rebinding is stored against, so renaming the label
@@ -297,6 +307,10 @@ export const KEYS = {
       spells for the tab strip. */
   splitDown: "mod+shift+\\",
   reopenPanel: "mod+shift+t",
+  /** The tab's own Back and Forward. ⌘[ / ⌘] is the editors' and Safari's
+      pair, free in every browser, and Alt+←/→ is already the pane walk. */
+  tabBack: "mod+[",
+  tabForward: "mod+]",
   /** Make the panel in front fill the dock. Not `mod+shift+f` — that is Search
       across files — and not ⌘↩, which the composer owns. */
   fillPanel: "mod+shift+m",
@@ -492,6 +506,21 @@ export const SHORTCUTS: ShortcutDef[] = [
     rebindable: true,
     note: "Walks back through the last ten, the way a browser reopens tabs.",
   },
+  {
+    id: "tabBack",
+    scope: "Global",
+    label: "Back in this tab",
+    chords: [KEYS.tabBack],
+    rebindable: true,
+    note: "Returns the tab to what it showed before you navigated it — a thread, a page or a settings section. Does nothing when the tab has not been anywhere else.",
+  },
+  {
+    id: "tabForward",
+    scope: "Global",
+    label: "Forward in this tab",
+    chords: [KEYS.tabForward],
+    rebindable: true,
+  },
   { id: "help", scope: "Global", label: "Keyboard shortcuts", chords: [...KEYS.help], rebindable: true },
   {
     id: "sidebarFilter",
@@ -660,6 +689,56 @@ export const SHORTCUTS: ShortcutDef[] = [
     label: "Take the recommended option",
     chords: ["enter"],
     note: "While the composer does not have focus.",
+  },
+  {
+    id: "openSettings",
+    scope: "Global",
+    label: "Open settings",
+    chords: ["mod+,"],
+  },
+  {
+    id: "openInbox",
+    scope: "Global",
+    label: "Open pending inbox",
+    chords: ["mod+shift+i"],
+  },
+  {
+    id: "copyLastReply",
+    scope: "Thread",
+    label: "Copy last reply",
+    chords: ["mod+shift+c"],
+  },
+  {
+    id: "scrollToBottom",
+    scope: "Thread",
+    label: "Jump to bottom",
+    chords: ["mod+end"],
+  },
+  {
+    id: "pinThread",
+    scope: "Thread",
+    label: "Pin or unpin thread",
+    chords: ["alt+p"],
+  },
+  {
+    id: "forkThread",
+    scope: "Thread",
+    label: "Fork thread",
+    chords: [],
+    note: "Unbound by default — assign a chord in Settings.",
+  },
+  {
+    id: "focusComposer",
+    scope: "Composer",
+    label: "Focus composer",
+    chords: ["/"],
+    note: "When not typing in a field.",
+  },
+  {
+    id: "attachFile",
+    scope: "Composer",
+    label: "Attach file",
+    chords: ["mod+u"],
   },
 ]
 

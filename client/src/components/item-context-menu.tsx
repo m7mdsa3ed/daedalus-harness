@@ -1,23 +1,13 @@
 import * as React from "react"
-import { ContextMenu as ContextMenuPrimitive } from "@base-ui/react/context-menu"
 
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuSub,
-  ContextMenuSubContent,
-  ContextMenuSubTrigger,
-  ContextMenuTrigger,
-} from "@/components/ui/context-menu"
+import { Panel, PanelContent, PanelContextTrigger, PanelItem, PanelSeparator, PanelSub, PanelSubContent, PanelSubTrigger } from "@/components/ui/panel"
 import { MENU_ROW, MENU_WIDTH, MenuRow, type MenuRowProps } from "@/components/menu-row"
 
 /**
  * One item shape for a row's actions, wherever they show up. A surface builds
- * a MenuItemSpec[] once and renders it into its hover dropdown AND its
- * right-click menu — the two Base UI families share item props, so the same
- * array feeds both and the lists cannot drift apart.
+ * a MenuItemSpec[] once and renders it into its dropdown AND its right-click
+ * menu — both are a `Panel`, so the same array feeds both and the lists
+ * cannot drift apart.
  */
 export type MenuItemSpec =
   | ({
@@ -74,8 +64,7 @@ type MenuParts = {
   SubContent?: React.ComponentType<{ className?: string; children?: React.ReactNode }>
 }
 
-/** Render specs into whichever menu family's parts you hand it —
- *  `{ContextMenuItem, ContextMenuSeparator}` or `{DropdownMenuItem, DropdownMenuSeparator}`. */
+/** Render specs into the menu parts you hand it — `{PanelItem, PanelSeparator, ...}`. */
 export function renderMenuItems(items: MenuItemSpec[], parts: MenuParts) {
   const { Item, Separator, Sub, SubTrigger, SubContent } = parts
   return items.map((item, index) =>
@@ -145,20 +134,20 @@ export function ItemContextMenu({
 }: {
   items: MenuItemSpec[]
   children: React.ReactElement<Record<string, unknown>>
-} & Omit<ContextMenuPrimitive.Trigger.Props, "render" | "children">) {
+} & Omit<React.ComponentProps<typeof PanelContextTrigger>, "render" | "children">) {
   if (items.length === 0) return children
   return (
-    <ContextMenu>
-      <ContextMenuTrigger render={children} {...triggerProps} />
-      <ContextMenuContent>
+    <Panel>
+      <PanelContextTrigger render={children} {...triggerProps} />
+      <PanelContent>
         {renderMenuItems(items, {
-          Item: ContextMenuItem,
-          Separator: ContextMenuSeparator,
-          Sub: ContextMenuSub,
-          SubTrigger: ContextMenuSubTrigger,
-          SubContent: ContextMenuSubContent,
+          Item: PanelItem,
+          Separator: PanelSeparator,
+          Sub: PanelSub,
+          SubTrigger: PanelSubTrigger,
+          SubContent: PanelSubContent,
         })}
-      </ContextMenuContent>
-    </ContextMenu>
+      </PanelContent>
+    </Panel>
   )
 }

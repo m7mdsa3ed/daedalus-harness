@@ -7,7 +7,7 @@
    always wanted whole, and a stable module-level fallback keeps a pending
    read from re-rendering the consumers that treat "not yet" as empty. */
 import * as React from "react"
-import { useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQueryClient } from "@tanstack/react-query"
 
 import {
   api,
@@ -26,7 +26,8 @@ import {
   type SkillDef,
   type Space,
 } from "@/lib/settings"
-import { useServer } from "@/lib/server-context"
+import { useConnectedServers, useServer } from "@/lib/server-context"
+import { recordProjects } from "@/lib/server-map"
 import { setActiveSpace, useActiveSpaceId } from "@/lib/spaces"
 import {
   agentsKey,
@@ -152,6 +153,41 @@ export function useProjects(): Project[] {
   return list<Project>(useApiQuery<Project[]>(projectsKey(settings), "/api/projects", {
     staleTime: CATALOG_STALE_MS,
   }).data)
+}
+
+/**
+ * Every connected server's projects, each stamped with the server it lives
+ * on — what the lists that are not *about* one server draw: the sidebar's
+ * folders, the palette, the New tab page, the inbox. Primary first, then the
+ * rest in stored order. With one server connected this is `useProjects()`
+ * with a stamp, on the same key, so it adds no request.
+ *
+ * Also where the project → server map is fed: a project is attributable the
+ * moment its server's list lands, which is before anything can act on it.
+ */
+export function useAllProjects(): Project[] {
+  const servers = useConnectedServers()
+  const results = useQueries({
+    queries: servers.map((server) => ({
+      queryKey: projectsKey(server),
+      queryFn: ({ signal }: { signal: AbortSignal }) => api<Project[]>(server, "/api/projects", { signal }),
+      staleTime: CATALOG_STALE_MS,
+    })),
+  })
+  const datas = results.map((result) => result.data)
+  return React.useMemo(() => {
+    const out: Project[] = []
+    servers.forEach((server, i) => {
+      const rows = list<Project>(datas[i])
+      recordProjects(server.id, rows.map((row) => row.id))
+      /* The primary's rows stay unstamped — absent *is* the primary, and the
+         space filters read a stamp as "another server's". */
+      if (i === 0) out.push(...rows)
+      else for (const row of rows) out.push(row.serverId === server.id ? row : { ...row, serverId: server.id })
+    })
+    return out
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- each answer's identity is the dependency
+  }, [servers, ...datas])
 }
 
 /** The spaces this server holds, in their switcher order. */
@@ -439,25 +475,41 @@ export function useCatalogReader() {
   /* Memoized because `useActions` captures this in a `useMemo` whose deps it
      is deliberately not in — a new object per render would be captured once
      and then be the stale one forever if its closure ever mattered. Both
-     things it closes over are stable per connection, so one object is. */
+     things it closes over are stable per connection, so one object is.
+
+     Every reader takes the server it is asked about, defaulting to the
+     primary: a thread's profile, agent and persona are its own server's rows
+     (`default:claude-code` exists once per server), and only the caller knows
+     which thread it is asking for. */
   return React.useMemo(
     () => ({
-      projects: (): Project[] =>
-        qc.getQueryData<Project[]>(projectsKey(settings)) ?? (EMPTY as Project[]),
+      projects: (server: ServerSettings = settings): Project[] =>
+        qc.getQueryData<Project[]>(projectsKey(server)) ?? (EMPTY as Project[]),
       /* `undefined` until the projects read has answered at all. An empty
          array from the cache-miss above is indistinguishable from "every
          project was deleted", and a guard that reads it as the latter fails a
          perfectly good thread on a cold boot — which is exactly what the
          "project no longer exists" message did on a fresh load, and why a
          refresh made it go away. */
-      projectsLoaded: (): Project[] | undefined =>
-        qc.getQueryData<Project[]>(projectsKey(settings)),
-      profiles: (): Profile[] =>
-        qc.getQueryData<Profile[]>(profilesKey(settings)) ?? (EMPTY as Profile[]),
-      agents: (): AgentDef[] =>
-        qc.getQueryData<AgentDef[]>(agentsKey(settings)) ?? (EMPTY as AgentDef[]),
-      personas: (): Persona[] =>
-        qc.getQueryData<Persona[]>(personasKey(settings)) ?? (EMPTY as Persona[]),
+      projectsLoaded: (server: ServerSettings = settings): Project[] | undefined =>
+        qc.getQueryData<Project[]>(projectsKey(server)),
+      profiles: (server: ServerSettings = settings): Profile[] =>
+        qc.getQueryData<Profile[]>(profilesKey(server)) ?? (EMPTY as Profile[]),
+      agents: (server: ServerSettings = settings): AgentDef[] =>
+        qc.getQueryData<AgentDef[]>(agentsKey(server)) ?? (EMPTY as AgentDef[]),
+      personas: (server: ServerSettings = settings): Persona[] =>
+        qc.getQueryData<Persona[]>(personasKey(server)) ?? (EMPTY as Persona[]),
+      /** The catalog reads a thread on another server has to have before it
+          can be created or configured — fetched into the cache when absent,
+          never re-read when present. The primary's are fetched by the
+          components that draw them. */
+      ensure: async (server: ServerSettings): Promise<void> => {
+        await Promise.all([
+          qc.ensureQueryData({ queryKey: projectsKey(server), queryFn: () => api<Project[]>(server, "/api/projects"), staleTime: CATALOG_STALE_MS }),
+          qc.ensureQueryData({ queryKey: profilesKey(server), queryFn: () => api<Profile[]>(server, "/api/profiles"), staleTime: CATALOG_STALE_MS }),
+          qc.ensureQueryData({ queryKey: agentsKey(server), queryFn: () => api<AgentDef[]>(server, "/api/agents"), staleTime: CATALOG_STALE_MS }),
+        ])
+      },
     }),
     [qc, settings]
   )

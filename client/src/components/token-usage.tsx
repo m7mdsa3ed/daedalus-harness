@@ -24,7 +24,7 @@ import type * as acp from "@daedalus/acp"
 import type { ModelCall, TurnGeneration } from "@daedalus/protocol"
 import { generationRate, stepRate } from "@daedalus/tps"
 
-import { Popover, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelTrigger } from "@/components/ui/panel"
 import { ReadingPopoverContent } from "@/components/composer/indicator"
 import {
   BilledBar,
@@ -285,8 +285,8 @@ export function StepTokens({
     call?.costUsd !== undefined ? `$${call.costUsd.toFixed(4)}` : null,
   ].filter((fact): fact is string => fact !== null)
   return (
-    <Popover>
-      <PopoverTrigger
+    <Panel>
+      <PanelTrigger
         openOnHover
         delay={250}
         render={
@@ -358,7 +358,7 @@ export function StepTokens({
           <p className="text-[11px] leading-4 text-muted-foreground">{stepNote(reading, call)}</p>
         </div>
       </ReadingPopoverContent>
-    </Popover>
+    </Panel>
   )
 }
 
@@ -492,8 +492,8 @@ export function TokenSummary({
      never both, and the popover says which one it is. */
   const rate = speed ?? throughput
   return (
-    <Popover>
-      <PopoverTrigger
+    <Panel>
+      <PanelTrigger
         openOnHover
         delay={250}
         render={
@@ -560,6 +560,6 @@ export function TokenSummary({
           Billed across every model request in it — a turn re-sends the context once per tool call.
         </p>
       </ReadingPopoverContent>
-    </Popover>
+    </Panel>
   )
 }

@@ -51,7 +51,7 @@ import {
 import { Button as UiButton } from "@/components/ui/button"
 import { Calendar } from "@/components/ui/calendar"
 import { Checkbox as UiCheckbox } from "@/components/ui/checkbox"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { RadioGroup as UiRadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Switch as UiSwitch } from "@/components/ui/switch"
 import { Field, FieldDescription, FieldError, FieldTitle } from "@/components/ui/field"
@@ -475,8 +475,8 @@ const DatePicker = defineComponent({
     }
     return (
       <div className="min-w-0 space-y-1">
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger
+        <Panel open={open} onOpenChange={setOpen}>
+          <PanelTrigger
             render={
               <UiButton
                 type="button"
@@ -489,8 +489,8 @@ const DatePicker = defineComponent({
           >
             <CalendarIcon aria-hidden className="text-muted-foreground" />
             <span className="truncate">{label}</span>
-          </PopoverTrigger>
-          <PopoverContent align="start" className="w-auto p-0">
+          </PanelTrigger>
+          <PanelContent layout="card" align="start" className="w-auto p-0">
             {range ? (
               <Calendar
                 mode="range"
@@ -528,8 +528,8 @@ const DatePicker = defineComponent({
                 </UiButton>
               </div>
             )}
-          </PopoverContent>
-        </Popover>
+          </PanelContent>
+        </Panel>
         <FieldError>{field.error}</FieldError>
       </div>
     )

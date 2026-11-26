@@ -40,6 +40,13 @@ import {
   ComboboxTrigger,
 } from "@/components/ui/combobox"
 import {
+  Panel,
+  PanelContent,
+  PanelItem,
+  PanelSearch,
+  PanelTrigger,
+} from "@/components/ui/panel"
+import {
   ResponsiveDialog,
   ResponsiveDialogContent,
   ResponsiveDialogDescription,
@@ -1262,30 +1269,26 @@ function ModelsDevMatch({
 
   return (
     <div className="flex flex-col @panel-sm:flex-row @panel-sm:flex-wrap items-start @panel-sm:items-center gap-2">
-      <Combobox
-        items={results}
-        filter={null}
+      <Panel
         open={open}
         onOpenChange={(next) => {
           setOpen(next)
           // Seed on open, so the row's own id is the first thing searched.
           if (next) setQuery(row.id.trim())
         }}
-        inputValue={query}
-        // The combobox resets its own input on close and clear; a non-string
-        // reaching state is a `.trim()` away from throwing in the effect above.
-        onInputValueChange={(value) => setQuery(typeof value === "string" ? value : "")}
-        itemToStringLabel={(hit: ModelCandidate | null) => hit?.label || hit?.id || ""}
-        onValueChange={(hit: ModelCandidate | null) => hit && apply(hit)}
       >
-        <ComboboxTrigger render={<Button type="button" variant="outline" size="sm" className="w-full pointer-coarse:h-11 @panel-sm:w-auto" />}>
+        <PanelTrigger render={<Button type="button" variant="outline" size="sm" className="w-full pointer-coarse:h-11 @panel-sm:w-auto" />}>
           {matched ? "Change models.dev match" : "Match on models.dev"}
-        </ComboboxTrigger>
-        <ComboboxContent>
-          <ComboboxInput showTrigger={false} placeholder="Search models.dev…" />
-          <ComboboxList>
+        </PanelTrigger>
+        <PanelContent align="start" className="w-80">
+          <PanelSearch value={query} onChange={setQuery} label="models.dev" />
+          <div className="min-h-0 flex-1 overflow-y-auto">
             {results.map((hit) => (
-              <ComboboxItem key={`${hit.providerId ?? "?"}:${hit.id}`} value={hit} className="items-start gap-2.5">
+              <PanelItem
+                key={`${hit.providerId ?? "?"}:${hit.id}`}
+                onClick={() => apply(hit)}
+                className="items-start gap-2.5"
+              >
                 <EntityIcon
                   src={hit.iconUrl ?? (hit.providerId ? `https://models.dev/logos/${hit.providerId}.svg` : "")}
                   fallback={<BotIcon className="size-4 text-muted-foreground" />}
@@ -1313,9 +1316,9 @@ function ModelsDevMatch({
                     </span>
                   )}
                 </span>
-              </ComboboxItem>
+              </PanelItem>
             ))}
-          </ComboboxList>
+          </div>
           {state !== "ready" || results.length === 0 ? (
             <div className="px-2 py-2 text-xs text-pretty text-muted-foreground">
               {state === "loading" ? (
@@ -1332,8 +1335,8 @@ function ModelsDevMatch({
               )}
             </div>
           ) : null}
-        </ComboboxContent>
-      </Combobox>
+        </PanelContent>
+      </Panel>
       {matched && (
         <span className="font-mono text-sm text-muted-foreground break-all">
           matched <span className="text-foreground font-medium">{matched}</span>

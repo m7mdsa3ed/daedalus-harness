@@ -6,6 +6,8 @@
    `@/lib/shortcuts` through the app's path aliases. */
 import assert from "node:assert"
 
+import { coalesceInput } from "@daedalus/browser-protocol"
+
 import {
   addressToUrl,
   buttonsBit,
@@ -83,6 +85,17 @@ assert.deepEqual(wheelCommand("t", { x: 1, y: 2 }, { deltaX: 0, deltaY: 3, delta
 })
 assert.equal(wheelCommand("t", { x: 0, y: 0 }, { deltaX: 0, deltaY: 1, deltaMode: 2, ...mods }, 600).deltaY, 600)
 assert.equal(wheelCommand("t", { x: 0, y: 0 }, { deltaX: 0, deltaY: 1, deltaMode: 0, ...mods, shiftKey: true }, 600).modifiers, 8)
+
+// Motion merges: wheels sum at the newer point, a move replaces a move, anything else is a boundary.
+const wheel = (dy, extra = {}) => ({ type: "wheel", tabId: "t", x: 1, y: 2, deltaX: 0, deltaY: dy, modifiers: 0, ...extra })
+assert.deepEqual(coalesceInput(wheel(10), wheel(5, { x: 9 })), wheel(15, { x: 9 }))
+assert.equal(coalesceInput(wheel(10), wheel(5, { modifiers: 2 })), null, "ctrl+wheel is a zoom, not more scroll")
+assert.equal(coalesceInput(wheel(10), wheel(5, { tabId: "u" })), null)
+const move = (x, extra = {}) => ({ type: "mouse", tabId: "t", event: "mouseMoved", x, y: 0, button: "none", buttons: 0, clickCount: 0, modifiers: 0, ...extra })
+assert.deepEqual(coalesceInput(move(1), move(2)), move(2))
+assert.equal(coalesceInput(move(1), move(2, { buttons: 1, button: "left" })), null, "a drag starting is not the same move")
+assert.equal(coalesceInput(move(1), { ...move(2), event: "mousePressed" }), null)
+assert.equal(coalesceInput(move(1), wheel(3)), null)
 
 // Touch: movement is a drag, stillness a long press, and a drag stays one.
 const start = { x: 0, y: 0, at: 0 }

@@ -12,7 +12,7 @@ import { useNavigate } from "react-router"
 
 import { NotificationRow, UnreadCount } from "@/components/notifications/items"
 import { Button } from "@/components/ui/button"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { Skeleton } from "@/components/ui/skeleton"
 import { NotificationRowsSkeleton } from "@/components/ui/skeletons"
 import { useSidebar } from "@/components/ui/sidebar"
@@ -51,14 +51,14 @@ export function NotificationIconButton() {
   }
 
   return (
-    <Popover
+    <Panel
       open={open}
       onOpenChange={(next) => {
         setOpen(next)
         if (next) refetch()
       }}
     >
-      <PopoverTrigger
+      <PanelTrigger
         render={
           <Button
             variant="ghost"
@@ -84,7 +84,7 @@ export function NotificationIconButton() {
           the room there is. Upward on the rail, downward on the phone sheet —
           the footer is mid-screen there, and a card opening up would go off the
           top (and into the keyboard's way). */}
-      <PopoverContent
+      <PanelContent layout="card"
         align="start"
         side={isMobile ? "bottom" : "top"}
         className="w-[min(24rem,calc(var(--float-w)-1rem))] gap-0 p-0"
@@ -174,7 +174,7 @@ export function NotificationIconButton() {
             <ChevronRightIcon className="size-4 shrink-0" />
           </button>
         </div>
-      </PopoverContent>
-    </Popover>
+      </PanelContent>
+    </Panel>
   )
 }

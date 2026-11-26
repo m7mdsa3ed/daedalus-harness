@@ -6,15 +6,7 @@ import { AgentIcon, EntityIcon, ModelIcon, ProfileIcon } from "@/components/enti
 import { AvatarGroup } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelRow, PanelSection, PanelTrigger } from "@/components/ui/panel"
 import { levelOf, withEffortIcons, withModeIcons } from "@/components/composer/option-icons"
 import { configCost, type ConfigCost, type ConfigSetting } from "@/lib/config-cost"
 import { type ChoicePick, HelperModelsSub, MenuRow, MenuRowSkeleton, modelChoiceDetails, PersonaRow, PILL, PillLabel, RecentConfigsGroup, SessionSettingsSub, selectChoices, useRecentSetups } from "@/components/config-menu"
@@ -128,8 +120,8 @@ export function SessionConfigPopover({
   // remembered set — the profile owns only model and effort, so the rest of
   // the agent's options are the same set whichever profile spawned it.
   const remembered = useAgentOptions(
-    optionKey(meta?.profileId ?? "", agentId),
-    agentProfiles.filter((p) => p.id !== meta?.profileId).map((p) => optionKey(p.id, agentId))
+    optionKey(meta?.profileId ?? "", agentId, meta?.serverId),
+    agentProfiles.filter((p) => p.id !== meta?.profileId).map((p) => optionKey(p.id, agentId, meta?.serverId))
   )
   /* A live session is the authority, but a thread is not always live and not
      every attach carries one (see the fallback below). When nothing has
@@ -213,7 +205,13 @@ export function SessionConfigPopover({
      say — a pick that has not landed yet, or one waiting for the send that will
      spend the spawn — is the transcript's to tell (`pending-settings.tsx`), not
      a second reading here. */
-  const triggerLabel = [modelLabel, effortLabel, modeLabel].filter(Boolean).join(" · ")
+  /* The provider pair's own name, for the chip's last rung, the tooltip and the
+     accessible name. A virtual Default has no credentials of its own, so it
+     names nothing. */
+  const profileName = profile.virtual ? null : profile.name
+  const triggerLabel = [modelLabel, effortLabel, modeLabel, profileName]
+    .filter(Boolean)
+    .join(" · ")
 
   /** Live ACP change: one call to the running agent, safe mid-turn. Optimistic
       in the store, so the row moves on the click and a refusal puts it back. */
@@ -318,7 +316,7 @@ export function SessionConfigPopover({
       : null
 
   return (
-    <DropdownMenu
+    <Panel
       /* The picks are buffered and sent as one request, and closing the menu is
          what says the user is done picking — model then effort is one restart
          instead of two, the second queued behind the first. See
@@ -329,7 +327,7 @@ export function SessionConfigPopover({
         if (!open) void actions.flushThreadConfig(sessionId)
       }}
     >
-      <DropdownMenuTrigger
+      <PanelTrigger
         render={
           trigger !== undefined ? (
             (trigger as React.ReactElement)
@@ -375,6 +373,9 @@ export function SessionConfigPopover({
             {!iconOnly && (
             <PillLabel
               model={modelLabel}
+              /* The provider's own name, at the widest rung only — the pair's
+                 marks say which agent and which vendor, never which profile. */
+              profile={profileName ?? undefined}
               effort={effortLabel}
               effortLevel={
                 profileEffort
@@ -394,7 +395,7 @@ export function SessionConfigPopover({
           )
         }
       />
-      <DropdownMenuContent align="start" className="w-60" finalFocus={shell?.finalFocus}>
+      <PanelContent side="top" sideOffset={8} aria-label="Thread settings" finalFocus={shell?.finalFocus} className="w-[min(20rem,calc(100vw-2rem))]">
         <RecentConfigsGroup
           current={recentOf(meta)}
           agentId={agentId}
@@ -402,8 +403,7 @@ export function SessionConfigPopover({
             actions.changeThreadConfig(row, { profileId, model, effort }, "Couldn't switch to that setup")
           }
         />
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>Session</DropdownMenuLabel>
+        <PanelSection label="Session">
           {/* Drawn on a single profile too — the row is also the door to
               making another. */}
           <MenuRow {...profilePick} />
@@ -446,18 +446,16 @@ export function SessionConfigPopover({
               cost={costFor("helpers", false)}
             />
           )}
-        </DropdownMenuGroup>
+        </PanelSection>
         {/* What the thread is running with. Read-only once it has started:
             the links are what a revive spawns with. */}
         <ThreadToolsSections meta={row} actions={actions} editable={false} />
-        {/* Its own group: how the thread's answers should behave, not who
-            answers nor the agent's own selectors. */}
-        <DropdownMenuSeparator />
         {/* Its own submenu: how the thread's answers should behave, not who
             answers nor the agent's own selectors. The UI lane is system-prompt
             text, so a flip costs a respawn; an empty set is off, and the model
             is never *asked* for one — a fence that arrives anyway still draws,
             because the renderer reads no toggle. */}
+        <PanelSection>
         <SessionSettingsSub
           suggestions={{
             kinds: meta.suggestKinds ?? DEFAULT_SUGGEST_KINDS,
@@ -469,11 +467,9 @@ export function SessionConfigPopover({
           }}
           cost={costFor("ui", false)}
         />
+        </PanelSection>
         {(modes || options.rest.length > 0) && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>Agent options</DropdownMenuLabel>
+            <PanelSection label="Agent options">
               {/* Untouched by the profile: only model and effort are the
                   profile's to replace. */}
               {modes && (
@@ -503,20 +499,19 @@ export function SessionConfigPopover({
                     onSelect={(value) => set(option, value)}
                   />
                 ) : (
-                  <DropdownMenuCheckboxItem
+                  <PanelRow
                     key={option.id}
-                    checked={option.currentValue}
-                    onCheckedChange={(checked) => set(option, checked === true)}
-                  >
-                    {option.name}
-                  </DropdownMenuCheckboxItem>
+                    label={option.name}
+                    multiple
+                    selected={option.currentValue}
+                    onSelect={() => set(option, !option.currentValue)}
+                  />
                 )
               )}
-            </DropdownMenuGroup>
-          </>
+            </PanelSection>
         )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PanelContent>
+    </Panel>
   )
 }
 
@@ -586,7 +581,7 @@ export function ConfigPopover({
      one menu owns the pair, the mode and the MCP links, so both chords open it
      rather than one of them going quiet. Alt+S is drawn on its row's note in
      lib/shortcuts so the help sheet says where it lands. */
-  useShortcut("chooseMcp", () => setOpen(!open), { enabled: keys })
+  useShortcut("chooseMcp", () => setOpen(!open), { enabled: keys, scope: "panel" })
   const shell = { open, setOpen, finalFocus }
   const ready = !meta.draft && profiles.some((p) => p.id === meta.profileId)
   /* The Recent rows without opening the menu. Same doors as a row's click; a

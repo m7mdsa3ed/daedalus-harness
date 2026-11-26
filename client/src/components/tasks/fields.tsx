@@ -28,7 +28,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Calendar } from "@/components/ui/calendar"
 import { Input } from "@/components/ui/input"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import {
   COLOR_DOT,
   COLOR_TINT,
@@ -200,7 +200,7 @@ export function EstimateBadge({ estimate }: { estimate: number | null }) {
 }
 
 // ---- pickers ----
-/* Every picker is a Popover over a list, the same shape: a trigger that shows
+/* Every picker is a Panel over a list, the same shape: a trigger that shows
    the current value, and a menu of options that commits on click. `render`
    lets the caller decide what the trigger looks like (a pill in a table cell,
    a labelled row in the detail panel). */
@@ -225,12 +225,12 @@ function PickerShell({
   align?: "start" | "end" | "center"
 }) {
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger render={trigger} />
-      <PopoverContent align={align} className={cn(MENU, className)}>
+    <Panel open={open} onOpenChange={onOpenChange}>
+      <PanelTrigger render={trigger} />
+      <PanelContent layout="card" align={align} className={cn(MENU, className)}>
         {children}
-      </PopoverContent>
-    </Popover>
+      </PanelContent>
+    </Panel>
   )
 }
 

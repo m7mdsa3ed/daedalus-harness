@@ -62,13 +62,34 @@ import { forgetPanelPin, isPanelPinned, pinnedPanels, togglePanelPin } from "@/l
 import {
   setActiveChat,
   setBesideHandler,
-  setChatFocusHandler,
-  setLeaveHandler,
   setNewTabHandler,
   setOpenThreads,
   setRouteless,
 } from "@/lib/workspace/open-threads"
+import {
+  forgetHistory,
+  historyOf,
+  pushed,
+  setHistory,
+  type TabHistory,
+} from "@/lib/workspace/tab-history"
+import { getPanelStatus } from "@/lib/workspace/panel-status"
+import { loadDraft } from "@/lib/drafts"
+import { toast } from "@/lib/toast"
+import { askOpenWhere } from "@/lib/workspace/open-where"
 import { PANEL_SPECS, panelId, pageKey, parsePanel, type PanelDescriptor } from "@/lib/workspace/panels"
+import { useAllProjects } from "@/lib/queries/catalog"
+import { layoutOptionsNow, useLayoutOptions } from "@/lib/layout-options"
+import {
+  autoProjectOf,
+  groupStripByProject,
+  hasAutoName,
+  releaseTabGroup,
+  suggestGroupName,
+  UNTITLED,
+  type ProjectName,
+  type ProjectOf,
+} from "@/lib/workspace/tab-groups"
 
 const SAVE_DEBOUNCE_MS = 300
 /** How many closed panels ⌘⇧T can walk back through. */
@@ -106,11 +127,34 @@ function routeOf(panel: IDockviewPanel): string | null {
   return null
 }
 
-/** Where a page tab was opened from — the route it replaced — so leaving the
-    page (settings' "Back to threads") returns *this* tab to it. A tab is an
-    outlet, and the thread it was showing is gone the moment a page takes its
-    place; without this the only way back was some other tab, or the New tab page. */
-const cameFrom = new WeakMap<IDockviewPanel, string>()
+/** The panel a route stands for. A thread is a route and a page is a route,
+    so every door that lands one — navigating, a new tab, a drop, a reopen —
+    reads it from here and there is no third shape to forget. */
+function descriptorFor(path: string): PanelDescriptor {
+  const [pathname, query] = path.split("?")
+  const sessionId = routedThreadId(pathname, query ? `?${query}` : "")
+  return sessionId ? { kind: "chat", sessionId } : { kind: "page", path }
+}
+
+/** Whether a panel stands for the place a descriptor names: the same thread,
+    or a page in the same place (`pageKey` — every settings section is one). */
+function shows(panel: IDockviewPanel, target: PanelDescriptor): boolean {
+  const here = descriptorOf(panel)
+  if (target.kind === "chat") return here?.kind === "chat" && here.sessionId === target.sessionId
+  if (target.kind === "page") return here?.kind === "page" && pageKey(here.path) === pageKey(target.path)
+  return false
+}
+
+/** A pinned tab cannot be navigated, so what was asked of it opened beside it.
+    The pin pulses once to say why (`index.css`, `data-pin-flash`). */
+function flashPin(panel: IDockviewPanel): void {
+  const element = panel.view.tab.element
+  element.removeAttribute("data-pin-flash")
+  // A reflow between the two, so a second flash inside the first restarts it.
+  void element.offsetWidth
+  element.setAttribute("data-pin-flash", "")
+  window.setTimeout(() => element.removeAttribute("data-pin-flash"), 900)
+}
 
 /** A tab come to the front: bring it into view in its strip (dockview scrolls
     for nothing — the one picked in the palette can be off the end of a narrow
@@ -125,12 +169,14 @@ function followActive(panel: IDockviewPanel | undefined): void {
 /** The chat panels open in the dock, in the order they were opened — what the
     sidebar's "Opened" tier lists and what Recents leaves out. */
 function openChatThreads(panels: IDockviewPanel[]): string[] {
-  const ids: string[] = []
+  /* A thread in two tabs is one open thread: the sidebar's tier and Recents
+     ask *which* threads are open, not how many tabs show them. */
+  const ids = new Set<string>()
   for (const panel of panels) {
     const descriptor = descriptorOf(panel)
-    if (descriptor?.kind === "chat") ids.push(descriptor.sessionId)
+    if (descriptor?.kind === "chat") ids.add(descriptor.sessionId)
   }
-  return ids
+  return [...ids]
 }
 
 /** The first palette colour no tab group in `groups` wears yet. */
@@ -159,7 +205,35 @@ export interface DockController extends WorkspaceDock {
 export function useWorkspaceDock(): DockController {
   const apiRef = React.useRef<DockviewApi | null>(null)
   const store = useStoreHandle()
-  const closedRef = React.useRef<{ panel: PanelDescriptor; title: string }[]>([])
+  /* ── Which project a tab is ──
+     A descriptor names it, a chat asks its session row; a project's name is the
+     catalog's. Read through refs so the callbacks below stay stable while the
+     lists move. */
+  const projects = useAllProjects()
+  const projectNamesRef = React.useRef(new Map<string, string>())
+  projectNamesRef.current = new Map(projects.map((project) => [project.id, project.name]))
+  const projectOf = React.useCallback<ProjectOf>(
+    (descriptor) =>
+      "projectId" in descriptor
+        ? descriptor.projectId
+        : descriptor.kind === "chat"
+          ? store.getState().sessions.find((session) => session.id === descriptor.sessionId)?.projectId || undefined
+          : undefined,
+    [store]
+  )
+  const projectName = React.useCallback<ProjectName>((id) => projectNamesRef.current.get(id), [])
+  /* The live dock's tidy pass (set in `onReady`): re-run when what it reads
+     moves outside dockview — the project list arriving or a project renamed,
+     and the auto-group switch turned on. */
+  const tidyRef = React.useRef<(() => void) | null>(null)
+  const projectNamesKey = projects.map((project) => `${project.id}:${project.name}`).join("|")
+  const { autoGroupTabs } = useLayoutOptions()
+  React.useEffect(() => tidyRef.current?.(), [projectNamesKey, autoGroupTabs])
+  /* What ⌘⇧T walks back through: the panel, where it stood, and where it had
+     been, so a reopened tab comes back in its own strip and keeps its Back. */
+  const closedRef = React.useRef<
+    { panel: PanelDescriptor; title: string; place?: { group: string; index: number }; history: TabHistory }[]
+  >([])
   const guardsRef = React.useRef(new Map<string, CloseGuard>())
   /* Programmatic removals — a preset rebuild, a prune, replacing a tab — are
      not the user closing anything, so they must not land on the reopen stack
@@ -232,23 +306,28 @@ export function useWorkspaceDock(): DockController {
     return (panel && descriptorOf(panel)) ?? undefined
   }, [])
 
-  /* ── A tab is an isolated outlet ──
-     Like a browser's: it shows whatever you navigate it to, and it can show
-     anything — including what another tab is already showing, which is the
-     whole point of the word *isolated*. A tab is never found by what it holds:
-     the same thread, the same settings section, the same project page can each
-     stand in as many tabs as you open, and the ids are unique to say so.
+  /* ── A tab is an isolated outlet, with a way back ──
+     Like a browser's: it shows whatever you navigate it to, it can show what
+     another tab already shows (so ids are unique, `tabId` on a chat and a
+     counter on a page), and it remembers where it has been
+     (`lib/workspace/tab-history.ts`).
 
-     Two doors. **`navigateActive(path)`** is what the address bar does (a sidebar
-     row, ⌘K, a link, a notification): the tab in front *becomes* that place, in
-     the same spot in the strip — and does nothing when it is already there,
-     which is also what makes switching tabs idempotent (the dock writes the
-     focused tab's path to the URL, and the URL writes it back). A pinned tab, or
-     no tab at all, gets a new one instead. **`openTab(path)`** is a new tab,
-     always — the strip's +, "New tab" — which opens on the New tab page
-     (`/`) unless it is told where. */
+     Two doors. **`navigateActive(path)`** is what the address bar does (a
+     sidebar row, ⌘K, a link, a notification). It does nothing when the tab in
+     front is already there — which keeps switching tabs idempotent, since the
+     dock writes the focused tab's path to the URL and the URL writes it back —
+     and otherwise follows the reader's `tabNavigation`: a tab already showing
+     the place comes forward ("switch", the default), else the tab in front
+     *becomes* it, in the same spot, with where it was on its Back stack.
+     "replace" skips the look-up; "newTab" opens beside instead of replacing. A
+     pinned tab is never navigated: the place opens beside it and the pin says
+     why. **`openTab(path)`** is a new tab, always — the strip's +, "New tab" —
+     on the New tab page (`/`) unless it is told where. */
   const addTab = React.useCallback(
-    (descriptor: PanelDescriptor, place?: { replace?: IDockviewPanel; group?: string; side?: SplitSide }) => {
+    (
+      descriptor: PanelDescriptor,
+      place?: { replace?: IDockviewPanel; group?: string; side?: SplitSide; index?: number; history?: TabHistory }
+    ) => {
       const api = apiRef.current
       if (!api) return undefined
       let desc = descriptor
@@ -274,6 +353,14 @@ export function useWorkspaceDock(): DockController {
       const side = place?.side
       const strip = named ?? api.activeGroup
       const split = side && strip && isGrid(strip) && !isNarrow() ? strip : undefined
+      /* An index said by the caller (a drop between two tabs, a reopen where
+         the tab stood) wins over "right after the tab in front". */
+      const index =
+        group && place?.index !== undefined
+          ? Math.max(0, Math.min(place.index, group.panels.length))
+          : anchor && group?.panels.includes(anchor)
+            ? group.panels.indexOf(anchor) + 1
+            : undefined
       const added = api.addPanel({
         id,
         component: desc.kind,
@@ -282,14 +369,10 @@ export function useWorkspaceDock(): DockController {
         position: split && side
           ? { referenceGroup: split.id, direction: side }
           : group
-            ? {
-                referenceGroup: group.id,
-                direction: "within" as const,
-                index:
-                  anchor && group.panels.includes(anchor) ? group.panels.indexOf(anchor) + 1 : undefined,
-              }
+            ? { referenceGroup: group.id, direction: "within" as const, index }
             : undefined,
       })
+      if (added && place?.history) setHistory(added.id, place.history)
       const replaced = place?.replace
       if (replaced) {
         releaseDraft(replaced, api)
@@ -300,52 +383,256 @@ export function useWorkspaceDock(): DockController {
     [releaseDraft, silently]
   )
 
-  const navigateActive = React.useCallback(
-    (path: string) => {
-      const api = apiRef.current
-      if (!api) return
-      const [pathname, query] = path.split("?")
-      const sessionId = routedThreadId(pathname, query ? `?${query}` : "")
-      const target: PanelDescriptor = sessionId ? { kind: "chat", sessionId } : { kind: "page", path }
-      const active = api.activeGroup?.activePanel
-      if (active && isNavigable(active) && !isPanelPinned(active.id)) {
-        const here = descriptorOf(active)
-        if (target.kind === "chat" && here?.kind === "chat" && here.sessionId === target.sessionId) return
-        if (target.kind === "page" && here?.kind === "page") {
-          // A page repoints itself; only a different surface is a different panel.
-          if (here.path !== path) active.api.updateParameters({ kind: "page", path })
-          return
-        }
-        const added = addTab(target, { replace: active })
-        const origin = routeOf(active)
-        if (added && origin && target.kind === "page") cameFrom.set(added, origin)
-        return
+  /** Put `path` in `panel`'s place — the same tab, pointed somewhere else —
+      with `history` as its Back and Forward. A page pointed at a page is
+      repointed (the same dockview panel); anything else is a new panel where
+      the old one stood. Answers the panel standing there now. */
+  const landIn = React.useCallback(
+    (panel: IDockviewPanel, path: string, history: TabHistory): IDockviewPanel | undefined => {
+      const target = descriptorFor(path)
+      const here = descriptorOf(panel)
+      if (target.kind === "page" && here?.kind === "page") {
+        if (here.path !== path) panel.api.updateParameters({ kind: "page", path })
+        setHistory(panel.id, history)
+        return panel
       }
-      addTab(target)
+      if (target.kind === "chat" && here?.kind === "chat" && here.sessionId === target.sessionId) {
+        setHistory(panel.id, history)
+        return panel
+      }
+      return addTab(target, { replace: panel, history })
     },
     [addTab]
   )
 
-  /** Return the page in front to what it replaced. False when it replaced nothing. */
-  const leavePage = React.useCallback(() => {
-    const active = apiRef.current?.activeGroup?.activePanel
-    const origin = active && !isPanelPinned(active.id) ? cameFrom.get(active) : undefined
-    if (!origin) return false
-    navigateActive(origin)
-    return true
-  }, [navigateActive])
+  /** One step of a tab's Back (-1) or Forward (+1): the tab in front, or the
+      one named. The tab comes forward with it, as a browser tab does when you
+      press its Back. False when there is nowhere to go. */
+  const travel = React.useCallback(
+    (direction: -1 | 1, id?: string): boolean => {
+      const panel = panelFor(id)
+      if (!panel || !isNavigable(panel)) return false
+      const history = historyOf(panel.id)
+      const path = (direction < 0 ? history.back : history.forward).at(-1)
+      if (!path) return false
+      const here = routeOf(panel)
+      const next: TabHistory =
+        direction < 0
+          ? { back: history.back.slice(0, -1), forward: here ? [...history.forward, here] : history.forward }
+          : { back: here ? [...history.back, here] : history.back, forward: history.forward.slice(0, -1) }
+      const landed = landIn(panel, path, next)
+      if (!landed) return false
+      landed.api.setActive()
+      /* A repointed page changes no active panel, so nothing else writes the
+         URL for it; the route effect then finds this tab already there. */
+      if (location.pathname + location.search !== path) navigateTo(path, { replace: true })
+      return true
+    },
+    [panelFor, landIn]
+  )
+
+  /** The browser's Back and Forward — and a phone's back gesture — land on the
+      tab that has been there, not on whichever tab is in front: the tab in
+      front first, then any other whose next step either way is this route. */
+  const travelTo = React.useCallback(
+    (path: string): boolean => {
+      const api = apiRef.current
+      if (!api) return false
+      const active = api.activeGroup?.activePanel
+      const order = active ? [active, ...api.panels.filter((panel) => panel !== active)] : api.panels
+      for (const panel of order) {
+        if (!isNavigable(panel)) continue
+        const { back, forward } = historyOf(panel.id)
+        if (back.at(-1) === path) return travel(-1, panel.id)
+        if (forward.at(-1) === path) return travel(1, panel.id)
+      }
+      return false
+    },
+    [travel]
+  )
+
+  /** A tab already standing for `target`: the one in front, then its strip,
+      then the grid, then anywhere. A pinned page is kept where it is pointed,
+      so it only counts when it is pointed exactly there. */
+  const showing = React.useCallback((target: PanelDescriptor): IDockviewPanel | undefined => {
+    const api = apiRef.current
+    if (!api) return undefined
+    const all = api.panels.filter((panel) => {
+      if (!shows(panel, target)) return false
+      const here = descriptorOf(panel)
+      return !(target.kind === "page" && here?.kind === "page" && here.path !== target.path && isPanelPinned(panel.id))
+    })
+    return (
+      all.find((panel) => panel.api.isActive) ??
+      all.find((panel) => panel.group === api.activeGroup) ??
+      all.find((panel) => isGrid(panel.group)) ??
+      all[0]
+    )
+  }, [])
+
+  /** Why a tab about to be replaced is worth a word: a turn running or waiting
+      on the reader, or a draft with words in it. Read *before* the replace —
+      the status goes with the panel. */
+  const riskOf = React.useCallback(
+    (panel: IDockviewPanel): "busy" | "draft" | null => {
+      const descriptor = descriptorOf(panel)
+      if (descriptor?.kind !== "chat") return null
+      const tone = getPanelStatus(panel.id)?.tone
+      if (tone === "running" || tone === "attention") return "busy"
+      const meta = store.getState().sessions.find((session) => session.id === descriptor.sessionId)
+      return meta?.draft && loadDraft(descriptor.sessionId).trim() ? "draft" : null
+    },
+    [store]
+  )
+
+  /* Nothing is lost by a replace — the tab's Back has it — but a running turn
+     or a half-written draft vanishing on a misclick should not depend on the
+     reader knowing that, so the way back is on the toast too. */
+  const offerUndo = React.useCallback(
+    (risk: "busy" | "draft", title: string, from: string, landed: IDockviewPanel) => {
+      const id = landed.id
+      toast(`Replaced “${title}”`, {
+        id: "dock-tab-replaced",
+        description:
+          risk === "busy"
+            ? "It is still running. Back in this tab returns to it."
+            : "Your draft is kept. Back in this tab returns to it.",
+        action: {
+          label: "Undo",
+          onClick: () => {
+            if (historyOf(id).back.at(-1) === from) travel(-1, id)
+          },
+        },
+      })
+    },
+    [travel]
+  )
+
+  /** Make the tab in front `path` — the replace half of navigating — with
+      where it was on its Back, and an Undo when what it drops was busy. */
+  const replaceActive = React.useCallback(
+    (active: IDockviewPanel, path: string) => {
+      const from = routeOf(active)
+      const risk = riskOf(active)
+      const title = active.title ?? PANEL_SPECS.chat.defaultTitle
+      /* The New tab page is spent by what it opens: Back to it would mint a
+         fresh draft, not return to anything. */
+      const back = from && pageKey(from) !== "home" ? from : null
+      const landed = landIn(active, path, pushed(historyOf(active.id), back))
+      if (risk && back && landed && landed !== active) offerUndo(risk, title, back, landed)
+      return landed
+    },
+    [landIn, riskOf, offerUndo]
+  )
+
+  /* A thread you asked for was already open, so its tab came forward instead
+     of a second copy — said, so the jump is not a mystery, with the one thing
+     the reader might have meant instead. */
+  const hintSwitched = React.useCallback(
+    (landed: IDockviewPanel, from: IDockviewPanel | undefined, path: string) => {
+      const title = landed.title ?? PANEL_SPECS.chat.defaultTitle
+      const back = from && isNavigable(from) && !isPanelPinned(from.id) ? from.id : null
+      toast(`Switched to “${title}”`, {
+        id: "dock-tab-switched",
+        description: "It was already open in a tab.",
+        duration: 4000,
+        action: back
+          ? {
+              label: "Open here too",
+              onClick: () => {
+                const panel = apiRef.current?.getPanel(back)
+                if (!panel) return
+                panel.api.setActive()
+                replaceActive(panel, path)?.api.setActive()
+              },
+            }
+          : undefined,
+      })
+    },
+    [replaceActive]
+  )
+
+  const navigateActive = React.useCallback(
+    (path: string, options?: { pop?: boolean; ask?: boolean }) => {
+      const api = apiRef.current
+      if (!api) return
+      const target = descriptorFor(path)
+      const active = api.activeGroup?.activePanel
+      const here = active ? descriptorOf(active) : null
+      const there = target.kind === "chat" ? !!active && shows(active, target) : here?.kind === "page" && here.path === path
+      if (there) return
+      if (options?.pop && travelTo(path)) return
+      const mode = layoutOptionsNow().tabNavigation
+      /* A New tab page is somewhere you came *to go somewhere*: it becomes the
+         place (whatever `tabNavigation` says), or is spent when the place is a
+         tab you already have — never left behind as a tab of nothing. */
+      const fresh = here?.kind === "page" && pageKey(here.path) === "home" && !!active && !isPanelPinned(active.id)
+      if (mode !== "replace") {
+        const open = showing(target)
+        if (open && open !== active) {
+          const was = descriptorOf(open)
+          const landed = was?.kind === "page" && was.path !== path ? landIn(open, path, pushed(historyOf(open.id), was.path)) : open
+          landed?.api.setActive()
+          /* Switching away from a New tab page spends it, as Chrome's omnibox
+             "Switch to tab" does — left behind it is a tab of nothing. */
+          if (fresh && active) {
+            releaseDraft(active, api)
+            silently(() => api.removePanel(active))
+          } else if (landed && target.kind === "chat" && options?.ask && layoutOptionsNow().tabSwitchHint) {
+            hintSwitched(landed, active, path)
+          }
+          return
+        }
+      }
+      if (active && isNavigable(active)) {
+        if (isPanelPinned(active.id)) {
+          if (mode !== "newTab") flashPin(active)
+        } else if (mode === "ask" && options?.ask && target.kind === "chat" && !fresh) {
+          /* A thread no tab shows, clicked by the reader: their call. The
+             question is about the tab in front *now*, so the answer lands on
+             that tab only if it is still the one in front — a reader who moved
+             on while it was up gets a new tab rather than a replaced one. */
+          const meta = store.getState().sessions.find((session) => session.id === target.sessionId)
+          const asked = active
+          void askOpenWhere({
+            title: meta?.title || "Untitled thread",
+            current: asked.title ?? "this tab",
+            risk: riskOf(asked),
+            fallback: asked.view.tab.element,
+          }).then((answer) => {
+            const now = apiRef.current
+            if (!now || answer === "superseded") return
+            if (!answer) {
+              /* Dismissed: the URL already names the thread, and it has to
+                 name what is on screen again. */
+              const front = now.activeGroup?.activePanel
+              const route = front ? routeOf(front) : null
+              if (route && location.pathname + location.search !== route) navigateTo(route, { replace: true })
+              return
+            }
+            const still = now.getPanel(asked.id)
+            if (answer === "here" && still && still.api.isActive) replaceActive(still, path)
+            else addTab(target)?.api.setActive()
+          })
+          return
+        } else if (mode !== "newTab" || fresh) {
+          replaceActive(active, path)
+          return
+        }
+      }
+      addTab(target)
+    },
+    [addTab, landIn, travelTo, showing, riskOf, replaceActive, hintSwitched, releaseDraft, silently, store]
+  )
 
   /* ── A route, by name ──
      The door every surface outside the dock knocks on: a sidebar row's "Open in
      new tab" (`lib/workspace/open-threads`), a place dropped on the dock
-     (`dock-drop.tsx`), and `openTab` itself, which is the same thing with
-     nothing said about where it lands. A thread is a route and a page is a
-     route, so one function lands both and there is no third shape to forget. */
+     (`dock-drop.tsx`, which also says between which two tabs), and `openTab`
+     itself, which is the same thing with nothing said about where it lands. */
   const openRoute = React.useCallback(
-    (path: string, options?: { side?: SplitSide; group?: string }) => {
-      const [pathname, query] = path.split("?")
-      const sessionId = routedThreadId(pathname, query ? `?${query}` : "")
-      addTab(sessionId ? { kind: "chat", sessionId } : { kind: "page", path }, options)
+    (path: string, options?: { side?: SplitSide; group?: string; index?: number }) => {
+      addTab(descriptorFor(path), options)
     },
     [addTab]
   )
@@ -357,22 +644,27 @@ export function useWorkspaceDock(): DockController {
     [navigateActive, openTab]
   )
 
-  const consumeConsole = React.useCallback(() => {
-    const api = apiRef.current
-    const active = api?.activeGroup?.activePanel
-    if (!api || !active || active.api.component !== "page" || isPanelPinned(active.id)) return
-    const descriptor = descriptorOf(active)
-    if (descriptor?.kind !== "page" || pageKey(descriptor.path) !== "home") return
-    silently(() => api.removePanel(active))
-  }, [silently])
+  const goBack = React.useCallback((id?: string) => travel(-1, id), [travel])
+  const goForward = React.useCallback((id?: string) => travel(1, id), [travel])
+
+  const focusPanel = React.useCallback((id: string) => {
+    findPanel(id)?.api.setActive()
+  }, [findPanel])
+
+  const tabHistory = React.useCallback((id?: string): TabHistory => {
+    const panel = panelFor(id)
+    return panel ? historyOf(panel.id) : { back: [], forward: [] }
+  }, [panelFor])
 
   const openPanel = React.useCallback(
     (panel: PanelDescriptor, options?: OpenPanelOptions) => {
       const aim = options?.into
       const api = apiRef.current
       if (!api || !PANEL_SPECS[panel.kind].implemented) return
-      /* One door for a page, whoever knocks — ⌘⇧T reopening one included. */
-      if (panel.kind === "page") return openPage(panel.path)
+      /* One door for a page, whoever knocks. A caller that asked for a new tab
+         gets one: ⌘⇧T bringing a page back used to land it on top of the chat
+         in front, because this dropped `newTab` on the way through. */
+      if (panel.kind === "page") return openPage(panel.path, { newTab: !!options?.newTab })
 
       /* Tabs are isolated: opening a thread that is already open is a second tab
          of it, not a refocus of the first. */
@@ -468,7 +760,7 @@ export function useWorkspaceDock(): DockController {
       if (beside && group) {
         let tabGroup = api.getTabGroupForPanel({ groupId: group.id, panelId: beside.id })
         if (!tabGroup) {
-          tabGroup = api.createTabGroup({ groupId: group.id, color: freeColour(api, [group]) })
+          tabGroup = api.createTabGroup({ groupId: group.id, color: freeColour(api, [group]), componentParams: { autoName: true } })
           api.addPanelToTabGroup({ groupId: group.id, tabGroupId: tabGroup.id, panelId: beside.id })
         }
         /* The index counts within the tab group, not the strip. */
@@ -501,7 +793,12 @@ export function useWorkspaceDock(): DockController {
     const descriptor = descriptorOf(panel)
     if (descriptor && silentRef.current === 0) {
       closedRef.current = [
-        { panel: descriptor, title: panel.title ?? PANEL_SPECS[descriptor.kind].defaultTitle },
+        {
+          panel: descriptor,
+          title: panel.title ?? PANEL_SPECS[descriptor.kind].defaultTitle,
+          place: { group: panel.group.id, index: panel.group.panels.indexOf(panel) },
+          history: historyOf(panel.id),
+        },
         ...closedRef.current.filter((entry) => panelId(entry.panel) !== panel.id),
       ].slice(0, REOPEN_DEPTH)
     }
@@ -725,12 +1022,27 @@ export function useWorkspaceDock(): DockController {
      open and stack into one strip, and the debounced save writes that back. */
   const resetLayout = React.useCallback(() => stackAll(), [stackAll])
 
+  /* A thread or a page comes back where it stood — its strip and its index,
+     when that strip still exists — with its Back and Forward, the way a browser
+     reopens a tab. Other kinds go through their own opener (a terminal's
+     identity is its id, and its opener knows that). */
   const reopenClosed = React.useCallback(() => {
     const next = closedRef.current[0]
     if (!next) return
     closedRef.current = closedRef.current.slice(1)
+    const api = apiRef.current
+    if (api && (next.panel.kind === "chat" || next.panel.kind === "page")) {
+      const strip = next.place && api.groups.find((group) => group.id === next.place?.group)
+      const added = addTab(next.panel.kind === "chat" ? { kind: "chat", sessionId: next.panel.sessionId } : next.panel, {
+        group: strip?.id,
+        index: strip ? next.place?.index : undefined,
+        history: next.history,
+      })
+      added?.api.setActive()
+      return
+    }
     openPanel(next.panel, { newTab: true })
-  }, [openPanel])
+  }, [openPanel, addTab])
 
   /* ── Pinning ──
      Ours, not dockview's: its PinnedTabs is an enterprise module and inert in
@@ -815,11 +1127,31 @@ export function useWorkspaceDock(): DockController {
       if (!api || !panel) return null
       const groupId = panel.group.id
       const target =
-        tabGroupId ?? api.createTabGroup({ groupId, color: freeColour(api, [panel.group]) }).id
+        tabGroupId ??
+        api.createTabGroup({ groupId, color: freeColour(api, [panel.group]), componentParams: { autoName: true } }).id
       api.addPanelToTabGroup({ groupId, tabGroupId: target, panelId: id })
       return target
     },
     [findPanel]
+  )
+
+  const suggestTabGroupName = React.useCallback(
+    (groupId: string, tabGroupId: string): string => {
+      const api = apiRef.current
+      const tabGroup = api?.getTabGroups({ groupId }).find((candidate) => candidate.id === tabGroupId)
+      return api && tabGroup ? suggestGroupName(api, tabGroup.panelIds, projectOf, projectName) : ""
+    },
+    [projectOf, projectName]
+  )
+
+  const groupByProject = React.useCallback(
+    (groupId?: string) => {
+      const api = apiRef.current
+      if (!api) return
+      const strips = groupId ? api.groups.filter((group) => group.id === groupId) : api.groups
+      for (const strip of strips) groupStripByProject(api, strip, projectOf, projectName, TAB_GROUP_COLORS)
+    },
+    [projectOf, projectName]
   )
 
   const removeFromTabGroup = React.useCallback(
@@ -839,7 +1171,7 @@ export function useWorkspaceDock(): DockController {
       return {
         groups: api.getTabGroups({ groupId }).map((tabGroup) => ({
           id: tabGroup.id,
-          label: tabGroup.label || "Unnamed group",
+          label: tabGroup.label || UNTITLED,
           hint: tabGroup.panelIds
             .map((panelId) => api.getPanel(panelId)?.title ?? "")
             .filter(Boolean)
@@ -1130,21 +1462,13 @@ export function useWorkspaceDock(): DockController {
         setActiveChat(descriptor?.kind === "chat" ? descriptor.sessionId : null)
         setRouteless(!!panel && !routeOf(panel))
       }
-      const focusOpenChat = (id: string) => {
-        const panel = api.getPanel(panelId({ kind: "chat", sessionId: id }))
-        if (!panel) return false
-        panel.api.setActive()
-        return true
-      }
       const publishDockState = () => {
         publishOpenThreads()
         publishActiveChat(api.activeGroup?.activePanel)
       }
       publishDockState()
-      setChatFocusHandler(focusOpenChat)
       setNewTabHandler(openTab)
       setBesideHandler(openBesideInFront)
-      setLeaveHandler(leavePage)
 
       const flushSave = () => {
         if (saveTimerRef.current === undefined) return
@@ -1157,6 +1481,11 @@ export function useWorkspaceDock(): DockController {
       const disposables = [
         api.onDidAddPanel(publishDockState),
         api.onDidRemovePanel(publishDockState),
+        /* A tab's history is its panel's: every door that removes one (a close
+           reads it first, a replace has already handed it on) lets it go here.
+           A move between strips is not a removal — dockview runs it under a
+           lock that raises no remove. */
+        api.onDidRemovePanel((panel) => forgetHistory(panel.id)),
         api.onDidMovePanel(publishDockState),
         api.onDidActivePanelChange(({ panel }) => {
           publishActiveChat(panel)
@@ -1180,6 +1509,47 @@ export function useWorkspaceDock(): DockController {
         }),
       ]
 
+      /* ── Tab groups that keep themselves ──
+         A group the harness made keeps its name read off its tabs
+         (`autoName`), and with "Group tabs by project" on, a tab that lands in
+         a strip is filed into its project's group. A microtask later, so a
+         burst (a restore, a move that removes then adds) is read once settled,
+         and never while a layout is being restored. */
+      let tidyQueued = false
+      const tidy = () => {
+        if (tidyQueued) return
+        tidyQueued = true
+        queueMicrotask(() => {
+          tidyQueued = false
+          if (silentRef.current > 0 || apiRef.current !== api) return
+          if (layoutOptionsNow().autoGroupTabs) groupByProject()
+          for (const strip of api.groups) {
+            for (const tabGroup of api.getTabGroups({ groupId: strip.id })) {
+              if (!hasAutoName(tabGroup)) continue
+              const name = suggestGroupName(api, tabGroup.panelIds, projectOf, projectName)
+              if (name !== tabGroup.label) tabGroup.setLabel(name)
+            }
+          }
+        })
+      }
+      disposables.push(
+        api.onDidAddPanel(tidy),
+        api.onDidRemovePanel(tidy),
+        api.onDidMovePanel(tidy),
+        api.onDidRemovePanelFromTabGroup(tidy),
+        /* A tab of another project joined a project's group by hand: the group
+           is the person's from here on, or the next pass would pull it out. */
+        api.onDidAddPanelToTabGroup(({ tabGroup, panelId: added }) => {
+          const project = autoProjectOf(tabGroup)
+          const panel = api.getPanel(added)
+          const descriptor = panel ? descriptorOf(panel) : null
+          if (project && descriptor && projectOf(descriptor) !== project) releaseTabGroup(tabGroup)
+          tidy()
+        }),
+        api.onDidLayoutFromJSON(tidy)
+      )
+      tidyRef.current = tidy
+
       /* A split is an even split, and a double-click on a divider evens its row
          out again (`dock-sizes.ts`). Not while a layout is being restored. */
       const stopSplits = watchSplits(api, () => silentRef.current > 0)
@@ -1193,16 +1563,15 @@ export function useWorkspaceDock(): DockController {
         saveTimerRef.current = undefined
         window.removeEventListener("pagehide", flushSave)
         stopSplits()
+        tidyRef.current = null
         disposables.forEach((disposable) => disposable.dispose())
-        setChatFocusHandler(null)
         setNewTabHandler(null)
         setBesideHandler(null)
-        setLeaveHandler(null)
         setActiveChat(null)
         setRouteless(false)
       }
     },
-    [silently, openTab, openBesideInFront, leavePage]
+    [silently, openTab, openBesideInFront, groupByProject, projectOf, projectName]
   )
 
   /* Digits count the tabs in the strip you are looking at. Bound through
@@ -1230,6 +1599,9 @@ export function useWorkspaceDock(): DockController {
   useShortcut("sendTab", (event) => sendTab(event.key.replace("Arrow", "").toLowerCase() as "left" | "right" | "up" | "down"))
   useShortcut("equalizePanes", () => equalizePanes())
   useShortcut("reopenPanel", () => reopenClosed())
+  /* Declined when the tab has nowhere to go, so the key is the browser's again. */
+  useShortcut("tabBack", () => goBack())
+  useShortcut("tabForward", () => goForward())
 
   React.useEffect(
     () => () => {
@@ -1250,7 +1622,10 @@ export function useWorkspaceDock(): DockController {
       navigateActive,
       openTab,
       openRoute,
-      consumeConsole,
+      goBack,
+      goForward,
+      tabHistory,
+      focusPanel,
       closePanel,
       closeOthers,
       closeToTheRight,
@@ -1287,6 +1662,8 @@ export function useWorkspaceDock(): DockController {
       removeFromTabGroup,
       tabGroupsBeside,
       closeTabGroup,
+      suggestTabGroupName,
+      groupByProject,
       moveToBottom,
       moveToMain,
       isInBottom,
@@ -1300,7 +1677,10 @@ export function useWorkspaceDock(): DockController {
       navigateActive,
       openTab,
       openRoute,
-      consumeConsole,
+      goBack,
+      goForward,
+      tabHistory,
+      focusPanel,
       closePanel,
       closeOthers,
       closeToTheRight,
@@ -1337,6 +1717,8 @@ export function useWorkspaceDock(): DockController {
       removeFromTabGroup,
       tabGroupsBeside,
       closeTabGroup,
+      suggestTabGroupName,
+      groupByProject,
       moveToBottom,
       moveToMain,
       isInBottom,

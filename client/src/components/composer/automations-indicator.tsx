@@ -19,7 +19,7 @@ import {
   ReadingPopoverContent,
 } from "@/components/composer/indicator"
 import { Button } from "@/components/ui/button"
-import { Popover, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelTrigger } from "@/components/ui/panel"
 import { useAutomationReads, useAutomations } from "@/lib/queries/automations"
 import { automationPath, automationsPath, newAutomationPath } from "@/lib/router"
 import { cn } from "@/lib/utils"
@@ -42,8 +42,8 @@ export function AutomationsIndicator({ sessionId }: { sessionId: string }) {
   }
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
+    <Panel open={open} onOpenChange={setOpen}>
+      <PanelTrigger
         render={
           <Button
             variant="ghost"
@@ -93,6 +93,6 @@ export function AutomationsIndicator({ sessionId }: { sessionId: string }) {
           })}
         </ul>
       </ReadingPopoverContent>
-    </Popover>
+    </Panel>
   )
 }

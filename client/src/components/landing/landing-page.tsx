@@ -37,6 +37,7 @@ import { LandingSkeleton } from "@/components/landing/landing-skeleton"
 import { ThreadDock } from "@/components/workspace/thread-dock"
 import type { Actions } from "@/lib/actions"
 import { useProfiles, useProjects } from "@/lib/queries/catalog"
+import { ThreadServerProvider } from "@/lib/server-context"
 import { PageFrame } from "@/components/page-primitives"
 import { threadPath } from "@/lib/router"
 import { useSessionMeta } from "@/lib/store"
@@ -80,6 +81,9 @@ export function LandingPage({
 }
 
 function LandingComposer({ actions }: { actions: Actions }) {
+  /* The primary's projects: the console resolves its draft against the
+     primary's profiles. Another server's project is one pick away in the
+     composer's own scope row, which moves the draft there. */
   const projects = useProjects()
   const profiles = useProfiles()
   const navigate = useNavigate()
@@ -192,7 +196,9 @@ function LandingComposer({ actions }: { actions: Actions }) {
   if (!sessionId) return null
   return (
     <LandingConsoleContext.Provider value={landing}>
-      <ThreadDock key={sessionId} sessionId={sessionId} actions={actions} />
+      <ThreadServerProvider sessionId={sessionId}>
+        <ThreadDock key={sessionId} sessionId={sessionId} actions={actions} />
+      </ThreadServerProvider>
     </LandingConsoleContext.Provider>
   )
 }

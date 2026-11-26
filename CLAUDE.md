@@ -98,6 +98,15 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   thread *as it is* — a live process gets its socket, a retired one is read from its
   journal. Only a send or the button puts a process back. The four codes that mean the
   thread is gone or taken over (4000/4001/4002/4004) are still said once, with a button.
+- **A thread nobody has open learns its status from `/events`, never from a refetched row.**
+  One server-wide socket per device (`server-events.ts`, feature `serverEvents`): `hello` is
+  a whole snapshot, then `thread_status` is **absolute** and `thread_gone` drops; everything
+  else is an `invalidate` hint, **never data** — the GET routes stay the owners. **A
+  subscriber is never a peer** (push fires only while a thread has none). Read once per tick
+  through the row's own `readThreadStatus`, said on change only, never for a token. **A
+  separate socket by design**, not a multiplex of `/ws`/`/terminal`/the browser socket
+  (head-of-line blocking, per-socket backpressure and deflate, per-thread close codes, ladder
+  and cursor). → `docs/protocol.md` "Server events".
 - **A run of streamed chunks is replayed as the one event it draws, and the merge is a
   read** (`coalescedPage`) — never an append, because a cursor resuming *inside* a run has
   to be answerable, and it is only answerable from rows nothing merged. The merged event
@@ -494,6 +503,16 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   what the *socket* writes; everything a *route* answers is TanStack Query
   (`src/lib/queries/`). One owner per slice, nothing mirrored; writes **invalidate** rather
   than re-read by hand. Thread-lifecycle side effects stay in `src/lib/actions.ts`.
+- **The unified view lists several servers; a thread lives on one** (`docs/plans/multi-server.md`).
+  A device switch (`daedalus.servers.unified`, off by default) connects every stored server; nothing
+  is copied and the servers do not change. **Tag, never rename**: a row read from a non-primary
+  server carries a client-only `serverId` (absent = the primary), and `lib/server-map.ts` is the one
+  answer to "which server is this thread/project on" for non-React code. **A thread's subtree asks
+  its own server** (`ThreadServerProvider` around every `ThreadDock`/`ThreadView`), so a catalog
+  read under it is that server's — `default:claude-code` exists once per server. **Pruning waits for
+  the whole picture**: a server's refresh sweeps only the sockets it owns, and composer sidecars
+  are pruned only while every connected server has answered. The primary owns every management
+  surface (settings, library, boards, imports, spaces, the dock layout).
 - **Default is the only built-in theme and it is shadcn's stock palette** (`:root` / `.dark` in
   `index.css`; `styles/themes.css` is hand-maintained and adds only radius, fonts, depth and
   tracking). Every other theme is user-made, from the studio. Radius steps are **multiples** of
@@ -596,19 +615,39 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   chat none of them were about. Inside a page tab `--app-header-h` is the measured overlap,
   so no route pads for a header that is not over it; the title is written forward only,
   never "Page". The tab wears the mark its sidebar row wears (`PageIcon`).
-- **The console is spent by the thread it starts** (`consumeConsole`, on the chat route effect,
-  asked *before* the chat opens because opening it is what makes it the active panel, and only
-  for a routed draft — the console mints one and navigates to it before sending, so it can
-  never spend a page tab you are merely reading). Closing the last tab lands on it.
+- **The New tab page is spent by what it opens**: navigating a New tab page (`/`) always lands
+  in that tab, whatever `tabNavigation` says, and is never put on its Back (Back to it would mint
+  a fresh draft, not return to anything). Closing the last tab lands on it.
 - **A tab is an isolated outlet, like a browser's, and "New tab" is the front door.** It shows whatever it
   is navigated to and can show anything — **including what another tab is already showing**: the same
-  thread, settings section or project page may stand in as many tabs as you open, so a tab is never
-  found by what it holds and its id is unique (`tabId` on a chat descriptor, a counter on a page's).
+  thread, settings section or project page may stand in as many tabs as you open (its id is unique:
+  `tabId` on a chat descriptor, a counter on a page's; a second copy of a thread wears a small "2").
   Two doors in `dock.tsx`: **`navigateActive(path)`** is what the address bar does (a sidebar row, ⌘K,
-  a link, a notification) — the tab in front *becomes* that place, in the same spot, and does nothing
-  when it is already there (which is what makes switching tabs idempotent: the dock writes the
-  focused tab's path to the URL and the URL writes it back); a pinned tab, or none, gets a new tab
-  instead. **`openTab(path)`** is a new tab, always — ⌘N, the sidebar's "New tab" row, the strip's +,
+  a link, a notification) — it does nothing when the tab in front is already there (which is what
+  makes switching tabs idempotent: the dock writes the focused tab's path to the URL and the URL
+  writes it back), and otherwise follows the reader's **`tabNavigation`** (Settings › Appearance ›
+  Interface › Tabs, and the sidebar's view menu): every mode but `replace` first brings forward a
+  tab already showing the place (the same thread, or a page with the same `pageKey`) — with a
+  toast and "Open here too" when a clicked thread did that (`tabSwitchHint`). Then `ask` (default)
+  **asks whether a thread takes the tab in front or a new one** (`lib/workspace/open-where.ts` +
+  `workspace/open-where-menu.tsx`, a dropdown hanging from the element just pressed — recorded by a
+  capture-phase listener, so no call site passes an anchor — else from the tab it would replace,
+  and a bottom sheet below `md`, where the tapped row has already gone with the sidebar drawer;
+  "Remember" writes `switch` or `newTab`), `switch` makes the
+  tab in front it, `replace` does that even over an open copy, `newTab` opens beside. **Only a
+  thread the reader picked asks**: such a navigation is `navigateTo(path, { pick: true })` and
+  carries `isPicked` history state, which app-shell turns into `navigateActive(path, { ask })`;
+  a fork, a reload, a minted draft and a POP never ask. A pinned tab is never navigated — the place opens
+  beside it and the pin pulses (`flashPin`). **A tab has its own Back and Forward**
+  (`lib/workspace/tab-history.ts`: keyed by panel id, handed on when a navigation replaces the
+  panel, in memory only): `goBack`/`goForward` on ⌘[ / ⌘], the tab's menu and ⌘K, and the
+  browser's own Back/Forward is a POP that steps **the tab whose history holds the route**
+  (`navigateActive(path, { pop })`) instead of turning the tab in front into another tab's page. A
+  replace that drops a running turn or a draft with words in it says so on a toast with Undo.
+  ⌘⇧T reopens a closed thread or page in its own strip and slot with its history, and a drop over
+  a strip lands between the two tabs under the pointer. ⌘/Ctrl- or middle-click on a place row is
+  a new tab and Shift-click a column beside (`lib/workspace/open-gesture.ts`, the one helper every
+  row reads its click through); a middle click on a tab closes it. **`openTab(path)`** is a new tab, always — ⌘N, the sidebar's "New tab" row, the strip's +,
   the palette — and opens on the **New tab page** (`/`, `landing/landing-page.tsx`): the composer to
   start a thread in that tab, and quick actions (New thread, Tasks, Automations, Inbox,
   Settings, the first projects) that each navigate *that* tab. A thread started from a project's +
@@ -619,8 +658,9 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   `createdAt`. Reading is not activity.** Pinned and Recents are shortcuts, not places.
 - **The sidebar has two contents and the reader picks, never the route or the active panel.**
   The footer's gear swaps the thread list for the settings sections (`sidebar/settings-nav.tsx`)
-  and "Back to threads" swaps it back — **neither navigates**; a section row is what opens a page,
-  in the tab in front. It was a reading of the active panel's path before, which made the gear
+  and "Back to threads" swaps it back — and, when the tab in front is a settings page that replaced
+  something, steps that tab Back (`dock.goBack`, its own history); a section row is what opens a
+  page, in the tab in front. It was a reading of the active panel's path before, which made the gear
   a redirect. State lives in `app-shell` (`settingsNav`). The in-page `SectionPicker` survives for
   a phone, gated on `isMobile` (the device), never the panel's width.
 - **Every page answers each UI question one way, from one kit** (`settings/primitives.tsx` "The
@@ -823,6 +863,10 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   from `CodeBlock`, the one place all four `SmartBlock tone="error"` call sites land.
 - **One dockview instance; tabs are grouped by dockview's own tab groups.** A tab group is a
   coloured, labelled, collapsible chip over a run of tabs **in one strip** — never across two.
+  **The run is drawn as one tinted tray** from the chip to its last tab (dockview's underline
+  is hidden), and **the chip's arrow lists the group's tabs first: picking one puts it in front
+  without expanding the run** — the folded chip then stands in for it (`data-front`), so
+  content is never on screen with no tab naming it.
   The chip's menu is dockview's (rename, colour, collapse) except **Close group, which is
   ours** (`closeTabGroup`), because dockview's removes panels past the close guard and the
   reopen stack. Colours are `TAB_GROUP_COLORS` (`--primary`, `--chart-*`), never dockview's

@@ -4,14 +4,7 @@
    sidebar's footer (which is what a phone reaches, inside the drawer). It is
    the app's dropdown menu, so it reads and keys like every other picker. */
 import { Boxes, Plus } from "lucide-react"
-import {
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-} from "@/components/ui/dropdown-menu"
+import { PanelGroup, PanelItem, PanelLabel, PanelRadioGroup, PanelRadioItem, PanelSeparator } from "@/components/ui/panel"
 import { usePrompt } from "@/components/prompt-dialog"
 import { describeError } from "@/lib/errors"
 import { useActiveSpace, useCreateSpace } from "@/lib/queries/catalog"
@@ -40,9 +33,9 @@ function SpaceMenuItems({ onDone }: { onDone?: () => void }) {
   return (
     <>
       {/* GroupLabel throws outside a group, so the label rides inside one. */}
-      <DropdownMenuGroup>
-        <DropdownMenuLabel>Spaces</DropdownMenuLabel>
-        <DropdownMenuRadioGroup
+      <PanelGroup>
+        <PanelLabel>Spaces</PanelLabel>
+        <PanelRadioGroup
           value={id}
           onValueChange={(next) => {
             if (!next || next === id) return
@@ -51,18 +44,18 @@ function SpaceMenuItems({ onDone }: { onDone?: () => void }) {
           }}
         >
           {spaces.map((space) => (
-            <DropdownMenuRadioItem key={space.id} value={space.id}>
+            <PanelRadioItem key={space.id} value={space.id}>
               <Boxes />
               <span className="min-w-0 truncate">{space.name}</span>
-            </DropdownMenuRadioItem>
+            </PanelRadioItem>
           ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuGroup>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem disabled={createSpace.isPending} onClick={() => void add()}>
+        </PanelRadioGroup>
+      </PanelGroup>
+      <PanelSeparator />
+      <PanelItem disabled={createSpace.isPending} onClick={() => void add()}>
         <Plus />
         New space…
-      </DropdownMenuItem>
+      </PanelItem>
     </>
   )
 }

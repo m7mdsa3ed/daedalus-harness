@@ -86,6 +86,7 @@ import type { Session, SessionManager } from "./sessions.js";
 import type { ThreadEvent } from "./protocol.js";
 import { runFinishActions, type ActionDeps } from "./routine-actions.js";
 import { HttpError } from "./http-error.js";
+import { serverEvents } from "./server-events.js";
 
 /**
  * The third owner of the three library links, beside `PROFILE_LINKS` and
@@ -659,13 +660,18 @@ export async function markRunRead(id: string): Promise<boolean> {
     .update(runsTable)
     .set({ inboxState: "read" })
     .where(and(eq(runsTable.id, id), eq(runsTable.inboxState, "unread")));
-  return (res.rowCount ?? 0) > 0;
+  const read = (res.rowCount ?? 0) > 0;
+  // Said only when a row moved: a second visit changed nothing to re-ask.
+  if (read) serverEvents.invalidate({ key: "automations" });
+  return read;
 }
 
 /** Everything unread, read at once — the runs list's "Mark all read". */
 export async function markRunsRead(): Promise<number> {
   const res = await db.update(runsTable).set({ inboxState: "read" }).where(eq(runsTable.inboxState, "unread"));
-  return res.rowCount ?? 0;
+  const read = res.rowCount ?? 0;
+  if (read > 0) serverEvents.invalidate({ key: "automations" });
+  return read;
 }
 
 /** The last run of this routine that got as far as recording a git oid — what
@@ -1459,6 +1465,7 @@ export class RoutineEngine {
        for existing is that it can be ignored. */
     if (status !== "skipped") run.inboxState = "unread";
     await this.persist(run);
+    if (status !== "skipped") serverEvents.invalidate({ key: "automations" });
     if (opts.retire) this.manager.retire(opts.retire);
     /* One run completed is what opens the blanket-`allow` gate. Written for a
        dry run too — that is the whole point of the dry run — but never for a

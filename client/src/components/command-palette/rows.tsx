@@ -7,7 +7,7 @@ import { MessageSquareIcon } from "lucide-react"
 
 import { AgentIcon, ProjectIcon } from "@/components/entity-icon"
 import { snippetParts, type SearchResult } from "@/lib/search"
-import { activityAt, type Project, type SessionMeta } from "@/lib/settings"
+import { activityAt, serverById, type Project, type SessionMeta } from "@/lib/settings"
 import { shortAge } from "@/lib/time"
 import type { PaletteItem, PaletteMeta } from "./list"
 
@@ -102,6 +102,10 @@ export function projectItem({
   always?: boolean
 }): PaletteItem {
   const meta: PaletteMeta[] = [{ label: project.cwd, mono: true }]
+  /* Which server, when it is not the primary — the same cwd on two machines
+     is two projects, and this is what tells them apart. */
+  const server = project.serverId ? serverById(project.serverId) : null
+  if (server) meta.push({ label: server.name, dim: true })
   if (lastActivity) meta.push({ label: shortAge(lastActivity), dim: true })
   return {
     id: `project:${project.id}`,

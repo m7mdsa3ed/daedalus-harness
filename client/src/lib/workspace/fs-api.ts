@@ -8,7 +8,8 @@
    `lib/errors` already knows how to describe. The status worth naming is 409
    (the file changed under an editor) — callers branch on it rather than on
    message text. */
-import { api, loadSettings, ApiError } from "@/lib/settings"
+import { api, ApiError } from "@/lib/settings"
+import { serverForProject } from "@/lib/server-map"
 
 export interface WorkspaceEntry {
   name: string
@@ -40,8 +41,9 @@ export interface WorkspaceFile extends WorkspaceStat {
 export const isConflict = (err: unknown): boolean =>
   err instanceof ApiError && err.status === 409
 
-function server() {
-  const settings = loadSettings()
+function server(projectId: string) {
+  // The project's own server — every route here is about one project.
+  const settings = serverForProject(projectId)
   if (!settings) throw new ApiError({ status: 0, path: "/api", serverMessage: "not connected" })
   return settings
 }
@@ -67,7 +69,7 @@ export function searchFiles(
   options: { limit?: number; signal?: AbortSignal } = {}
 ): Promise<WorkspaceSearch> {
   return api<WorkspaceSearch>(
-    server(),
+    server(projectId),
     `/api/projects/${encodeURIComponent(projectId)}/files/search${q({
       q: query,
       limit: options.limit ? String(options.limit) : undefined,
@@ -98,7 +100,7 @@ export function grepFiles(
   options: { limit?: number; signal?: AbortSignal } = {}
 ): Promise<WorkspaceContentSearch> {
   return api<WorkspaceContentSearch>(
-    server(),
+    server(projectId),
     `/api/projects/${encodeURIComponent(projectId)}/files/grep${q({
       q: query,
       limit: options.limit ? String(options.limit) : undefined,
@@ -113,7 +115,7 @@ export function readFile(
   signal?: AbortSignal
 ): Promise<WorkspaceFile> {
   return api<WorkspaceFile>(
-    server(),
+    server(projectId),
     `/api/projects/${encodeURIComponent(projectId)}/file${q({ path })}`,
     { signal }
   )
@@ -126,7 +128,7 @@ export function writeFile(
   options: { expectedVersion?: string; force?: boolean } = {}
 ): Promise<WorkspaceStat> {
   return api<WorkspaceStat>(
-    server(),
+    server(projectId),
     `/api/projects/${encodeURIComponent(projectId)}/file${q({ path })}`,
     { method: "PUT", body: JSON.stringify({ content, ...options }) }
   )
@@ -147,7 +149,7 @@ export async function readFileObjectUrl(
   path: string,
   signal?: AbortSignal
 ): Promise<string> {
-  const settings = server()
+  const settings = server(projectId)
   const response = await fetch(
     new URL(
       `/api/projects/${encodeURIComponent(projectId)}/file-raw${q({ path })}`,
@@ -202,7 +204,7 @@ export interface WorkspaceListing {
 
 export function statFile(projectId: string, path: string, signal?: AbortSignal): Promise<WorkspaceStat> {
   return api<WorkspaceStat>(
-    server(),
+    server(projectId),
     `/api/projects/${encodeURIComponent(projectId)}/file-stat${q({ path })}`,
     { signal }
   )
@@ -225,7 +227,7 @@ export function listTree(
   options: ListOptions = {}
 ): Promise<WorkspaceListing> {
   return api<WorkspaceListing>(
-    server(),
+    server(projectId),
     `/api/projects/${encodeURIComponent(projectId)}/tree${q({
       path,
       hidden: options.hidden ? "1" : undefined,
@@ -241,7 +243,7 @@ export async function readFileBytes(
   path: string,
   signal?: AbortSignal
 ): Promise<Uint8Array> {
-  const settings = server()
+  const settings = server(projectId)
   const response = await fetch(
     new URL(`/api/projects/${encodeURIComponent(projectId)}/file-raw${q({ path })}`, settings.url),
     { headers: { authorization: `Bearer ${settings.token}` }, signal }
@@ -261,21 +263,21 @@ export async function readFileBytes(
 }
 
 export function createEntry(projectId: string, path: string, type: "dir" | "file"): Promise<WorkspaceEntry> {
-  return api<WorkspaceEntry>(server(), `/api/projects/${encodeURIComponent(projectId)}/files`, {
+  return api<WorkspaceEntry>(server(projectId), `/api/projects/${encodeURIComponent(projectId)}/files`, {
     method: "POST",
     body: JSON.stringify({ path, type }),
   })
 }
 
 export function renameEntry(projectId: string, from: string, to: string): Promise<WorkspaceEntry> {
-  return api<WorkspaceEntry>(server(), `/api/projects/${encodeURIComponent(projectId)}/files`, {
+  return api<WorkspaceEntry>(server(projectId), `/api/projects/${encodeURIComponent(projectId)}/files`, {
     method: "PATCH",
     body: JSON.stringify({ from, to }),
   })
 }
 
 export function deleteEntry(projectId: string, path: string): Promise<{ path: string }> {
-  return api<{ path: string }>(server(), `/api/projects/${encodeURIComponent(projectId)}/files`, {
+  return api<{ path: string }>(server(projectId), `/api/projects/${encodeURIComponent(projectId)}/files`, {
     method: "DELETE",
     body: JSON.stringify({ path }),
   })

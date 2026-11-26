@@ -20,6 +20,9 @@ import { isOneOf } from "./naming"
  */
 export interface TodoEntry {
   content: string
+  /** What stays the same across revisions of one entry: its id, else its
+      imperative wording — `content` swaps to `activeForm` while running. */
+  key?: string
   status: "pending" | "in_progress" | "completed"
   priority?: "high" | "medium" | "low"
 }
@@ -65,11 +68,23 @@ function readTodoList(value: unknown): TodoEntry[] | null {
     const priority = String(record.priority ?? "").toLowerCase()
     todos.push({
       content,
+      key: str(record.id) ?? str(record.content) ?? content,
       status,
       priority: TODO_PRIORITY.has(priority) ? (priority as TodoEntry["priority"]) : undefined,
     })
   }
   return todos.length > 0 ? todos : null
+}
+
+/**
+ * What one revision of a checklist changed against the one before it: entries
+ * that are new or whose status moved, in the new list's order. An agent
+ * rewrites the whole list to tick one box, so the full list on every write is
+ * the same eight rows again with one mark different.
+ */
+export function todoChanges(previous: TodoEntry[], next: TodoEntry[]): TodoEntry[] {
+  const before = new Map(previous.map((entry) => [entry.key ?? entry.content, entry.status]))
+  return next.filter((entry) => before.get(entry.key ?? entry.content) !== entry.status)
 }
 
 export function extractTodos(item: Pick<ToolItem, "title" | "meta" | "rawInput" | "rawOutput">): TodoEntry[] | null {

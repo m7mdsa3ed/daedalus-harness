@@ -33,14 +33,7 @@ import * as React from "react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import {
-  Popover,
-  PopoverContent,
-  PopoverDescription,
-  PopoverHeader,
-  PopoverTitle,
-  PopoverTrigger,
-} from "@/components/ui/popover"
+import { Panel, PanelContent, PanelDescription, PanelHeader, PanelTitle, PanelTrigger } from "@/components/ui/panel"
 import {
   ChevronDown,
   ChevronLeft,
@@ -241,8 +234,8 @@ function CustomKeyButton() {
   const customKeys = useTerminalKeys()
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
+    <Panel open={open} onOpenChange={setOpen}>
+      <PanelTrigger
         render={
           <Button
             variant="ghost"
@@ -254,15 +247,15 @@ function CustomKeyButton() {
         }
       >
         <Plus />
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-80 gap-3 p-3">
-        <PopoverHeader>
-          <PopoverTitle className="text-sm font-medium">Custom terminal keys</PopoverTitle>
-          <PopoverDescription>
+      </PanelTrigger>
+      <PanelContent layout="card" align="end" className="w-80 gap-3 p-3">
+        <PanelHeader>
+          <PanelTitle className="text-sm font-medium">Custom terminal keys</PanelTitle>
+          <PanelDescription>
             Add a key your soft keyboard can't produce. Use a name ("tab", "ctrl+c",
             "f5") or a raw "\x1b…" sequence.
-          </PopoverDescription>
-        </PopoverHeader>
+          </PanelDescription>
+        </PanelHeader>
         <div className="space-y-3">
           {customKeys.length > 0 && (
             <ul className="space-y-1">
@@ -282,8 +275,8 @@ function CustomKeyButton() {
             delete, pageup, pagedown, f1–f12. Anything else as a "\x" sequence.
           </p>
         </div>
-      </PopoverContent>
-    </Popover>
+      </PanelContent>
+    </Panel>
   )
 }
 

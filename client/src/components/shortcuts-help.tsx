@@ -37,7 +37,7 @@ export function useShortcutsHelp() {
     // than returning quietly is what leaves the character in the box.
     if (!(event.metaKey || event.ctrlKey) && isTypingTarget(event.target)) return false
     setOpen((previous) => !previous)
-  })
+  }, { scope: "modal" })
 
   return { open, setOpen }
 }

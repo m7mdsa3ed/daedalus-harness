@@ -75,9 +75,14 @@ export function persistOptionsFor(
          and a per-boot credential, neither of which means anything to the
          next page load. Declared on the query rather than listed here so a
          read that must not outlive the page says so where it is written. */
+      /* Only this server's queries: the unified view caches every connected
+         server's reads in one client, and another server's rows written under
+         this one's key would outlive that server being forgotten — the case
+         `clearPersistedCache` exists to make impossible. */
       shouldDehydrateQuery: (query) =>
         query.state.status === "success" &&
         query.meta?.persist !== false &&
+        query.queryKey[1] === settings.id &&
         JSON.stringify(query.queryKey) !== inboxKey,
       /* A mutation is an action, not a reading. Resuming one from a previous
          page load would re-send a write the user has no memory of asking for. */

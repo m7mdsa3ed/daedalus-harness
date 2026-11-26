@@ -624,7 +624,10 @@ export function AutomationForm({
       {section(
         "agent",
         <div className={INSET}>
-          <div className="px-1 py-0.5">
+          {/* `@container`, so the chip's own ladder is measured against the room
+              this row actually has rather than the viewport (see `PillLabel`) —
+              the same container the composer's toolbar group gives it. */}
+          <div className="@container px-1 py-0.5">
             <DraftConfigPopover meta={meta} actions={facade} remember={false} />
           </div>
         </div>

@@ -19,7 +19,18 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   quota, knowledge, boards, tasks, the notification inbox). One owner per slice,
   permanent, and nothing is mirrored between them — a slice held in both is two answers
   that drift, and mirroring a query into the reducer would break the identity contract
-  `useStoreSelect` depends on. Reads are cached with a `staleTime` and refetched on
+  `useStoreSelect` depends on. **The live stream reaches the reducer once a frame, and a
+  hidden thread does not read it** — the cost of several threads streaming at once in
+  background tabs. `replay-buffer.ts` holds every sink's `sendStream` chunks for one shared
+  frame (rAF, a 100ms timeout floor for a hidden page) and commits all threads' chunks in
+  one transition; a plain `send`, or an `open`, takes its own thread's waiting chunks
+  *ahead* of itself, so nothing overtakes the stream (`replay-buffer.check.mjs`). Under a
+  chat panel that is not on screen `StoreFrozenContext` is true and `useThread` returns its
+  last snapshot, so the hidden transcript neither renders nor rebuilds rows; the tab's
+  status word stays live on its own scalar selector. Measured on a real minute of the
+  journal (8 threads, 2207 updates): 2207 commits and 2206 transcript derivations became
+  655 and 109. A list that needs a reading per thread reads `useThreadStatuses()`, never
+  `state.threads`. Reads are cached with a `staleTime` and refetched on
   window focus, which is what retired the hand-rolled freshness this client had grown:
   a `visibilitychange` catalog re-read throttled to a minute, a focus listener on the
   inbox, `loaded` flags and in-flight dedupes on three module-level stores, and a Refresh
@@ -514,12 +525,13 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   runtime, an older journal — falls back to timing: starting within `batchBurst` of the batch's
   first call, or before its latest call has ended. A step with neither (a notice, a `session/load`
   replay, whose stamps are the reload's) never joins, so no evidence marks nothing. The batch is
-  drawn as a group of its own (`ToolRun`'s `parallel`), **highlighted as a lane wash**: one
-  rounded tinted ground and no border (`bg-primary/[0.04]`, deepening to `/[0.07]` while a call
-  is out — a card's edge read as a box dropped into the transcript), a hairline between every call,
-  and the calls on the run's rail — the same trunk, elbow and indent a plain run's steps have —
+  drawn as a group of its own (`ToolRun`'s `parallel`), **framed as a card on the column**: the
+  app's edge tone (`ring-foreground/10`) over `bg-muted/30`, taking the accent (`ring-primary/30`)
+  while a call is out, and the calls on the run's rail — the same trunk, elbow and indent a plain run's steps have —
   because a batch is still steps of the run. **Under the header, folded or open, `BatchLanes`
   draws one bar per call on the batch's own clock** (start to end, from `startedAt`/`endedAt`),
+  each in its kind's hue (`KIND_BARS`, the colour its step's mark wears — grey bars read as a
+  loading skeleton),
   because what makes a batch a batch is that its calls ran *at the same time*, and the ledger it
   replaced (rules above, below and between) said "together" without saying "at once". Overlapping
   bars are the overlap and the long bar is the call holding the batch up; a live bar grows each
@@ -530,11 +542,15 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   `bracket`, `ledger`, `tiles`) were a reading preference once (`groupStyle`); the picker is gone
   and a stored `groupStyle` is ignored. **The chrome is one module** (`thread-items/group-style.tsx`):
   the row asks for a treatment (`frame`) instead of spelling `bg-…` inline.
-  **It sits flush on the transcript's column**, the same edge a step row's hover ground, a todo
-  card, the thinking panel and the gap rule are on — and `px-1` is not a free number, because the
-  header and every call row inside the frame carry StepRow's `-mx-1 px-1`, which holds *their*
-  content on the column while their hover ground bleeds 4px.
-  The frame supplies exactly that 4px. It used to bleed instead (`-mx-2 px-2`, which put the frame
+  **A `repl` script wears the same frame** (`ScriptGroup`, the `n calls from code` chip), and under
+  its header `ScriptRibbon` draws its calls as one ribbon, a kind-coloured segment per call in the
+  order the code made them — a script's calls are a sequence, not an overlap, so it is not lanes,
+  and it needs no timing, so a replay keeps it.
+  **Both edges sit exactly on the transcript's column**, the same lines as the thinking card, a
+  todo card and the prose — `w-full`, never a bleed. `px-2` is not a free number: the header and
+  every call row inside carry StepRow's `-mx-1 px-1` hover bleed, and the frame's padding is the
+  room for it. A `-mx-1` bleed (to keep the inner rows on the step rows' lines) was tried and
+  read as a card out of line with the thinking card above it. An older version bled further (`-mx-2 px-2`, which put the frame
   8px outside the column while technically holding its content still), and in one turn that read
   as three different columns — thinking panel at +4, todo card and step rows at 0, batch at −8 —
   so the batch's header started left of the card above it and its chevron ran past the prose
@@ -689,7 +705,15 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   clicking a row attached its socket, corrected a stale reading and re-sorted
   the list out from under the click that opened it. The order is the sort alone,
   so a correction can add or drop a row at the end of the list and can move
-  nothing. Pinned and Recents are **shortcuts, not
+  nothing. **Status reads three sources, believed in this order: the thread's own
+  live socket, then `state.liveStatus`, then the row.** `liveStatus[serverId][id]`
+  is written by the server events socket (`lib/server-events.ts`, `hello` replaces,
+  `thread_status` sets, `thread_gone` drops; `docs/protocol.md` "Server events"),
+  which is what lights a thread nobody has open the moment its turn starts. It is
+  its own slice and never a patch of `state.sessions`, so a slow `refreshSessions`
+  reply cannot lay an older snapshot over a newer status; `threadStatus`,
+  `backgroundOf` and `useHeldIds` read the same order. Without `serverEvents`, or
+  while that socket is down, the row is all there is, as before. Pinned and Recents are **shortcuts, not
   places**: a folder holds every one of its project's threads, the recent and
   the pinned included, because a folder that dropped whatever was recent was an
   incomplete index of its own project — with the newest thread, the one most
@@ -906,6 +930,14 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   (`composer/voice-button.tsx`): a dictated note and a call are picked behind the fold and a
   click runs the pick, because as two buttons which of them was drawn at all depended on the
   browser's speech API and on a backend being configured, and a mini line had room for neither.
+  **The settings chip is a priority ladder read off the row it shares, never off the panel**
+  (`PillLabel`, `--container-pill-md|lg|xl|2xl`): the model's name and the pair's marks, then
+  the effort meter's word, then the permission mode's word, then the profile that owns the
+  model. Each rung buys one fact and a little more name, so a busy row on a wide panel gives
+  back exactly what a phone would — and what is dropped is never a claim, because the `title`
+  and the accessible name carry the whole set at every width. The profile rides last: it
+  changes what the model costs rather than what it is, and it is the fact the menu one tap
+  away answers exactly.
 - **The pile is only what is about the message being typed** (`components/composer-strip.tsx`):
   attachments, the history notice, the three completers, the archive notice, and
   the count of subagents out working. It is a "which of these do you want in front" mechanism,
@@ -1347,9 +1379,10 @@ landed. Every rule here is gated on `useIsMobile()` (the device), never a panel'
   by ACP option **kind**, the narrow one first) through `POST
   /api/sessions/:id/pending/:requestId`, which is `bridge.answer` — the socket's own
   first-answer-wins door, so a 409 is a lost race and not an error. A question is answered
-  in its thread (the card opens it). Freshness is a 15s poll while a reader is mounted, focus,
-  and an invalidation whenever the count of open cards across the store moves
-  (`lib/queries/pending.ts`) — no global socket.
+  in its thread (the card opens it). Freshness is the `pending` hint on the server events
+  socket (`docs/protocol.md` "Server events"), focus, and an invalidation whenever the count
+  of open cards across the store moves (`lib/queries/pending.ts`); the 15s poll survives only
+  against a server without `serverEvents`.
 - **Two or more parked permissions are one card** (`InlinePermissionGroup` in
   `tool-approval.tsx`, grouped by `groupPermissions` in `thread-view.tsx`): a row per call
   (heading, a two-line clamp of what it runs, Allow/Reject on the row, the agent's other
@@ -1723,9 +1756,9 @@ double-click on a divider evens out the views it separates — in the main dock 
   which is the panel's own path whenever it is the active tab. The landing console is a page
   tab too, and it is what the dock lands on when the last tab closes — **every "New thread"
   gesture mints a thread instead** (`actions.startThreadIn`, so ⌘N twice is two threads). The
-  one console that is spent is the one a thread was started from: `consumeConsole` runs on the
-  chat route effect, *before* the chat opens (opening it is what makes it active) and only for
-  a routed draft, which is what the console mints before it sends. The tab's mark is its
+  console is spent by what it opens: navigating a New tab page always lands in that tab
+  (whatever `tabNavigation` says) and never goes on its Back, which would mint a fresh draft
+  rather than return to anything. `consumeConsole` is gone — it had no caller. The tab's mark is its
   sidebar row's (`PageIcon` in `panel-kinds.tsx`); its title is written forward only, so a
   restored tab never flashes "Page".
 - **The Preview panel is a viewer and editor for project files and diffs, never a browser.** A mention,
@@ -2028,7 +2061,7 @@ double-click on a divider evens out the views it separates — in the main dock 
   A commit: message + files at the left, its hunks (read-only) at the right. The log omits
   `refs/stash` (`--branches --remotes --tags HEAD`, not `--all`), whose synthetic commits would
   read as history. **Nothing loads whole**: branches, remotes and tags are pages of `GET …/git/refs?kind&offset&limit&q` (`git.refsPage`, newest first, the checked-out branch pinned; a collapsed group asks for nothing) and the commit table pages the log with `skip` - both through an IntersectionObserver sentinel at the foot, so a repository with thousands of refs costs one page. The repository picker is a `ui/Select`, and `GitRepo.worktree` (git dir ≠ common dir, `git.isLinkedWorktree`) draws a WORKTREE badge beside the name. The commit box is Sublime Merge's: a summary line (72-char counter), a description and a full-width Commit button, over the one `message` string. Below `@panel-lg` Locations is an overlay the table's toggle opens. The
-  Locations rows carry a right-click (long-press) menu - check out, merge into HEAD, rebase HEAD onto (a conflicting rebase is *aborted* server-side: the panel has no continue/abort, a conflicting merge is left for the conflict group), rename, delete; stash rows apply/pop/drop; tags delete (`git.refOp`). **The four panes are a dockview of their own** (`scm/scm-dock.tsx`, the thread dock's recipe one level in: `.dock-nested`, a closed world, `--dock-header-overlap` zeroed because a custom property inherits): Locations, History, Files and Diff are panels the reader can hide (the tab's close or the Panels menu), drag into each other's strip, split and resize; the arrangement is device-local (`lib/workspace/scm-dock.ts`). `GitWorkspace` builds each pane as a node and hands them down through a context, because every pane reads the one selection. A panel narrower than `@panel-sm` stacks them as one group's tabs and never saves that layout. Opening Source Control from the thread dock gives it 70% of the dock's width (`place` in `thread-dock.tsx`). The Monaco side-by-side diff is still one click away ("Full diff"). `HistorySection` and
+  Locations rows carry a right-click (long-press) menu - check out, merge into HEAD, rebase HEAD onto (a conflicting rebase is *aborted* server-side: the panel has no continue/abort, a conflicting merge is left for the conflict group), rename, delete; stash rows apply/pop/drop; tags delete (`git.refOp`). **The four panes are a dockview of their own** (`scm/scm-dock.tsx`, the thread dock's recipe one level in: `.dock-nested`, a closed world, `--dock-header-overlap` zeroed because a custom property inherits): Locations, History, Files and Diff are panels the reader can hide (the tab's close or the Panels menu), drag into each other's strip, split and resize; the arrangement is device-local (`lib/workspace/scm-dock.ts`). **The default is diff-first**: the Diff is a full-height pane filling everything right of a ~300px column, Files on top of that column and History under it, because the changes are what the panel is opened for. **Locations is dockview's left edge group, not a grid pane**: a 220px column (160-420) that collapses to a 40px rail and reopens at the width it had, its strip turned on its side with the tab as the toggle (dockview folds it on click; Enter/Space are ours, since dockview spends them on `setActive`, and the tab carries `aria-expanded`). Width and fold are in the saved layout. It is `autoReveal`, so hiding Locations takes the rail with it, and the narrow stack moves it into the one group like any pane. `.dock-nested` is on the wrapper as well as the grid because an edge group is built in a shell *around* the grid element, outside the class; and a grid pane is never added with no position, because dockview's default is the active group, which can be the Locations column. The store key is versioned (`daedalus.scm.dock.v3`) so a layout cut around an older default does not survive the change. `GitWorkspace` builds each pane as a node and hands them down through a context, because every pane reads the one selection. A panel narrower than `@panel-sm` stacks them as one group's tabs and never saves that layout. Opening Source Control from the thread dock gives it 70% of the dock's width (`place` in `thread-dock.tsx`). The Monaco side-by-side diff is still one click away ("Full diff"). `HistorySection` and
   `CommitGraph` (the old sidebar history) are no longer drawn.
 - **The working set is grouped rows, not a tree** (`thread-view/source-control.tsx`): each row
   is the file's name, its folder dimmed beside it, and its `+/−` lines (`git diff --numstat`,
@@ -2218,8 +2251,8 @@ double-click on a divider evens out the views it separates — in the main dock 
   shell, which the panel keeps titling after its project. The **live** half is the store's —
   `state.sessions` already carries every thread with its process state, so the thread list,
   the running/waiting dots and the scheduled rows need no request and are right the moment a
-  turn starts; the status reading is the sidebar's exactly (`turnActive` ?? `promptActive`,
-  a pending permission or elicitation outranking both). The **settled** half exists only in
+  turn starts; the status reading is the sidebar's exactly (live socket, then `liveStatus`,
+  then the row's `promptActive`, a pending permission or elicitation outranking all three). The **settled** half exists only in
   SQLite and arrives as one `GET /api/projects/:id/stats` (`server/src/project-stats.ts`,
   `lib/workspace/project-stats.ts`) — one route, so the page paints once, refetched on mount
   and by Refresh and **never on a timer**: nothing in it is worth a poll, and the half that
@@ -2260,7 +2293,16 @@ one per project, shared by every panel, device and agent). The agent half is
 - **Its own socket, not the thread's** (`lib/workspace/browser-socket.ts`, one per panel):
   `/browser?projectId=&token=[&sessionId=]`, beside `/terminal`, because a frame stream is not a
   journal. Binary messages are screencast frames (a small header plus a JPEG), decoded with
-  `createImageBitmap` onto a canvas; while one decodes only the newest arrival is kept. JSON
+  `createImageBitmap` onto a canvas; while one decodes only the newest arrival is kept. **Frames
+  are paced end to end**: when `hello.frameAcks` says so, the socket sends a `frameAck` for every
+  frame it draws or skips, the server keeps at most two unacked per viewer (holding the newest),
+  and Chrome's own `screencastFrameAck` waits until some watcher has room — so a slow link drops
+  frames at the source instead of queueing seconds of them. The cast is ~30 fps at quality 60
+  (`SCREENCAST`). **Motion is merged, never queued** (`coalesceInput` in the protocol): the socket
+  holds mouse moves and wheels for one animation frame, and the server folds motion that queued
+  behind a busy Chrome into the command still waiting; a press, key or modifier change is a
+  boundary, so order survives. Each `Input.*` waits for Chrome to draw, and a trackpad's wheel
+  sent one event at a time kept the page scrolling after the hand stopped. JSON
   state (tabs, front tab, dialog, agent activity, viewport) is absolute, so a late viewer is
   right after the next message. The wire contract is `@daedalus/browser-protocol`, compiled into
   both halves. Close codes 4003 (no Chrome) and 4004 (no project) are not retried; anything
@@ -2471,9 +2513,10 @@ enabled ones), the landing chips and the palette name the same noun. Code is
   row's `sessions.context`), all derived per request and never stored; `sameRow` compares
   them so a refresh that changed one reaches the page. **The live thread outranks the
   snapshot** wherever a tab holds one (`phase.kind === "live"`), which is also why
-  `threadStatus` now lights the sidebar's "Needs you" for a thread nobody has open. The
-  snapshot only moves when the list is re-read, so the page re-reads it on mount, on Refresh
-  and every 15s while the document is visible.
+  `threadStatus` now lights the sidebar's "Needs you" for a thread nobody has open. Between
+  the two sits `liveStatus` from the server events socket, which moves `waiting`, `held` and
+  the rest without a re-read; the snapshot itself only moves when the list is re-read, so the
+  page still re-reads it on mount, on Refresh and every 15s while the document is visible.
 - The page reads the whole store through one selector that returns a `Map` keeping its
   identity until a reading moves (`useReadings`, the `useThreadStatuses` shape), because
   `state.threads` is replaced on every streamed token. Rows are a table from `@panel-md` and

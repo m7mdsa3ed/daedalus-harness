@@ -23,17 +23,40 @@ import {
   resolveThreadStart,
   saveThreadDefaults,
 } from "../thread-defaults"
-import { api, inSpace, profileAgentIds, type Profile, type Project, type SessionMeta } from "../settings"
+import { api, connectedServers, inSpace, profileAgentIds, type Profile, type Project, type SessionMeta } from "../settings"
 import { emptyThread } from "../store"
 import { loadActiveSpace } from "../spaces"
-import { patchDraft, rememberDraft } from "../draft-sessions"
+import { forgetDraft, patchDraft, rememberDraft } from "../draft-sessions"
+import { recordSession } from "../server-map"
 import { saveDraft, loadDraft } from "../drafts"
 import { appMetaQuery } from "../queries/surfaces"
 import { cancelPrewarm as cancelWarm, schedulePrewarm } from "../prewarm"
 import type { ActionsCore } from "./core"
 
 export function draftActions(core: ActionsCore) {
-  const { settings, dispatch, catalog, queryClient } = core
+  const { settings, dispatch, catalog, queryClient, serverOf, serverOfMeta } = core
+
+  /** The server a project lives on: its own stamp (the unified project list
+      sets it), else the primary. */
+  const serverOfProject = (project: Pick<Project, "id" | "serverId"> | undefined) =>
+    (project?.serverId && connectedServers().find((s) => s.id === project.serverId)) || settings
+
+  /** A project by id, wherever it lives — the primary's list first, then every
+      other connected server's cached list. */
+  const findProject = (projectId: string | undefined): Project | undefined => {
+    if (!projectId) return undefined
+    for (const server of connectedServers()) {
+      const hit = catalog.projects(server).find((p) => p.id === projectId)
+      if (hit) return server.id === settings.id ? hit : { ...hit, serverId: server.id }
+    }
+    return undefined
+  }
+
+  /** Every connected server's projects, each stamped. */
+  const allProjects = (): Project[] =>
+    connectedServers().flatMap((server) =>
+      catalog.projects(server).map((p) => (server.id === settings.id ? p : { ...p, serverId: server.id }))
+    )
 
   /**
    * Publish picks onto the project the thread is about to run in, so they are
@@ -99,7 +122,7 @@ export function draftActions(core: ActionsCore) {
       }
     }
     if (Object.keys(patch).length === 0) return
-    saveProjectDefaults(settings, queryClient, projectId, patch)
+    saveProjectDefaults(serverOfProject(findProject(projectId)), queryClient, projectId, patch)
   }
 
   /**
@@ -124,7 +147,7 @@ export function draftActions(core: ActionsCore) {
     if (!profileId || !agentId) return
     const held = project.defaults ?? emptyDefaults()
     if (held.profileId === profileId && held.agentId === agentId) return
-    saveProjectDefaults(settings, queryClient, project.id, { profileId, agentId })
+    saveProjectDefaults(serverOfProject(project), queryClient, project.id, { profileId, agentId })
   }
 
   /**
@@ -142,7 +165,7 @@ export function draftActions(core: ActionsCore) {
   const publishConfigOption = (id: string, configId: string, value: string | boolean) => {
     const draft = core.getState().sessions.find((s) => s.id === id)
     if (!draft?.projectId) return
-    saveProjectDefaults(settings, queryClient, draft.projectId, {
+    saveProjectDefaults(serverOfMeta(draft), queryClient, draft.projectId, {
       configChoices: { ...draft.configChoices, [configId]: value },
     })
   }
@@ -181,6 +204,9 @@ export function draftActions(core: ActionsCore) {
   }): string => {
     const { project, profile, model, effort } = opts
     const id = opts.id ?? uuid()
+    /* Born on its project's server, and lives there: the create, every pick
+       and every read of its catalog go to the server that holds the project. */
+    const server = serverOfProject(project)
     /* The project's start defaults, which `resolveThreadStart` has already
        resolved the (profile, agent) pair against — the caller passes the
        model/effort that survived that resolution. The other fields are the
@@ -214,13 +240,15 @@ export function draftActions(core: ActionsCore) {
       promptActive: false,
       cursor: 0,
       draft: true,
+      ...(server.id !== settings.id ? { serverId: server.id } : {}),
       ...tools,
       ...(opts.aside ? { forkedFromSessionId: opts.aside.of, asideQuote: opts.aside.quote } : {}),
       ...(opts.taskId ? { taskId: opts.taskId } : {}),
     }
+    recordSession(id, server.id)
     dispatch({ type: "draft-session", session })
     dispatch({ type: "thread-reset", id, thread: { ...emptyThread } })
-    rememberDraft(settings.id, session)
+    rememberDraft(server.id, session)
     /* The one place a draft is minted, so the one place this has to happen: a
        project that had named no pair has just had one resolved *for* it, and
        without keeping it every thread here would resolve the same fallback
@@ -244,15 +272,17 @@ export function draftActions(core: ActionsCore) {
       /* A caller that names a project gets it; the fallbacks stay inside the
          space in front of you, then anywhere rather than nowhere. */
       const space = loadActiveSpace(settings.id)
-      const all = catalog.projects()
-      const inActive = space ? all.filter((p) => inSpace(p, space)) : all
+      const all = allProjects()
+      /* Spaces are the primary's rows, so another server's project is in none
+         of them — and so in every one, as a project with no space is. */
+      const inActive = space ? all.filter((p) => p.serverId || inSpace(p, space)) : all
       const project =
         (opts.projectId ? all.find((p) => p.id === opts.projectId) : undefined) ??
         inActive.find((p) => p.id === loadThreadDefaults().projectId) ??
         inActive[0] ??
         all[0]
       if (!project) return null
-      const start = resolveThreadStart(project.defaults ?? emptyDefaults(), catalog.profiles())
+      const start = resolveThreadStart(project.defaults ?? emptyDefaults(), catalog.profiles(serverOfProject(project)))
       if (!start) return null
       const id = newDraftThread({ project, ...start, id: opts.id, taskId: opts.taskId })
       // Words the person can send as they are, or change first.
@@ -270,8 +300,8 @@ export function draftActions(core: ActionsCore) {
      */
     startAside(parentId: string, quote: string): string | null {
       const parent = core.getState().sessions.find((s) => s.id === parentId)
-      const project = catalog.projects().find((p) => p.id === parent?.projectId)
-      const profile = catalog.profiles().find((p) => p.id === parent?.profileId)
+      const project = findProject(parent?.projectId)
+      const profile = parent ? catalog.profiles(serverOfMeta(parent)).find((p) => p.id === parent.profileId) : undefined
       if (!parent || !project || !profile) return null
       const id = newDraftThread({
         project,
@@ -306,7 +336,8 @@ export function draftActions(core: ActionsCore) {
       force = false
     ) {
       if (!agentId) return
-      const key = optionKey(profileId, agentId)
+      const server = serverOfProject(findProject(projectId))
+      const key = optionKey(profileId, agentId, server.id === settings.id ? undefined : server.id)
       if (!force && (alreadyAsked(key) || freshAgentOptions(key))) return
       // Re-asking over a stale set answers for the whole set, like a refresh.
       const replace = force || loadAgentOptions(key).base.length > 0
@@ -318,7 +349,7 @@ export function draftActions(core: ActionsCore) {
           modes?: acp.SessionModeState | null
           commands?: acp.AvailableCommand[]
           expiresAt?: number | null
-        }>(settings, `/api/profiles/${profileId}/options${force ? "?refresh=1" : ""}`, {
+        }>(server, `/api/profiles/${profileId}/options${force ? "?refresh=1" : ""}`, {
           method: "POST",
           body: JSON.stringify({ projectId, agentId }),
         })
@@ -393,9 +424,9 @@ export function draftActions(core: ActionsCore) {
       const moved = next.projectId !== undefined && next.projectId !== before?.projectId
       if (moved) {
         saveThreadDefaults({ projectId: next.projectId })
-        const target = catalog.projects().find((p) => p.id === next.projectId)
+        const target = findProject(next.projectId)
         const d = target?.defaults ?? emptyDefaults()
-        const start = target && resolveThreadStart(d, catalog.profiles())
+        const start = target && resolveThreadStart(d, catalog.profiles(serverOfProject(target)))
         if (start) {
           /* The selectors name the option set of the pair the project named; a
              fallback pair has never heard of them (see `resolveThreadStart`). */
@@ -418,15 +449,45 @@ export function draftActions(core: ActionsCore) {
           remember = false
         }
       }
-      dispatch({ type: "configure-draft", id, next })
+      /* A project on another server moves the draft there: it will be created
+         where its project lives, and everything it carries from here on is
+         that server's. The stored row moves stores with it. */
+      const fromServer = serverOf(id)
+      const toServer = moved ? serverOfProject(findProject(next.projectId)) : fromServer
+      const crossed = toServer.id !== fromServer.id
+      if (crossed) {
+        if (!next.profileId) {
+          /* The target project's pair could not be resolved (its server's
+             profiles have not loaded): the old server's ids mean nothing
+             there, so none is carried rather than a wrong one. */
+          next = { ...next, profileId: "", model: "", effort: "", modeId: undefined, configChoices: {}, helperModels: [] }
+        }
+        recordSession(id, toServer.id)
+        cancelWarm(fromServer, id)
+      }
+      dispatch({
+        type: "configure-draft",
+        id,
+        next,
+        ...(crossed ? { serverId: toServer.id === settings.id ? undefined : toServer.id } : {}),
+      })
       /* The same rescope the reducer applies: a different agent or profile is a
          different set of settings, so the picks made against the old one must
          not come back with the row on the next reload. */
       const rescoped = next.agentId !== undefined || next.profileId !== undefined
-      patchDraft(settings.id, id, {
-        ...(rescoped ? { configChoices: undefined, modeId: undefined, helperModels: undefined } : null),
-        ...next,
-      })
+      if (crossed) {
+        const row = core.getState().sessions.find((s) => s.id === id)
+        forgetDraft(fromServer.id, id)
+        if (row) {
+          const moved: SessionMeta = { ...row, ...next, serverId: toServer.id === settings.id ? undefined : toServer.id }
+          rememberDraft(toServer.id, moved)
+        }
+      } else {
+        patchDraft(fromServer.id, id, {
+          ...(rescoped ? { configChoices: undefined, modeId: undefined, helperModels: undefined } : null),
+          ...next,
+        })
+      }
       const current = core.getState().sessions.find((s) => s.id === id)
       if (current && remember) publish(next, current)
       /* A pick here can make the warm process a different one — so it stops
@@ -438,8 +499,8 @@ export function draftActions(core: ActionsCore) {
          store is written in a layout effect, so a read here is the row from
          *before* this dispatch. */
       const profileId = next.profileId ?? before?.profileId
-      const ownsCatalog = (catalog.profiles().find((p) => p.id === profileId)?.models.length ?? 0) > 0
-      if (dropsSpawn(next, ownsCatalog)) cancelWarm(settings, id)
+      const ownsCatalog = (catalog.profiles(toServer).find((p) => p.id === profileId)?.models.length ?? 0) > 0
+      if (dropsSpawn(next, ownsCatalog)) cancelWarm(toServer, id)
     },
 
     /** Ask for this draft's agent process early, so its first message resumes
@@ -483,15 +544,16 @@ export function draftActions(core: ActionsCore) {
            travel *now*, because the process is spawned on them. */
         const now = core.getState().sessions.find((s) => s.id === id)
         if (!now?.draft || !loadDraft(id).trim()) return
+        const server = serverOf(id)
         void queryClient
-          .ensureQueryData(appMetaQuery(settings))
+          .ensureQueryData(appMetaQuery(server))
           .then((meta) => {
             if (!meta.features?.includes("draftPrewarm")) return
             /* Asked again, after the await: a draft sent or deleted while the
                meta was in flight has an id `create` already owns. */
             const latest = core.getState().sessions.find((s) => s.id === id)
             if (!latest?.draft || !loadDraft(id).trim()) return
-            return api<{ ok: boolean }>(settings, "/api/prewarm", {
+            return api<{ ok: boolean }>(server, "/api/prewarm", {
               method: "POST",
               body: JSON.stringify({
                 id,
@@ -519,7 +581,7 @@ export function draftActions(core: ActionsCore) {
     cancelPrewarm(id: string) {
       const draft = core.getState().sessions.find((s) => s.id === id)
       if (!draft?.draft) return
-      cancelWarm(settings, id)
+      cancelWarm(serverOf(id), id)
     },
   }
 }

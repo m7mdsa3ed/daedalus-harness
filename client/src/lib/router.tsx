@@ -94,10 +94,26 @@ export function routedThreadId(pathname: string, search: string): string | null 
 
 let navigateFn: NavigateFunction | null = null
 
+/* ── "The reader picked this thread" ──
+   A navigation a person made by choosing a thread (a sidebar row, ⌘K, a link
+   in a page, a notification) is `navigateTo(path, { pick: true })` and
+   carries this in its history state, and only such
+   a navigation may ask "this tab or a new one?" (`tabNavigation: "ask"`). A
+   thread the app opens on its own — a fork, a reload, a draft being minted, the
+   browser's Back — never asks. History state rather than a flag beside the
+   call, because the route effect that lands it runs a render later. */
+const PICKED = Object.freeze({ pick: true })
+
+/** Whether a location's state says the reader picked it (see `PICKED`). */
+export function isPicked(state: unknown): boolean {
+  return !!state && typeof state === "object" && (state as { pick?: unknown }).pick === true
+}
+
+
 /** Navigate from outside React (notifications, dock callbacks). Before the
     bridge mounts — or after it unmounts — a full page load still lands right. */
-export function navigateTo(path: string, options?: { replace?: boolean }): void {
-  if (navigateFn) void navigateFn(path, { replace: options?.replace })
+export function navigateTo(path: string, options?: { replace?: boolean; pick?: boolean }): void {
+  if (navigateFn) void navigateFn(path, { replace: options?.replace, state: options?.pick ? PICKED : undefined })
   // assign() to the current URL is a full reload — and a caller that fires
   // before the bridge mounts (the dock restoring its layout) would loop it.
   else if (path !== location.pathname + location.search) location.assign(path)

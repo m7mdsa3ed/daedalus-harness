@@ -215,7 +215,7 @@ export function makeThreadCallbacks(
          full options. */
       if (meta?.profileId && meta.agentId && (configOptions?.length || modes)) {
         saveAgentOptions(
-          optionKey(meta.profileId, meta.agentId),
+          optionKey(meta.profileId, meta.agentId, meta.serverId),
           configOptions ?? [],
           modes ?? undefined
         )
@@ -224,7 +224,7 @@ export function makeThreadCallbacks(
          the next draft on this pair has to know whether an image will reach
          the model before it has a process to ask. */
       if (meta?.profileId && meta.agentId && promptCapabilities) {
-        savePromptCapabilities(optionKey(meta.profileId, meta.agentId), promptCapabilities)
+        savePromptCapabilities(optionKey(meta.profileId, meta.agentId, meta.serverId), promptCapabilities)
       }
     },
     /* The thread was moved to another profile, model or effort with nothing

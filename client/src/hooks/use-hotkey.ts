@@ -3,45 +3,98 @@ import * as React from "react"
 import { useBinding } from "@/lib/keybindings"
 import { matchesChord, type ShortcutId } from "@/lib/shortcuts"
 
+export type HotkeyScope = "modal" | "composer" | "panel" | "global"
+
+const SCOPE_ORDER: readonly HotkeyScope[] = ["modal", "composer", "panel", "global"]
+
+interface HotkeyEntry {
+  scope: HotkeyScope
+  chords: readonly string[]
+  allowRepeat: boolean
+  override: boolean
+  handlerRef: React.RefObject<(event: KeyboardEvent) => boolean | void>
+}
+
+const entries = new Set<HotkeyEntry>()
+
+function dispatch(event: KeyboardEvent): void {
+  if (event.defaultPrevented) return
+  // Snapshot per scope in reverse insertion order so later-mounted handlers
+  // within the same scope run first, matching React effect mount order.
+  for (const scope of SCOPE_ORDER) {
+    const list: HotkeyEntry[] = []
+    for (const entry of entries) {
+      if (entry.scope === scope) list.push(entry)
+    }
+    for (let i = list.length - 1; i >= 0; i--) {
+      const entry = list[i]
+      if (event.repeat && !entry.allowRepeat) continue
+      if (!entry.chords.some((chord) => matchesChord(event, chord))) continue
+      if (entry.handlerRef.current(event) === false) continue
+      if (entry.override) event.preventDefault()
+      return
+    }
+  }
+}
+
+function registerEntry(entry: HotkeyEntry): () => void {
+  if (entries.size === 0) {
+    window.addEventListener("keydown", dispatch)
+  }
+  entries.add(entry)
+  return () => {
+    entries.delete(entry)
+    if (entries.size === 0) {
+      window.removeEventListener("keydown", dispatch)
+    }
+  }
+}
+
+export interface HotkeyOptions {
+  enabled?: boolean
+  allowRepeat?: boolean
+  scope?: HotkeyScope
+  override?: boolean
+}
+
 /**
- * Bind one or more chords on `window`.
+ * Bind one or more chords through the central `window` keydown dispatcher.
  *
- * The handler is held in a ref, so the listener is attached once and still sees
- * the current closure — the pattern app-shell already used by hand for the
- * new-thread key. `enabled` is how a shortcut gets scoped: several transcripts
- * can be mounted in the dock at once, and only the one the URL points at may
- * answer for Escape.
+ * The handler is held in a ref, so the entry is registered once and still sees
+ * the current closure. `enabled` is how a shortcut gets scoped: several
+ * transcripts can be mounted in the dock at once, and only the one the URL
+ * points at may answer for Escape.
  *
- * An event another handler already claimed (`preventDefault`) is left alone, so
- * a component that owns a key locally — the slash menu's arrows, a dialog's
- * Escape — always wins over a global binding.
+ * Returning `false` declines the key: nothing is cancelled and dispatch
+ * continues to lower-priority handlers.
  */
 export function useHotkey(
   chords: string | readonly string[],
-  handler: (event: KeyboardEvent) => void,
-  options?: { enabled?: boolean; allowRepeat?: boolean }
+  handler: (event: KeyboardEvent) => boolean | void,
+  options?: HotkeyOptions
 ): void {
   const enabled = options?.enabled ?? true
   const allowRepeat = options?.allowRepeat ?? false
+  const scope = options?.scope ?? "global"
+  const override = options?.override ?? false
   // A literal array argument is a new array every render; its contents are what
   // the effect actually depends on.
   const key = typeof chords === "string" ? chords : chords.join(" ")
-  const list = React.useMemo(() => key.split(" "), [key])
+  const list = React.useMemo(() => (key ? key.split(" ") : []), [key])
 
   const ref = React.useRef(handler)
   ref.current = handler
 
   React.useEffect(() => {
-    if (!enabled) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return
-      if (event.repeat && !allowRepeat) return
-      if (!list.some((chord) => matchesChord(event, chord))) return
-      ref.current(event)
-    }
-    window.addEventListener("keydown", onKeyDown)
-    return () => window.removeEventListener("keydown", onKeyDown)
-  }, [enabled, allowRepeat, list])
+    if (!enabled || list.length === 0) return
+    return registerEntry({
+      scope,
+      chords: list,
+      allowRepeat,
+      override,
+      handlerRef: ref,
+    })
+  }, [enabled, allowRepeat, scope, override, list])
 }
 
 /**
@@ -63,17 +116,10 @@ export function useHotkey(
 export function useShortcut(
   id: ShortcutId,
   handler: (event: KeyboardEvent) => boolean | void,
-  options?: { enabled?: boolean; allowRepeat?: boolean }
+  options?: { enabled?: boolean; allowRepeat?: boolean; scope?: HotkeyScope }
 ): void {
   const { chords, override } = useBinding(id)
-  useHotkey(
-    chords,
-    (event) => {
-      if (handler(event) === false) return
-      if (override) event.preventDefault()
-    },
-    options
-  )
+  useHotkey(chords, handler, { ...options, override })
 
   /* The same handler, reached without a key: the desktop shell's native menu,
      tray and quick-entry hotkey name a shortcut, not a chord (`runShortcut`). */

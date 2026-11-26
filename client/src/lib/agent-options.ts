@@ -2,6 +2,7 @@ import type * as acp from "@daedalus/acp"
 
 import { createLocalStore, createStore } from "./local-store"
 import { flattenSelectOptions } from "./session-options"
+import { loadSettings } from "./settings"
 
 /* ── What an agent can be configured with ──
    ACP config options come from a *running* agent, and a thread that has not
@@ -30,8 +31,15 @@ import { flattenSelectOptions } from "./session-options"
 const STORAGE_KEY = "ui.agentOptions.v5"
 
 /** The store's key for one (profile, agent) pair. Every reader and writer
-    below takes this rather than a bare profile id. */
-export const optionKey = (profileId: string, agentId: string): string => `${profileId}:${agentId}`
+    below takes this rather than a bare profile id.
+
+    `serverId` is the pair's server when it is not the primary. Profile ids are
+    UUIDs, but the virtual Defaults are `default:<agentId>` on every server —
+    and two servers' `default:claude-code` can run different builds behind
+    different logins, so the second must not read the first's answer. Absent
+    for the primary, so every key this device already holds still matches. */
+export const optionKey = (profileId: string, agentId: string, serverId?: string): string =>
+  serverId && serverId !== loadSettings()?.id ? `${serverId}/${profileId}:${agentId}` : `${profileId}:${agentId}`
 
 /** A pick made on a draft, waiting for a session to apply it to. */
 export type ConfigChoices = Record<string, string | boolean>
@@ -367,8 +375,12 @@ export function clearAgentOptions(): void {
     `<profileId>:<agentId>`, so a profile's entries are the ones under its id. */
 export function pruneAgentOptions(profileIds: Iterable<string>): void {
   const live = new Set(profileIds)
+  /* Only the primary's keys: another server's (`<serverId>/…`) are not
+     answered for by the primary's profile list. */
   const kept = Object.fromEntries(
-    Object.entries(store.get()).filter(([key]) => live.has(key.slice(0, key.lastIndexOf(":"))))
+    Object.entries(store.get()).filter(
+      ([key]) => key.includes("/") || live.has(key.slice(0, key.lastIndexOf(":")))
+    )
   )
   if (Object.keys(kept).length !== Object.keys(store.get()).length) store.set(kept)
 }

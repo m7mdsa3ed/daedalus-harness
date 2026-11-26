@@ -6,13 +6,7 @@ import { BellIcon, BellOffIcon, BellRingIcon, CheckCircle2Icon, CircleAlertIcon,
 import { Button } from "@/components/ui/button"
 import { DataTable, TitleCell, type DataTableColumnMeta, type TableAction } from "@/components/ui/data-table"
 import type { ColumnDef } from "@/lib/table"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { Switch } from "@/components/ui/switch"
 import {
   requestSystemNotifications,
@@ -21,8 +15,7 @@ import {
   useNotificationPrefs,
   type NotificationPrefs,
 } from "@/lib/notifications"
-import { loadSettings } from "@/lib/settings"
-import { setupPush, teardownPush } from "@/lib/push"
+import { setupPushAll, teardownPushAll } from "@/lib/push"
 import { Notice } from "@/components/notice"
 import { Group, PageHeader, Row, Section, StatusBadge } from "./primitives"
 import { sectionMeta } from "./sections"
@@ -69,8 +62,7 @@ const THREAD_EVENT_ROWS: {
 function toggleSystem(checked: boolean) {
   if (!checked) {
     setNotificationPref("system", false)
-    const settings = loadSettings()
-    if (settings) void teardownPush(settings)
+    void teardownPushAll()
     return
   }
   void requestSystemNotifications().then((granted) => {
@@ -78,8 +70,7 @@ function toggleSystem(checked: boolean) {
       setNotificationPref("system", true)
       // The same grant opens server push — register this device
       // now (a no-op when the server has no FCM configured).
-      const settings = loadSettings()
-      if (settings) void setupPush(settings)
+      void setupPushAll()
     } else
       toast.error("Notifications are blocked", {
         description:
@@ -234,8 +225,8 @@ export function NotificationsPage() {
           title="Send test"
           subtitle="Shows one now, as if it had happened on another thread. The switches below are ignored for the test."
         >
-          <DropdownMenu>
-            <DropdownMenuTrigger
+          <Panel>
+            <PanelTrigger
               render={
                 <Button variant="outline" size="sm" className="pointer-coarse:h-11">
                   <BellIcon data-icon="inline-start" />
@@ -243,14 +234,14 @@ export function NotificationsPage() {
                 </Button>
               }
             />
-            <DropdownMenuContent align="end" className={MENU_WIDTH}>
+            <PanelContent align="end" className={MENU_WIDTH}>
               {THREAD_EVENT_ROWS.map(({ key, title }) => (
-                <DropdownMenuItem key={key} onClick={() => testThreadNotification(key)}>
+                <PanelItem key={key} onClick={() => testThreadNotification(key)}>
                   {title}
-                </DropdownMenuItem>
+                </PanelItem>
               ))}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
+              <PanelSeparator />
+              <PanelItem
                 onClick={() =>
                   THREAD_EVENT_ROWS.forEach(({ key }, index) =>
                     // Spaced out so the stack is readable rather than a pile of
@@ -260,9 +251,9 @@ export function NotificationsPage() {
                 }
               >
                 One of each
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+              </PanelItem>
+            </PanelContent>
+          </Panel>
         </Row>
       </Group>
       <Section label="Events" hint="Choose which thread events are announced.">

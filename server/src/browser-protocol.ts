@@ -2,7 +2,7 @@
  * The browser panel's wire contract (docs/plans/browser.md), written once and
  * compiled into both halves: the server directly, the client through the
  * `@daedalus/browser-protocol` alias, like `compat.ts`. This file is types plus
- * the frame header's encode/decode. It imports nothing and uses only
+ * the frame header's encode/decode and the input merge (`coalesceInput`). It imports nothing and uses only
  * `DataView`, `Uint8Array` and `TextEncoder`/`TextDecoder`, which exist in Node
  * and the browser alike.
  *
@@ -263,6 +263,11 @@ export interface BrowserHelloMessage {
   viewerId: string;
   /** `browser.version()`, e.g. "Chrome/151.0.7922.137". */
   browserVersion: string;
+  /** The server paces frames by `frameAck`: a viewer that sends one for every
+      binary frame it is done with gets at most a couple unacked, and the newest
+      waits for room rather than queueing in the socket. Absent on an older
+      server, whose viewers send no acks. */
+  frameAcks?: boolean;
 }
 
 /** Every open tab, in strip order. Absolute. */
@@ -468,7 +473,15 @@ export interface BrowserWatchCommand {
   tabId: BrowserTabId | null;
 }
 
+/** "I am done with one binary frame" -- drawn, skipped or replaced by a newer
+    one -- sent once per frame received, only when `hello.frameAcks` says the
+    server reads them. Handled on arrival, never queued behind input. */
+export interface BrowserFrameAckCommand {
+  type: "frameAck";
+}
+
 export type BrowserCommand =
+  | BrowserFrameAckCommand
   | BrowserNavigateCommand
   | BrowserTabCommand
   | BrowserViewportCommand
@@ -478,6 +491,35 @@ export type BrowserCommand =
   | BrowserTextCommand
   | BrowserDialogCommand
   | BrowserWatchCommand;
+
+/** One command for two consecutive ones, or null when they must both run.
+    Motion is the only thing merged: a mouse move is superseded by the next
+    one (same tab, buttons and modifiers), and two wheels on one tab with the
+    same modifiers sum their deltas at the newer point. Each `Input.*` call
+    waits for Chrome to draw, so a trackpad's 60-120 events a second, sent one
+    by one, queue faster than they run and the page keeps scrolling after the
+    hand stops. Anything else -- a press, a key -- is a boundary, which is what
+    keeps the order a person made. Both halves use it: the panel per animation
+    frame, the server across whatever queued while Chrome was busy. */
+export function coalesceInput<T extends BrowserCommand>(prev: T, next: T): T | null {
+  const a: BrowserCommand = prev;
+  const b: BrowserCommand = next;
+  if (a.type === "wheel" && b.type === "wheel") {
+    if (a.tabId !== b.tabId || a.modifiers !== b.modifiers) return null;
+    return { ...next, deltaX: a.deltaX + b.deltaX, deltaY: a.deltaY + b.deltaY };
+  }
+  if (
+    a.type === "mouse" &&
+    b.type === "mouse" &&
+    a.event === "mouseMoved" &&
+    b.event === "mouseMoved" &&
+    a.tabId === b.tabId &&
+    a.buttons === b.buttons &&
+    a.modifiers === b.modifiers
+  )
+    return next;
+  return null;
+}
 
 // ---------------------------------------------------------------------------
 // REST

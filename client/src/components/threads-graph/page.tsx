@@ -24,10 +24,10 @@ import { Spinner } from "@/components/ui/spinner"
 import { useIsMobile } from "@/hooks/use-device"
 import type { Actions } from "@/lib/actions"
 import { InteractiveFlowchart } from "@/lib/openui/interactive-flowchart"
-import { useAgents, useProjects } from "@/lib/queries/catalog"
+import { useAgents, useAllProjects } from "@/lib/queries/catalog"
 import { projectPath, threadPath } from "@/lib/router"
 import { activityAt, relativeAge, type SessionMeta } from "@/lib/settings"
-import { agentState, type AgentState } from "@/lib/thread/statuses"
+import { agentStateIn, type AgentState } from "@/lib/thread/statuses"
 import {
   isActiveState,
   needsYouState,
@@ -47,7 +47,7 @@ type Direction = "down" | "right"
 
 export function ThreadsGraphPage({ actions, loading }: { actions: Actions; loading: boolean }) {
   const navigate = useNavigate()
-  const projects = useProjects()
+  const projects = useAllProjects()
   const agents = useAgents()
   const mobile = useIsMobile()
   const [scope, setScope] = React.useState<GraphScope>("active")
@@ -59,7 +59,7 @@ export function ThreadsGraphPage({ actions, loading }: { actions: Actions; loadi
 
   const states = React.useMemo(() => {
     const map = new Map<string, AgentState>()
-    for (const s of state.sessions) map.set(s.id, agentState(s, state.threads[s.id]))
+    for (const s of state.sessions) map.set(s.id, agentStateIn(state, s))
     return map
   }, [state])
 

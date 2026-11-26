@@ -41,7 +41,7 @@
    the reader is currently anchored on. Two hooks replace its DOM archaeology. */
 import * as React from "react"
 import { useTranscriptJump } from "@/components/thread-view/dormant"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { useCoarsePointer } from "@/hooks/use-device"
 import type { TurnTick } from "@daedalus/protocol"
 import type { ThreadItem } from "@/lib/store"
@@ -324,7 +324,7 @@ export const ThreadRail = React.memo(function ThreadRail({
   const preview = sel ? ticks[sel.index] : null
 
   return (
-    <Popover open={preview !== null} triggerId="turn-rail-anchor">
+    <Panel open={preview !== null} triggerId="turn-rail-anchor">
       <div
         ref={hostRef}
         aria-label="Turns"
@@ -345,7 +345,7 @@ export const ThreadRail = React.memo(function ThreadRail({
             band: it supplies the geometry and nothing else, so the scrub's
             own pointer capture on the strip stays untouched and a tap still
             reaches the tick beneath. */}
-        <PopoverTrigger
+        <PanelTrigger
           id="turn-rail-anchor"
           nativeButton={false}
           render={
@@ -461,7 +461,7 @@ export const ThreadRail = React.memo(function ThreadRail({
           readout, not a dialog — the scrub's own capture owns the pointer and
           a tap must still reach the tick beneath. Content swaps as the
           selection walks the detents; the positioner tracks the band. */}
-      <PopoverContent
+      <PanelContent layout="card"
         side={edge === "right" ? "left" : "right"}
         align="center"
         sideOffset={coarse ? 16 : 8}
@@ -491,7 +491,7 @@ export const ThreadRail = React.memo(function ThreadRail({
             )}
           </>
         )}
-      </PopoverContent>
-    </Popover>
+      </PanelContent>
+    </Panel>
   )
 })

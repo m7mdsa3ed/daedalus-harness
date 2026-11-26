@@ -30,17 +30,7 @@ import * as React from "react"
 import { AudioLines, ChevronDown, Mic, ScreenShare } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelCheckboxItem, PanelContent, PanelGroup, PanelLabel, PanelRadioGroup, PanelRadioItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { KEY_MARK } from "@/components/composer/indicator"
 import { MENU_WIDTH, MenuRow } from "@/components/menu-row"
 import { setComposerPrefs, useComposerPrefs } from "@/lib/composer-prefs"
@@ -130,8 +120,8 @@ export function VoiceButton({
       </Button>
       {/* The same control's other half: the key is the act, the fold is what it
           changes. Always drawn under a finger, where hover cannot reveal it. */}
-      <DropdownMenu open={open} onOpenChange={setOpen}>
-        <DropdownMenuTrigger
+      <Panel open={open} onOpenChange={setOpen}>
+        <PanelTrigger
           render={
             /* A plain button, not the row's `Button`: `icon-xs` states a fixed
                `size-6`, and a fold that is a third of a key wide cannot be
@@ -155,12 +145,12 @@ export function VoiceButton({
           }
         >
           <ChevronDown className="size-3" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" side="top" className={MENU_WIDTH}>
-          {/* DropdownMenuLabel is Base UI's Menu.GroupLabel: outside a group it
+        </PanelTrigger>
+        <PanelContent align="end" side="top" className={MENU_WIDTH}>
+          {/* PanelLabel is Base UI's Menu.GroupLabel: outside a group it
               throws (Base UI error #31). */}
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>Voice</DropdownMenuLabel>
+          <PanelGroup>
+            <PanelLabel>Voice</PanelLabel>
             <ModeRow
               label="Voice note"
               hint={dictation.supported ? "Dictate into the message" : (dictation.reason ?? "Not available here")}
@@ -194,51 +184,51 @@ export function VoiceButton({
                 setOpen(false)
               }}
             />
-          </DropdownMenuGroup>
+          </PanelGroup>
           {/* The recording's own settings, only while it is the picked mode: they
               change nothing for a note or a call. A change applies to the next
               recording, never to one already running. */}
           {current === "screen" && screen.supported && (
             <>
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>Recording quality</DropdownMenuLabel>
-                <DropdownMenuRadioGroup
+              <PanelSeparator />
+              <PanelGroup>
+                <PanelLabel>Recording quality</PanelLabel>
+                <PanelRadioGroup
                   value={prefs.screenQuality}
                   onValueChange={(value) => setComposerPrefs({ screenQuality: value as ScreenQuality })}
                 >
                   {SCREEN_QUALITIES.map((q) => (
-                    <DropdownMenuRadioItem key={q.id} value={q.id}>
+                    <PanelRadioItem key={q.id} value={q.id}>
                       <MenuRow label={q.label} hint={`Fits ${fitsFor(q.id)}`} />
-                    </DropdownMenuRadioItem>
+                    </PanelRadioItem>
                   ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>Frame rate</DropdownMenuLabel>
-                <DropdownMenuRadioGroup
+                </PanelRadioGroup>
+              </PanelGroup>
+              <PanelSeparator />
+              <PanelGroup>
+                <PanelLabel>Frame rate</PanelLabel>
+                <PanelRadioGroup
                   value={String(prefs.screenFps)}
                   onValueChange={(value) => setComposerPrefs({ screenFps: Number(value) as ScreenFps })}
                 >
                   {SCREEN_FPS.map((fps) => (
-                    <DropdownMenuRadioItem key={fps} value={String(fps)}>
+                    <PanelRadioItem key={fps} value={String(fps)}>
                       <MenuRow label={`${fps} fps`} />
-                    </DropdownMenuRadioItem>
+                    </PanelRadioItem>
                   ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuCheckboxItem
+                </PanelRadioGroup>
+              </PanelGroup>
+              <PanelSeparator />
+              <PanelCheckboxItem
                 checked={prefs.screenAudio}
                 onCheckedChange={(checked) => setComposerPrefs({ screenAudio: checked })}
               >
                 <MenuRow label="Record audio" hint="Tab or system sound, where the browser offers it" />
-              </DropdownMenuCheckboxItem>
+              </PanelCheckboxItem>
             </>
           )}
-        </DropdownMenuContent>
-      </DropdownMenu>
+        </PanelContent>
+      </Panel>
     </div>
   )
 }
@@ -263,13 +253,13 @@ function ModeRow({
   onPick: () => void
 }) {
   return (
-    <DropdownMenuCheckboxItem
+    <PanelCheckboxItem
       checked={checked}
       disabled={!offered}
       onCheckedChange={() => offered && onPick()}
     >
       <MenuRow icon={icon} label={label} hint={hint} />
-    </DropdownMenuCheckboxItem>
+    </PanelCheckboxItem>
   )
 }
 

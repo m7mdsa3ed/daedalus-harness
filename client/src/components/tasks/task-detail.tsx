@@ -29,7 +29,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import {
   ResponsiveDialog,
   ResponsiveDialogContent,
@@ -60,7 +60,7 @@ import {
 } from "@/lib/tasks-board"
 import type { Actions } from "@/lib/actions"
 import { AgentIcon } from "@/components/entity-icon"
-import { boardPath, threadPath } from "@/lib/router"
+import { boardPath, navigateTo, threadPath } from "@/lib/router"
 import { isListed } from "@/lib/settings"
 import { useStoreSelect } from "@/lib/store"
 import { checklistProgress, dueLabel, isOverdue } from "@/lib/tasks-view"
@@ -610,24 +610,24 @@ export function TaskDetailDialog({
             >
               {task.archived ? <ArchiveRestore /> : <Archive />}
             </Button>
-            <DropdownMenu>
-              <DropdownMenuTrigger
+            <Panel>
+              <PanelTrigger
                 render={
                   <Button type="button" variant="ghost" size="icon-sm" aria-label="Task options" title="Task options" className={cn(ICON_BTN, "text-muted-foreground")}>
                     <MoreHorizontal />
                   </Button>
                 }
               />
-              <DropdownMenuContent align="end" className="w-48">
-                <DropdownMenuItem onClick={copyLink}>
+              <PanelContent align="end" className="w-48">
+                <PanelItem onClick={copyLink}>
                   <Link2 /> Copy link
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem variant="destructive" onClick={() => void deleteTask()}>
+                </PanelItem>
+                <PanelSeparator />
+                <PanelItem variant="destructive" onClick={() => void deleteTask()}>
                   <Trash2 /> Delete…
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                </PanelItem>
+              </PanelContent>
+            </Panel>
           </span>
         </ResponsiveDialogHeader>
 
@@ -903,7 +903,7 @@ export function TaskDetailDialog({
                         type="button"
                         onClick={() => {
                           close()
-                          void navigate(threadPath(s.id))
+                          navigateTo(threadPath(s.id), { pick: true })
                         }}
                         className="flex min-h-9 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-sm hover:bg-muted pointer-coarse:min-h-11"
                       >

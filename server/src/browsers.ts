@@ -21,8 +21,11 @@
  *
  * Not on the thread socket, for the terminal's reason: a frame stream is not a
  * journal. Frames are a screencast per *watched* tab only, fanned to every
- * viewer watching it, acked once per frame, and the last one cached so a new
- * viewer draws at once.
+ * viewer watching it, and the last one cached so a new viewer draws at once.
+ * Paced end to end: a viewer that acks (`frameAck`) has at most
+ * `FRAME_WINDOW` frames unacked and the newest held for it, and Chrome's own
+ * ack waits until some watcher can take a frame, so a slow link drops frames
+ * at the source instead of queueing seconds of them in the socket.
  */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -35,6 +38,7 @@ import { z } from "zod";
 import {
   BROWSER_CLOSE,
   BROWSER_PROTOCOL_VERSION,
+  coalesceInput,
   encodeBrowserFrame,
   type BrowserAgentActivity,
   type BrowserCommand,
@@ -61,6 +65,12 @@ const RING_SIZE = 500;
 const CLOSE_TIMEOUT_MS = 3_000;
 /** A viewer whose socket has this much queued skips frames until it drains. */
 const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
+/** Frames a viewer that acks may have unacked before the newest waits for it. */
+const FRAME_WINDOW = 2;
+/** Chrome screencast settings: every second compositor frame (~30 fps) at a
+    quality that keeps text sharp. Every frame at 70 measured ~65 Mbit/s and
+    a CPU core of software rendering while scrolling. */
+const SCREENCAST = { format: "jpeg", quality: 60, everyNthFrame: 2 } as const;
 /** Quiet time before the panel that last had input takes the viewport. */
 const VIEWPORT_DEBOUNCE_MS = 150;
 const TABS_WRITE_DEBOUNCE_MS = 500;
@@ -189,6 +199,9 @@ export interface BrowserTabState {
     op: Promise<unknown>;
     seq: number;
     lastFrame: Uint8Array | null;
+    /** A frame's CDP `sessionId` whose ack is held because no watcher could
+        take another frame; Chrome sends nothing more until it is acked. */
+    pendingAck: number | null;
   };
   viewportTimer: ReturnType<typeof setTimeout> | null;
   /** The pending `viewportTimer` is a person's resize, not just input. */
@@ -204,6 +217,13 @@ interface Viewer {
   front: BrowserTabId | null;
   /** What the panel last said its canvas is. */
   viewport: { width: number; height: number; dpr: number } | null;
+  /** Has sent a `frameAck`, so frames are paced by `unacked`. An older
+      panel never does and keeps the `bufferedAmount` cap alone. */
+  acking: boolean;
+  /** Frames sent and not yet acked, counted from the first frame. */
+  unacked: number;
+  /** The newest frame this viewer had no room for, sent on its next ack. */
+  held: Uint8Array | null;
 }
 
 export interface BrowserHost {
@@ -596,7 +616,7 @@ function newTab(host: BrowserHost, page: Page, cdp: CDPSession, id: string): Bro
     dialogWaiters: new Set(),
     agent: null,
     viewport: null,
-    cast: { running: null, op: Promise.resolve(), seq: 0, lastFrame: null },
+    cast: { running: null, op: Promise.resolve(), seq: 0, lastFrame: null, pendingAck: null },
     viewportTimer: null,
     viewportForced: false,
     closed: false,
@@ -1057,8 +1077,14 @@ function sendJson(viewer: Viewer, message: BrowserServerMessage): void {
 function sendFrame(viewer: Viewer, frame: Uint8Array): void {
   const { ws } = viewer;
   if (ws.readyState !== ws.OPEN || ws.bufferedAmount > MAX_BUFFERED_BYTES) return;
+  if (!canTake(viewer)) {
+    // Newest wins: an older held frame is a picture nobody needs any more.
+    viewer.held = frame;
+    return;
+  }
   try {
     ws.send(frame, { binary: true });
+    viewer.unacked += 1;
   } catch {
     /* as above */
   }
@@ -1096,8 +1122,13 @@ function setFront(host: BrowserHost, viewer: Viewer, tabId: BrowserTabId | null)
   viewer.front = tabId && host.tabs.has(tabId) ? tabId : null;
   sendJson(viewer, { type: "front", tabId: viewer.front });
   if (previous && previous !== viewer.front) {
+    // A frame held for the old tab is not one this viewer will draw.
+    viewer.held = null;
     const old = host.tabs.get(previous);
-    if (old) updateCast(host, old);
+    if (old) {
+      releaseCast(host, old);
+      updateCast(host, old);
+    }
   }
   const tab = viewer.front ? host.tabs.get(viewer.front) : undefined;
   if (!tab) return;
@@ -1113,7 +1144,7 @@ function setFront(host: BrowserHost, viewer: Viewer, tabId: BrowserTabId | null)
  * the socket with the contract's code and the reason as the close text.
  */
 export async function attachBrowserViewer(projectId: string, sessionId: string | null, ws: WebSocket): Promise<void> {
-  const viewer: Viewer = { id: randomUUID(), ws, sessionId, front: null, viewport: null };
+  const viewer: Viewer = { id: randomUUID(), ws, sessionId, front: null, viewport: null, acking: false, unacked: 0, held: null };
   let host: BrowserHost;
   // Commands that arrive while Chrome launches wait for it, in order.
   const pending: unknown[] = [];
@@ -1137,14 +1168,42 @@ export async function attachBrowserViewer(projectId: string, sessionId: string |
     if (!live || !live.viewers.delete(viewer)) return;
     touch(live);
     const tab = viewer.front ? live.tabs.get(viewer.front) : undefined;
-    if (tab) updateCast(live, tab);
+    if (tab) {
+      // It may have been the watcher Chrome's held ack was waiting on.
+      releaseCast(live, tab);
+      updateCast(live, tab);
+    }
   };
   ws.on("close", detach);
   ws.on("error", detach);
 
   let chain: Promise<void> = Promise.resolve();
+  /* The newest command on the chain, while it has not started: motion that
+     arrives behind it merges into it (`coalesceInput`) instead of queueing a
+     dispatch of its own, so input never backs up behind a busy Chrome. */
+  let tail: { command: unknown; started: boolean } | null = null;
   const handleRaw = (parsed: unknown) => {
-    chain = chain.then(() => handleCommand(projectId, viewer, parsed));
+    if ((parsed as { type?: unknown } | null)?.type === "frameAck") {
+      // Pacing, not a command: never queued behind input.
+      const live = hosts.get(projectId);
+      if (live?.viewers.has(viewer)) onFrameAck(live, viewer);
+      return chain;
+    }
+    if (tail && !tail.started) {
+      const prev = CommandSchema.safeParse(tail.command);
+      const next = CommandSchema.safeParse(parsed);
+      const merged = prev.success && next.success ? coalesceInput(prev.data, next.data) : null;
+      if (merged) {
+        tail.command = merged;
+        return chain;
+      }
+    }
+    const entry = { command: parsed, started: false };
+    tail = entry;
+    chain = chain.then(() => {
+      entry.started = true;
+      return handleCommand(projectId, viewer, entry.command);
+    });
     return chain;
   };
 
@@ -1163,7 +1222,7 @@ export async function attachBrowserViewer(projectId: string, sessionId: string |
   touch(host);
   attached = true;
 
-  sendJson(viewer, { type: "hello", version: BROWSER_PROTOCOL_VERSION, viewerId: viewer.id, browserVersion: host.version });
+  sendJson(viewer, { type: "hello", version: BROWSER_PROTOCOL_VERSION, viewerId: viewer.id, browserVersion: host.version, frameAcks: true });
   sendJson(viewer, { type: "tabs", tabs: [...host.tabs.values()].map(describeTab) });
   const front =
     (sessionId && host.sessionTabs.get(sessionId)) || (host.front && host.tabs.has(host.front) ? host.front : null) || (host.tabs.keys().next().value ?? null);
@@ -1192,6 +1251,7 @@ const finite = z.number().finite();
 const modifiers = z.number().int().min(0).max(15);
 
 const CommandSchema = z.union([
+  z.object({ type: z.literal("frameAck") }),
   z.object({ type: z.literal("navigate"), tabId: tabIdField, action: z.literal("url"), url: z.string().min(1).max(32_768) }),
   z.object({ type: z.literal("navigate"), tabId: tabIdField, action: z.enum(["back", "forward", "reload", "stop"]) }),
   z.object({ type: z.literal("tab"), action: z.literal("new"), url: z.string().min(1).max(32_768).optional() }),
@@ -1261,6 +1321,9 @@ async function handleCommand(projectId: string, viewer: Viewer, raw: unknown): P
 async function run(host: BrowserHost, viewer: Viewer, command: ParsedCommand): Promise<void> {
   const { projectId } = host;
   switch (command.type) {
+    case "frameAck":
+      // Taken on arrival (`handleRaw`); one that reached here is a no-op.
+      return;
     case "navigate": {
       const tab = requireTab(projectId, command.tabId);
       if (command.action === "url") {
@@ -1477,6 +1540,7 @@ function updateCast(host: BrowserHost, tab: BrowserTabState): void {
       if (watching.length === 0 || host.closing) {
         if (tab.cast.running) {
           tab.cast.running = null;
+          tab.cast.pendingAck = null;
           await tab.cdp.send("Page.stopScreencast");
         }
         return;
@@ -1487,8 +1551,10 @@ function updateCast(host: BrowserHost, tab: BrowserTabState): void {
       const current = tab.cast.running;
       if (current && current.maxWidth === maxWidth && current.maxHeight === maxHeight) return;
       if (current) await tab.cdp.send("Page.stopScreencast");
+      // A held ack belongs to the screencast being replaced.
+      tab.cast.pendingAck = null;
       tab.cast.running = { maxWidth, maxHeight };
-      await tab.cdp.send("Page.startScreencast", { format: "jpeg", quality: 70, maxWidth, maxHeight, everyNthFrame: 1 });
+      await tab.cdp.send("Page.startScreencast", { ...SCREENCAST, maxWidth, maxHeight });
     })
     .catch((error: unknown) => {
       tab.cast.running = null;
@@ -1497,8 +1563,6 @@ function updateCast(host: BrowserHost, tab: BrowserTabState): void {
 }
 
 function onFrame(host: BrowserHost, tab: BrowserTabState, frame: ScreencastFrame): void {
-  // Ack first: Chrome sends nothing more until it is acked.
-  void tab.cdp.send("Page.screencastFrameAck", { sessionId: frame.sessionId }).catch(() => {});
   const { metadata } = frame;
   tab.cast.seq = (tab.cast.seq + 1) >>> 0;
   const encoded = encodeBrowserFrame(
@@ -1517,4 +1581,35 @@ function onFrame(host: BrowserHost, tab: BrowserTabState, frame: ScreencastFrame
   );
   tab.cast.lastFrame = encoded;
   for (const viewer of watchers(host, tab)) sendFrame(viewer, encoded);
+  // Chrome sends nothing more until this is acked: ack now if anyone can take
+  // the next frame, else when one of them acks (`releaseCast`).
+  tab.cast.pendingAck = frame.sessionId;
+  releaseCast(host, tab);
+}
+
+/** A viewer can take a frame now. One that never acks always can. */
+const canTake = (viewer: Viewer) => !viewer.acking || viewer.unacked < FRAME_WINDOW;
+
+/** Ack Chrome's held frame once some watcher has room, or nobody is watching. */
+function releaseCast(host: BrowserHost, tab: BrowserTabState): void {
+  const sessionId = tab.cast.pendingAck;
+  if (sessionId === null || tab.closed) return;
+  const watching = watchers(host, tab);
+  if (watching.length > 0 && !watching.some(canTake)) return;
+  tab.cast.pendingAck = null;
+  void tab.cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
+}
+
+/** A viewer is done with one frame: send what was held for it, then let
+    Chrome go on if this made room. */
+function onFrameAck(host: BrowserHost, viewer: Viewer): void {
+  viewer.acking = true;
+  viewer.unacked = Math.max(0, viewer.unacked - 1);
+  const held = viewer.held;
+  if (held) {
+    viewer.held = null;
+    sendFrame(viewer, held);
+  }
+  const tab = viewer.front ? host.tabs.get(viewer.front) : undefined;
+  if (tab) releaseCast(host, tab);
 }

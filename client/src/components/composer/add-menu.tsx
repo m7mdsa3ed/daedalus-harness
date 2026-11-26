@@ -10,17 +10,11 @@ import { useFileActions } from "@/lib/files"
 import { reportError } from "@/lib/errors"
 
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelSeparator, PanelShortcut, PanelTrigger } from "@/components/ui/panel"
 import { ComposerHistorySubmenu } from "@/components/composer/history-menu"
 import { KEY_MARK } from "@/components/composer/indicator"
 import { MENU_WIDTH } from "@/components/menu-row"
+import { useShortcut } from "@/hooks/use-hotkey"
 import { useChords } from "@/lib/keybindings"
 import { cn } from "@/lib/utils"
 import { formatChord } from "@/lib/shortcuts"
@@ -69,6 +63,7 @@ export function ComposerAddMenu({
   // Rebindable in Settings › Keyboard, so it is read rather than named here.
   const historyChords = useChords("historyPrev")
   const filePicker = React.useRef<HTMLInputElement>(null)
+  useShortcut("attachFile", () => filePicker.current?.click(), { scope: "composer" })
   const cameraPicker = React.useRef<HTMLInputElement>(null)
   const [library, setLibrary] = React.useState(false)
   const fileActions = useFileActions()
@@ -78,8 +73,8 @@ export function ComposerAddMenu({
       {/* What goes in. One menu holds every way of adding to the message
           — the row used to give each its own button, and on a phone that
           row was the first thing to overflow. */}
-      <DropdownMenu>
-        <DropdownMenuTrigger
+      <Panel>
+        <PanelTrigger
           render={
             <Button
               variant="ghost"
@@ -94,57 +89,57 @@ export function ComposerAddMenu({
           }
         >
           <Plus className={KEY_MARK} />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" side="top" className={MENU_WIDTH}>
-          <DropdownMenuItem onClick={() => filePicker.current?.click()}>
+        </PanelTrigger>
+        <PanelContent align="start" side="top" className={MENU_WIDTH}>
+          <PanelItem onClick={() => filePicker.current?.click()}>
             <Paperclip />
             Attach files
-          </DropdownMenuItem>
+          </PanelItem>
           {/* The library's files, picked rather than re-uploaded from disk:
               the bytes come back as a `File` and take the same road as any
               other attachment. */}
-          <DropdownMenuItem onClick={() => setLibrary(true)}>
+          <PanelItem onClick={() => setLibrary(true)}>
             <FolderOpen />
             From library
-          </DropdownMenuItem>
+          </PanelItem>
           {/* The camera is a touch thing: a laptop's webcam is not what
               "take a photo" means, and the picker on a desktop already
               opens the file dialog. */}
           {coarse && (
-            <DropdownMenuItem onClick={() => cameraPicker.current?.click()}>
+            <PanelItem onClick={() => cameraPicker.current?.click()}>
               <Camera />
               Take a photo
-            </DropdownMenuItem>
+            </PanelItem>
           )}
-          <DropdownMenuSeparator />
+          <PanelSeparator />
           {canMention && (
-            <DropdownMenuItem onClick={onMention}>
+            <PanelItem onClick={onMention}>
               <AtSign />
               Mention a file
-              <DropdownMenuShortcut>@</DropdownMenuShortcut>
-            </DropdownMenuItem>
+              <PanelShortcut>@</PanelShortcut>
+            </PanelItem>
           )}
           {hasCommands && (
-            <DropdownMenuItem onClick={onCommand}>
+            <PanelItem onClick={onCommand}>
               <Slash />
               Run a command
-              <DropdownMenuShortcut>/</DropdownMenuShortcut>
-            </DropdownMenuItem>
+              <PanelShortcut>/</PanelShortcut>
+            </PanelItem>
           )}
           {/* The project's own saved shell lines — "Restart server", "Run
               migrations" — which run as a terminal rather than reaching the
               agent. Offered only where the project has some. */}
           {hasProjectCommands && (
-            <DropdownMenuItem onClick={onProjectCommand}>
+            <PanelItem onClick={onProjectCommand}>
               <SquareTerminal />
               Run a project command
-              <DropdownMenuShortcut>!</DropdownMenuShortcut>
-            </DropdownMenuItem>
+              <PanelShortcut>!</PanelShortcut>
+            </PanelItem>
           )}
-          <DropdownMenuItem onClick={onCodeBlock}>
+          <PanelItem onClick={onCodeBlock}>
             <Code />
             Insert code block
-          </DropdownMenuItem>
+          </PanelItem>
           {/* The browsable half of the prompt history — Up is the other,
               and both walk the same global list. Offered only once there
               is something in it, so a fresh install is not given a door
@@ -154,15 +149,15 @@ export function ComposerAddMenu({
           )}
           {hasContent && (
             <>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem variant="destructive" onClick={onClear}>
+              <PanelSeparator />
+              <PanelItem variant="destructive" onClick={onClear}>
                 <Trash2 />
                 Clear message
-              </DropdownMenuItem>
+              </PanelItem>
             </>
           )}
-        </DropdownMenuContent>
-      </DropdownMenu>
+        </PanelContent>
+      </Panel>
       {/* The pickers. Two, because `capture` is an attribute and not a
           mode: an input with it goes straight to the camera and skips the
           gallery, which is right for "take a photo" and wrong for

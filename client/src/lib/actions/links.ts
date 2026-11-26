@@ -5,12 +5,12 @@ import type { ActionsCore } from "./core"
 export type LinkKey = "mcpServerIds" | "skillIds" | "commandIds"
 
 export function linkActions(core: ActionsCore) {
-  const { settings, dispatch, recordError } = core
+  const { dispatch, recordError, serverOfMeta } = core
   return {
     async changeThreadLink(meta: SessionMeta, key: LinkKey, ids: string[]) {
       try {
         const reply = await api<{ staged: StagedConfig }>(
-          settings,
+          serverOfMeta(meta),
           `/api/sessions/${meta.id}/links`,
           { method: "PATCH", body: JSON.stringify({ key, ids }) },
         )

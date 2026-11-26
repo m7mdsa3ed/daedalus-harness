@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query"
 import { appMetaKey, healthKey } from "../queries/keys"
-import { api, type ServerSettings } from "../settings"
+import { api, connectedServers, type ServerSettings } from "../settings"
 import type { ThreadRegistry } from "./registry"
 
 /**
@@ -12,6 +12,11 @@ import type { ThreadRegistry } from "./registry"
  * network the whole time, so `navigator.onLine` stays true and says nothing
  * about whether anything is listening — so without this, a thread that gave up
  * during a deploy stays parked until somebody clicks Reconnect.
+ *
+ * Against a server with the events socket (lib/server-events) that socket is
+ * the faster answer: it reconnects on its own backoff and calls
+ * `retryWaiting` the moment it is back. This poll stays as the fallback for a
+ * server that predates it, and costs nothing while nothing is parked.
  */
 const HEALTH_POLL_MS = 20_000
 /** One probe answers every caller for a moment: a server restart drops every
@@ -36,25 +41,28 @@ let current: {
   queryClient: QueryClient
 } | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
-let probeCache: { at: number; promise: Promise<boolean> } | null = null
+/** Per server: with the unified view the threads in one registry live on
+    several, and "is anything listening" is a question about one of them. */
+const probeCache = new Map<string, { at: number; promise: Promise<boolean> }>()
 let hasRefreshedWhileActive = true
 
 /** Whether anything is listening on the other end. Unauthenticated on purpose:
     `/api/health` exempts itself from the token check, so this answers on a
     server whose credentials have since changed — which is the right reading,
     since what it asks is only "is anything there". */
-export function serverReachable(): Promise<boolean> {
-  const settings = current?.settings
+export function serverReachable(server?: ServerSettings): Promise<boolean> {
+  const settings = server ?? current?.settings
   // Nothing bound yet — assume reachable, so this can only ever remove work,
   // never gate a reconnect on a probe that cannot run.
   if (!settings) return Promise.resolve(true)
   const now = Date.now()
-  if (probeCache && now - probeCache.at < HEALTH_PROBE_TTL_MS) return probeCache.promise
+  const cached = probeCache.get(settings.id)
+  if (cached && now - cached.at < HEALTH_PROBE_TTL_MS) return cached.promise
   const promise = api(settings, "/api/health").then(
     () => true,
     () => false
   )
-  probeCache = { at: now, promise }
+  probeCache.set(settings.id, { at: now, promise })
   return promise
 }
 
@@ -72,8 +80,10 @@ export function startHealthPoll(): void {
     // Offline is already covered by the `online` listener, and a probe against a
     // network that cannot answer is a request nobody can act on.
     if (typeof navigator !== "undefined" && !navigator.onLine) return
-    void serverReachable().then((ok) => {
-      if (ok) retryWaiting()
+    /* Any server answering is a reason to try: each parked thread's own rung
+       asks its own server's probe before it spends a request. */
+    void Promise.all(connectedServers().map((server) => serverReachable(server))).then((answers) => {
+      if (answers.some(Boolean)) retryWaiting()
     })
   }, HEALTH_POLL_MS)
 }
@@ -84,7 +94,9 @@ export function startHealthPoll(): void {
    one gesture that asks for this by hand, pull-to-refresh. */
 export function retryWaiting(): void {
   if (typeof navigator !== "undefined" && !navigator.onLine) return
-  for (const conn of current?.registry.recovering() ?? []) conn.retryNow(serverReachable)
+  /* Each connection's own probe — the one the registry handed it, asking its
+     own server. */
+  for (const conn of current?.registry.recovering() ?? []) conn.retryNow(conn.probe)
   rereadServer()
 }
 
@@ -94,9 +106,11 @@ export function retryWaiting(): void {
    server that is there now rather than the one that went away. */
 function rereadServer(): void {
   if (!current) return
-  const { queryClient, settings } = current
-  void queryClient.invalidateQueries({ queryKey: healthKey(settings) })
-  void queryClient.invalidateQueries({ queryKey: appMetaKey(settings) })
+  const { queryClient } = current
+  for (const server of connectedServers()) {
+    void queryClient.invalidateQueries({ queryKey: healthKey(server) })
+    void queryClient.invalidateQueries({ queryKey: appMetaKey(server) })
+  }
 }
 
 /**

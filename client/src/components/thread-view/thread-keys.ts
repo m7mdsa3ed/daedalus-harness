@@ -3,7 +3,7 @@
    part of it that draws nothing: a hook over `useHotkey`, the thread's pending
    queues and the composer handle Escape hands a reclaimed message back to. */
 import type * as React from "react"
-import { useHotkey } from "@/hooks/use-hotkey"
+import { useHotkey, useShortcut } from "@/hooks/use-hotkey"
 import type { Actions } from "@/lib/actions"
 import { reportError } from "@/lib/errors"
 import { KEYS, isInteractiveTarget, isTypingTarget, overlayOpen } from "@/lib/shortcuts"
@@ -84,7 +84,7 @@ export function useThreadKeys({
           .catch((err) => reportError(err, "Couldn't stop the turn"))
       }
     },
-    { enabled }
+    { enabled, scope: "panel" }
   )
 
   useHotkey(
@@ -96,7 +96,7 @@ export function useThreadKeys({
       event.preventDefault()
       permission.resolve({ outcome: { outcome: "selected", optionId: option.optionId } })
     },
-    { enabled: enabled && !!permission }
+    { enabled: enabled && !!permission, scope: "panel" }
   )
 
   useHotkey(
@@ -111,7 +111,55 @@ export function useThreadKeys({
       event.preventDefault()
       permission.resolve({ outcome: { outcome: "selected", optionId } })
     },
-    { enabled: enabled && !!permission }
+    { enabled: enabled && !!permission, scope: "panel" }
+  )
+
+  useShortcut(
+    "copyLastReply",
+    () => {
+      for (let i = thread.items.length - 1; i >= 0; i--) {
+        const item = thread.items[i]
+        if (item.kind === "agent" && item.text) {
+          void navigator.clipboard.writeText(item.text)
+          return
+        }
+      }
+      return false
+    },
+    { enabled, scope: "panel" }
+  )
+
+  useShortcut(
+    "scrollToBottom",
+    () => {
+      const el = document.querySelector("[data-transcript-viewport]")
+      if (!el) return false
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" })
+    },
+    { enabled, scope: "panel" }
+  )
+
+  useShortcut(
+    "pinThread",
+    () => {
+      void actions.togglePin(sessionId)
+    },
+    { enabled, scope: "panel" }
+  )
+
+  useShortcut(
+    "forkThread",
+    () => {
+      for (let i = thread.items.length - 1; i >= 0; i--) {
+        const item = thread.items[i]
+        if ("turnId" in item && item.turnId) {
+          void actions.forkThread(sessionId, item.turnId)
+          return
+        }
+      }
+      return false
+    },
+    { enabled, scope: "panel" }
   )
 }
 

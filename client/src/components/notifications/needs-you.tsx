@@ -19,7 +19,7 @@ import { KindGlyph } from "@/components/notifications/items"
 import { Button } from "@/components/ui/button"
 import { captureError, inlineFromQuery } from "@/lib/errors"
 import { useAnswerPending, usePending, type PendingItem } from "@/lib/queries/pending"
-import { useProjects } from "@/lib/queries/catalog"
+import { useAllProjects } from "@/lib/queries/catalog"
 import { navigateTo, threadPath } from "@/lib/router"
 import { ApiError } from "@/lib/settings"
 import { shortAge } from "@/lib/time"
@@ -67,7 +67,7 @@ export function NeedsYou() {
 
 function PendingCard({ item }: { item: PendingItem }) {
   const answer = useAnswerPending()
-  const projects = useProjects()
+  const projects = useAllProjects()
   const project = projects.find((p) => p.id === item.projectId)?.name
   const allow = item.kind === "permission" ? pick(item.request.options, "allow") : undefined
   const deny = item.kind === "permission" ? pick(item.request.options, "reject") : undefined
@@ -78,9 +78,9 @@ function PendingCard({ item }: { item: PendingItem }) {
     () => (answer.error && !lost ? captureError(answer.error, "Could not send the answer") : null),
     [answer.error, lost]
   )
-  const open = () => navigateTo(threadPath(item.sessionId))
+  const open = () => navigateTo(threadPath(item.sessionId), { pick: true })
   const send = (optionId: string) =>
-    answer.mutate({ sessionId: item.sessionId, requestId: item.requestId, optionId })
+    answer.mutate({ serverId: item.serverId, sessionId: item.sessionId, requestId: item.requestId, optionId })
 
   return (
     <article className="flex min-h-12 items-start gap-3 p-3 @panel-sm:p-4">

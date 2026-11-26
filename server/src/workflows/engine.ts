@@ -49,6 +49,7 @@ import {
   validateOutput,
 } from "./graph.js";
 import { Journal } from "./journal.js";
+import { serverEvents } from "../server-events.js";
 import { BudgetTracker, FlowScheduler, PausableTimer, type BudgetKind } from "./limits.js";
 import { ScriptError, extractMeta } from "./sandbox.js";
 import { loadSaved } from "./saved.js";
@@ -185,15 +186,43 @@ export interface EngineOptions {
   unwindMs?: number;
 }
 
-/** The Postgres-backed `RunStore`. */
+/** The Postgres-backed `RunStore`. Every write that moves a run's journal (or
+    its row's verdict) tells the events socket which run to re-read; the hints
+    merge per tick, so a burst of step events is one `workflowRun` frame. */
 export function journalStore(): RunStore {
   const journal = new Journal();
+  const parents = new Map<string, string>();
+  const moved = (runId: string, parentSessionId?: string) => {
+    const sessionId = parentSessionId ?? parents.get(runId);
+    if (sessionId) serverEvents.invalidate({ key: "workflowRun", sessionId, runId });
+  };
+  const parentOf = async (runId: string): Promise<string | undefined> => {
+    const known = parents.get(runId);
+    if (known) return known;
+    const header = await journal.header(runId);
+    if (header) parents.set(runId, header.parentSessionId);
+    return header?.parentSessionId;
+  };
   return {
-    createRun: (row) => Journal.createRun(row),
-    append: (runId, key, payload) => journal.append(runId, key, payload),
+    createRun: async (row) => {
+      const first = await Journal.createRun(row);
+      parents.set(row.id, row.parentSessionId);
+      moved(row.id, row.parentSessionId);
+      return first;
+    },
+    append: async (runId, key, payload) => {
+      const event = await journal.append(runId, key, payload);
+      moved(runId, await parentOf(runId));
+      return event;
+    },
     events: (runId, since) => journal.events(runId, since),
     header: (runId) => journal.header(runId),
-    setStatus: (runId, status, error, endedAt, result) => journal.setStatus(runId, status, error, endedAt, result),
+    setStatus: async (runId, status, error, endedAt, result) => {
+      await journal.setStatus(runId, status, error, endedAt, result);
+      moved(runId, await parentOf(runId));
+      // The run's journal is done moving once its row says so.
+      if (isTerminal(status)) parents.delete(runId);
+    },
     listRunsForParent: (parentId, limit) => journal.listRunsForParent(parentId, limit),
     runningRuns: () => journal.runningRuns(),
   };

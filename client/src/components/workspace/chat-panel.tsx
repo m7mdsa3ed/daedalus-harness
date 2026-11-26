@@ -7,7 +7,7 @@ import { ChatPanelFrontContext, useDock } from "@/components/workspace/dock-cont
 import { ThreadDock } from "@/components/workspace/thread-dock"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { Actions } from "@/lib/actions"
-import { useSessionMeta, useThread } from "@/lib/store"
+import { emptyThread, StoreFrozenContext, useSessionMeta, useStoreSelect } from "@/lib/store"
 import { markFor, type ThreadActivity } from "@/lib/thread/phase"
 import { backgroundRunning } from "@/lib/thread/statuses"
 import { cn } from "@/lib/utils"
@@ -15,6 +15,7 @@ import { usePublishPanelStatus, type PanelStatus } from "@/lib/workspace/panel-s
 import { useThreadConnection } from "@/lib/thread/use-thread-connection"
 import { ThreadLinksProvider } from "@/lib/workspace/thread-links"
 import { useThreadLinksFor } from "@/lib/workspace/use-thread-links"
+import { ThreadServerProvider } from "@/lib/server-context"
 
 /* What the tab says about a thread nobody is looking at.
 
@@ -133,7 +134,6 @@ export function ChatPanel({
      absent thread reads as `emptyThread`, which the marker already spells as
      no marker. */
   const meta = useSessionMeta(params.sessionId)
-  const thread = useThread(params.sessionId)
 
   /* Hold the thread open for as long as this panel is mounted. Keyed on the id
      and on what can actually change the open decision — never on the row object,
@@ -147,15 +147,21 @@ export function ChatPanel({
      only place a thread you are not looking at can say anything — and "waiting
      on you" is the one worth interrupting for, which is why it outranks
      "running" rather than being merged into it. */
-  const status = TAB_STATUS[
-    markFor(
+  /* The word, not the thread: this panel stays subscribed while hidden (the
+     tab is how a hidden thread speaks), and the thread object moves on every
+     token while the word moves a few times a turn. */
+  const failed = !!meta?.lastTurnError
+  const activity = useStoreSelect((state) => {
+    const thread = state.threads[params.sessionId] ?? emptyThread
+    return markFor(
       thread.phase,
       thread.turnActive,
       thread.permissions.length > 0 || thread.elicitations.length > 0,
-      !!meta?.lastTurnError,
+      failed,
       thread.phase.kind === "live" && (thread.background || backgroundRunning(thread.items))
     )
-  ]
+  })
+  const status = TAB_STATUS[activity]
   usePublishPanelStatus(api.id, status)
 
   /* Only ever *forward*: a session this client has not heard of yet is not a
@@ -406,7 +412,14 @@ export function ChatPanel({
             {/* The tab is a dock of the thread's own panels (`thread-dock.tsx`) —
                 on a phone too, where it stacks them as tabs. */}
             <ChatPanelFrontContext.Provider value={front}>
-              <ThreadDock key={meta.id} sessionId={meta.id} actions={actions} />
+              {/* Hidden, the thread's own views hold their last snapshot
+                  (`StoreFrozenContext`); the tab status above stays live. */}
+              <StoreFrozenContext.Provider value={!visible}>
+                {/* Everything under a thread asks the server that holds it. */}
+                <ThreadServerProvider sessionId={meta.id}>
+                  <ThreadDock key={meta.id} sessionId={meta.id} actions={actions} />
+                </ThreadServerProvider>
+              </StoreFrozenContext.Provider>
             </ChatPanelFrontContext.Provider>
           </ThreadLinksProvider>
         </ErrorBoundary>

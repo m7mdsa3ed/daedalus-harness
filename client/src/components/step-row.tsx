@@ -20,7 +20,7 @@ export { textDir } from "@/lib/text-direction"
 /* Right-clicking text the user has selected keeps the browser's own menu —
    native Copy works there. Ours only claims clicks on unselected content.
    stopPropagation keeps Base UI's document-level listener from cancelling
-   the native menu. */
+   the native menu (`PanelContextTrigger` honours it the same way). */
 export function yieldToTextSelection(event: React.MouseEvent & { preventBaseUIHandler?: () => void }) {
   const selection = window.getSelection()
   if (selection && !selection.isCollapsed && selection.toString().trim()) {

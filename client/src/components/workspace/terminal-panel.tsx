@@ -45,13 +45,7 @@ import {
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { MoreHorizontal } from "lucide-react"
 import { useConfirm } from "@/components/confirm-dialog"
 import { useDock } from "@/components/workspace/dock-context"
@@ -60,7 +54,8 @@ import { PanelToolbar } from "@/components/workspace/primitives"
 import { TerminalKeyRow } from "@/components/workspace/terminal-keys"
 import { writeClipboard } from "@/lib/clipboard"
 import { reportError } from "@/lib/errors"
-import { loadSettings, serverName } from "@/lib/settings"
+import { serverName } from "@/lib/settings"
+import { serverForProject } from "@/lib/server-map"
 import { colorToHex, useTheme } from "@/lib/theme"
 import { useCoarsePointer } from "@/hooks/use-device"
 import { toast } from "@/lib/toast"
@@ -372,7 +367,8 @@ export function TerminalPanel({
       /* the panel has no size yet; the resize observer below will do it */
     }
 
-    const settings = loadSettings()
+    // The project's own server: a terminal runs where its project lives.
+    const settings = serverForProject(projectId)
     if (!settings) {
       setStatus("failed")
       setDetail("Not connected to a server.")
@@ -627,7 +623,7 @@ export function TerminalPanel({
     }
   }
 
-  const settings = loadSettings()
+  const settings = serverForProject(projectId)
   const where = settings ? serverName(settings.url) : "the server"
 
   return (
@@ -700,8 +696,8 @@ export function TerminalPanel({
             )}
           </Button>
         ) : null}
-        <DropdownMenu>
-          <DropdownMenuTrigger
+        <Panel>
+          <PanelTrigger
             render={
               <Button
                 size="icon-xs"
@@ -713,20 +709,20 @@ export function TerminalPanel({
               </Button>
             }
           />
-          <DropdownMenuContent align="end" className={MENU_WIDTH}>
-            <DropdownMenuItem onClick={copySelection}>
+          <PanelContent align="end" className={MENU_WIDTH}>
+            <PanelItem onClick={copySelection}>
               <CopyIcon className="text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate">Copy selection</span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={paste}>
+            </PanelItem>
+            <PanelItem onClick={paste}>
               <ClipboardPasteIcon className="text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate">Paste</span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={clear}>
+            </PanelItem>
+            <PanelItem onClick={clear}>
               <EraserIcon className="text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate">Clear the screen</span>
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
+            </PanelItem>
+            <PanelSeparator />
             {/* Type size is this device's, shared by every terminal it opens
                 (`lib/workspace/terminal-prefs.ts`) — it is a question about
                 eyes, not about a panel. */}
@@ -760,7 +756,7 @@ export function TerminalPanel({
                 <PlusIcon />
               </Button>
             </div>
-            <DropdownMenuItem
+            <PanelItem
               onClick={() =>
                 /* Explicit either way, never back to "auto": the reader pressing
                    this has just disagreed with the guess. */
@@ -771,22 +767,22 @@ export function TerminalPanel({
               <span className="min-w-0 flex-1 truncate">
                 {showKeys ? "Hide the key row" : "Show the key row"}
               </span>
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => setGeneration((current) => current + 1)}>
+            </PanelItem>
+            <PanelSeparator />
+            <PanelItem onClick={() => setGeneration((current) => current + 1)}>
               <RotateCwIcon className="text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate">Reconnect</span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => void restart()}>
+            </PanelItem>
+            <PanelItem onClick={() => void restart()}>
               <SquarePlusIcon className="text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate">Start a new shell</span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => void kill()} variant="destructive">
+            </PanelItem>
+            <PanelItem onClick={() => void kill()} variant="destructive">
               <Trash2Icon />
               <span className="min-w-0 flex-1 truncate">End this shell</span>
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+            </PanelItem>
+          </PanelContent>
+        </Panel>
       </PanelToolbar>
 
       {finding && (

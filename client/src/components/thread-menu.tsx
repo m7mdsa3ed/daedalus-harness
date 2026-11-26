@@ -43,17 +43,7 @@ import {
 import { useNavigate } from "react-router"
 
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelGroup, PanelItem, PanelSeparator, PanelSub, PanelSubContent, PanelSubTrigger, PanelTrigger } from "@/components/ui/panel"
 import { renderMenuItems, type MenuItemSpec } from "@/components/item-context-menu"
 import { openInItems } from "@/components/open-in-menu"
 import { MENU_ROW, MENU_WIDTH, MenuRow } from "@/components/menu-row"

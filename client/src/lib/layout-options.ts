@@ -112,6 +112,15 @@ export type SidebarWithin = (typeof SIDEBAR_WITHIN)[number]
     one you are looking at — so a finished fan-out stops taking rows. */
 export const SIDEBAR_SUBS = ["all", "active", "off"] as const
 export type SidebarSubs = (typeof SIDEBAR_SUBS)[number]
+/** What a plain click on a place (a sidebar row, ⌘K, a link) does to the tabs.
+    Every mode but `replace` first brings forward a tab already showing it.
+    Then: `ask` (default) asks whether a *thread* takes the tab in front or a
+    new one, with a "Remember" that picks `replace` or `newTab` for good;
+    `switch` replaces the tab in front without asking; `replace` always
+    replaces, even when another tab shows it; `newTab` opens beside. A pinned
+    tab is never replaced whichever is picked. */
+export const TAB_NAVIGATIONS = ["ask", "switch", "replace", "newTab"] as const
+export type TabNavigation = (typeof TAB_NAVIGATIONS)[number]
 export const WITHIN_MS: Record<Exclude<SidebarWithin, "any">, number> = {
   day: 864e5,
   week: 7 * 864e5,
@@ -215,6 +224,15 @@ export interface LayoutOptions {
   /** The second row of every dock tab (project and model, a page's section,
       a shell's directory). Off, the tab is one line and shorter. */
   showTabDetails: boolean
+  /** What a click on a place does to the tabs (`TAB_NAVIGATIONS`). */
+  tabNavigation: TabNavigation
+  /** A toast when a clicked thread's tab came forward instead of a new copy,
+      with "Open here too" for when a second copy was meant. */
+  tabSwitchHint: boolean
+  /** File every tab into a named tab group for its project, in each strip, as
+   *  tabs open and move (`lib/workspace/tab-groups.ts`). A group made by hand
+   *  is never touched. */
+  autoGroupTabs: boolean
   /** Each tab's own mark at its leading edge (`PanelIcon`): a thread's agent —
    *  the same mark its sidebar row wears — a page's section, a terminal's kind.
    *  Off, a tab starts at its title. The key keeps its old name so a stored
@@ -294,6 +312,10 @@ export interface LayoutOptions {
   sidebarWithin: SidebarWithin
   /** Shorter rows, so more threads fit. */
   sidebarCompact: boolean
+  /** With several servers connected (the unified view), one foldable section
+      per server, the list drawn as it would be under each. Nothing happens
+      with one. */
+  sidebarSplitServers: boolean
   /** Which sub threads are listed under their parent. */
   sidebarSubThreads: SidebarSubs
   /** The agent's mark on a sub thread's row. */
@@ -344,6 +366,9 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   stepDividers: false,
   hideWorkspaceTabs: false,
   showTabDetails: true,
+  tabNavigation: "ask",
+  tabSwitchHint: true,
+  autoGroupTabs: false,
   tabAgentIcon: true,
   browserAutoOpen: true,
   turnRail: true,
@@ -364,6 +389,7 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   sidebarShowHidden: true,
   sidebarWithin: "any",
   sidebarCompact: false,
+  sidebarSplitServers: true,
   sidebarSubThreads: "all",
   sidebarSubAgentIcon: true,
   sidebarSubAge: true,
@@ -402,6 +428,7 @@ const CHOICES: Partial<Record<keyof LayoutOptions, readonly string[]>> = {
   sidebarFilter: SIDEBAR_FILTERS,
   sidebarWithin: SIDEBAR_WITHIN,
   sidebarSubThreads: SIDEBAR_SUBS,
+  tabNavigation: TAB_NAVIGATIONS,
   historyWindow: HISTORY_WINDOWS,
   earlierPage: EARLIER_PAGES,
 }

@@ -35,13 +35,7 @@ import {
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Count } from "@/components/settings/primitives"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { COLOR_DOT, type BoardStatus } from "@/lib/boards"
 import type { Task } from "@/lib/tasks-board"
 import { TaskCard, TaskCardOverlay } from "../task-card"
@@ -157,8 +151,8 @@ function Column({
           >
             <Plus />
           </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger
+          <Panel>
+            <PanelTrigger
               render={
                 <Button
                   type="button"
@@ -171,18 +165,18 @@ function Column({
                 </Button>
               }
             />
-            <DropdownMenuContent align="end" className={MENU_WIDTH}>
-              <DropdownMenuItem onClick={() => ops.onEdit(status)}>
+            <PanelContent align="end" className={MENU_WIDTH}>
+              <PanelItem onClick={() => ops.onEdit(status)}>
                 <Pencil className="size-4" /> Edit column…
-              </DropdownMenuItem>
-              <DropdownMenuItem disabled={index === 0} onClick={() => ops.onMove(status, -1)}>
+              </PanelItem>
+              <PanelItem disabled={index === 0} onClick={() => ops.onMove(status, -1)}>
                 <ChevronLeft className="size-4" /> Move left
-              </DropdownMenuItem>
-              <DropdownMenuItem disabled={index === total - 1} onClick={() => ops.onMove(status, 1)}>
+              </PanelItem>
+              <PanelItem disabled={index === total - 1} onClick={() => ops.onMove(status, 1)}>
                 <ChevronRight className="size-4" /> Move right
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
+              </PanelItem>
+              <PanelSeparator />
+              <PanelItem
                 // The board's last column has nowhere to send its tasks, and a
                 // board with no columns has nothing to draw.
                 disabled={total <= 1}
@@ -190,9 +184,9 @@ function Column({
                 variant="destructive"
               >
                 <Trash2 className="size-4" /> Delete column…
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+              </PanelItem>
+            </PanelContent>
+          </Panel>
         </span>
       </div>
       {/* The min-height is the drop area of an empty column. The 4px of padding

@@ -23,14 +23,15 @@ export class ThreadRegistry {
   /** One object, handed to every connection and mutated in place — never
       replaced. See `repoint`. */
   private shared: ThreadDeps
-  private probe: () => Promise<boolean>
+  private probe: (sessionId: string) => Promise<boolean>
   private unsubscribeFrozen: () => void
 
   constructor(opts: {
     deps: RepointableDeps
-    /** The shared "is anything listening" question, so every thread's ladder
-        asks it once between them rather than once each per rung. */
-    probe: () => Promise<boolean>
+    /** The shared "is anything listening" question for a thread's server, so
+        every thread's ladder asks it once between them rather than once each
+        per rung. */
+    probe: (sessionId: string) => Promise<boolean>
     /** Something parked: start the slow poll that un-parks everything at once. */
     onParked: () => void
   }) {
@@ -61,7 +62,7 @@ export class ThreadRegistry {
     const existing = this.entries.get(sessionId)
     if (existing) return existing
     const conn = new ThreadConnection(sessionId, this.shared)
-    conn.probe = this.probe
+    conn.probe = () => this.probe(sessionId)
     this.entries.set(sessionId, conn)
     return conn
   }
@@ -81,8 +82,9 @@ export class ThreadRegistry {
    * `Connected` is keyed on the server id, so switching one unmounts the whole
    * tree and `destroyAll` runs.
    */
-  repoint(deps: RepointableDeps): void {
+  repoint(deps: RepointableDeps, probe?: (sessionId: string) => Promise<boolean>): void {
     Object.assign(this.shared, deps)
+    if (probe) this.probe = probe
   }
 
   /** The connection, only if this device already has one — for readers that
@@ -100,16 +102,17 @@ export class ThreadRegistry {
   }
 
   /**
-   * Forget every thread the server no longer reports.
+   * Forget every thread the server no longer reports — of the threads that
+   * server holds (`owned`): another server's are not in its list.
    *
    * The old maps leaked the same way the device-local stores did — a cursor, a
    * backoff timer or a live socket for a thread that is never coming back. Same
    * authority (the server's list, plus this device's drafts), same sweep, but
    * now one call per thread instead of six that could disagree.
    */
-  sweep(live: Set<string>): void {
+  sweep(live: Set<string>, owned: (sessionId: string) => boolean = () => true): void {
     for (const id of [...this.entries.keys()]) {
-      if (!live.has(id)) this.destroy(id)
+      if (owned(id) && !live.has(id)) this.destroy(id)
     }
   }
 
@@ -156,11 +159,11 @@ export function currentRegistry(): ThreadRegistry | null {
 
 export function threadRegistry(opts: {
   deps: RepointableDeps
-  probe: () => Promise<boolean>
+  probe: (sessionId: string) => Promise<boolean>
   onParked: () => void
 }): ThreadRegistry {
   if (pageRegistry) {
-    pageRegistry.repoint(opts.deps)
+    pageRegistry.repoint(opts.deps, opts.probe)
     return pageRegistry
   }
   pageRegistry = new ThreadRegistry(opts)

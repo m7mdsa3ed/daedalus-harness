@@ -6,7 +6,7 @@
 import * as React from "react"
 
 import { Button } from "@/components/ui/button"
-import { PopoverContent } from "@/components/ui/popover"
+import { PanelContent } from "@/components/ui/panel"
 import { ChipBadge } from "@/components/composer-strip"
 import { PanelRightOpenIcon } from "lucide-react"
 import { useOpenInspector, type InspectorTab } from "@/lib/inspector"
@@ -74,7 +74,7 @@ export function ReadingPopoverContent({
   children?: React.ReactNode
 }) {
   return (
-    <PopoverContent align={align} side={side} className={cn(wide ? "w-80" : "w-72", "gap-2", className)}>
+    <PanelContent layout="card" align={align} side={side} className={cn(wide ? "w-80" : "w-72", "gap-2", className)}>
       <div className="flex items-baseline justify-between gap-2">
         <p className={cn("min-w-0 text-sm font-medium", headingClassName)}>{heading}</p>
         {meta !== undefined && meta !== null && (
@@ -83,7 +83,7 @@ export function ReadingPopoverContent({
       </div>
       {children}
       {action}
-    </PopoverContent>
+    </PanelContent>
   )
 }
 

@@ -6,7 +6,7 @@ import { useState } from "react"
 import { FileDiffIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Popover, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelTrigger } from "@/components/ui/panel"
 import {
   READING_MARK,
   READING_TRIGGER,
@@ -71,8 +71,8 @@ export function ChangesIndicator({
   const label = `${count} ${count === 1 ? "file" : "files"} changed`
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
+    <Panel open={open} onOpenChange={setOpen}>
+      <PanelTrigger
         render={
           <Button
             variant="ghost"
@@ -129,6 +129,6 @@ export function ChangesIndicator({
           ))}
         </ul>
       </ReadingPopoverContent>
-    </Popover>
+    </Panel>
   )
 }

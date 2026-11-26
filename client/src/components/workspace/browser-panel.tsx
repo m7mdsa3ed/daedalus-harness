@@ -52,7 +52,8 @@ import { reportError } from "@/lib/errors"
 import { useKeybindings } from "@/lib/keybindings"
 import { useBrowserStatus } from "@/lib/queries/browser"
 import { useAgents, useProjects } from "@/lib/queries/catalog"
-import { loadSettings, serverName } from "@/lib/settings"
+import { serverName } from "@/lib/settings"
+import { serverForProject } from "@/lib/server-map"
 import { SHORTCUTS } from "@/lib/shortcuts"
 import { useSessionMeta, useStoreSelect, useThread } from "@/lib/store"
 import { cn } from "@/lib/utils"
@@ -138,9 +139,10 @@ function BrowserView({ api, params, actions }: PanelProps) {
      the effect, not a memo: a disposed socket cannot reopen, and StrictMode's
      second mount would otherwise be handed the one the first cleanup closed. */
   const [socket, setSocket] = React.useState<BrowserSocket | null>(null)
-  const connected = !!loadSettings()
+  const connected = !!serverForProject(projectId)
   React.useEffect(() => {
-    const settings = loadSettings()
+    // The project's own server: the browser runs where its project lives.
+    const settings = serverForProject(projectId)
     if (!settings) return
     const next = new BrowserSocket(browserSocketUrl(settings, projectId, sessionId))
     next.connect()
@@ -392,8 +394,6 @@ function BrowserSurface({
 
   const clicks = React.useRef<ClickTracker | null>(null)
   const pressed = React.useRef<{ button: number; count: number } | null>(null)
-  const moveFrame = React.useRef<number | null>(null)
-  const lastMove = React.useRef<{ x: number; y: number; buttons: number; modifiers: number } | null>(null)
   const touch = React.useRef<{
     id: number
     start: { x: number; y: number; at: number }
@@ -488,16 +488,10 @@ function BrowserSurface({
     }
     const point = toPage(event.clientX, event.clientY, event.buttons !== 0)
     if (!point) return
-    /* Coalesced to one per frame: a mouse reports far more often than the
-       screencast can show, and every move is a round trip to Chrome. */
-    lastMove.current = { ...point, buttons: event.buttons, modifiers: browserModifiers(event) }
-    if (moveFrame.current !== null) return
-    moveFrame.current = requestAnimationFrame(() => {
-      moveFrame.current = null
-      const move = lastMove.current
-      if (!move) return
-      mouse("mouseMoved", move, heldButton(move.buttons), move.buttons, 0, move.modifiers)
-    })
+    /* The socket merges moves (and wheels) to one per animation frame: a
+       mouse reports far more often than the screencast can show, and every
+       move is a round trip to Chrome. */
+    mouse("mouseMoved", point, heldButton(event.buttons), event.buttons, 0, browserModifiers(event))
   }
 
   const onPointerUp = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -526,7 +520,6 @@ function BrowserSurface({
 
   React.useEffect(
     () => () => {
-      if (moveFrame.current !== null) cancelAnimationFrame(moveFrame.current)
       if (touch.current) clearTimeout(touch.current.timer)
     },
     []
@@ -638,7 +631,7 @@ function BrowserSurface({
     if (front) send({ type: "navigate", tabId: front, action })
   }
 
-  const settings = loadSettings()
+  const settings = serverForProject(params.projectId)
   const where = settings ? serverName(settings.url) : "the server"
   const connecting = state.status === "connecting"
 

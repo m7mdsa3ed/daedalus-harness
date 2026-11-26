@@ -14,16 +14,7 @@ import { CompleterList, CompleterRow } from "@/components/composer/completer"
 import type { ComposerHistoryEntry } from "@/lib/composer-history"
 
 import { useConfirm } from "@/components/confirm-dialog"
-import { MenuSearchInput } from "@/components/config-menu"
-import {
-  DropdownMenuItem,
-  DropdownMenuPortal,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-} from "@/components/ui/dropdown-menu"
+import { PanelItem, PanelNote, PanelPortal, PanelReveal, PanelSeparator, PanelShortcut, PanelSkeleton, PanelSub, PanelSubContent, PanelSubTrigger } from "@/components/ui/panel"
 import { useClearComposerHistory, useComposerHistory } from "@/lib/queries"
 import { reportError } from "@/lib/errors"
 import { shortAge } from "@/lib/time"
@@ -57,17 +48,25 @@ export function ComposerHistorySubmenu({
   const shown = matches.slice(0, SHOWN)
 
   return (
-    <DropdownMenuSub open={open} onOpenChange={setOpen}>
-      <DropdownMenuSubTrigger className="gap-2.5">
+    <PanelSub open={open} onOpenChange={setOpen}>
+      <PanelSubTrigger className="gap-2.5">
         <History />
         Earlier prompt
-        {shortcut && <DropdownMenuShortcut>{shortcut}</DropdownMenuShortcut>}
-      </DropdownMenuSubTrigger>
-      <DropdownMenuPortal>
-        <DropdownMenuSubContent className="max-h-96 w-[min(28rem,calc(var(--float-w)-2rem))] no-scrollbar">
-          <MenuSearchInput label="prompts" value={query} onChange={setQuery} />
+        {shortcut && <PanelShortcut>{shortcut}</PanelShortcut>}
+      </PanelSubTrigger>
+      <PanelPortal>
+        <PanelSubContent
+          className="max-h-96 w-[min(28rem,calc(var(--float-w)-2rem))] no-scrollbar"
+          search={{ label: "prompts", value: query, onChange: setQuery }}
+        >
+          {/* "Still reading" must never look like "nothing": the rows' own
+              shape, swept, until the history answers — then they rise in. */}
+          {isPending && items.length === 0 ? (
+            <PanelSkeleton rows={5} icon={false} description label="Reading your history" />
+          ) : (
+          <PanelReveal revealKey={isPending}>
           {shown.map((entry) => (
-            <DropdownMenuItem
+            <PanelItem
               key={entry.id}
               onClick={() => onPick(entry.text)}
               className="flex-col items-start gap-1"
@@ -83,13 +82,12 @@ export function ComposerHistorySubmenu({
                   </>
                 )}
               </span>
-            </DropdownMenuItem>
+            </PanelItem>
           ))}
-          {/* "Still reading" must never look like "nothing". */}
           {shown.length === 0 && (
-            <DropdownMenuItem disabled className="justify-center">
-              {isPending ? "Reading your history…" : needle ? "No prompt matches that." : "Nothing sent yet."}
-            </DropdownMenuItem>
+            <PanelNote className="justify-center">{needle ? "No prompt matches that." : "Nothing sent yet."}</PanelNote>
+          )}
+          </PanelReveal>
           )}
           {matches.length > shown.length && (
             <p className="px-3 py-2 text-center text-xs text-muted-foreground">
@@ -98,9 +96,9 @@ export function ComposerHistorySubmenu({
           )}
           {items.length > 0 && (
             <>
-              <DropdownMenuSeparator />
+              <PanelSeparator />
               {/* Asked for: it cannot be undone, and it is every sentence. */}
-              <DropdownMenuItem
+              <PanelItem
                 variant="destructive"
                 onClick={() => {
                   void confirm({
@@ -118,12 +116,12 @@ export function ComposerHistorySubmenu({
               >
                 <Trash2 />
                 Clear history…
-              </DropdownMenuItem>
+              </PanelItem>
             </>
           )}
-        </DropdownMenuSubContent>
-      </DropdownMenuPortal>
-    </DropdownMenuSub>
+        </PanelSubContent>
+      </PanelPortal>
+    </PanelSub>
   )
 }
 

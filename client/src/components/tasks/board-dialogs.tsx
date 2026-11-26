@@ -9,7 +9,7 @@ import { ChoiceTiles, FIELD_GRID, Field, Section, Segmented } from "@/components
 import { Textarea } from "@/components/ui/textarea"
 import { Checkbox } from "@/components/ui/checkbox"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import {
   ResponsiveDialog,
   ResponsiveDialogContent,
@@ -111,15 +111,15 @@ const FIELD_TYPE_LABEL: Record<CustomFieldDef["type"], string> = {
 function ColumnSwatch({ value, onChange }: { value: BoardColor | null; onChange: (color: BoardColor | null) => void }) {
   const [open, setOpen] = React.useState(false)
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
+    <Panel open={open} onOpenChange={setOpen}>
+      <PanelTrigger
         render={
           <Button type="button" variant="ghost" size="icon-sm" aria-label={`Colour: ${value ? COLOR_LABEL[value] : "none"}`} title="Colour" className={ICON_BTN}>
             <span className={cn("size-3.5 rounded-full", value ? COLOR_DOT[value] : "border border-dashed border-muted-foreground/60")} />
           </Button>
         }
       />
-      <PopoverContent align="end" className="w-auto max-w-72 p-2">
+      <PanelContent layout="card" align="end" className="w-auto max-w-72 p-2">
         <ColorPicker
           value={value}
           onChange={(color) => {
@@ -127,8 +127,8 @@ function ColumnSwatch({ value, onChange }: { value: BoardColor | null; onChange:
             setOpen(false)
           }}
         />
-      </PopoverContent>
-    </Popover>
+      </PanelContent>
+    </Panel>
   )
 }
 

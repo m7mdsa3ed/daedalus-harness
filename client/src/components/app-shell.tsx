@@ -11,7 +11,7 @@
 import { uuid } from "@/lib/uuid"
 import * as React from "react"
 import { GitBranch, SearchIcon, Settings, XIcon } from "lucide-react"
-import { useLocation, useNavigate } from "react-router"
+import { useLocation, useNavigate, useNavigationType } from "react-router"
 import type { DockviewApi } from "dockview-react"
 import { Button } from "@/components/ui/button"
 import { Logo } from "@/components/ui/logo"
@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/sidebar"
 import { CommandPalette, useCommandPalette } from "@/components/command-palette"
 import { ImportThreadsDialog } from "@/components/import-threads"
+import { OpenWhereMenu } from "@/components/workspace/open-where-menu"
 import { NotificationIconButton } from "@/components/notifications/bell"
 import { PullToRefresh } from "@/components/pull-to-refresh"
 import { pageRoutes, usePageHeading } from "@/components/routes"
@@ -54,17 +55,25 @@ import type { Actions } from "@/lib/actions"
 import { useDesktopBridge } from "@/lib/desktop"
 import { HEADER_CHIP, STRIP_GROUND } from "@/lib/header-chrome"
 import { useChord } from "@/lib/keybindings"
-import { useActiveSpace, useProjects } from "@/lib/queries/catalog"
+import { useActiveSpace, useAllProjects } from "@/lib/queries/catalog"
 import { useSetupState } from "@/lib/agent-setup"
 import {
   currentThreadId,
+  isPicked,
+  navigateTo,
   NavigationBridge,
   settingsFormPath,
   settingsPath,
   settingsRootPath,
   threadPath,
 } from "@/lib/router"
-import { homeSpace, type ServerSettings, type SessionMeta } from "@/lib/settings"
+import { homeSpace, type Project, type ServerSettings, type SessionMeta } from "@/lib/settings"
+
+/** `homeSpace` for the primary's spaces: another server's project names that
+    server's space ids, which mean nothing here — it is everyone's, like a
+    project filed in no space. */
+const primarySpace = (project: Project | undefined, active: string | null | undefined) =>
+  project?.serverId ? undefined : homeSpace(project, active)
 import { setSidebarOpen, useSidebarOpen } from "@/lib/sidebar-layout"
 import { useLayoutOptions } from "@/lib/layout-options"
 import { formatChord } from "@/lib/shortcuts"
@@ -121,7 +130,15 @@ export function AppShell({
      `update`; `sessions` moves once per turn, at most. */
   const sessions = useStoreSelect((state) => state.sessions)
   const storeHandle = useStoreHandle()
-  const projects = useProjects()
+  /* Every connected server's projects: the dock's prune and a routed thread's
+     space are about whatever project a tab is on, wherever it lives. */
+  const projects = useAllProjects()
+  /* Whether some connected server's list has still to answer. An unknown
+     `/t/<id>` is adopted as a draft only once none has — a deep link to a
+     thread on a server still booting must not become an empty draft on the
+     primary. A server that ends up offline lets the adoption through, which
+     is the answer a purged thread already gets. */
+  const serversLoading = useStoreSelect((state) => Object.values(state.servers).some((s) => s === "loading"))
   /* The space in front of you. Switching it swaps the dock (see the effect
      below) — each space keeps its own tabs. */
   const { id: activeSpaceId, setActive: setActiveSpace } = useActiveSpace()
@@ -136,6 +153,16 @@ export function AppShell({
   const ready = !loading && setupState.ready
   const location = useLocation()
   const navigate = useNavigate()
+  /* A POP is the browser's own Back or Forward (or a phone's back gesture):
+     it steps the tab whose history holds the route, rather than turning the
+     tab in front into another tab's page (`navigateActive`'s `pop`). */
+  const navigationType = useNavigationType()
+  const popRef = React.useRef(false)
+  popRef.current = navigationType === "POP"
+  /* Picked by the reader (`isPicked`): only then may the dock ask where. A
+     POP replays a state it was pushed with, so it never counts as a pick. */
+  const pickRef = React.useRef(false)
+  pickRef.current = navigationType !== "POP" && isPicked(location.state)
   const sidebar = useSidebarWidth()
   /* The sidebar layout is the device's (Settings › Appearance): the component
      takes the variant, and the stylesheet keys the card, the gutters and the
@@ -251,7 +278,7 @@ export function AppShell({
   dockRef.current = dock
   React.useEffect(() => {
     if (!pagePath) return
-    dockRef.current.navigateActive(pagePath)
+    dockRef.current.navigateActive(pagePath, { pop: popRef.current })
   }, [pagePath, location.key])
 
   /* ── Which thread the tab follows ──
@@ -285,7 +312,7 @@ export function AppShell({
     /* A thread from another space (search, a notification, a pasted link)
        takes you to its space rather than landing in this one's dock; the
        switch effect opens it once that space's tabs are in. */
-    const owner = homeSpace(projects.find((project) => project.id === routed?.projectId), activeSpaceId)
+    const owner = primarySpace(projects.find((project) => project.id === routed?.projectId), activeSpaceId)
     if (owner && activeSpaceId && owner !== activeSpaceId) {
       keepRef.current = sessionId
       setActiveSpace(owner)
@@ -296,7 +323,7 @@ export function AppShell({
          tab in front (and nothing happens if it is already showing it). A new
          thread is a new *tab* — that is `startThread` and the + — so by the time
          its route arrives it is the tab in front already. */
-      dockRef.current.navigateActive(threadPath(sessionId))
+      dockRef.current.navigateActive(threadPath(sessionId), { pop: popRef.current, ask: pickRef.current })
       /* Panels a page without a dock asked to open beside this thread. After
          the chat, so they split against it. */
       for (const entry of consumeQueuedPanels()) dockRef.current.openPanel(entry.panel, entry.options)
@@ -307,12 +334,12 @@ export function AppShell({
        Either way an empty thread on that id beats a dead end — and if it is
        sent, the id in the URL bar is the id the server gets. Gated on `ready`
        so this cannot fire before bootstrap has filled sessions in. */
-    if (ready) startRef.current.openDraftThread({ id: sessionId })
+    if (ready && !serversLoading) startRef.current.openDraftThread({ id: sessionId })
     // `navigate` and `location.search` are read, not depended on: the legacy
     // redirect above clears the search, and re-running on that would only
     // open the same tab a second time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, routedKnown, ready, spacesKnown, location.key])
+  }, [sessionId, routedKnown, ready, serversLoading, spacesKnown, location.key])
 
   /* Drop tabs whose thread or project is gone — but never against a session
      list that never arrived. `loading` alone is not that test: a failed
@@ -340,7 +367,7 @@ export function AppShell({
     /* The space a tab's project is filed under when it is not this one — the
        dock files the tab there rather than closing it (`prunePanels`). */
     const elsewhere = (projectId?: string) => {
-      const owner = homeSpace(projects.find((project) => project.id === projectId), space)
+      const owner = primarySpace(projects.find((project) => project.id === projectId), space)
       return space && owner && owner !== space ? owner : null
     }
     dock.prunePanels(
@@ -516,6 +543,8 @@ export function AppShell({
     palette.openAt("thread-search")
   }, { enabled: !!sessionId })
   useShortcut("viewOptions", () => void navigate(settingsPath("appearance")))
+  useShortcut("openSettings", () => void navigate(settingsPath("general")))
+  useShortcut("openInbox", () => void navigate("/inbox"))
   // The desktop shell's tray, native menu and quick-entry hotkey (lib/desktop.ts).
   useDesktopBridge()
 
@@ -602,7 +631,15 @@ export function AppShell({
             `sidebar/settings-nav.tsx`. */}
         <SidebarContent className="gap-0">
           {settingsNav ? (
-            <SettingsNav onBack={() => setSettingsNav(false)} />
+            <SettingsNav
+              onBack={() => {
+                setSettingsNav(false)
+                /* A settings page in front that replaced something goes back
+                   to it — the tab's own history, the same step ⌘[ takes. A
+                   settings tab with nowhere to go back to stays where it is. */
+                if (location.pathname.startsWith("/settings")) dock.goBack()
+              }}
+            />
           ) : (
             <>
               {/* The nav rows sit above the list, the way the Claude desktop
@@ -740,7 +777,7 @@ export function AppShell({
                 size="xs"
                 title={`Open ${forkedFrom.title}`}
                 className="pointer-events-auto hidden min-w-0 shrink-0 text-muted-foreground sm:inline-flex"
-                onClick={() => void navigate(threadPath(forkedFrom.id))}
+                onClick={() => navigateTo(threadPath(forkedFrom.id), { pick: true })}
               >
                 <GitBranch />
                 <span className="max-w-36 truncate">{forkedFrom.title}</span>
@@ -783,6 +820,7 @@ export function AppShell({
       {/* Owned here rather than by the palette, which unmounts as soon as a
           command runs. The project page mounts its own, scoped to itself. */}
       <ImportThreadsDialog open={importing} onOpenChange={setImporting} actions={actions} />
+      <OpenWhereMenu />
       {/* Opened by the sliders in the header. Here rather than beside that
           button so it is not unmounted with a header some routes draw
           differently. */}

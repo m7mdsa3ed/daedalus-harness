@@ -359,6 +359,101 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   with a 60s floor so a socket dying mid-restart cannot wedge the chain forever). `ready()`
   needs no change; a send issued during a config restart waits it out and lands after it.
 
+## Server events
+
+**A thread nobody has open learns its status from `/events`, not from a refetched row.** A
+thread's own `/ws` was the only thing that said it was running, so every other thread was read
+off the `SessionMeta` row of `GET /api/sessions` — a snapshot refetched on bootstrap, focus and
+mutations. A turn started from another device, a schedule, a routine or a workflow step read
+idle in the sidebar until something happened to refresh the list, and everything else that had
+to notice server-side change without a socket polled instead. `/events` is one socket per
+device for the whole server, beside the per-thread ones (`server/src/server-events.ts`, wire
+types `ServerEvent` / `ThreadStatus` / `InvalidateHint` at the end of `server/src/protocol.ts`,
+feature `serverEvents` in `server/src/compat.ts`). Design and history: `docs/plans/server-events.md`.
+
+- **It is a fourth path on the same `WebSocketServer`, with the same door.** The upgrade
+  handler accepts `/events` beside `/ws`, `/terminal` and the browser socket
+  (`server/src/index.ts:438`), checks the same `?token=` and runs the same `trackLiveness`
+  heartbeat, because a half-open subscriber is the same zombie a half-open peer is. It is
+  server-to-client but for one text frame: the client's liveness `ping`, answered `{ev:"pong"}`
+  (a browser cannot see the frame-level heartbeat, so without it a path that died without a
+  close would hold every poll stood down). Anything else is ignored, and it opens no thread.
+- **A subscriber is never a peer.** It lives in `ServerEvents.subscribers` and never in
+  `session.peers`. Peer count is load-bearing: a push notification goes out only while a
+  thread has no peer (`watchers` in `bridge-host.ts`), so a dashboard counted as one would
+  silence every push to the phone. The test pins it: a thread with only a subscriber attached
+  reads `peerCount` 0 and its permission still pushes.
+- **`hello` first, then absolute frames.** The first frame is one `ThreadStatus` per listed
+  (not trashed) thread — the `caught_up` bargain: state is handed over whole, nothing is
+  resumed, nothing has a cursor, and a reconnect is just another `hello`. After it,
+  `thread_status { id, status }` **replaces** whatever the device held for that id (the
+  `session_config` rule — never a delta) and `thread_gone { id }` drops it (trash, purge).
+- **The status is the row's, read by one function.** `readThreadStatus`
+  (`server/src/sessions.ts:4213`) is spread into `list()` and is what `threadStatus` /
+  `threadStatuses` answer, so the row and the socket cannot drift. The field names are the
+  row's own — `promptActive`, `backgroundActive`, `waiting`, `held`, `exited`, and
+  `lastActivityAt` already carrying the `createdAt` fallback — so a client lays a record
+  straight over a `SessionMeta`. `exited` is true mid-respawn too (`!s.bridge`), because
+  neither can take a prompt.
+- **Everything else is a hint, never data.** `invalidate { hints }` names query families to
+  re-ask: `sessions`, `pending`, `automations`, `gitSummary`, and `workflowRun {sessionId,
+  runId}`. The GET routes stay the owners of what they answer, so there is still one owner per
+  slice, and a frame lost to a reconnect costs a late refresh, never a wrong one.
+- **What marks a thread dirty is a short list, and the token stream is not on it.** The hook
+  is `publishStatus`, called from `SessionManager.emit` after the fan-out and after the
+  `quietLoad`/`loadBuffer` early returns (history moving through a load changes no status):
+  `turn_started`, `turn_ended` (plus a `gitSummary` hint), `background`, `paused`, `restart`,
+  and `permission` / `elicitation` / `request_answered` (plus a `pending` hint — the
+  child-to-parent forward re-enters `emit` for the parent, so the parent's row lights too).
+  `update` hits no case. Lifecycle marks cover what is not an event: `setRunsActive`,
+  `processGone` (collapse, retire, a failed spawn), the process's `exit`, a new bridge in
+  `start`, and the bridge nulled during a respawn.
+- **Hints are published from the manager's methods, not the routes**, so an MCP tool, a
+  workflow child or a scheduled run publishes exactly what an HTTP caller does: `sessions` on
+  create, import, fork, the first-prompt title, an agent's `session_title`, rename, pin, hide,
+  mute, restore; trash and purge add `thread_gone`. `automations` comes from `markRunRead`,
+  `markRunsRead` and a run closing unread (`routines.ts`); `workflowRun` from inside
+  `journalStore()` on every `createRun`, `append` and `setStatus` (`workflows/engine.ts:192`),
+  which caches each run's parent until its status is terminal.
+- **One reading per tick, said on change only.** Dirty ids, gone ids and hints collect in
+  sets and flush once per `setImmediate`, so a burst across a turn's boundary costs one read
+  per thread. A reading is published only when it differs field by field from the last one
+  *sent* (`sameStatus`); hints are deduplicated per tick (`workflowRun` by run). The flush reads
+  the thread, never the event that marked it: a trash and a restore in one tick end as a
+  status, not a `thread_gone`.
+- **With nobody subscribed it costs nothing and remembers nothing.** Every mark returns early
+  at zero subscribers, and the last subscriber leaving clears the readings — a stale one kept
+  across the gap would suppress a real change for the next `hello`'s holder.
+- **The client** (`client/src/lib/server-events.ts`, one socket per connected server, opened
+  only where that server's `/api/meta` names `serverEvents`) writes a `state.liveStatus[serverId][id]` slice —
+  deliberately not a patch of `state.sessions`, so a slow `refreshSessions` reply cannot lay an
+  older snapshot over a newer status — and status reads believe the thread's own live socket,
+  then `liveStatus`, then the row. A dropped events socket falls back to the row and the focus
+  refresh, which is what an older server gets too. See `docs/client.md`.
+
+**Why a separate socket, and why the others stay separate.** Folding thread, terminal,
+browser and events traffic into one multiplexed socket was considered and refused:
+
+- **Head-of-line blocking.** A WebSocket is one TCP stream with no per-stream flow control
+  (it is not HTTP/2). A replay page, a `load_earlier` page or a screencast frame would sit in
+  front of a keystroke or a status frame; today each blocks only itself.
+- **Backpressure is per socket.** The browser viewer paces frames by acks and the socket's own
+  buffer; on a shared socket a slow canvas throttles every thread on the page.
+- **Compression is per connection.** `perMessageDeflate` with an 8 KB threshold suits a
+  thread's JSON; JPEG frames and terminal bytes gain nothing from it, and the settings cannot
+  differ per message type inside one connection. (A `thread_status` or `invalidate` frame sits
+  under the threshold and goes out uncompressed; only a large `hello` is deflated.)
+- **Close codes, the ladder and the cursor are per thread.** 4000/4001/4002/4004, the
+  reconnect ladder and the replay cursor all ride the browser's per-connection semantics; on
+  one socket each becomes an in-band message with its own ladder, a rewrite of
+  `thread-socket.ts` and the server's socket layer to get back what a connection gives free.
+- **The saving is small.** An idle `ws` is a few KB and one ping per 30 s, the sockets that
+  exist are bounded by what is mounted, and the six-connection HTTP/1.1 limit does not apply
+  to WebSockets. `/events` is cheap for a different reason: it carries a few small absolute
+  records and never bulk data, so it cannot be the stream something else waits behind. If
+  socket count ever matters, the move is to let `/events` carry more of what is *not* mounted,
+  never to fold mounted transcripts into it.
+
 ## ACP schema is the source
 
 - ACP schema is the source for modes/config options/usage — render generically, don't

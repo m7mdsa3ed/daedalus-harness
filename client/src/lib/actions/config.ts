@@ -199,7 +199,7 @@ export function describeConfig(
 }
 
 export function configActions(core: ActionsCore) {
-  const { settings, dispatch, getState, catalog, queryClient, threads, recordError, known, refreshSessions } =
+  const { dispatch, getState, catalog, queryClient, threads, recordError, known, refreshSessions, serverOf, serverOfMeta } =
     core
 
   /**
@@ -232,7 +232,7 @@ export function configActions(core: ActionsCore) {
     if (next.personaId !== undefined) patch.personaId = next.personaId ?? ""
     if (next.helperModels !== undefined) patch.helperModels = next.helperModels
     if (Object.keys(patch).length > 0) {
-      saveProjectDefaults(settings, queryClient, meta.projectId, patch)
+      saveProjectDefaults(serverOfMeta(meta), queryClient, meta.projectId, patch)
     }
   }
 
@@ -269,9 +269,10 @@ export function configActions(core: ActionsCore) {
     opts: { defer?: false } = {}
   ): Promise<ConfigOutcome> => {
     const conn = threads.for(meta.id)
+    const server = serverOfMeta(meta)
     let reply: ConfigReply
     try {
-      reply = await api<ConfigReply>(settings, `/api/sessions/${meta.id}/config`, {
+      reply = await api<ConfigReply>(server, `/api/sessions/${meta.id}/config`, {
         method: "POST",
         body: JSON.stringify({
           profileId: next.profileId ?? meta.profileId,
@@ -323,7 +324,7 @@ export function configActions(core: ActionsCore) {
        list refresh to read — and the row it *would* read is the one being
        left. Return before paying for it. */
     if (reply.restarting) return "restarting"
-    const listed = await refreshSessions()
+    const listed = await refreshSessions(server)
     if (reply.live) {
       /* `spawn_config` clears the overlay for every peer; this covers the one
          case it cannot — a change made from a device with no socket on the
@@ -455,7 +456,12 @@ export function configActions(core: ActionsCore) {
        never surprised anyone. */
     if (outcome === "restarting" || outcome === "restarted") {
       toast("Restarting the agent", {
-        description: describeConfig(held.patch, catalog.profiles(), undefined, catalog.personas()),
+        description: describeConfig(
+          held.patch,
+          catalog.profiles(serverOfMeta(held.meta)),
+          undefined,
+          catalog.personas(serverOfMeta(held.meta))
+        ),
         action: {
           label: "Undo",
           onClick: () => changeThreadConfig(held.meta, held.before, held.context),
@@ -470,7 +476,7 @@ export function configActions(core: ActionsCore) {
     context: string
   ): Promise<void> => {
     try {
-      const reply = await api<{ staged: ConfigPatch }>(settings, `/api/sessions/${sessionId}/config`, {
+      const reply = await api<{ staged: ConfigPatch }>(serverOf(sessionId), `/api/sessions/${sessionId}/config`, {
         method: "POST",
         body: JSON.stringify({ pick }),
       })
@@ -581,7 +587,7 @@ export function configActions(core: ActionsCore) {
         now draw. */
     async cancelStagedConfig(sessionId: string) {
       try {
-        await api(settings, `/api/sessions/${sessionId}/config`, {
+        await api(serverOf(sessionId), `/api/sessions/${sessionId}/config`, {
           method: "POST",
           body: JSON.stringify({ cancelStaged: true }),
         })
@@ -603,12 +609,13 @@ export function configActions(core: ActionsCore) {
      */
     async applyStagedConfig(sessionId: string) {
       try {
-        const reply = await api<{ staged: ConfigPatch | null }>(settings, `/api/sessions/${sessionId}/config`, {
+        const server = serverOf(sessionId)
+        const reply = await api<{ staged: ConfigPatch | null }>(server, `/api/sessions/${sessionId}/config`, {
           method: "POST",
           body: JSON.stringify({ applyStaged: true }),
         })
         dispatch({ type: "staged-config", id: sessionId, config: reply.staged ?? null })
-        await refreshSessions()
+        await refreshSessions(server)
       } catch (error) {
         recordError(sessionId, error, "Couldn't apply that settings change")
         throw error

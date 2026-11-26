@@ -41,6 +41,7 @@ import {
 import { ItemContextMenu } from "@/components/item-context-menu"
 import { openInItems } from "@/components/open-in-menu"
 import { startRouteDrag } from "@/lib/workspace/route-drag"
+import { middleClickProps, openWithGesture } from "@/lib/workspace/open-gesture"
 import { settingsPath, settingsRootPath } from "@/lib/router"
 
 /** Is the panel in front of you a settings page? See the header: the dock
@@ -83,7 +84,11 @@ export function SettingsNav({ onBack }: { onBack: () => void }) {
             data-nav-row
             tooltip={label}
             isActive={id === section}
-            onClick={() => go(path)}
+            onClick={(event) => {
+              if (openWithGesture(event, path)) return
+              go(path)
+            }}
+            {...middleClickProps(path)}
             draggable={draggable}
             onDragStart={draggable ? (event) => startRouteDrag(event, path) : undefined}
           >

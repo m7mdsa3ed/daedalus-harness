@@ -14,7 +14,8 @@ import { pruneDraftAttachments } from "../draft-attachments"
 import { loadDraftSessions, pruneDraftSessions } from "../draft-sessions"
 import { loadLayout, savedThreadIds } from "../workspace/layout"
 import { panelId } from "../workspace/panels"
-import { api, profileSupports, type Routine, type RoutineInput, type ServerSettings, type SessionMeta, type SessionPage } from "../settings"
+import { api, connectedServers, profileSupports, type Routine, type RoutineInput, type ServerSettings, type SessionMeta, type SessionPage } from "../settings"
+import { forgetServer, recordSession, serverForSession, serverOfRow, sessionServerIdOf, stampSessions } from "../server-map"
 import { knownAgentOptions, optionKey, shownOptions } from "../agent-options"
 import { partitionSessionOptions } from "../session-options"
 import { automationsKey, scope } from "../queries/keys"
@@ -61,6 +62,12 @@ export interface CoreDeps {
 export function createCore(deps: CoreDeps) {
   const { settings, dispatch, getState, catalog } = deps
 
+  /** The server a thread's requests go to — its own, else the primary.
+      `settings` stays the primary: every management call is about it. */
+  const serverOf = (sessionId: string): ServerSettings => serverForSession(sessionId) ?? settings
+  /** The same, for a row in hand (its stamp is the first answer). */
+  const serverOfMeta = (meta: { id: string; serverId?: string }): ServerSettings => serverOfRow(meta) ?? settings
+
   /**
    * Every thread this device holds a connection to.
    *
@@ -77,16 +84,15 @@ export function createCore(deps: CoreDeps) {
    */
   const threads = threadRegistry({
     deps: {
-      settings,
+      serverOf,
       dispatch,
       getState,
-      projects: () => catalog.projects(),
-      projectsLoaded: () => catalog.projectsLoaded(),
-      refreshSessions: async () => {
-        await refreshSessions()
+      projectsLoaded: (server) => catalog.projectsLoaded(server),
+      refreshSessions: async (server) => {
+        await refreshSessions(server)
       },
     },
-    probe: serverReachable,
+    probe: (sessionId) => serverReachable(serverOf(sessionId)),
     onParked: startHealthPoll,
   })
 
@@ -163,8 +169,13 @@ export function createCore(deps: CoreDeps) {
   ): Promise<{ turnId?: string; promptError?: string }> => {
     /* The catalog is the query cache's now, read the same way `getState`
        is read here: inside the callback, last-committed, no subscription. */
-    const project = catalog.projects().find((p) => p.id === meta.projectId)
-    const profile = catalog.profiles().find((p) => p.id === meta.profileId)
+    /* The thread's own server: a draft is stamped with its project's when it
+       is minted, and its project, profile and every catalog id it carries are
+       that server's rows. */
+    const server = serverOfMeta(meta)
+    if (server.id !== settings.id) await catalog.ensure(server)
+    const project = catalog.projects(server).find((p) => p.id === meta.projectId)
+    const profile = catalog.profiles(server).find((p) => p.id === meta.profileId)
     if (!project) throw new Error("Choose a project for this thread before sending.")
     if (!profile) throw new Error("Choose a profile for this thread before sending.")
     /* Spawning the agent and handshaking takes a second or two, and this is
@@ -181,11 +192,11 @@ export function createCore(deps: CoreDeps) {
        travel, so a value that was displayed but never clicked started the
        agent on its default. */
     const known = knownAgentOptions(
-      optionKey(profile.id, meta.agentId),
+      optionKey(profile.id, meta.agentId, meta.serverId),
       catalog
-        .profiles()
+        .profiles(server)
         .filter((p) => p.id !== profile.id && profileSupports(p, meta.agentId))
-        .map((p) => optionKey(p.id, meta.agentId))
+        .map((p) => optionKey(p.id, meta.agentId, meta.serverId))
     )
     const modeId = meta.modeId || known.modes?.currentModeId
     /* …minus the model and the effort. Those two travel as `model`/`effort`
@@ -203,7 +214,7 @@ export function createCore(deps: CoreDeps) {
     )
     const abort = new AbortController()
     starting.set(meta.id, abort)
-    const reply = await api<{ id: string; turnId?: string; promptError?: string }>(settings, "/api/sessions", {
+    const reply = await api<{ id: string; turnId?: string; promptError?: string }>(server, "/api/sessions", {
       method: "POST",
       signal: abort.signal,
       body: JSON.stringify({
@@ -280,7 +291,7 @@ export function createCore(deps: CoreDeps) {
     // Swaps the draft row for the server's own — see the `sessions` reducer.
     /* The POST landed: a failed refresh must not read as an unsent turn (a
        retry would duplicate the message). */
-    const listed = await refreshSessions().catch(() => [] as SessionMeta[])
+    const listed = await refreshSessions(server).catch(() => [] as SessionMeta[])
     /* Through the connection's own open chain: that refresh is what makes the
        chat panel re-run its open effect (the row it reads is a new object), so
        by the time this line is reached an open for this thread may already be
@@ -337,79 +348,169 @@ export function createCore(deps: CoreDeps) {
    * trash and every pinned thread — and the rows are handed back for the
    * callers that read a thread out of a refresh (`createSession`, the fork).
    */
-  const fetchSessionPage = async (offset: number, limit: number, reset: boolean): Promise<SessionMeta[]> => {
-    const page = await api<SessionPage>(settings, `/api/sessions/page?limit=${limit}&offset=${offset}`)
-    const rows = dedupeById([...page.sessions, ...page.trashed, ...page.pinned, ...(page.hidden ?? []), ...(page.children ?? [])])
+  const fetchSessionPage = async (
+    server: ServerSettings,
+    offset: number,
+    limit: number,
+    reset: boolean
+  ): Promise<SessionMeta[]> => {
+    let page: SessionPage
+    try {
+      page = await api<SessionPage>(server, `/api/sessions/page?limit=${limit}&offset=${offset}`)
+    } catch (error) {
+      dispatch({ type: "server-status", id: server.id, status: "offline" })
+      throw error
+    }
+    const rows = stampSessions(
+      server.id,
+      dedupeById([...page.sessions, ...page.trashed, ...page.pinned, ...(page.hidden ?? []), ...(page.children ?? [])])
+    )
     dispatch({
-      type: "session-page",
-      sessions: rows,
-      ids: page.sessions.map((session) => session.id),
-      total: page.total,
-      reset,
+      type: "batch",
+      actions: [
+        {
+          type: "session-page",
+          serverId: server.id,
+          sessions: rows,
+          ids: page.sessions.map((session) => session.id),
+          total: page.total,
+          reset,
+        },
+        { type: "server-status", id: server.id, status: "online" },
+      ],
     })
     return rows
   }
 
-  /** The next page of the sidebar's list, if the server holds one. Called when
+  /** The server a "load more" asks: of those with rows left, the one whose
+      loaded window reaches *least* far back — so the merged list grows in
+      activity order, as one server's list would. A server whose window is
+      empty has reached nowhere and goes first. */
+  const nextServerToPage = (only?: string): ServerSettings | null => {
+    const state = getState()
+    const byId = new Map(state.sessions.map((session) => [session.id, session]))
+    let best: { server: ServerSettings; reach: number } | null = null
+    for (const server of connectedServers()) {
+      if (only && server.id !== only) continue
+      const window = state.sessionWindows[server.id]
+      if (!window || window.ids.length >= window.total) continue
+      let reach = Infinity
+      for (const id of window.ids) {
+        const row = byId.get(id)
+        if (row) reach = Math.min(reach, row.lastActivityAt || row.createdAt)
+      }
+      if (window.ids.length === 0) reach = Infinity
+      if (!best || reach > best.reach) best = { server, reach }
+    }
+    return best?.server ?? null
+  }
+
+  /** The next page of the sidebar's list, if a server holds one. Called when
       the reader scrolls to the bottom of the sidebar — this is the "on demand"
       half; nothing above ever pulls the whole list into the store. */
-  const loadMoreSessions = async (): Promise<void> => {
-    const { ids, total } = getState().sessionWindow
-    if (ids.length >= total) return
-    await fetchSessionPage(ids.length, PAGE_SIZE, false)
+  const loadMoreSessions = async (serverId?: string): Promise<void> => {
+    /* `serverId`: the sidebar is showing one server, so the next page has to
+       be that server's — a page of another one would grow nothing on screen. */
+    const server = nextServerToPage(serverId)
+    if (!server) return
+    const window = getState().sessionWindows[server.id]
+    await fetchSessionPage(server, window?.ids.length ?? 0, PAGE_SIZE, false)
   }
 
   /**
    * Load specific threads by id, whatever their age — a restored tab, the
    * thread a URL names, an open panel. The window is the sidebar's; a thread it
    * does not hold is not an error, it just has to be asked for by name.
+   *
+   * An id this page has never attributed is asked of every connected server
+   * in turn, primary first, until each is found — a restored tab or a push
+   * deep link names a thread, not where it lives. Answers the rows it found.
    */
-  const ensureSessionsLoaded = async (ids: readonly string[]): Promise<void> => {
+  const ensureSessionsLoaded = async (ids: readonly string[]): Promise<SessionMeta[]> => {
     const have = new Set(getState().sessions.map((session) => session.id))
-    const missing = [...new Set(ids)].filter((id) => id && !have.has(id))
-    if (missing.length === 0) return
-    const rows = await api<SessionMeta[]>(
-      settings,
-      `/api/sessions?ids=${missing.map(encodeURIComponent).join(",")}`
-    )
-    if (rows.length > 0) dispatch({ type: "session-extra", sessions: rows })
+    let missing = [...new Set(ids)].filter((id) => id && !have.has(id))
+    const found: SessionMeta[] = []
+    for (const server of connectedServers()) {
+      if (missing.length === 0) break
+      /* A thread already attributed to another server is that server's to
+         answer for; asking this one is a guaranteed miss. */
+      const ask = missing.filter((id) => (sessionServerIdOf(id) ?? server.id) === server.id)
+      if (ask.length === 0) continue
+      let rows: SessionMeta[]
+      try {
+        rows = await api<SessionMeta[]>(server, `/api/sessions?ids=${ask.map(encodeURIComponent).join(",")}`)
+      } catch (error) {
+        /* The primary's failure is the caller's to hear, as before; another
+           server being down is that server's offline badge, not this read's. */
+        if (server.id === settings.id) throw error
+        continue
+      }
+      if (rows.length === 0) continue
+      const stamped = stampSessions(server.id, rows)
+      dispatch({ type: "session-extra", sessions: stamped })
+      found.push(...stamped)
+      const got = new Set(stamped.map((row) => row.id))
+      missing = missing.filter((id) => !got.has(id))
+    }
+    return found
   }
 
-  const refreshSessions = async () => {
+  /** One thread by id, from the store or from whichever server holds it — what
+      a connection asks when its row has not loaded. */
+  const locateSession = async (sessionId: string): Promise<SessionMeta | undefined> =>
+    getState().sessions.find((s) => s.id === sessionId) ??
+    (await ensureSessionsLoaded([sessionId])).find((s) => s.id === sessionId)
+
+  /** Does this thread belong to that server, as far as this page knows? An id
+      never attributed belongs to the primary — the only server there is with
+      one connected. */
+  const ownedBy = (sessionId: string, serverId: string): boolean =>
+    (sessionServerIdOf(sessionId) ?? settings.id) === serverId
+
+  /** One server's window, re-read from the top. */
+  const refreshSessionsOn = async (server: ServerSettings): Promise<SessionMeta[]> => {
     /* Refresh exactly what is loaded: the window, re-read from the top. Asking
        for the whole list here is the thing the paged route exists to avoid — a
        refresh is not a reason to pull every thread the server holds. The rows
        the window never held (open tabs, pins) are kept by the reducer's reset
        and re-counted below. */
     const state = getState()
-    const loaded = Math.max(PAGE_SIZE, state.sessionWindow.ids.length)
-    const sessions = await fetchSessionPage(0, loaded, true)
+    const own = state.sessionWindows[server.id] ?? { ids: [], total: 0 }
+    const loaded = Math.max(PAGE_SIZE, own.ids.length)
+    const sessions = await fetchSessionPage(server, 0, loaded, true)
     // The server's list is the authority on what still exists, so this is the
     // one place that can tell a stale draft from a live one — except for
     // threads the server has never been told about. A draft thread is exactly
     // that, and pruning against the server alone would delete the half-written
     // message that has not been sent yet.
-    const windowIds = new Set(state.sessionWindow.ids)
+    const windowIds = new Set(own.ids)
     const ids = [
       ...sessions.map((session) => session.id),
-      // Rows the window never held — a draft, or a thread kept for a reason of
-      // its own — are still threads this device may hold a socket for.
+      // Rows this server's window never held — a draft, a thread kept for a
+      // reason of its own, and every other server's rows — are still threads
+      // this device may hold a socket for.
       ...state.sessions.filter((s) => s.draft || !windowIds.has(s.id)).map((s) => s.id),
     ]
-    /* Composer sidecars and draft-session rows are scoped by window, so this
-       refresh prunes only data owned by this workspace. */
-    pruneDrafts(ids)
-    prunePastes(ids)
-    pruneDraftAttachments(ids)
-    pruneDraftSessions(settings.id, ids)
+    /* Composer sidecars are keyed by thread, not by server, so they can only
+       be pruned against the whole picture: with any connected server's list
+       unread, its threads are not in `ids` and their half-written messages
+       would go. Hygiene can wait for that server; the words cannot come back. */
+    const everyServerRead = connectedServers().every((s) => s.id === server.id || getState().servers[s.id] === "online")
+    if (everyServerRead) {
+      pruneDrafts(ids)
+      prunePastes(ids)
+      pruneDraftAttachments(ids)
+    }
+    pruneDraftSessions(server.id, ids)
     /* A connection leaks the same way the device-local stores do — a cursor,
        a backoff timer or a live socket for a thread the server no longer
        reports is never coming back on its own. Same authority, same sweep,
        and now one call per thread rather than six that could disagree about
        what forgetting one means. (A trashed thread is still in the list, so
        its socket is not torn down here; the deleted branch of a reconnect
-       owns that.) */
-    threads.sweep(new Set(ids))
+       owns that.) Only this server's threads: another server's are not in
+       its list, and closing their sockets on its say-so is the bug. */
+    threads.sweep(new Set(ids), (id) => ownedBy(id, server.id))
     /* Handed back, and this is not a convenience. `getState()` reads a ref the
        store writes in a *layout effect* (see `StoreProvider`), so it does not
        reflect the dispatch above until React has committed — and the caller's
@@ -420,10 +521,24 @@ export function createCore(deps: CoreDeps) {
     return sessions
   }
 
+  /** Re-read the thread list: one server's, when the caller knows which thread
+      it is about, else every connected server's. Only the primary's failure
+      throws — callers have always been told about that one; another server
+      failing is its own offline badge. */
+  const refreshSessions = async (server?: ServerSettings): Promise<SessionMeta[]> => {
+    if (server) return refreshSessionsOn(server)
+    const servers = connectedServers()
+    if (servers.length <= 1) return refreshSessionsOn(servers[0] ?? settings)
+    const results = await Promise.allSettled(servers.map((s) => refreshSessionsOn(s)))
+    const primary = results[0]
+    if (primary.status === "rejected") throw primary.reason
+    return results.flatMap((result) => (result.status === "fulfilled" ? result.value : []))
+  }
+
   /* Point the window-level watchers — `online`, `visibilitychange`, the
      shared health probe and the park poll — at this connection's registry,
      session refresh action and query cache. */
-  watchNetwork({ settings, registry: threads, refreshSessions, queryClient: deps.queryClient })
+  watchNetwork({ settings, registry: threads, refreshSessions: () => refreshSessions(), queryClient: deps.queryClient })
 
   /** Reattach, reviving the agent if it is gone. The connection owns the
       guards, the chain and the ladder; this names the entry point the UI
@@ -432,7 +547,7 @@ export function createCore(deps: CoreDeps) {
       button is. */
   const reconnectThread = async (sessionId: string) => {
     try {
-      await threads.for(sessionId).revive(serverReachable)
+      await threads.for(sessionId).revive(() => serverReachable(serverOf(sessionId)))
     } catch (error) {
       recordError(sessionId, error, "Couldn't connect to this thread", undefined, dispatch, false)
       throw error
@@ -442,6 +557,8 @@ export function createCore(deps: CoreDeps) {
   return {
     ...deps,
     threads,
+    serverOf,
+    serverOfMeta,
     recordError,
     known,
     requireLive,
@@ -450,6 +567,7 @@ export function createCore(deps: CoreDeps) {
     fetchSessionPage,
     loadMoreSessions,
     ensureSessionsLoaded,
+    locateSession,
     refreshSessions,
     reconnectThread,
   }
@@ -471,9 +589,43 @@ export function sessionActions(core: ActionsCore) {
     catalog,
     createSession,
     fetchSessionPage,
-    ensureSessionsLoaded,
     refreshSessions,
   } = core
+
+  /** One server's first page and its restored drafts. */
+  const bootServer = async (server: ServerSettings): Promise<SessionMeta[]> => {
+    dispatch({ type: "server-status", id: server.id, status: "loading" })
+    const sessions = await fetchSessionPage(server, 0, PAGE_SIZE, true)
+    /* ── Unsent threads come back with their tabs ──
+       A draft has no server row, so the page above cannot carry it — and
+       without it, boot's `prunePanels` closes every draft tab the saved dock
+       layout restored, and the debounced layout save makes that permanent.
+       The row is re-minted only for a draft the layout still names: a draft
+       whose tab was closed stays closed, and one the server now reports is
+       an ordinary thread and comes from the list. Drafts are stored per
+       server (the server they will be created on); the layout is the
+       primary's, because the dock is one per page. */
+    const known = new Set(sessions.map((session) => session.id))
+    const restored = new Set(Object.keys(loadLayout(settings.id)?.panels ?? {}))
+    const kept = new Set<string>()
+    for (const draft of loadDraftSessions(server.id)) {
+      if (known.has(draft.id)) continue
+      if (!restored.has(panelId({ kind: "chat", sessionId: draft.id }))) continue
+      recordSession(draft.id, server.id)
+      dispatch({
+        type: "draft-session",
+        session: server.id === settings.id ? draft : { ...draft, serverId: server.id },
+      })
+      kept.add(draft.id)
+    }
+    /* A stored row with neither a server behind it nor a tab in front of it
+       is one nobody can ever act on again — the console's own draft when the
+       page was reloaded while it was up, most of all. The boot sweep is the
+       only place that can see both answers at once, and an id the server
+       reports has stopped being a draft at all. */
+    pruneDraftSessions(server.id, kept)
+    return sessions
+  }
 
   return {
     refreshSessions,
@@ -489,7 +641,7 @@ export function sessionActions(core: ActionsCore) {
       retryWaiting()
       await Promise.all([
         refreshSessions(),
-        queryClient.invalidateQueries({ queryKey: scope(settings) }),
+        ...connectedServers().map((server) => queryClient.invalidateQueries({ queryKey: scope(server) })),
       ])
     },
 
@@ -501,7 +653,9 @@ export function sessionActions(core: ActionsCore) {
      * Never a respawn — that is only a send's or the Revive button's to ask.
      */
     async refreshThread(sessionId: string) {
-      await core.threads.for(sessionId).reconnect(false, serverReachable, { revive: false })
+      await core.threads
+        .for(sessionId)
+        .reconnect(false, () => serverReachable(core.serverOf(sessionId)), { revive: false })
     },
 
     loadMoreSessions: core.loadMoreSessions,
@@ -515,38 +669,45 @@ export function sessionActions(core: ActionsCore) {
      * to gate the shell on.
      */
     async bootstrap() {
-      const sessions = await fetchSessionPage(0, PAGE_SIZE, true)
-      /* ── Unsent threads come back with their tabs ──
-         A draft has no server row, so the page above cannot carry it — and
-         without it, boot's `prunePanels` closes every draft tab the saved dock
-         layout restored, and the debounced layout save makes that permanent.
-         The row is re-minted only for a draft the layout still names: a draft
-         whose tab was closed stays closed, and one the server now reports is
-         an ordinary thread and comes from the list. */
-      const known = new Set(sessions.map((session) => session.id))
-      const restored = new Set(Object.keys(loadLayout(settings.id)?.panels ?? {}))
-      const kept = new Set<string>()
-      for (const draft of loadDraftSessions(settings.id)) {
-        if (known.has(draft.id)) continue
-        if (!restored.has(panelId({ kind: "chat", sessionId: draft.id }))) continue
-        dispatch({ type: "draft-session", session: draft })
-        kept.add(draft.id)
-      }
-      /* A stored row with neither a server behind it nor a tab in front of it
-         is one nobody can ever act on again — the console's own draft when the
-         page was reloaded while it was up, most of all. The boot sweep is the
-         only place that can see both answers at once, and an id the server
-         reports has stopped being a draft at all. */
-      pruneDraftSessions(settings.id, kept)
+      /* Every connected server boots at once, and the shell waits for the
+         primary's alone: one slow or unreachable server must not hold the app
+         behind a spinner. The others land as they answer, and a failure is
+         that server's offline badge. */
+      const servers = connectedServers()
+      dispatch({ type: "servers-seed", ids: servers.map((server) => server.id) })
+      const boots = servers.map((server) => bootServer(server))
+      for (const boot of boots.slice(1)) void boot.catch(() => {})
+      const sessions = await boots[0]
       /* ── The tabs the window has to cover ──
          The list is a page now, so a thread an older tab names may sit past it
          — and the dock's prune closes any chat panel whose session the store
          does not hold. Every thread a saved layout (any space, plus what was
          filed to one) still names is loaded, whatever its age, so the restore
          keeps every tab it had. A draft is not on the server; it came back
-         through the loop above, and the id lookup simply answers nothing. */
-      await ensureSessionsLoaded(savedThreadIds(settings.id))
+         through the loop in `bootServer`, and the id lookup simply answers
+         nothing. The layout is the primary's (one dock per page), and its
+         tabs may name any connected server's threads — so the other boots are
+         waited for first, which is what lets each id be attributed before it
+         is asked about. */
+      await Promise.allSettled(boots.slice(1))
+      await core.ensureSessionsLoaded(savedThreadIds(settings.id))
       return { sessions }
+    },
+
+    /** Boot one more server into a running page — the unified view switched
+        on, or a server added while it was. */
+    bootServer: (server: ServerSettings) => bootServer(server),
+
+    /** Take a server out of a running page: its sockets closed, its rows and
+        its window gone, its attributions forgotten. Its threads still on
+        screen stay drawn until their tabs are closed. */
+    dropServer(serverId: string) {
+      if (serverId === settings.id) return
+      for (const id of [...getState().sessions.map((s) => s.id)]) {
+        if (sessionServerIdOf(id) === serverId) core.threads.destroy(id)
+      }
+      forgetServer(serverId)
+      dispatch({ type: "forget-server", id: serverId })
     },
 
     /**
@@ -571,11 +732,12 @@ export function sessionActions(core: ActionsCore) {
     async loadQuota(meta: SessionMeta) {
       /* Nothing to read means nothing to ask: asking anyway would spawn the
          agent's CLI probe for a card the composer will not draw. */
-      const profile = catalog.profiles().find((p) => p.id === meta.profileId)
-      const agent = catalog.agents().find((a) => a.id === meta.agentId)
+      const server = core.serverOfMeta(meta)
+      const profile = catalog.profiles(server).find((p) => p.id === meta.profileId)
+      const agent = catalog.agents(server).find((a) => a.id === meta.agentId)
       if (!planReadable(profile, agent)) return
       try {
-        const quota = await fetchQuota(settings, meta.agentId, { profileId: meta.profileId })
+        const quota = await fetchQuota(server, meta.agentId, { profileId: meta.profileId })
         dispatch({ type: "quota", id: meta.id, quota })
       } catch {
         /* ambient */
@@ -596,8 +758,11 @@ export function sessionActions(core: ActionsCore) {
       if (draft) {
         await createSession(draft)
       }
-      const routine = await postJson<Routine>(settings, "/api/routines", { ...input, runsIn: "session" })
-      await queryClient.invalidateQueries({ queryKey: automationsKey(settings) })
+      /* The routine lives where its thread does — a server can only pin a
+         thread it holds. */
+      const server = input.sessionId ? core.serverOf(input.sessionId) : settings
+      const routine = await postJson<Routine>(server, "/api/routines", { ...input, runsIn: "session" })
+      await queryClient.invalidateQueries({ queryKey: automationsKey(server) })
       return routine
     },
 

@@ -18,6 +18,7 @@ import {
 import { ItemContextMenu, type MenuItemSpec } from "@/components/item-context-menu"
 import { openInItems } from "@/components/open-in-menu"
 import { startRouteDrag } from "@/lib/workspace/route-drag"
+import { middleClickProps, openWithGesture } from "@/lib/workspace/open-gesture"
 import { useIsMobile } from "@/hooks/use-device"
 import { Shortcut } from "@/components/shortcut"
 import { Badge } from "@/components/ui/badge"
@@ -157,7 +158,11 @@ export function SidebarNav({ onNewThread }: { onNewThread?: () => void } = {}) {
                   <SidebarMenuButton
                     tooltip={item.tooltip}
                     isActive={item.isActive}
-                    onClick={item.onClick}
+                    onClick={(event) => {
+                      if (path && openWithGesture(event, path)) return
+                      item.onClick(event)
+                    }}
+                    {...middleClickProps(path)}
                     draggable={draggable}
                     onDragStart={
                       draggable && path ? (event) => startRouteDrag(event, path) : undefined

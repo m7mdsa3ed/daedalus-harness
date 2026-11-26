@@ -48,13 +48,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { Panel, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel";
 import { PaginationControls } from "@/components/pagination-controls";
 import { SwipeableRow } from "@/components/swipeable-row";
 import type { SwipeNeighborMotion } from "@/components/motion/swipeable-list";
@@ -455,7 +449,7 @@ function ActionMenuItems<TData>({
   const danger = actions.filter((a) => a.tone === "danger");
   const calm = actions.filter((a) => a.tone !== "danger");
   const item = (a: TableAction<TData>) => (
-    <DropdownMenuItem
+    <PanelItem
       key={a.id}
       disabled={a.disabled?.(row)}
       variant={a.tone === "danger" ? "destructive" : "default"}
@@ -470,12 +464,12 @@ function ActionMenuItems<TData>({
     >
       {actionIcon(a, row)}
       {actionLabel(a, row)}
-    </DropdownMenuItem>
+    </PanelItem>
   );
   return (
     <>
       {calm.map(item)}
-      {calm.length > 0 && danger.length > 0 && <DropdownMenuSeparator />}
+      {calm.length > 0 && danger.length > 0 && <PanelSeparator />}
       {danger.map(item)}
     </>
   );
@@ -494,8 +488,8 @@ function ActionMenu<TData>({
   icon?: ReactNode;
 }) {
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
+    <Panel>
+      <PanelTrigger
         render={
           <Button
             variant="ghost"
@@ -508,11 +502,11 @@ function ActionMenu<TData>({
         }
       >
         {icon ?? <MoreHorizontal className="size-4" />}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className={MENU_WIDTH}>
+      </PanelTrigger>
+      <PanelContent align="end" className={MENU_WIDTH}>
         <ActionMenuItems actions={actions} row={row} />
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PanelContent>
+    </Panel>
   );
 }
 
@@ -2365,8 +2359,8 @@ export function RowsPerPageSelect({
   className?: string;
 }) {
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
+    <Panel>
+      <PanelTrigger
         render={<Button
           variant="outline"
           size="sm"
@@ -2375,18 +2369,18 @@ export function RowsPerPageSelect({
           {`${value} rows`}
           <ChevronDown className="size-3.5 opacity-60" />
         
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align={align} className={MENU_WIDTH}>
+      </PanelTrigger>
+      <PanelContent align={align} className={MENU_WIDTH}>
         {PAGE_SIZE_OPTIONS.map((size) => (
-          <DropdownMenuItem
+          <PanelItem
             key={size}
             className={cn(size === value && "bg-accent")}
             onClick={() => onChange(size)}
           >
             {size}
-          </DropdownMenuItem>
+          </PanelItem>
         ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PanelContent>
+    </Panel>
   );
 }

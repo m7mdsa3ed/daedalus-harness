@@ -225,7 +225,7 @@ const same = (a: ThreadStatus | null, b: ThreadStatus | null) => JSON.stringify(
 
 /**
  * `statusFor` over the store, referentially stable while the derived value is
- * unchanged (the pattern of `useLiveTurnActive`): a streamed token that leaves
+ * unchanged (the pattern of `useTurnActive`): a streamed token that leaves
  * the line as it was does not re-render the foot.
  */
 export function useThreadStatus(sessionId: string, waitShown: boolean): ThreadStatus | null {

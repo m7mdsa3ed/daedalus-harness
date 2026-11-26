@@ -20,7 +20,6 @@ import { useSyncExternalStore } from "react"
 import { notificationOptions, type NotificationShape } from "./notification-shape"
 import { pushRegistration } from "./pwa"
 import { currentThreadId, navigateTo, threadPath } from "./router"
-import { loadSettings } from "./settings"
 import { IS_POPOUT } from "./popout"
 import { playCue } from "./sounds"
 
@@ -201,10 +200,7 @@ function showNotificationOffer(): void {
           // Permission is the gate for both layers: now that it is open,
           // register this device for server push too (a no-op if FCM isn't
           // configured). Imported lazily to avoid a cycle with push.ts.
-          void import("./push").then(({ setupPush }) => {
-            const settings = loadSettings()
-            if (settings) void setupPush(settings)
-          })
+          void import("./push").then(({ setupPushAll }) => void setupPushAll())
         })
       },
     },

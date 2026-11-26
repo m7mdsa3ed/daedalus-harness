@@ -1,13 +1,7 @@
 /* ── One thread, one line ── the row, its actions, and its menus. */
 import * as React from "react"
 import { ChevronRight, MoreVertical, UsersIcon, WorkflowIcon, X } from "lucide-react"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import {
   SidebarMenuAction,
   SidebarMenuButton,
@@ -18,11 +12,13 @@ import { ItemContextMenu, renderMenuItems } from "@/components/item-context-menu
 import { AgentIcon } from "@/components/entity-icon"
 import { Badge } from "@/components/ui/badge"
 import { ThreadInfoCard } from "./thread-info-card"
+import { ThreadServerProvider } from "@/lib/server-context"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { threadMenuItems, trashMenuItems } from "@/components/thread-menu"
 import { activityAt, childKindOf, type SessionMeta } from "@/lib/settings"
 import { threadPath } from "@/lib/router"
 import { startRouteDrag } from "@/lib/workspace/route-drag"
+import { middleClickProps, openWithGesture } from "@/lib/workspace/open-gesture"
 import { shortAge } from "@/lib/time"
 import type { ThreadActivity } from "@/lib/thread/phase"
 import { cn } from "@/lib/utils"
@@ -223,14 +219,26 @@ export const ThreadRow = React.memo(function ThreadRow({
     </span>
   )
 
-  const reading = <ThreadInfoCard session={session} state={state} trash={trash} />
+  /* Its profile and agent are its own server's rows (`default:claude-code`
+     exists once per server), so the card reads under that server. */
+  const reading = (
+    <ThreadServerProvider sessionId={session.id}>
+      <ThreadInfoCard session={session} state={state} trash={trash} />
+    </ThreadServerProvider>
+  )
 
   /* The row itself — one button, whichever of the two menus is wrapped round it. */
   const button = (
     <SidebarMenuButton
       data-thread-id={session.id}
       isActive={active}
-      onClick={() => onOpen(session)}
+      /* ⌘/Ctrl or middle click: a tab of its own; Shift: beside the tab in
+         front (`open-gesture.ts`). A plain click is the row's own open. */
+      onClick={(event) => {
+        if (!trash && openWithGesture(event, threadPath(session.id))) return
+        onOpen(session)
+      }}
+      {...(trash ? {} : middleClickProps(threadPath(session.id)))}
       /* Dragged into the dock, a row is the place it stands for: it lands as
          a tab on a strip, or makes a column beside the group it is dropped
          on (`dock-drop.tsx`). Not on a phone, where the same press is the
@@ -331,8 +339,8 @@ export const ThreadRow = React.memo(function ThreadRow({
           <X />
         </SidebarMenuAction>
       )}
-      <DropdownMenu>
-        <DropdownMenuTrigger
+      <Panel>
+        <PanelTrigger
           render={
             <SidebarMenuAction showOnHover title={`Actions for ${session.title}`} className={cn(FLOAT_ACTION, fold && "right-7")}>
               <MoreVertical />
@@ -341,17 +349,17 @@ export const ThreadRow = React.memo(function ThreadRow({
         />
         {/* The ⋯ opens the reading above the actions: the card with the
             thread's status and where it runs, then what to do with it. */}
-        <DropdownMenuContent
+        <PanelContent
           side={isMobile ? "bottom" : "right"}
           align={isMobile ? "end" : "start"}
           sideOffset={isMobile ? 8 : 4}
           className="w-72 max-w-[calc(var(--float-w)-1rem)]"
         >
           <div className="px-3 py-2">{reading}</div>
-          <DropdownMenuSeparator />
-          {renderMenuItems(items, { Item: DropdownMenuItem, Separator: DropdownMenuSeparator })}
-        </DropdownMenuContent>
-      </DropdownMenu>
+          <PanelSeparator />
+          {renderMenuItems(items, { Item: PanelItem, Separator: PanelSeparator })}
+        </PanelContent>
+      </Panel>
     </SidebarMenuItem>
   )
 })

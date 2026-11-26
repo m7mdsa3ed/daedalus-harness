@@ -43,7 +43,7 @@ import type { ToolItem } from "@/lib/store"
    drawn outside their own step (`thread-items/rows.tsx` puts a subagent's transcript
    between its brief and its report, and `thread-cards.tsx` draws a checklist
    from ACP's plan channel), plus the row-level strips. */
-export { TodoList, ToolAnswers } from "@/components/tool-views/structured"
+export { TodoList, ToolAnswers, checklistEntries, usePreviousChecklist } from "@/components/tool-views/structured"
 export { McpServerChip, useMcpMark } from "@/components/tool-views/mcp"
 export { AskAgentChip, BriefSection, SubagentBrief, SubagentReport } from "@/components/tool-views/subagent"
 export { ToolSources } from "@/components/tool-views/web"

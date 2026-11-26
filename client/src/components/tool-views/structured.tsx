@@ -5,9 +5,12 @@
    whole content in the call's *input* — which is why `toolHasDetail` in
    `./index.tsx` cannot just ask whether there was output. */
 import { Spinner } from "@/components/ui/spinner"
+import { useMemo, useState } from "react"
 import {
   CheckIcon,
+  ChevronUpIcon,
   FileWarningIcon,
+  ListIcon,
   MessageCircleQuestionIcon,
   PlugZapIcon,
   SparklesIcon,
@@ -35,11 +38,14 @@ import {
   formatMcpName,
   parseMcpToolName,
   shortPath,
+  todoChanges,
   toolOutputText,
+  toolViewOf,
   type LoadedTool,
   type TodoEntry,
 } from "@/lib/tools"
-import type { ToolItem } from "@/lib/store"
+import { useStoreSelect, type PlanItem, type ThreadItem, type ToolItem } from "@/lib/store"
+import { Button } from "@/components/ui/button"
 import { useThreadId } from "@/lib/thread-id-context"
 import { useSkillContent } from "@/lib/queries/catalog"
 import { cn } from "@/lib/utils"
@@ -55,13 +61,82 @@ import { cn } from "@/lib/utils"
  * checklist. The difference is only in where it was read from, which is
  * `lib/tools`' problem.
  */
-export function TodoList({ todos }: { todos: TodoEntry[] }) {
-  return <TodoChecklist items={todos} />
+export function TodoList({ todos, previous }: { todos: TodoEntry[]; previous?: TodoEntry[] | null }) {
+  const [full, setFull] = useState(false)
+  // The first write of a list is all news; every later one is drawn as what it
+  // changed, with the whole list one press away.
+  if (!previous || previous.length === 0) return <TodoChecklist items={todos} />
+  const changes = todoChanges(previous, todos)
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      {full ? (
+        <TodoChecklist items={todos} />
+      ) : changes.length > 0 ? (
+        <TodoChecklist items={changes} />
+      ) : (
+        <p className="px-2 py-1.5 text-sm text-muted-foreground">No changes to the list</p>
+      )}
+      <Button
+        variant="ghost"
+        size="xs"
+        aria-expanded={full}
+        className="self-start text-muted-foreground hover:text-foreground"
+        onClick={() => setFull((value) => !value)}
+      >
+        {full ? <ChevronUpIcon data-icon="inline-start" /> : <ListIcon data-icon="inline-start" />}
+        {full ? "Show changes only" : `Show full list (${todos.length})`}
+      </Button>
+    </div>
+  )
+}
+
+type ChecklistRow = ToolItem | PlanItem
+
+const isChecklistRow = (item: ThreadItem): item is ChecklistRow =>
+  (item.kind === "tool" && toolViewOf(item) === "todos") || (item.kind === "plan" && item.entries.length > 0)
+
+/* Each row's predecessor, worked out once per items array: the array is
+   replaced on every streamed token, and every mounted checklist row asking
+   for its own walk would be one scan of the thread per row per token. */
+const previousRows = new WeakMap<ThreadItem[], Map<string, ChecklistRow>>()
+
+function previousRowsOf(items: ThreadItem[]): Map<string, ChecklistRow> {
+  const cached = previousRows.get(items)
+  if (cached) return cached
+  const map = new Map<string, ChecklistRow>()
+  // Per owner: a subagent's checklist is its own, never a revision of its parent's.
+  const lastByOwner = new Map<string | undefined, ChecklistRow>()
+  for (const item of items) {
+    if (!isChecklistRow(item)) continue
+    const last = lastByOwner.get(item.parentId)
+    if (last) map.set(item.id, last)
+    lastByOwner.set(item.parentId, item)
+  }
+  previousRows.set(items, map)
+  return map
+}
+
+export function checklistEntries(item: ChecklistRow): TodoEntry[] {
+  return item.kind === "plan"
+    ? item.entries.map((entry) => ({ content: entry.content, status: entry.status, priority: entry.priority }))
+    : (extractTodos(item) ?? [])
+}
+
+/** The checklist this one revised, read off the thread the row is drawn in.
+    Returns the store's own row so the subscription settles on identity. */
+export function usePreviousChecklist(item: ChecklistRow): TodoEntry[] | null {
+  const threadId = useThreadId()
+  const previous = useStoreSelect((state) => {
+    const items = threadId ? state.threads[threadId]?.items : undefined
+    return items ? (previousRowsOf(items).get(item.id) ?? null) : null
+  })
+  return useMemo(() => (previous ? checklistEntries(previous) : null), [previous])
 }
 
 export function TodosDetail({ item }: { item: ToolItem }) {
-  const todos = extractTodos(item) ?? []
-  return <TodoList todos={todos} />
+  const previous = usePreviousChecklist(item)
+  const todos = useMemo(() => checklistEntries(item), [item])
+  return <TodoList todos={todos} previous={previous} />
 }
 
 // ─── Questions ───────────────────────────────────────────────────────────────

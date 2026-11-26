@@ -7,7 +7,7 @@ import { useMemo, useState } from "react"
 
 import { TodoChecklist } from "@/components/todo-checklist"
 import { Button } from "@/components/ui/button"
-import { Popover, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelTrigger } from "@/components/ui/panel"
 import {
   READING_MARK,
   READING_TRIGGER,
@@ -84,8 +84,8 @@ export function TodoIndicator({ thread }: { thread: ThreadState }) {
   const percent = Math.round((completed / total) * 100)
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
+    <Panel open={open} onOpenChange={setOpen}>
+      <PanelTrigger
         render={
           <Button
             variant="ghost"
@@ -112,11 +112,14 @@ export function TodoIndicator({ thread }: { thread: ThreadState }) {
         meta={`${completed}/${total}`}
       >
         {/* The fixed popover owns the scroll; long checklists never take room
-            from the transcript, and the same row design appears in plan details. */}
-        <div className={cn("-mx-1 px-1", READING_LIST)}>
+            from the transcript, and the same row design appears in plan details.
+            The rows carry their own inset, so the list reaches the card's edge
+            and the marks stand under the heading. The popover is "where is it
+            now", so it is always the whole list, never a revision's changes. */}
+        <div className={cn("-mx-2", READING_LIST)}>
           <TodoChecklist items={todos} />
         </div>
       </ReadingPopoverContent>
-    </Popover>
+    </Panel>
   )
 }

@@ -17,8 +17,7 @@ import * as React from "react"
 import { runShortcut } from "@/hooks/use-hotkey"
 import { createLocalStore } from "@/lib/local-store"
 import { SHORTCUTS, type ShortcutId } from "@/lib/shortcuts"
-import { useStoreSelect } from "@/lib/store"
-import { useThreadStatuses } from "@/lib/thread/statuses"
+import { useLiveSessions, useThreadStatuses } from "@/lib/thread/statuses"
 
 const desktop = typeof window !== "undefined" ? window.desktop : undefined
 const SHORTCUT_IDS = new Set<string>(SHORTCUTS.map((entry) => entry.id))
@@ -106,7 +105,7 @@ export function useDesktopBridge(): void {
   }, [])
 
   const statuses = useThreadStatuses()
-  const sessions = useStoreSelect((state) => state.sessions)
+  const sessions = useLiveSessions()
   const timer = React.useRef<number | null>(null)
   const latest = React.useRef<DesktopActivity | null>(null)
   React.useEffect(() => {

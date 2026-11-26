@@ -17,7 +17,7 @@ import {
 import { Prose } from "@/components/prose"
 import { ReportBlock } from "@/components/tool-views/report"
 import { useTaskEvents, watchTask } from "@/lib/task-events"
-import { loadSettings } from "@/lib/settings"
+import { useServer } from "@/lib/server-context"
 import {
   agentLabel,
   extractAgentMessage,
@@ -48,9 +48,9 @@ const TASK_REFRESH_MS = 90_000
 export function TaskProgress({ task }: { task: BackgroundTask }) {
   const events = useTaskEvents(task.transcriptDir)
   const [unreachable, setUnreachable] = React.useState(false)
+  // The thread this row is drawn in is on this server.
+  const settings = useServer()
   React.useEffect(() => {
-    const settings = loadSettings()
-    if (!settings) return
     let cancelled = false
     const ask = () =>
       watchTask(settings, task.transcriptDir).then(
@@ -63,7 +63,7 @@ export function TaskProgress({ task }: { task: BackgroundTask }) {
       cancelled = true
       clearInterval(timer)
     }
-  }, [task.transcriptDir])
+  }, [settings, task.transcriptDir])
 
   const rows = taskAgentRows(events)
   const finished = rows.filter((row) => row.done).length

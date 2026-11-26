@@ -137,6 +137,7 @@ import { mcpPromptCommands, mcpPromptFor, readMcpResourceFile, renderMcpPrompt }
 import { useServer } from "@/lib/server-context"
 import { useIsFrontPanel } from "@/components/workspace/dock-context"
 import { useChords } from "@/lib/keybindings"
+import { isTypingTarget } from "@/lib/shortcuts"
 import { useShortcut } from "@/hooks/use-hotkey"
 import {
   clearPastes,
@@ -582,8 +583,8 @@ export const Composer = React.memo(function Composer({
   const libraryCommands = useCommands()
   const agents = useAgents()
   const probedCommands = useAgentCommands(
-    meta ? optionKey(meta.profileId, meta.agentId) : "",
-    meta ? [optionKey(`default:${meta.agentId}`, meta.agentId)] : []
+    meta ? optionKey(meta.profileId, meta.agentId, meta.serverId) : "",
+    meta ? [optionKey(`default:${meta.agentId}`, meta.agentId, meta.serverId)] : []
   )
   const draftCommands = React.useMemo((): acp.AvailableCommand[] => {
     if (!draft) return []
@@ -693,7 +694,7 @@ export const Composer = React.memo(function Composer({
       if (inCall) return endVoiceCall(sessionId)
       startVoiceCall(sessionId)
     },
-    { enabled: Boolean(voiceBackend && voiceCall && (routed || autoFocus)) }
+    { enabled: Boolean(voiceBackend && voiceCall && (routed || autoFocus)), scope: "composer" }
   )
   useShortcut(
     "voiceNote",
@@ -703,7 +704,15 @@ export const Composer = React.memo(function Composer({
       if (voice.listening) voice.stop()
       else voice.start()
     },
-    { enabled: routed || autoFocus }
+    { enabled: routed || autoFocus, scope: "composer" }
+  )
+  useShortcut(
+    "focusComposer",
+    (event) => {
+      if (isTypingTarget(event.target)) return false
+      composerRef.current?.focus()
+    },
+    { enabled: routed || autoFocus, scope: "composer" }
   )
   const focusRequest = useComposerFocusRequest(sessionId)
   React.useEffect(() => {
@@ -1278,7 +1287,12 @@ export const Composer = React.memo(function Composer({
               quieter than the right, which is about sending it. */}
           <div className="flex min-w-0 flex-1 items-center gap-1 text-muted-foreground">
           {addMenu}
-          <div className="flex min-w-0 flex-1 animate-in items-center gap-1 overflow-x-auto fade-in-0 slide-in-from-bottom-1 duration-300 [scrollbar-width:none] motion-reduce:animate-none [&::-webkit-scrollbar]:hidden">
+          {/* `@container`, and it is this box rather than the panel: the chip's
+              own ladder (`PillLabel`) asks how much room *this row* has, and a
+              panel is often far wider than the room its send side leaves. Every
+              other `@panel-sm` reader stays outside it, so nothing else changes
+              the container it is measured against. */}
+          <div className="@container flex min-w-0 flex-1 animate-in items-center gap-1 overflow-x-auto fade-in-0 slide-in-from-bottom-1 duration-300 [scrollbar-width:none] motion-reduce:animate-none [&::-webkit-scrollbar]:hidden">
             {/* Who answers, and everything about how — the model, the effort,
                 the permission mode and the MCP servers it carries are one menu
                 on one pill. The servers used to be a chip beside this one; they

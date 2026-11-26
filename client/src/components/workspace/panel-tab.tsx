@@ -43,6 +43,8 @@ import * as React from "react"
 import type { IDockviewPanelHeaderProps } from "dockview-react"
 import { useNavigate } from "react-router"
 import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
   MoreVerticalIcon,
   PanelBottomIcon,
   PanelLeftIcon,
@@ -53,16 +55,7 @@ import {
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelSeparator, PanelSub, PanelSubContent, PanelSubTrigger, PanelTrigger } from "@/components/ui/panel"
 import { MENU_WIDTH } from "@/components/menu-row"
 import {
   ItemContextMenu,
@@ -79,13 +72,14 @@ import { pageKey } from "@/lib/workspace/panels"
 import { usePageHeadingFor } from "@/components/workspace/page-panel"
 import { activityAt, relativeAge } from "@/lib/settings"
 import { useLayoutOptions } from "@/lib/layout-options"
-import { useAgents, useProjects } from "@/lib/queries/catalog"
+import { useAgents, useAllProjects } from "@/lib/queries/catalog"
 import { settingsFormPath, threadPath } from "@/lib/router"
 import { useSessionMeta } from "@/lib/store"
 import { toast } from "@/lib/toast"
 import { useThreadFullscreen } from "@/lib/workspace/fullscreen"
 import { usePanelPinned } from "@/lib/workspace/panel-pins"
 import { usePanelStatus } from "@/lib/workspace/panel-status"
+import { useTabHistory } from "@/lib/workspace/tab-history"
 import { useRunHelper } from "@/lib/workspace/use-run-helper"
 import { PANEL_SPECS, isPanelKind, parsePanel } from "@/lib/workspace/panels"
 import { useBrowserAvailable } from "@/lib/queries/browser"
@@ -150,6 +144,9 @@ function useTabActive(api: PanelApi): boolean {
  * removing a panel, which is why the layout event is in here too.
  */
 interface TabNeighbours {
+  /** Which tab of its thread this is (1-based), when more than one tab shows
+      that thread; 0 otherwise. Two identical tabs are told apart by it. */
+  copy: number
   hasOthers: boolean
   hasRightward: boolean
   hasOtherGroups: boolean
@@ -162,6 +159,7 @@ interface TabNeighbours {
 function useTabNeighbours(api: PanelApi, containerApi: ContainerApi): TabNeighbours {
   const dock = useDock()
   const [state, setState] = React.useState<TabNeighbours>({
+    copy: 0,
     hasOthers: false,
     hasRightward: false,
     hasOtherGroups: false,
@@ -174,15 +172,38 @@ function useTabNeighbours(api: PanelApi, containerApi: ContainerApi): TabNeighbo
       const panel = containerApi.getPanel(api.id)
       const siblings = panel?.group.panels ?? []
       const index = siblings.findIndex((candidate) => candidate.id === api.id)
-      setState({
-        hasOthers: siblings.length > 1,
+      /* Copies of this thread, in dock order — strips left to right, tabs in
+         order — so the first one opened reads as plain and the rest as 2, 3. */
+      const sessionId = (panel?.params as { sessionId?: unknown } | undefined)?.sessionId
+      const copies =
+        panel?.api.component === "chat" && typeof sessionId === "string"
+          ? containerApi.panels.filter(
+              (candidate) =>
+                candidate.api.component === "chat" &&
+                (candidate.params as { sessionId?: unknown } | undefined)?.sessionId === sessionId
+            )
+          : []
+      setState((previous) => {
+        const next = {
+          copy: copies.length > 1 ? copies.findIndex((candidate) => candidate.id === api.id) + 1 : 0,
+          hasOthers: siblings.length > 1,
         hasRightward: index >= 0 && index < siblings.length - 1,
         hasOtherGroups: containerApi.groups.length > 1,
         maximized: !!panel?.api.isMaximized(),
         /* Tab-group changes are folded into dockview's layout change, which is
            what keeps a menu opened after a rename from naming the old label. */
-        tabGroups: dock.tabGroupsBeside(api.id),
-        inBottom: dock.isInBottom(api.id),
+          tabGroups: dock.tabGroupsBeside(api.id),
+          inBottom: dock.isInBottom(api.id),
+        }
+        return previous.copy === next.copy &&
+          previous.hasOthers === next.hasOthers &&
+          previous.hasRightward === next.hasRightward &&
+          previous.hasOtherGroups === next.hasOtherGroups &&
+          previous.maximized === next.maximized &&
+          previous.inBottom === next.inBottom &&
+          JSON.stringify(previous.tabGroups) === JSON.stringify(next.tabGroups)
+          ? previous
+          : next
       })
     }
     sync()
@@ -245,6 +266,33 @@ function useTabKeys(
   }, [ref])
 }
 
+/** A middle click closes the tab, as in every browser. Bound on dockview's tab
+    element; `mousedown` is cancelled too, or the button starts the platform's
+    autoscroll over the strip. Pinned tabs keep their pin: a middle click is a
+    close, and a pin is what you said about closing. */
+function useMiddleClickClose(ref: React.RefObject<HTMLElement | null>, onClose: () => void, pinned: boolean): void {
+  const latest = React.useRef({ onClose, pinned })
+  latest.current = { onClose, pinned }
+  React.useEffect(() => {
+    const tab = tabElementOf(ref.current)
+    if (!tab) return
+    const onDown = (event: MouseEvent) => {
+      if (event.button === 1) event.preventDefault()
+    }
+    const onAux = (event: MouseEvent) => {
+      if (event.button !== 1 || latest.current.pinned) return
+      event.preventDefault()
+      latest.current.onClose()
+    }
+    tab.addEventListener("mousedown", onDown)
+    tab.addEventListener("auxclick", onAux)
+    return () => {
+      tab.removeEventListener("mousedown", onDown)
+      tab.removeEventListener("auxclick", onAux)
+    }
+  }, [ref])
+}
+
 /* ── Activation is dockview's, and it must stay dockview's ──
    A tab used to be opened by its click rather than its press: a capture-phase
    `pointerdown` listener called `preventDefault()`, which is the one thing
@@ -278,7 +326,7 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
   const neighbours = useTabNeighbours(api, containerApi)
   const meta = useSessionMeta(descriptor?.kind === "chat" ? descriptor.sessionId : "")
   const options = useLayoutOptions()
-  const projects = useProjects()
+  const projects = useAllProjects()
   const agents = useAgents()
   const projectId =
     descriptor && "projectId" in descriptor
@@ -317,6 +365,7 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
     title,
     status?.label,
     pinned && "Pinned",
+    neighbours.copy > 1 && `Tab ${neighbours.copy} of this thread`,
     agent?.name && `Agent: ${agent.name}`,
     project?.name && `Project: ${project.name}`,
     descriptor?.kind === "terminal" && (descriptor.cwd ?? project?.cwd) &&
@@ -333,8 +382,10 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
 
   const close = React.useCallback(() => void dock.closePanel(api.id), [dock, api.id])
 
-  useTabLabel(ref, hoverDetails, [title, status?.label, pinned && "pinned"])
+  useTabLabel(ref, hoverDetails, [title, neighbours.copy > 1 && `copy ${neighbours.copy}`, status?.label, pinned && "pinned"])
   useTabKeys(ref, { onClose: close, onMenu: () => setMenuOpen(true) })
+  useMiddleClickClose(ref, close, pinned)
+  const history = useTabHistory(api.id)
 
   const items = useTabMenuItems({
     api,
@@ -342,6 +393,7 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
     descriptor,
     title,
     pinned,
+    history,
     ...neighbours,
   })
 
@@ -414,6 +466,17 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
               <span className={cn("min-w-0 flex-1 truncate", status?.tone === "running" && "harness-shimmer")}>
                 {title}
               </span>
+              {/* The second tab of one thread is otherwise indistinguishable
+                  from the first. Decorative: the name says "copy 2". */}
+              {neighbours.copy > 1 && (
+                <span
+                  aria-hidden
+                  data-tab-copy
+                  className="shrink-0 rounded-full bg-foreground/8 px-1.5 text-[10px] leading-4 font-medium tabular-nums text-muted-foreground"
+                >
+                  {neighbours.copy}
+                </span>
+              )}
               {/* What the panel is doing, for a panel you cannot see. Decorative
                   here: the reading is folded into the tab's accessible name above,
                   and a live region per tab inside `role="tab"` is both invalid and
@@ -437,8 +500,8 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
                 a touch screen). A context menu is a gesture you have to already
                 know is there, and on a touch screen it competes with the drag
                 that reorders the tab — the ⋮ is how the menu is *found*. */}
-            <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-              <DropdownMenuTrigger
+            <Panel open={menuOpen} onOpenChange={setMenuOpen}>
+              <PanelTrigger
                 render={
                   <Button
                     data-tab-action="menu"
@@ -453,16 +516,16 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
                   </Button>
                 }
               />
-              <DropdownMenuContent align="end" className={MENU_WIDTH}>
+              <PanelContent align="end" className={MENU_WIDTH}>
                 {renderMenuItems(items, {
-                  Item: DropdownMenuItem,
-                  Separator: DropdownMenuSeparator,
-                  Sub: DropdownMenuSub,
-                  SubTrigger: DropdownMenuSubTrigger,
-                  SubContent: DropdownMenuSubContent,
+                  Item: PanelItem,
+                  Separator: PanelSeparator,
+                  Sub: PanelSub,
+                  SubTrigger: PanelSubTrigger,
+                  SubContent: PanelSubContent,
                 })}
-              </DropdownMenuContent>
-            </DropdownMenu>
+              </PanelContent>
+            </Panel>
             {/* A pinned tab trades its close for the pin that undoes the
                 pinning — the same width, and the gesture that got you here gets
                 you back. It is the one control drawn without being pointed at:
@@ -554,12 +617,14 @@ function useTabMenuItems({
   maximized,
   tabGroups,
   inBottom,
+  history,
 }: TabNeighbours & {
   api: PanelApi
   dock: ReturnType<typeof useDock>
   descriptor: Descriptor
   title: string
   pinned: boolean
+  history: { canBack: boolean; canForward: boolean }
 }): MenuItemSpec[] {
   const navigate = useNavigate()
   const runHelper = useRunHelper(dock)
@@ -573,7 +638,7 @@ function useTabMenuItems({
      identity unless it changes (see `useSessionMeta`), so this is not a
      subscription to anything a turn writes. */
   const meta = useSessionMeta(descriptor?.kind === "chat" ? descriptor.sessionId : "")
-  const projects = useProjects()
+  const projects = useAllProjects()
   const project = meta ? projects.find((candidate) => candidate.id === meta.projectId) : undefined
   /* The project a panel opened *from this tab* acts on: its own, or its
      thread's. A board or a page has none, and the opener falls back. */
@@ -585,8 +650,32 @@ function useTabMenuItems({
   /* The browser is offered only where the server can run one. */
   const browser = useBrowserAvailable()
   const groupable = GROUPABLE.filter((kind) => kind !== "browser" || browser)
+  /* Only a thread or a page is a place: the rest are not navigated, so they
+     have no history, no second copy and no link. */
+  const place = descriptor?.kind === "chat" ? threadPath(descriptor.sessionId) : descriptor?.kind === "page" ? descriptor.path : null
 
   return [
+    /* The tab's own Back and Forward, first: where you went is about this tab
+       before anything about arranging it. Drawn only on a tab that navigates. */
+    ...(place
+      ? ([
+          {
+            label: "Back",
+            icon: <ArrowLeftIcon />,
+            shortcut: "tabBack",
+            disabled: !history.canBack,
+            onClick: () => void dock.goBack(api.id),
+          },
+          {
+            label: "Forward",
+            icon: <ArrowRightIcon />,
+            shortcut: "tabForward",
+            disabled: !history.canForward,
+            onClick: () => void dock.goForward(api.id),
+          },
+          { type: "separator" },
+        ] satisfies MenuItemSpec[])
+      : []),
     ...([
           /* Four directions as an icon row, like Windows 11's context menu.
              A lone tab has nothing to leave behind — the move would make a
@@ -696,6 +785,7 @@ function useTabMenuItems({
       label: "Tab group",
       items: [
         { label: "New tab group", onClick: () => dock.addToTabGroup(api.id, null) },
+        { label: "Group tabs by project", onClick: () => dock.groupByProject(api.group.id) },
         ...(tabGroups.groups.length > 0
           ? ([
               { type: "separator" },
@@ -811,25 +901,22 @@ function useTabMenuItems({
           },
         ] satisfies MenuItemSpec[])
       : []),
-    { type: "separator" },
-    /* A tab is an isolated outlet, so the same place may stand in two of them. */
-    {
-      label: "Duplicate tab",
-      disabled: descriptor?.kind !== "chat" && descriptor?.kind !== "page",
-      onClick: () => {
-        if (descriptor?.kind === "chat") dock.openTab(threadPath(descriptor.sessionId))
-        else if (descriptor?.kind === "page") dock.openTab(descriptor.path)
-      },
-    },
-    {
-      label: "Copy link",
-      disabled: descriptor?.kind !== "chat",
-      onClick: () => {
-        if (descriptor?.kind !== "chat") return
-        writeClipboard(new URL(threadPath(descriptor.sessionId), window.location.origin).toString())
-          .then(() => toast.success("Link copied"))
-          .catch((err) => reportError(err, `Couldn't copy the link to ${title}`))
-      },
-    },
+    /* A tab is an isolated outlet, so the same place may stand in two of them;
+       and a place has an address worth sending. Neither row is drawn on a tab
+       that is not a place — a greyed row is a question nobody asked. */
+    ...(place
+      ? ([
+          { type: "separator" },
+          { label: "Duplicate tab", onClick: () => dock.openTab(place) },
+          {
+            label: "Copy link",
+            onClick: () => {
+              writeClipboard(new URL(place, window.location.origin).toString())
+                .then(() => toast.success("Link copied"))
+                .catch((err) => reportError(err, `Couldn't copy the link to ${title}`))
+            },
+          },
+        ] satisfies MenuItemSpec[])
+      : []),
   ]
 }

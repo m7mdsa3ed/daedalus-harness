@@ -119,6 +119,21 @@ export const KIND_CHIPS: Record<string, string> = {
   other: "bg-slate-500/12",
 }
 
+/* The same hue as a solid bar, for the strips that draw one segment per call
+   (a parallel batch's lanes, a script's ribbon in `group-style.tsx`). */
+export const KIND_BARS: Record<string, string> = {
+  read: "bg-cyan-500/70",
+  edit: "bg-orange-500/70",
+  delete: "bg-red-500/70",
+  move: "bg-amber-500/70",
+  search: "bg-blue-500/70",
+  execute: "bg-emerald-500/70",
+  think: "bg-violet-500/70",
+  fetch: "bg-teal-500/70",
+  switch_mode: "bg-indigo-500/70",
+  other: "bg-slate-500/60",
+}
+
 /* One accent per MCP integration, for the chip that names it and the disc the
    run stack turns behind its logo. The hue is *derived* (`mcpTintIndex`), not
    assigned: a server somebody adds tomorrow gets a colour without a table anyone

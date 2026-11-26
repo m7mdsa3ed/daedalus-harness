@@ -52,15 +52,7 @@ import { Empty } from "@/components/empty"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/busy-button"
 import { Checkbox } from "@/components/ui/checkbox"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelGroup, PanelItem, PanelLabel, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { AgentIcon, ProfileIcon, ProjectIcon } from "@/components/entity-icon"
 import { Notice } from "@/components/notice"
 import { useConfirm } from "@/components/confirm-dialog"
@@ -69,14 +61,13 @@ import { useStartThreadIn } from "@/components/thread-sidebar"
 import type { Actions } from "@/lib/actions"
 import { inlineFromQuery, reportError } from "@/lib/errors"
 import { toast } from "@/lib/toast"
-import { automationPath, automationsPath, settingsFormPath, settingsPath, threadPath } from "@/lib/router"
+import { automationPath, automationsPath, navigateTo, settingsFormPath, settingsPath, threadPath } from "@/lib/router"
 import { activityAt, isListed, type HelperCommand, type Project, type Routine, type SessionMeta } from "@/lib/settings"
-import { useAgents, useProfiles, useProjects } from "@/lib/queries/catalog"
-import { useServer } from "@/lib/server-context"
+import { useAgents, useAllProjects, useCatalogLoaded, useProfiles } from "@/lib/queries/catalog"
+import { ProjectServerProvider, useServer } from "@/lib/server-context"
 import { StatusDot } from "@/components/status-dot"
-import { useStoreSelect, type ThreadState } from "@/lib/store"
 import type { ThreadActivity } from "@/lib/thread/phase"
-import { threadStatus } from "@/lib/thread/statuses"
+import { useLiveSessions, useThreadStatuses } from "@/lib/thread/statuses"
 import { shortAge } from "@/lib/time"
 import { cn } from "@/lib/utils"
 import { activityDays, type ProjectStats } from "@/lib/workspace/project-stats"
@@ -101,12 +92,24 @@ const SELECTED_BAR =
 
 export function ProjectPage({ actions }: { actions: Actions }) {
   const { projectId = "" } = useParams()
-  const project = useProjects().find((entry) => entry.id === projectId)
+  /* Looked for on every connected server — a project page is a place, and the
+     place may be on any of them — and then drawn against that server, so its
+     stats, repos, automations and catalog reads all ask the one that holds it. */
+  const all = useAllProjects()
+  /* The primary's catalog answering is what "not found" waits on; another
+     server's list answers on its own clock and its project page simply
+     appears once it has. */
+  const loading = !useCatalogLoaded()
+  const project = all.find((entry) => entry.id === projectId)
   /* A project id that is not in the store is a deleted project or a stale
      bookmark. There is nothing to show and nothing to fetch — the list is the
      honest destination. */
-  if (!project) return <Navigate to={settingsPath("projects")} replace />
-  return <ProjectOverview key={project.id} project={project} actions={actions} />
+  if (!project) return loading ? null : <Navigate to={settingsPath("projects")} replace />
+  return (
+    <ProjectServerProvider serverId={project.serverId} projectId={project.id}>
+      <ProjectOverview key={project.id} project={project} actions={actions} />
+    </ProjectServerProvider>
+  )
 }
 
 function ProjectOverview({ project, actions }: { project: Project; actions: Actions }) {
@@ -114,9 +117,11 @@ function ProjectOverview({ project, actions }: { project: Project; actions: Acti
      slice a streamed token replaces, and this page genuinely draws from it
      (the running/waiting dots), so it is subscribed to — but on its own, so a
      `automations` or `sessions` refresh no longer drags the rest in with it. */
-  const sessions = useStoreSelect((store) => store.sessions)
+  const sessions = useLiveSessions()
   const allAutomations = useAutomations().data
-  const liveThreads = useStoreSelect((store) => store.threads)
+  /* The readings, not `state.threads`: that is replaced on every streamed
+     token of every thread, and this page re-rendered on each one. */
+  const statuses = useThreadStatuses()
   const navigate = useNavigate()
   const startIn = useStartThreadIn(actions)
   const { stats, error, loading, refresh } = useProjectStats(project.id)
@@ -155,14 +160,14 @@ function ProjectOverview({ project, actions }: { project: Project; actions: Acti
     const threads = mine
       .filter((s) => !s.deletedAt)
       .sort((a, b) => activityAt(b) - activityAt(a))
-    const statusOf = (s: SessionMeta) => threadStatus(s, liveThreads[s.id])
+    const statusOf = (s: SessionMeta) => statuses.get(s.id) ?? "idle"
     return {
       threads,
       trashed: mine.filter((s) => !!s.deletedAt).length,
       running: threads.filter((s) => statusOf(s) === "running").length,
       waiting: threads.filter((s) => statusOf(s) === "waiting").length,
     }
-  }, [sessions, liveThreads, project.id])
+  }, [sessions, statuses, project.id])
 
   /* The project's standing instructions to the agent — Lovable calls this the
      knowledge base; here it is a file the agent already reads every turn, so
@@ -262,9 +267,9 @@ function ProjectOverview({ project, actions }: { project: Project; actions: Acti
           <ThreadsCard
             threads={threads}
             trashed={trashed}
-            liveThreads={liveThreads}
+            statuses={statuses}
             actions={actions}
-            onOpen={(id) => void navigate(threadPath(id))}
+            onOpen={(id) => navigateTo(threadPath(id), { pick: true })}
             onNewThread={() => startIn(project)}
           />
           <div className="min-w-0">
@@ -343,8 +348,8 @@ function HelpersMenu({
   const helpers = project.helpers ?? []
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
+    <Panel>
+      <PanelTrigger
         render={
           <Button variant="outline" title="Run a command for this project">
             <SquareTerminal data-icon="inline-start" />
@@ -355,17 +360,17 @@ function HelpersMenu({
           </Button>
         }
       />
-      <DropdownMenuContent align="end" className={MENU_WIDTH}>
-        {/* DropdownMenuLabel is Base UI's Menu.GroupLabel: it reads its group
+      <PanelContent align="end" className={MENU_WIDTH}>
+        {/* PanelLabel is Base UI's Menu.GroupLabel: it reads its group
             from context and throws outside one, so the label and its items are
             wrapped together rather than sitting loose in the content. */}
-        <DropdownMenuGroup>
-          <DropdownMenuLabel className="flex items-center justify-between">
+        <PanelGroup>
+          <PanelLabel className="flex items-center justify-between">
             <span>Project commands</span>
             {helpers.length > 0 && <span className="tabular-nums">{helpers.length} configured</span>}
-          </DropdownMenuLabel>
+          </PanelLabel>
           {helpers.map((helper) => (
-            <DropdownMenuItem
+            <PanelItem
               key={helper.id}
               onClick={() => onRunHelper(helper)}
               title={helper.description ?? undefined}
@@ -375,16 +380,16 @@ function HelpersMenu({
               {helper.confirm && (
                 <TriangleAlert className="size-3 shrink-0 text-warning" aria-hidden />
               )}
-            </DropdownMenuItem>
+            </PanelItem>
           ))}
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => void navigate(settingsFormPath("projects", project.id))}>
+        </PanelGroup>
+        <PanelSeparator />
+        <PanelItem onClick={() => void navigate(settingsFormPath("projects", project.id))}>
           <Pencil className="size-4 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate">Manage helpers…</span>
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+        </PanelItem>
+      </PanelContent>
+    </Panel>
   )
 }
 
@@ -564,14 +569,14 @@ function ActivityStrip({ stats }: { stats: ProjectStats | null }) {
 function ThreadsCard({
   threads,
   trashed,
-  liveThreads,
+  statuses,
   actions,
   onOpen,
   onNewThread,
 }: {
   threads: SessionMeta[]
   trashed: number
-  liveThreads: Record<string, ThreadState>
+  statuses: ReadonlyMap<string, ThreadActivity>
   actions: Actions
   onOpen: (id: string) => void
   onNewThread: () => void
@@ -664,7 +669,7 @@ function ThreadsCard({
         >
           {w.rows.map(({ index, before }) => {
             const session = shown[index]
-            const status = threadStatus(session, liveThreads[session.id])
+            const status = statuses.get(session.id) ?? "idle"
             const checked = selected.has(session.id)
             return (
               <li

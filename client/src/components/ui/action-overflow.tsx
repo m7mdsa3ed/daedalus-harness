@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel";
 import { Link } from "react-router";
 import { HeaderAction, type HeaderActionItem } from "@/components/ui/header-action";
 import { cn } from "@/lib/utils";
@@ -174,13 +174,13 @@ export function HeaderActionOverflow({
         ))}
 
         {showMore && (
-          <Popover open={open} onOpenChange={setOpen}>
-            <PopoverTrigger
+          <Panel open={open} onOpenChange={setOpen}>
+            <PanelTrigger
               render={<Button type="button" size="icon" variant={bordered ? "outline" : "ghost"} aria-label="More actions" className={size === "md" ? "size-9" : "size-8"} />}>
                 <MoreHorizontal />
               
-            </PopoverTrigger>
-            <PopoverContent
+            </PanelTrigger>
+            <PanelContent layout="card"
               align="end"
               side="bottom"
               sideOffset={8}
@@ -220,8 +220,8 @@ export function HeaderActionOverflow({
                   </button>
                 );
               })}
-            </PopoverContent>
-          </Popover>
+            </PanelContent>
+          </Panel>
         )}
       </div>
     </>

@@ -125,9 +125,10 @@ interface Tab {
 
 Not on the thread socket, for the reason terminals are not: a frame stream is not a journal.
 
-- **Frames**: one `Page.startScreencast` per *watched* tab (JPEG, quality ~70, capped at the
-  largest viewer's size × DPR), fanned to every viewer of that tab, `screencastFrameAck` sent
-  once per frame, the last frame cached so a new viewer draws at once. Binary WS messages:
+- **Frames**: one `Page.startScreencast` per *watched* tab (JPEG, quality 60, every second
+  frame, capped at the largest viewer's size × DPR), fanned to every viewer of that tab, the
+  last frame cached so a new viewer draws at once. `screencastFrameAck` is held until some
+  watcher has room (`frameAck`, at most two unacked per viewer; `docs/client.md`). Binary WS messages:
   a small header (tab id, metadata: offsetTop, pageScaleFactor, deviceWidth/Height) + JPEG.
 - **State, absolute** (JSON): tabs (id, url, title, favicon, loading), the front tab per viewer,
   a pending dialog, and `agent` activity `{sessionId, tabId, action, rect}` for the overlay.

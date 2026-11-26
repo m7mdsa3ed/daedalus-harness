@@ -7,14 +7,17 @@
    server/src/workflows/types.ts — restated here, because the client never
    imports the server.
 
-   A read is polled by its card only while the run is live and the card is
-   open (the caller says how often); a write is not done when the server
-   answers 200 but when the run it touched has been read again. */
+   A live run's read is re-asked when the server's events socket says its
+   journal moved (a `workflowRun` hint, lib/server-events); only a server
+   without that socket, or one whose socket is down, has the card poll it (the
+   caller says how often). A write is not done when the server answers 200 but
+   when the run it touched has been read again. */
 import { useQuery } from "@tanstack/react-query"
 
 import { api } from "@/lib/settings"
 import type { ServerSettings } from "@/lib/settings"
 import { useServer } from "@/lib/server-context"
+import { useServerEventsLive } from "@/lib/server-events"
 import { savedWorkflowsFamilyKey, savedWorkflowsKey, workflowRunKey } from "./keys"
 import { useApiMutation } from "./helpers"
 
@@ -102,9 +105,11 @@ const postJson = <T>(settings: ServerSettings, path: string, body: unknown): Pro
   api<T>(settings, path, { method: "POST", body: JSON.stringify(body) })
 
 /**
- * One run's folded view. `poll` is the card's wish (open and live → fast);
- * a settled run is never polled and never goes stale, and a read that failed
- * (a server without the route, a run that is gone) is not retried — the card
+ * One run's folded view. `poll` is the card's wish (open and live → fast),
+ * and only a fallback: with the server's events socket open, every journal
+ * append arrives as a `workflowRun` hint for this key and nothing polls. A
+ * settled run is never polled and never goes stale, and a read that failed (a
+ * server without the route, a run that is gone) is not retried — the card
  * simply draws from the transcript alone. Not persisted: a run is live state.
  */
 export function useWorkflowRun(
@@ -113,6 +118,7 @@ export function useWorkflowRun(
   options: { enabled: boolean; poll: number | false }
 ) {
   const settings = useServer()
+  const pushed = useServerEventsLive(settings)
   return useQuery({
     queryKey: workflowRunKey(settings, sessionId ?? "", runId ?? ""),
     queryFn: ({ signal }) => api<WorkflowRunView>(settings, runPath(sessionId!, runId!), { signal }),
@@ -122,7 +128,7 @@ export function useWorkflowRun(
     staleTime: (query) =>
       query.state.data && isTerminalRun(query.state.data.status) ? Infinity : 2_000,
     refetchInterval: (query) =>
-      query.state.status === "error" || (query.state.data && isTerminalRun(query.state.data.status))
+      pushed || query.state.status === "error" || (query.state.data && isTerminalRun(query.state.data.status))
         ? false
         : options.poll,
     meta: { persist: false },

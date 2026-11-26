@@ -11,8 +11,8 @@ import { SshGate } from "@/components/ssh-connect"
 import { IncompatibleServer } from "@/components/incompatible-server"
 import { useActions } from "@/lib/actions"
 import { refreshNotificationOffer } from "@/lib/notifications"
-import { setupPush } from "@/lib/push"
-import { connectLink, loadSettings, subscribeActiveServer, type ServerSettings } from "@/lib/settings"
+import { setupPushAll } from "@/lib/push"
+import { connectedServers, connectLink, loadSettings, subscribeActiveServer, subscribeServers, type ServerSettings } from "@/lib/settings"
 import { pruneAgentOptions } from "@/lib/agent-options"
 import { mountThemeSync } from "@/lib/custom-theme-sync"
 import { makeQueryClient } from "@/lib/queries/client"
@@ -23,9 +23,13 @@ import { compatOf } from "@/lib/compat"
 import { navigateTo } from "@/lib/router"
 import { ServerProvider } from "@/lib/server-context"
 import { currentRegistry } from "@/lib/thread/registry"
+import { useServerEvents } from "@/lib/server-events"
 import { StoreProvider } from "@/lib/store"
 import { ThemeProvider } from "@/lib/theme"
 import { reportError } from "@/lib/errors"
+
+/** How a server is reached — what makes it a different connection. */
+const reachedBy = (server: ServerSettings) => `${server.url}|${server.token}`
 
 function App() {
   const [settings, setSettings] = React.useState<ServerSettings | null>(loadSettings)
@@ -181,7 +185,7 @@ function ConnectedShell({
       .bootstrap()
       .then(() => {
         setBootFailed(false)
-        setupPush(settings)
+        void setupPushAll()
       })
       .catch((err) => {
         setBootFailed(true)
@@ -195,11 +199,55 @@ function ConnectedShell({
       })
   }, [actions, settings])
 
+  /* ── The set of connected servers, changing under a running page ──
+     The unified view switched on or off, a server added or forgotten, a
+     stored server re-pointed: each is a server joining or leaving the page,
+     never a reload. A joining one boots its first page beside the others; a
+     leaving one has its sockets closed and its rows dropped. The primary is
+     not one of these — switching it is `subscribeActiveServer`'s, above. */
+  const known = React.useRef(new Map(connectedServers().map((s) => [s.id, reachedBy(s)])))
+  React.useEffect(
+    () =>
+      subscribeServers(() => {
+        /* A change of primary is a remount of this whole tree (see App), and
+           this tree is the one being left. */
+        if (loadSettings()?.id !== settings.id) return
+        const next = connectedServers()
+        const seen = known.current
+        const ids = new Set(next.map((s) => s.id))
+        for (const id of [...seen.keys()]) {
+          if (ids.has(id) || id === settings.id) continue
+          actions.dropServer(id)
+          seen.delete(id)
+        }
+        let joined = false
+        for (const server of next) {
+          if (server.id === settings.id) continue
+          const how = reachedBy(server)
+          const was = seen.get(server.id)
+          if (was === how) continue
+          /* A stored server re-pointed (a new URL or token) is the old one
+             leaving and the new one joining. */
+          if (was !== undefined) actions.dropServer(server.id)
+          seen.set(server.id, how)
+          joined = true
+          void actions.bootServer(server).catch(() => {})
+        }
+        if (joined) void setupPushAll()
+      }),
+    [actions, settings.id]
+  )
+
   /* Custom themes live in the database now (themes table, /api/themes): adopt
      this server's saved rows into the local store on connect, and push every
      studio edit through. Keyed by the server id like everything else here, so
      a switch tears one sync down and mounts the next. */
   React.useEffect(() => mountThemeSync(settings), [settings])
+
+  /* The server-wide events socket, one per connected server that offers it
+     (lib/server-events): thread status for every list, and the refetch hints
+     the polls stood in for. */
+  useServerEvents(actions.refreshSessions)
 
   return (
     <>

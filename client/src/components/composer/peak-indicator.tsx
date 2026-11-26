@@ -32,7 +32,7 @@ import * as React from "react"
 import { MoonIcon, TrendingDownIcon, TrendingUpIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Popover, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelTrigger } from "@/components/ui/panel"
 import {
   READING_MARK,
   READING_TRIGGER,
@@ -361,8 +361,8 @@ export function PeakIndicator({ meta }: { meta?: SessionMeta }) {
   const deviceClock = next ? localStamp(next.at) : null
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
+    <Panel open={open} onOpenChange={setOpen}>
+      <PanelTrigger
         render={
           <Button
             variant="ghost"
@@ -515,6 +515,6 @@ export function PeakIndicator({ meta }: { meta?: SessionMeta }) {
           either side of it.
         </p>
       </ReadingPopoverContent>
-    </Popover>
+    </Panel>
   )
 }

@@ -6,6 +6,11 @@
    and hands them down, because every pane reads the same selection (which
    commit, which file) and a dock cannot own that.
 
+   Locations is the one pane that is not in the grid: it is dockview's left
+   edge group, a column of its own that collapses to a rail at the far left
+   and opens back to the width it had. Branches and stashes are visited, not
+   read, so they give their width back to the diff between visits.
+
    It is the thread dock's recipe one level in: the same `.dock-nested` surface,
    its own closed world (nothing crosses into or out of it), and on a phone-wide
    panel every pane is a tab in one group, since a split has no room there. */
@@ -19,17 +24,10 @@ import {
   type IDockviewPanelHeaderProps,
   type IDockviewPanelProps,
 } from "dockview-react"
-import { LayoutPanelLeftIcon, XIcon } from "lucide-react"
+import { LayoutPanelLeftIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelCheckboxItem, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { watchSashReset } from "@/components/workspace/dock-sizes"
 import { PanelContainer } from "@/components/workspace/panel-container"
 import { useIsNarrow } from "@/hooks/use-device"
@@ -39,31 +37,49 @@ import { cn } from "@/lib/utils"
 
 const TITLE = Object.fromEntries(SCM_PANES.map((pane) => [pane.id, pane.title])) as Record<ScmPaneId, string>
 
-/* Which pane opens where, and how big: history on top, the files under it with
-   the diff beside them, Locations a full-height column at the left. Order
-   matters - a root-level `left` after the rest is what makes it full height. */
-const OPEN_AT: Record<ScmPaneId, (api: DockviewApi) => Parameters<DockviewApi["addPanel"]>[0]["position"]> = {
-  history: (api) => (api.getPanel("files") ? { referencePanel: "files", direction: "above" } : api.getPanel("diff") ? { referencePanel: "diff", direction: "above" } : undefined),
-  files: (api) => (api.getPanel("history") ? { referencePanel: "history", direction: "below" } : api.getPanel("diff") ? { referencePanel: "diff", direction: "left" } : undefined),
-  diff: (api) => (api.getPanel("files") ? { referencePanel: "files", direction: "right" } : api.getPanel("history") ? { referencePanel: "history", direction: "below" } : undefined),
-  locations: () => ({ direction: "left" }),
+type GridPaneId = Exclude<ScmPaneId, "locations">
+
+/* Which grid pane opens where, and how big. The changes are what the panel is
+   for, so the diff takes the room: a full-height pane filling everything right
+   of a narrow column, the files on top of that column and History under them.
+   Order matters: the diff goes in first so every other pane is cut from its side.
+   A pane with no grid neighbour is placed at the grid's root, never left to
+   dockview's default, which is the active group - and that can be the
+   Locations column, which would swallow it as a tab. */
+const ROOT = { direction: "right" } as const
+const OPEN_AT: Record<GridPaneId, (api: DockviewApi) => Parameters<DockviewApi["addPanel"]>[0]["position"]> = {
+  diff: (api) => (api.getPanel("files") ? { referencePanel: "files", direction: "right" } : api.getPanel("history") ? { referencePanel: "history", direction: "right" } : ROOT),
+  files: (api) => (api.getPanel("history") ? { referencePanel: "history", direction: "above" } : api.getPanel("diff") ? { referencePanel: "diff", direction: "left" } : ROOT),
+  history: (api) => (api.getPanel("files") ? { referencePanel: "files", direction: "below" } : api.getPanel("diff") ? { referencePanel: "diff", direction: "left" } : ROOT),
 }
-const SIZE: Partial<Record<ScmPaneId, { initialWidth?: number; initialHeight?: number }>> = {
-  locations: { initialWidth: 200 },
-  files: { initialHeight: 320 },
-  diff: { initialWidth: 420 },
+const SIZE: Partial<Record<GridPaneId, { initialWidth?: number; initialHeight?: number }>> = {
+  files: { initialWidth: 300 },
+  history: { initialHeight: 220 },
 }
+
+/* The Locations column. `autoReveal` tears the edge group down with its last
+   panel, so hiding Locations leaves no empty rail behind. */
+const LOCATIONS_EDGE = { id: "scm-locations", initialSize: 220, minimumSize: 160, maximumSize: 420, autoReveal: true }
 
 function open(api: DockviewApi, id: ScmPaneId) {
   const existing = api.getPanel(id)
   if (existing) return existing.api.setActive()
+  if (id === "locations") {
+    const edge = api.getEdgeGroup("left") ?? api.addEdgeGroup("left", LOCATIONS_EDGE)
+    api.addPanel({ id, component: id, title: TITLE[id], position: { referenceGroup: edge.id } })
+    /* Asking for Locations is asking to see it, not to get its rail back. */
+    edge.expand()
+    return
+  }
   api.addPanel({ id, component: id, title: TITLE[id], position: OPEN_AT[id](api), ...SIZE[id] })
 }
 
 function buildDefault(api: DockviewApi) {
   api.clear()
-  for (const id of ["history", "files", "diff", "locations"] as const) open(api, id)
-  api.getPanel("history")?.api.setActive()
+  /* Locations first: its column is cut from the whole width, so the grid the
+     rest are sized in is the one they will live in. */
+  for (const id of ["locations", "diff", "files", "history"] as const) open(api, id)
+  api.getPanel("files")?.api.setActive()
 }
 
 /** Every pane a tab of one group - a split has no room in a narrow panel. */
@@ -89,8 +105,69 @@ function Pane({ api }: IDockviewPanelProps) {
 
 const components = Object.fromEntries(SCM_PANES.map((pane) => [pane.id, Pane])) as Record<ScmPaneId, typeof Pane>
 
+/** Re-read `read` whenever the panel's group moves, changes location or
+    collapses - the three things that decide how its tab is drawn. */
+function useGroupState<T>(api: IDockviewPanelHeaderProps["api"], read: () => T): T {
+  const [, bump] = React.useReducer((n: number) => n + 1, 0)
+  React.useEffect(() => {
+    let inner = [api.group.api.onDidCollapsedChange(bump), api.group.api.onDidLocationChange(bump)]
+    const moved = api.onDidGroupChange(() => {
+      inner.forEach((sub) => sub.dispose())
+      inner = [api.group.api.onDidCollapsedChange(bump), api.group.api.onDidLocationChange(bump)]
+      bump()
+    })
+    return () => {
+      moved.dispose()
+      inner.forEach((sub) => sub.dispose())
+    }
+  }, [api])
+  return read()
+}
+
+/** The tab, in one of two shapes: a strip tab in the grid, and the rail an
+    edge group stands on (Locations at the left), whose click is the collapse. */
+function ScmTab(props: IDockviewPanelHeaderProps) {
+  const edge = useGroupState(props.api, () => props.api.group.api.location.type === "edge")
+  return edge ? <RailTab {...props} /> : <StripTab {...props} />
+}
+
+/* Dockview's own tab click already folds an edge group open and shut; a
+   keyboard has only Enter/Space on the focused tab, which dockview spends on
+   `setActive` - so the key is listened for on the tab element itself, the only
+   target that event has. */
+function RailTab({ api }: IDockviewPanelHeaderProps) {
+  const ref = React.useRef<HTMLDivElement>(null)
+  const collapsed = useGroupState(api, () => api.group.api.isCollapsed())
+  React.useEffect(() => {
+    const tab = ref.current?.closest<HTMLElement>(".dv-tab")
+    if (!tab) return
+    tab.setAttribute("aria-expanded", String(!collapsed))
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Enter" && event.key !== " ") return
+      const group = api.group.api
+      if (group.isCollapsed()) group.expand()
+      else group.collapse()
+    }
+    tab.addEventListener("keydown", onKey)
+    return () => tab.removeEventListener("keydown", onKey)
+  }, [api, collapsed])
+  const verb = collapsed ? "Show" : "Collapse"
+  const Icon = collapsed ? PanelLeftOpenIcon : PanelLeftCloseIcon
+  return (
+    <div
+      ref={ref}
+      data-collapsed={collapsed || undefined}
+      title={`${verb} ${api.title}`}
+      className="flex items-center gap-2 py-2.5 text-xs font-medium tracking-wide text-foreground data-[collapsed]:text-muted-foreground hover:text-foreground"
+    >
+      <Icon aria-hidden className="size-3.5 shrink-0" />
+      <span>{api.title}</span>
+    </div>
+  )
+}
+
 /** The inner tab: the dock tab's material, a title and a ✕ - hiding is closing. */
-function ScmTab({ api }: IDockviewPanelHeaderProps) {
+function StripTab({ api }: IDockviewPanelHeaderProps) {
   const active = React.useSyncExternalStore(
     (onChange) => {
       const sub = api.onDidActiveChange(onChange)
@@ -129,7 +206,13 @@ function ScmTab({ api }: IDockviewPanelHeaderProps) {
   )
 }
 
-export function ScmDock({ panes }: { panes: Record<ScmPaneId, React.ReactNode> }) {
+export interface ScmDockControls {
+  openIds: ScmPaneId[]
+  toggle: (id: ScmPaneId) => void
+  reset: () => void
+}
+
+export function ScmDock({ panes, onControls }: { panes: Record<ScmPaneId, React.ReactNode>; onControls?: (controls: ScmDockControls) => void }) {
   const { resolved } = useTheme()
   const root = React.useRef<HTMLDivElement>(null)
   const narrow = useIsNarrow(root)
@@ -137,7 +220,7 @@ export function ScmDock({ panes }: { panes: Record<ScmPaneId, React.ReactNode> }
   narrowRef.current = narrow
   const [api, setApi] = React.useState<DockviewApi | null>(null)
   /* Which panes are open - re-read on every add and remove, for the menu. */
-  const openIds = React.useSyncExternalStore(
+  const openKey = React.useSyncExternalStore(
     (onChange) => {
       if (!api) return () => {}
       const subs = [api.onDidAddPanel(onChange), api.onDidRemovePanel(onChange)]
@@ -145,7 +228,27 @@ export function ScmDock({ panes }: { panes: Record<ScmPaneId, React.ReactNode> }
     },
     () => (api ? api.panels.map((panel) => panel.id).sort().join(",") : ""),
     () => ""
-  ).split(",")
+  )
+  const openIds = React.useMemo(() => (openKey ? (openKey.split(",") as ScmPaneId[]) : []), [openKey])
+
+  React.useEffect(() => {
+    if (!api || !onControls) return
+    onControls({
+      openIds,
+      toggle: (id) => {
+        const existing = api.getPanel(id)
+        if (existing) existing.api.close()
+        else {
+          open(api, id)
+          api.getPanel(id)?.api.setActive()
+        }
+      },
+      reset: () => {
+        if (narrowRef.current) stack(api)
+        else buildDefault(api)
+      },
+    })
+  }, [api, openIds, onControls])
 
   const restore = React.useCallback((next: DockviewApi) => {
     const saved = savedScmLayout()
@@ -199,8 +302,11 @@ export function ScmDock({ panes }: { panes: Record<ScmPaneId, React.ReactNode> }
   return (
     <PanesContext.Provider value={panes}>
       {/* The thread dock sets `--dock-header-overlap` on its groups, and a custom
-          property inherits: zeroed here so these strips do not take its margin. */}
-      <div ref={root} style={{ "--dock-header-overlap": "0px" } as React.CSSProperties} className="relative flex min-h-0 flex-1 flex-col">
+          property inherits: zeroed here so these strips do not take its margin.
+          `dock-nested` is on this wrapper as well as the grid: an edge group is
+          built in a shell *around* the grid element, so a class on the grid alone
+          leaves the Locations column wearing the outer dock's tab rules. */}
+      <div ref={root} style={{ "--dock-header-overlap": "0px" } as React.CSSProperties} className="dock-nested relative flex min-h-0 flex-1 flex-col">
         <DockviewReact
           className="dock-nested h-full min-h-0 flex-1"
           components={components}
@@ -215,17 +321,17 @@ export function ScmDock({ panes }: { panes: Record<ScmPaneId, React.ReactNode> }
           }}
         />
         <div className="absolute right-1 top-0 z-30 flex h-[var(--dock-chip-h)] items-center">
-          <DropdownMenu>
-            <DropdownMenuTrigger
+          <Panel>
+            <PanelTrigger
               render={
                 <Button size="icon-xs" variant="ghost" aria-label="Show or hide panes" title="Show or hide panes" className="text-muted-foreground">
                   <LayoutPanelLeftIcon className="size-3.5" />
                 </Button>
               }
             />
-            <DropdownMenuContent align="end" className={MENU_WIDTH}>
+            <PanelContent align="end" className={MENU_WIDTH}>
               {SCM_PANES.map((pane) => (
-                <DropdownMenuCheckboxItem
+                <PanelCheckboxItem
                   key={pane.id}
                   checked={openIds.includes(pane.id)}
                   onCheckedChange={(on) => {
@@ -235,12 +341,12 @@ export function ScmDock({ panes }: { panes: Record<ScmPaneId, React.ReactNode> }
                   }}
                 >
                   {pane.title}
-                </DropdownMenuCheckboxItem>
+                </PanelCheckboxItem>
               ))}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => { if (api) { saveScmLayout(null); buildDefault(api) } }}>Reset layout</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+              <PanelSeparator />
+              <PanelItem onClick={() => { if (api) { saveScmLayout(null); buildDefault(api) } }}>Reset layout</PanelItem>
+            </PanelContent>
+          </Panel>
         </div>
       </div>
     </PanesContext.Provider>

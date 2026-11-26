@@ -6,20 +6,19 @@
    select, and that is the caller's business, not the row's. */
 import type * as acp from "@daedalus/acp"
 import * as React from "react"
-import { CheckIcon, PlusIcon, RefreshCwIcon, SearchIcon, Trash2Icon } from "lucide-react"
+import { CheckIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from "lucide-react"
 import {
-  DropdownMenuCheckboxItem,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuPortal,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-} from "@/components/ui/dropdown-menu"
+  PanelItem,
+  PanelNote,
+  PanelRow,
+  PanelSearch,
+  PanelSection,
+  PanelSeparator,
+  PanelSkeletonRow,
+  PanelSubmenu,
+  panelFilter,
+  usePanel,
+} from "@/components/ui/panel"
 import { flattenSelectOptions, recommendedValue } from "@/lib/session-options"
 import { normalizeSuggestKinds, SUGGEST_KINDS } from "@/lib/suggestions"
 import { DEFAULT_UI_GROUPS, normalizeUiGroups, UI_GROUPS } from "@/lib/openui/groups"
@@ -32,7 +31,6 @@ import { AgentIcon, ModelIcon, ProfileIcon } from "@/components/entity-icon"
 import { RECENT_SHOWN, recordConfig, sameConfig, useConfigRecents, type RecentConfig } from "@/lib/config-recents"
 import { EffortMeter, ModeIcon } from "@/components/composer/option-icons"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Skeleton } from "@/components/ui/skeleton"
 
 export interface Choice {
   value: string
@@ -87,37 +85,13 @@ export interface MenuAdd {
     control asking to be used for nothing. */
 const SEARCH_THRESHOLD = 8
 
-/** Case-insensitive substring, over what the reader can see plus the id they
-    may have pasted. Deliberately not fuzzy: these are model ids and project
-    paths, where a subsequence match is mostly noise. Exported because the
-    strip's own picker (`PickerMenu`) filters the same way over a different
-    row shape — one rule for what "search" means in a menu. */
-export function menuFilter<T extends { value: string; name: string; group?: string; hint?: string; details?: string[] }>(
-  items: T[],
-  query: string
-): T[] {
-  const q = query.trim().toLowerCase()
-  if (!q) return items
-  return items.filter((item) =>
-    [item.name, item.value, item.group ?? "", item.hint ?? "", ...(item.details ?? [])].some((field) =>
-      field.toLowerCase().includes(q)
-    )
-  )
-}
+/** The one filter rule, under the name the pickers already import. */
+export const menuFilter = panelFilter
 
-/**
- * The filter box at the head of a menu popup.
- *
- * A plain input, not the Combobox: the list below is already rendered and a
- * filter over it is a substring test, not a second popup with its own anchor
- * inside one that has one.
- *
- * `stopPropagation` on the printable keys is what makes it work at all — Base
- * UI runs the menu's typeahead off keydown on the popup, so every character
- * typed here would otherwise jump the highlight to an item and the box would
- * take none of them. The navigation keys are deliberately let through: arrows,
- * Enter and Escape belong to the menu, so query → ↓ → Enter is one gesture.
- */
+/** The filter box at the head of a view whose own header is not the panel's
+    (`PickerMenu`, the prompt history): the panel's `PanelSearch`, which folds
+    into an icon on touch so opening the list never raises a keyboard. A view
+    that `PanelSubmenu` draws takes the `search` option instead. */
 export function MenuSearchInput({
   label,
   value,
@@ -127,22 +101,9 @@ export function MenuSearchInput({
   value: string
   onChange: (value: string) => void
 }) {
-  return (
-    <input
-      autoFocus
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-      onKeyDown={(event) => {
-        if (!MENU_KEYS.includes(event.key)) event.stopPropagation()
-      }}
-      placeholder={`Search ${label.toLowerCase()}…`}
-      aria-label={`Search ${label.toLowerCase()}`}
-      className="mb-1 w-full rounded-xl bg-muted/50 px-3 py-2 text-base md:text-sm outline-none placeholder:text-muted-foreground"
-    />
-  )
+  return <PanelSearch label={label} value={value} onChange={onChange} />
 }
 
-const MENU_KEYS = ["ArrowDown", "ArrowUp", "Enter", "Escape", "Tab", "Home", "End"]
 
 /** Metadata that helps distinguish models before choosing one. Keep the
     catalogue's facts verbatim in meaning; unknown fields stay omitted. */
@@ -172,12 +133,30 @@ export function modelChoiceDetails(model: ModelOption): string[] {
 export function MenuAddItem({ add }: { add: MenuAdd }) {
   return (
     <>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem onClick={add.onSelect}>
+      <PanelSeparator />
+      <PanelItem onClick={add.onSelect}>
         <PlusIcon className="size-4 text-muted-foreground" />
         {add.label}
-      </DropdownMenuItem>
+      </PanelItem>
     </>
+  )
+}
+
+/** The add row at the foot of a config panel view. It closes the panel first:
+    every caller opens something (a prompt, a page) that owns the focus next. */
+export function ConfigAddRow({ add }: { add: MenuAdd }) {
+  const panel = usePanel()
+  return (
+    <PanelSection>
+      <PanelRow
+        icon={PlusIcon}
+        label={add.label}
+        onSelect={() => {
+          panel?.close()
+          add.onSelect()
+        }}
+      />
+    </PanelSection>
   )
 }
 
@@ -220,96 +199,71 @@ export function MenuRow({
   add,
   cost,
 }: ChoicePick) {
+  const panel = usePanel()
   const current = choices.find((choice) => choice.value === value)
-  const [submenuOpen, setSubmenuOpen] = React.useState(false)
   const [query, setQuery] = React.useState("")
-  // The box is about *this* opening of the submenu, never the last one.
-  React.useEffect(() => {
-    if (!submenuOpen) setQuery("")
-  }, [submenuOpen])
   const searchable = choices.length > SEARCH_THRESHOLD
   const shown = searchable ? menuFilter(choices, query) : choices
 
   const sections = groupChoices(shown)
 
   const renderChoice = (choice: Choice) => (
-    <DropdownMenuRadioItem key={choice.value} value={choice.value}>
-      {choice.icon}
-      <span className="flex min-w-0 flex-col">
-        <span className="truncate">{choice.name}</span>
-        {choice.details?.map((detail) => (
-          <span key={detail} className="truncate text-xs text-muted-foreground">
-            {detail}
+    <PanelRow
+      key={choice.value}
+      leading={choice.icon}
+      label={choice.name}
+      description={
+        choice.details?.length ? (
+          <>
+            {choice.details.map((detail) => (
+              <span key={detail}>{detail}</span>
+            ))}
+          </>
+        ) : undefined
+      }
+      trailing={
+        (choice.note || choice.recommended) && (
+          <span className={cn("shrink-0 ps-2 text-xs", choice.note ? "text-destructive" : "text-muted-foreground")}>
+            {choice.note ?? "Recommended"}
           </span>
-        ))}
-      </span>
-      {(choice.note || choice.recommended) && (
-        <span
-          className={cn(
-            "ml-auto shrink-0 pl-2 text-xs",
-            choice.note ? "text-destructive" : "text-muted-foreground"
-          )}
-        >
-          {choice.note ?? "Recommended"}
-        </span>
-      )}
-    </DropdownMenuRadioItem>
+        )
+      }
+      selected={choice.value === value}
+      onSelect={() => {
+        panel?.back()
+        if (choice.value && choice.value !== value) onSelect(choice.value)
+      }}
+    />
   )
 
   return (
-    <DropdownMenuSub open={submenuOpen} onOpenChange={setSubmenuOpen}>
-      <DropdownMenuSubTrigger title={cost?.text}>
-        <span className="flex-1">{label}</span>
-        <CostMark cost={cost} />
-        {current?.icon}
-        <span className="max-w-24 truncate text-xs text-muted-foreground">
-          {current?.name ?? value}
-        </span>
-      </DropdownMenuSubTrigger>
-      <DropdownMenuPortal>
-        <DropdownMenuSubContent className="max-w-80 no-scrollbar">
-          <CostNote cost={cost} />
-          {searchable && <MenuSearchInput label={label} value={query} onChange={setQuery} />}
-          <DropdownMenuRadioGroup
-            value={value}
-            onValueChange={(next) => {
-              setSubmenuOpen(false)
-              next && next !== value && onSelect(next)
-            }}
-          >
-            {sections.flatMap((section, index) => [
-              ...(index > 0 ? [<DropdownMenuSeparator key={`sep-${section.group ?? "ungrouped"}`} />] : []),
-              ...(section.group
-                ? [
-                    <DropdownMenuLabel key={`lbl-${section.group}`}>
-                      {section.group}
-                    </DropdownMenuLabel>,
-                  ]
-                : []),
-              ...section.choices.map(renderChoice),
-            ])}
-          </DropdownMenuRadioGroup>
-          {/* Absence is said, because a filter that matches nothing and a
-              catalog that is empty look identical as a blank popup. */}
-          {shown.length === 0 && (
-            <DropdownMenuItem disabled>
-              No match
-            </DropdownMenuItem>
-          )}
-          {add && (
-            <MenuAddItem
-              add={{
-                label: add.label,
-                onSelect: () => {
-                  setSubmenuOpen(false)
-                  add.onSelect()
-                },
-              }}
-            />
-          )}
-        </DropdownMenuSubContent>
-      </DropdownMenuPortal>
-    </DropdownMenuSub>
+    <PanelSubmenu
+      label={label}
+      title={cost?.text}
+      trailing={
+        <>
+          <CostMark cost={cost} />
+          {current?.icon}
+        </>
+      }
+      value={<span className="block max-w-28 truncate">{current?.name ?? value}</span>}
+      /* The box is about *this* opening of the view, never the last one. */
+      onOpenChange={(open) => !open && setQuery("")}
+      search={searchable ? { label, value: query, onChange: setQuery } : undefined}
+    >
+      <CostNote cost={cost} />
+      <div role="radiogroup" aria-label={label}>
+        {sections.map((section) => (
+          <PanelSection key={section.group ?? "ungrouped"} label={section.group}>
+            {section.choices.map(renderChoice)}
+          </PanelSection>
+        ))}
+      </div>
+      {/* Absence is said, because a filter that matches nothing and a
+          catalog that is empty look identical as a blank view. */}
+      {shown.length === 0 && <PanelNote>No match</PanelNote>}
+      {add && <ConfigAddRow add={add} />}
+    </PanelSubmenu>
   )
 }
 
@@ -359,36 +313,29 @@ export function RecentConfigsGroup({
     }))
   if (rows.length === 0) return null
   return (
-    <>
-      <DropdownMenuGroup>
-        <DropdownMenuLabel>Recent</DropdownMenuLabel>
-        {rows.map(({ config, profile, model, agent }) => (
-          <DropdownMenuItem
-            key={[config.agentId, config.profileId, config.model, config.effort].join("\u0000")}
-            onClick={() => {
-              recordConfig(current)
-              recordConfig(config)
-              onPick(config)
-            }}
-          >
-            {agent ? (
+    <PanelSection label="Recent">
+      {rows.map(({ config, profile, model, agent }) => (
+        <PanelRow
+          key={[config.agentId, config.profileId, config.model, config.effort].join("\u0000")}
+          leading={
+            agent ? (
               <AgentIcon agentId={agent.id} className="size-4" />
             ) : model?.iconUrl ? (
               <ModelIcon iconUrl={model.iconUrl} className="size-4" />
             ) : (
               <ProfileIcon profile={profile} agentId={config.agentId} className="size-4" />
-            )}
-            <span className="flex min-w-0 flex-col">
-              <span className="truncate">{config.model ? (model?.label ?? config.model) : "Profile default"}</span>
-              <span className="truncate text-xs text-muted-foreground">
-                {[agent?.name, profile.name, config.effort].filter(Boolean).join(" · ")}
-              </span>
-            </span>
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuGroup>
-      <DropdownMenuSeparator />
-    </>
+            )
+          }
+          label={config.model ? (model?.label ?? config.model) : "Profile default"}
+          description={[agent?.name, profile.name, config.effort].filter(Boolean).join(" · ")}
+          onSelect={() => {
+            recordConfig(current)
+            recordConfig(config)
+            onPick(config)
+          }}
+        />
+      ))}
+    </PanelSection>
   )
 }
 
@@ -415,20 +362,18 @@ export function SessionSettingsSub({
 }) {
   const on = (suggestions.kinds.length > 0 ? 1 : 0) + (ui.groups.length > 0 ? 1 : 0)
   return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger title={cost?.text}>
-        <span className="flex-1">Session settings</span>
-        <CostMark cost={cost} />
-        <span className="text-xs tabular-nums text-muted-foreground">{on} of 2</span>
-      </DropdownMenuSubTrigger>
-      <DropdownMenuPortal>
-        <DropdownMenuSubContent className="max-w-80">
-          <CostNote cost={cost} />
-          <SuggestionKindsSub {...suggestions} />
-          <UiGroupsSub {...ui} />
-        </DropdownMenuSubContent>
-      </DropdownMenuPortal>
-    </DropdownMenuSub>
+    <PanelSubmenu
+      label="Session settings"
+      title={cost?.text}
+      trailing={<CostMark cost={cost} />}
+      value={`${on} of 2`}
+    >
+      <CostNote cost={cost} />
+      <PanelSection>
+        <SuggestionKindsSub {...suggestions} />
+        <UiGroupsSub {...ui} />
+      </PanelSection>
+    </PanelSubmenu>
   )
 }
 
@@ -447,37 +392,30 @@ function SuggestionKindsSub({
 }) {
   const picked = new Set(kinds)
   return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
-        <span className="flex-1">Suggestions</span>
-        <span className="text-xs tabular-nums text-muted-foreground">
-          {kinds.length === 0 ? "Off" : `${kinds.length} of ${SUGGEST_KINDS.length}`}
-        </span>
-      </DropdownMenuSubTrigger>
-      <DropdownMenuPortal>
-        <DropdownMenuSubContent className="max-w-80">
-          {SUGGEST_KINDS.map((kind) => (
-            <DropdownMenuCheckboxItem
-              key={kind.id}
-              checked={picked.has(kind.id)}
-              closeOnClick={false}
-              onCheckedChange={(checked) => {
-                const next = new Set(picked)
-                if (checked === true) next.add(kind.id)
-                else next.delete(kind.id)
-                onChange(normalizeSuggestKinds([...next]))
-              }}
-            >
-              <kind.icon className="size-4 text-muted-foreground" />
-              <span className="flex min-w-0 flex-col">
-                <span>{kind.label}</span>
-                <span className="whitespace-normal text-xs text-muted-foreground">{kind.description}</span>
-              </span>
-            </DropdownMenuCheckboxItem>
-          ))}
-        </DropdownMenuSubContent>
-      </DropdownMenuPortal>
-    </DropdownMenuSub>
+    <PanelSubmenu
+      label="Suggestions"
+      value={kinds.length === 0 ? "Off" : `${kinds.length} of ${SUGGEST_KINDS.length}`}
+    >
+      <PanelSection>
+        {SUGGEST_KINDS.map((kind) => (
+          <PanelRow
+            key={kind.id}
+            icon={kind.icon}
+            label={kind.label}
+            description={kind.description}
+            wrap
+            multiple
+            selected={picked.has(kind.id)}
+            onSelect={() => {
+              const next = new Set(picked)
+              if (next.has(kind.id)) next.delete(kind.id)
+              else next.add(kind.id)
+              onChange(normalizeSuggestKinds([...next]))
+            }}
+          />
+        ))}
+      </PanelSection>
+    </PanelSubmenu>
   )
 }
 
@@ -499,41 +437,32 @@ function UiGroupsSub({
   const picked = new Set(normalizeUiGroups(groups))
   const enabled = picked.size > 0
   return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
-        <span className="flex-1">Draw answers as UI</span>
-        <span className="text-xs tabular-nums text-muted-foreground">
-          {enabled ? `${picked.size} of ${UI_GROUPS.length}` : "Off"}
-        </span>
-      </DropdownMenuSubTrigger>
-      <DropdownMenuPortal>
-        <DropdownMenuSubContent className="max-w-80">
-          {UI_GROUPS.map((group) => {
-            const master = group.id === "layout"
-            return (
-              <DropdownMenuCheckboxItem
-                key={group.id}
-                checked={picked.has(group.id)}
-                disabled={!master && !enabled}
-                closeOnClick={false}
-                onCheckedChange={(checked) => {
-                  if (master) return onChange(checked === true ? [...DEFAULT_UI_GROUPS] : [])
-                  const next = new Set(picked)
-                  if (checked === true) next.add(group.id)
-                  else next.delete(group.id)
-                  onChange(normalizeUiGroups([...next]))
-                }}
-              >
-                <span className="flex min-w-0 flex-col">
-                  <span>{group.label}</span>
-                  <span className="whitespace-normal text-xs text-muted-foreground">{group.caption}</span>
-                </span>
-              </DropdownMenuCheckboxItem>
-            )
-          })}
-        </DropdownMenuSubContent>
-      </DropdownMenuPortal>
-    </DropdownMenuSub>
+    <PanelSubmenu label="Draw answers as UI" value={enabled ? `${picked.size} of ${UI_GROUPS.length}` : "Off"}>
+      <PanelSection>
+        {UI_GROUPS.map((group) => {
+          const master = group.id === "layout"
+          return (
+            <PanelRow
+              key={group.id}
+              label={group.label}
+              description={group.caption}
+              wrap
+              multiple
+              selected={picked.has(group.id)}
+              disabled={!master && !enabled}
+              onSelect={() => {
+                const checked = !picked.has(group.id)
+                if (master) return onChange(checked ? [...DEFAULT_UI_GROUPS] : [])
+                const next = new Set(picked)
+                if (checked) next.add(group.id)
+                else next.delete(group.id)
+                onChange(normalizeUiGroups([...next]))
+              }}
+            />
+          )
+        })}
+      </PanelSection>
+    </PanelSubmenu>
   )
 }
 
@@ -577,11 +506,17 @@ export function PersonaRow({
 
 export function MenuRowSkeleton({ label }: { label: string }) {
   return (
-    <DropdownMenuItem disabled>
-      <span className="flex-1">{label}</span>
-      <Skeleton className="h-3 w-14" />
-    </DropdownMenuItem>
+    <PanelRow
+      label={label}
+      disabled
+      value={<PanelSkeletonValue />}
+    />
   )
+}
+
+/** The value slot of a row that is waiting — the panel's own shimmer. */
+function PanelSkeletonValue() {
+  return <span aria-hidden className="skeleton-shimmer block h-3 w-14 rounded-md bg-muted" />
 }
 
 /** One role→model entry of the thread's helper map (docs/model-roles.md). */
@@ -629,70 +564,67 @@ export function HelperModelsSub({
   const remove = (index: number) => onChange(rows.filter((_, i) => i !== index))
 
   return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger title={cost?.text}>
-        <span className="flex-1">Helper models</span>
-        <CostMark cost={cost} />
-        {rows.length > 0 && (
-          <span className="text-xs tabular-nums text-muted-foreground">{rows.length}</span>
+    <PanelSubmenu
+      label="Helper models"
+      title={cost?.text}
+      trailing={<CostMark cost={cost} />}
+      value={rows.length > 0 ? rows.length : undefined}
+    >
+      <CostNote cost={cost} />
+      <PanelSection>
+        {rows.map((row, index) => {
+          const role = roles.find((r) => r.id === row.role)
+          const model = models.find((m) => m.value === row.model)
+          return (
+            <PanelSubmenu
+              key={`${row.role}-${index}`}
+              label={role?.label ?? row.role}
+              value={model?.name ?? (row.model || "Session model")}
+            >
+              <PanelSection>
+                <MenuRow
+                  label="Model"
+                  value={row.model}
+                  choices={modelChoices}
+                  onSelect={(model) => replace(index, { model })}
+                />
+              </PanelSection>
+              <PanelSection>
+                <RemoveRow onRemove={() => remove(index)} />
+              </PanelSection>
+            </PanelSubmenu>
+          )
+        })}
+      </PanelSection>
+      {/* Not `ConfigAddRow`: that one closes because its callers open a
+          dialog, and here the new row has to stay in view to be filled. */}
+      <PanelSection>
+        {addRole ? (
+          <PanelRow
+            icon={PlusIcon}
+            label="Add helper model"
+            onSelect={() => onChange([...rows, { role: addRole.id, model: "" }])}
+          />
+        ) : (
+          <PanelNote>Every role is assigned</PanelNote>
         )}
-      </DropdownMenuSubTrigger>
-      <DropdownMenuPortal>
-        <DropdownMenuSubContent className="w-72 no-scrollbar">
-          <CostNote cost={cost} />
-          {rows.map((row, index) => {
-            const role = roles.find((r) => r.id === row.role)
-            const model = models.find((m) => m.value === row.model)
-            return (
-              <DropdownMenuSub key={`${row.role}-${index}`}>
-                <DropdownMenuSubTrigger>
-                  <span className="min-w-0 flex-1 truncate">{role?.label ?? row.role}</span>
-                  <span className="max-w-24 truncate text-xs text-muted-foreground">
-                    {model?.name ?? (row.model || "Session model")}
-                  </span>
-                </DropdownMenuSubTrigger>
-                <DropdownMenuPortal>
-                  <DropdownMenuSubContent className="max-w-80 no-scrollbar">
-                    <MenuRow
-                      label="Model"
-                      value={row.model}
-                      choices={modelChoices}
-                      onSelect={(model) => replace(index, { model })}
-                    />
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem closeOnClick={false} onClick={() => remove(index)}>
-                      <Trash2Icon className="size-4 text-muted-foreground" />
-                      Remove
-                    </DropdownMenuItem>
-                  </DropdownMenuSubContent>
-                </DropdownMenuPortal>
-              </DropdownMenuSub>
-            )
-          })}
-          {/* Not `MenuAddItem`: that one closes because its callers open a
-              dialog, and here the new row has to stay in view to be filled. */}
-          {addRole ? (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                closeOnClick={false}
-                onClick={() => onChange([...rows, { role: addRole.id, model: "" }])}
-              >
-                <PlusIcon className="size-4 text-muted-foreground" />
-                Add helper model
-              </DropdownMenuItem>
-            </>
-          ) : (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem disabled>
-                Every role is assigned
-              </DropdownMenuItem>
-            </>
-          )}
-        </DropdownMenuSubContent>
-      </DropdownMenuPortal>
-    </DropdownMenuSub>
+      </PanelSection>
+    </PanelSubmenu>
+  )
+}
+
+/** Removing a role's row takes its view off the stack with it. */
+function RemoveRow({ onRemove }: { onRemove: () => void }) {
+  const panel = usePanel()
+  return (
+    <PanelRow
+      icon={Trash2Icon}
+      label="Remove"
+      onSelect={() => {
+        panel?.back()
+        onRemove()
+      }}
+    />
   )
 }
 
@@ -713,15 +645,31 @@ export const PILL =
 
 /**
  * The words on the settings chip, shared by the draft's trigger and the started
- * thread's so the two cannot drift. One line: the model (the only piece that
- * ellipsizes), then effort as a compact meter and the permission mode as an
- * icon.
+ * thread's so the two cannot drift. One line, read as a priority ladder: the
+ * model (the only piece that ellipsizes), then effort as a compact meter and
+ * its word, then the permission mode's glyph and its word, then the profile the
+ * model is actually billed through.
+ *
+ * **The width is the row's, not the panel's.** The chip shares the composer's
+ * send-side toolbar with whatever that moment needs (a completion, a length, an
+ * expand key, voice, Send), so a wide panel with a busy row leaves it no more
+ * room than a phone does — and a 40rem panel breakpoint was answering the wrong
+ * question. The toolbar's control group is an `@container` and the chip climbs
+ * inside it (`--container-pill-md|lg|xl`, index.css), each step buying its own
+ * fact and the room to say the last one: marks and model name alone, then the
+ * effort's word beside its meter, then the mode's word beside its glyph, then
+ * the profile.
+ *
+ * **What is dropped is never a claim.** Every rung left off is still in the
+ * `title` and the trigger's accessible name, so a phone reads the whole set
+ * from the label while seeing three of its facts. That is also why the profile
+ * arrives last and not first: it changes what the model costs, not what it is,
+ * and it is the one fact whose absence the menu one tap away answers exactly.
  *
  * `effortLevel` is the pick's position in the agent's own ordered list, so the
- * meter needs no vocabulary; its word waits for `@panel-sm` (the panel's width,
- * never the device's). The mode is an icon alone — its name rides the title and
- * the accessible name, and the keyword icon falls back to a neutral shield, so a
- * miss is never a wrong claim.
+ * meter needs no vocabulary. The mode's glyph is a keyword match with a neutral
+ * fallback (and a warning tint on the risky concepts), so a miss costs a generic
+ * glyph, never a wrong claim.
  */
 export function PillLabel({
   model,
@@ -729,29 +677,55 @@ export function PillLabel({
   effortLevel,
   mode,
   modeId,
+  profile,
 }: {
   model: string
   effort?: string | null
   effortLevel?: { index: number; count: number } | null
   mode?: string
   modeId?: string
+  /** The provider pair this thread runs on — the model's price and endpoint,
+      which no mark in the trigger says once the model has its own icon. */
+  profile?: string
 }) {
   return (
-    <span className="flex min-w-0 max-w-52 items-center gap-1 @panel-sm:max-w-80">
+    <span className="flex min-w-0 max-w-52 items-center gap-1.5 @pill-md:max-w-64 @pill-lg:max-w-80 @pill-xl:max-w-96 @pill-2xl:max-w-[28rem]">
       <span className="flex min-w-0 items-baseline gap-1">
         <span className="min-w-0 truncate font-medium text-foreground">{model}</span>
       </span>
       {effort && (
-        <span className="flex shrink-0 items-center gap-1 capitalize" title={`Effort: ${effort}`}>
+        <span
+          className="flex shrink-0 items-center gap-1 capitalize"
+          title={`Effort: ${effort}`}
+        >
           {effortLevel ? (
             <EffortMeter index={effortLevel.index} count={effortLevel.count} />
           ) : null}
-          <span className={cn(effortLevel && "hidden @panel-sm:inline")}>{effort}</span>
+          {/* A meter is a reading of its own, so the word may wait for room. An
+              effort with no place in an ordered list has nothing but the word —
+              that one is never dropped. */}
+          <span className={cn(effortLevel ? "hidden @pill-lg:inline" : "inline")}>{effort}</span>
         </span>
       )}
       {mode && (
-        <span className="flex shrink-0" title={`Mode: ${mode}`} aria-label={`Mode: ${mode}`}>
+        <span
+          className="flex shrink-0 items-center gap-1"
+          title={`Mode: ${mode}`}
+          aria-label={`Mode: ${mode}`}
+        >
           <ModeIcon id={modeId} name={mode} />
+          <span className="hidden @pill-xl:inline">{mode}</span>
+        </span>
+      )}
+      {profile && (
+        /* Its own rule and its own tone: the three facts before it are about the
+           answer, this one is about who is paid for it, and a gap alone read
+           them as one long name. */
+        <span
+          className="hidden min-w-0 items-baseline gap-1.5 border-s border-border/70 ps-1.5 @pill-2xl:flex"
+          title={`Profile: ${profile}`}
+        >
+          <span className="min-w-0 truncate">{profile}</span>
         </span>
       )}
     </span>

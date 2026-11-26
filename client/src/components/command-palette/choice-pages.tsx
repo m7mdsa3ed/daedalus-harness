@@ -9,8 +9,8 @@ import { useSidebar } from "@/components/ui/sidebar"
 import { reportError } from "@/lib/errors"
 import { projectPath, settingsPath } from "@/lib/router"
 import { activityAt, isListed } from "@/lib/settings"
-import { useProjects } from "@/lib/queries/catalog"
-import { useStoreSelect } from "@/lib/store"
+import { useAllProjects } from "@/lib/queries/catalog"
+import { useLiveSessions } from "@/lib/thread/statuses"
 import { requestComposerFocus } from "@/lib/composer-focus"
 import { recommendedValue } from "@/lib/session-options"
 import { customThemeValue } from "@/lib/custom-themes"
@@ -141,7 +141,7 @@ export function ModePage() {
  */
 export function ProjectPage() {
   const palette = usePalette()
-  const projects = useProjects()
+  const projects = useAllProjects()
   const { meta } = useThreadTarget()
   if (!meta?.draft) return null
 
@@ -175,7 +175,7 @@ export function ProjectPage() {
     its numbers — not the settings form. */
 export function ProjectsPage() {
   const palette = usePalette()
-  const projects = useProjects()
+  const projects = useAllProjects()
   const navigate = useNavigate()
   const { setOpenMobile } = useSidebar()
 
@@ -208,8 +208,8 @@ export function ProjectsPage() {
     genuinely get wrong. */
 export function StartPage() {
   const palette = usePalette()
-  const projects = useProjects()
-  const sessions = useStoreSelect((store) => store.sessions)
+  const projects = useAllProjects()
+  const sessions = useLiveSessions()
 
   /* Where a bare "New thread" would have landed — called out below, because it
      is what ⌘N and the row above this page would have chosen. */

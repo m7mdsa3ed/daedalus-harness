@@ -8,21 +8,11 @@
 import { ListFilter } from "lucide-react"
 import { useNavigate } from "react-router"
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelCheckboxItem, PanelContent, PanelItem, PanelRadioGroup, PanelRadioItem, PanelSeparator, PanelSub, PanelSubContent, PanelSubTrigger, PanelTrigger } from "@/components/ui/panel"
 import {
   setLayoutOption,
+  useLayoutOptions,
+  type TabNavigation,
   type SidebarFilter,
   type SidebarSort,
   type SidebarSubs,
@@ -50,6 +40,14 @@ export const SUBS_LABELS: Record<SidebarSubs, string> = {
   active: "Active only",
   off: "Hidden",
 }
+/** Where a clicked thread opens — the same setting Settings › Appearance ›
+    Interface › Tabs edits, here because it is about clicking these rows. */
+export const OPEN_LABELS: Record<TabNavigation, string> = {
+  ask: "Ask each time",
+  switch: "This tab",
+  newTab: "New tab",
+  replace: "Always replace",
+}
 export const WITHIN_LABELS: Record<SidebarWithin, string> = {
   any: "Any time",
   day: "Last 24 hours",
@@ -71,21 +69,21 @@ function ChoiceSub<T extends string>({
   onChange: (value: T) => void
 }) {
   return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger className={MENU_ROW}>
+    <PanelSub>
+      <PanelSubTrigger className={MENU_ROW}>
         <span className="flex-1">{title}</span>
         <span className="text-xs text-muted-foreground">{labels[value]}</span>
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className={MENU_WIDTH}>
-        <DropdownMenuRadioGroup value={value} onValueChange={(next) => onChange(next as T)}>
+      </PanelSubTrigger>
+      <PanelSubContent className={MENU_WIDTH}>
+        <PanelRadioGroup value={value} onValueChange={(next) => onChange(next as T)}>
           {(Object.keys(labels) as T[]).map((key) => (
-            <DropdownMenuRadioItem key={key} value={key}>
+            <PanelRadioItem key={key} value={key}>
               {labels[key]}
-            </DropdownMenuRadioItem>
+            </PanelRadioItem>
           ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
+        </PanelRadioGroup>
+      </PanelSubContent>
+    </PanelSub>
   )
 }
 
@@ -106,6 +104,7 @@ export function ViewMenu({
   subs,
   compact,
   showHidden,
+  split,
 }: {
   sort: SidebarSort
   filter: SidebarFilter
@@ -113,12 +112,16 @@ export function ViewMenu({
   subs: SidebarSubs
   compact: boolean
   showHidden: boolean
+  /** Whether threads are split per server — absent when only one server is
+      connected, where there is nothing to split. */
+  split?: boolean
 }) {
   const navigate = useNavigate()
+  const { tabNavigation, tabSwitchHint } = useLayoutOptions()
   const filtered = filter !== "all" || within !== "any" || subs !== "all"
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
+    <Panel>
+      <PanelTrigger
         render={
           <Button
             variant="ghost"
@@ -130,8 +133,8 @@ export function ViewMenu({
       >
         <ListFilter />
         <span className="sr-only">Sort and filter threads</span>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent side="right" align="start" className={MENU_WIDTH}>
+      </PanelTrigger>
+      <PanelContent side="right" align="start" className={MENU_WIDTH}>
         {/* One submenu per reading, its current value on the trigger, so the
             top level stays short and a filter that is on can be seen without
             opening anything. */}
@@ -159,21 +162,43 @@ export function ViewMenu({
           value={subs}
           onChange={(value) => setLayoutOption("sidebarSubThreads", value)}
         />
-        <DropdownMenuSeparator />
+        <PanelSeparator />
         {/* A switch, not a position: picked anywhere it adds the group, so a
             hidden thread is found without leaving the list you were reading. */}
-        <DropdownMenuCheckboxItem checked={showHidden} onCheckedChange={(checked) => setLayoutOption("sidebarShowHidden", checked)}>
+        <PanelCheckboxItem checked={showHidden} onCheckedChange={(checked) => setLayoutOption("sidebarShowHidden", checked)}>
           Hidden threads
-        </DropdownMenuCheckboxItem>
-        <DropdownMenuCheckboxItem checked={compact} onCheckedChange={(checked) => setLayoutOption("sidebarCompact", checked)}>
+        </PanelCheckboxItem>
+        <PanelCheckboxItem checked={compact} onCheckedChange={(checked) => setLayoutOption("sidebarCompact", checked)}>
           Compact rows
-        </DropdownMenuCheckboxItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => void navigate(`${settingsPath("appearance")}#interface`)}>
+        </PanelCheckboxItem>
+        {split !== undefined && (
+          <PanelCheckboxItem checked={split} onCheckedChange={(checked) => setLayoutOption("sidebarSplitServers", checked)}>
+            Split by server
+          </PanelCheckboxItem>
+        )}
+        <PanelSeparator />
+        {/* Clicking a row is what this list is for, so where it opens is set
+            here too. An open tab always comes forward first (except Always
+            replace); this picks what happens when none shows the thread. */}
+        <ChoiceSub
+          title="Open threads in"
+          labels={OPEN_LABELS}
+          value={tabNavigation}
+          onChange={(value) => setLayoutOption("tabNavigation", value)}
+        />
+        <PanelCheckboxItem
+          checked={tabSwitchHint}
+          disabled={tabNavigation === "replace"}
+          onCheckedChange={(checked) => setLayoutOption("tabSwitchHint", checked)}
+        >
+          Say when an open tab comes forward
+        </PanelCheckboxItem>
+        <PanelSeparator />
+        <PanelItem onClick={() => void navigate(`${settingsPath("appearance")}#interface`)}>
           {/* No glyph: every other row here is words alone, and one text column. */}
           Sidebar settings…
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+        </PanelItem>
+      </PanelContent>
+    </Panel>
   )
 }

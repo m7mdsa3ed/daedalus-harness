@@ -102,7 +102,7 @@ export function TitleTooltips() {
         <PopoverPrimitive.Portal>
           <PopoverPrimitive.Positioner anchor={tip.el} side="bottom" sideOffset={6} className="isolate z-50">
             <PopoverPrimitive.Popup
-              data-slot="popover-content"
+              data-slot="panel-content"
               className={cn(
                 "pointer-events-none z-50 flex w-fit max-w-[min(24rem,calc(var(--float-w)-1.5rem))] origin-(--transform-origin) flex-col gap-0 rounded-2xl bg-popover px-3 py-1.5 text-xs whitespace-pre-line text-popover-foreground shadow-2xl ring-1 ring-foreground/5 outline-hidden duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
               )}

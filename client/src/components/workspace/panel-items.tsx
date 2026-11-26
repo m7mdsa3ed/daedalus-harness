@@ -19,14 +19,7 @@
 import * as React from "react"
 import { Columns2, Columns3, LayoutGrid, Rows2, SaveIcon, Square, Trash2 } from "lucide-react"
 
-import {
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-} from "@/components/ui/dropdown-menu"
+import { PanelGroup, PanelItem, PanelSeparator, PanelSub, PanelSubContent, PanelSubTrigger } from "@/components/ui/panel"
 import { Button } from "@/components/ui/button"
 import { usePrompt } from "@/components/prompt-dialog"
 import { toast } from "@/lib/toast"
@@ -76,27 +69,27 @@ export function WorkspaceLayoutItems({ dock }: { dock: WorkspaceDock }) {
   }
 
   return (
-    <DropdownMenuGroup>
-      <DropdownMenuSub>
-        <DropdownMenuSubTrigger className={MENU_ROW}>
+    <PanelGroup>
+      <PanelSub>
+        <PanelSubTrigger className={MENU_ROW}>
           <MenuRow
             icon={<LayoutGrid />}
             label="Layouts"
             hint="Rearrange the dock, or open a saved set"
           />
-        </DropdownMenuSubTrigger>
-        <DropdownMenuSubContent className={MENU_WIDTH}>
+        </PanelSubTrigger>
+        <PanelSubContent className={MENU_WIDTH}>
           {LAYOUT_PRESETS.map(({ id, label, Icon }) => (
-            <DropdownMenuItem key={id} onClick={() => dock.applyPreset(id)} className={MENU_ROW}>
+            <PanelItem key={id} onClick={() => dock.applyPreset(id)} className={MENU_ROW}>
               <MenuRow icon={<Icon />} label={`Arrange: ${label}`} />
-            </DropdownMenuItem>
+            </PanelItem>
           ))}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={save} className={MENU_ROW}>
+          <PanelSeparator />
+          <PanelItem onClick={save} className={MENU_ROW}>
             <MenuRow icon={<SaveIcon />} label="Save this layout…" />
-          </DropdownMenuItem>
+          </PanelItem>
           {layouts.map((layout) => (
-            <DropdownMenuItem
+            <PanelItem
               key={layout.id}
               onClick={() => dock.applySavedLayout(layout.id)}
               className={MENU_ROW}
@@ -125,10 +118,10 @@ export function WorkspaceLayoutItems({ dock }: { dock: WorkspaceDock }) {
                   </Button>
                 }
               />
-            </DropdownMenuItem>
+            </PanelItem>
           ))}
-        </DropdownMenuSubContent>
-      </DropdownMenuSub>
-    </DropdownMenuGroup>
+        </PanelSubContent>
+      </PanelSub>
+    </PanelGroup>
   )
 }

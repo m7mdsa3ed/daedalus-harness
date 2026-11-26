@@ -26,14 +26,8 @@
 import * as React from "react"
 import { useNavigate } from "react-router"
 
-import {
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-} from "@/components/ui/dropdown-menu"
-import { CostMark, CostNote, MenuAddItem, MenuSearchInput, menuFilter } from "@/components/config-menu"
+import { PanelNote, PanelRow, PanelSection, PanelSubmenu } from "@/components/ui/panel"
+import { ConfigAddRow, CostMark, CostNote, menuFilter } from "@/components/config-menu"
 import type { ConfigCost } from "@/lib/config-cost"
 import { McpIcon, mcpHue, mcpHueStyle } from "@/components/entity-icon"
 import { useThreadToolLinks } from "@/components/thread-tools/menu"
@@ -136,12 +130,7 @@ export function McpSection({
 }) {
   const navigate = useNavigate()
   const { mcpServers, own, set, toggle, stagedLinks } = useThreadToolLinks(meta, actions, remember)
-  const [open, setOpen] = React.useState(false)
   const [query, setQuery] = React.useState("")
-  // The box is about *this* opening of the submenu, never the last one.
-  React.useEffect(() => {
-    if (!open) setQuery("")
-  }, [open])
 
   const agents = useAgents()
   const threadAgent = agents.find((agent) => agent.id === meta.agentId)
@@ -163,10 +152,11 @@ export function McpSection({
   ].filter((group) => group.items.length > 0)
 
   return (
-    <DropdownMenuSub open={open} onOpenChange={setOpen}>
-      <DropdownMenuSubTrigger title={cost?.text}>
-        <span className="flex min-w-0 flex-1 items-center gap-2">
-          <span className="min-w-0 truncate">MCP servers</span>
+    <PanelSubmenu
+      label="MCP servers"
+      title={cost?.text}
+      trailing={
+        <>
           {/* The face the composer's chip used to wear: the servers' own discs,
               three of them, so the row is recognised before it is read. */}
           {selected.length > 0 && (
@@ -177,7 +167,7 @@ export function McpSection({
                   data-mcp-disc={mcpHue(server) == null ? undefined : ""}
                   style={mcpHueStyle(server)}
                   className={cn(
-                    "grid size-4 place-items-center rounded-full ring-2 ring-background",
+                    "grid size-4 place-items-center rounded-full ring-2 ring-popover",
                     mcpHue(server) == null && "bg-muted"
                   )}
                 >
@@ -186,68 +176,51 @@ export function McpSection({
               ))}
             </span>
           )}
-        </span>
-        {/* The count is the point of the row: which of a library this thread
-            carries. It stays "2 of 9" on a started thread, unlike the skills
-            group's bare figure — a link is still the reader's to change, it
-            only lands on the next spawn, which is what the submenu says. */}
-        <CostMark cost={cost} />
-        <span className="text-xs tabular-nums text-muted-foreground">
-          {selected.length === 0 ? `${mcpServers.length}` : `${selected.length} of ${mcpServers.length}`}
-        </span>
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="w-72">
-        <CostNote cost={cost} />
-        {stagedLinks?.mcpServerIds !== undefined && (
-          <div className="px-3 pb-1 pt-2 text-xs text-primary">applies on next send</div>
-        )}
-        {searchable && <MenuSearchInput label="servers" value={query} onChange={setQuery} />}
-        {mcpServers.length === 0 ? (
-          <DropdownMenuItem disabled className="whitespace-normal">
-            Nothing in the library yet. Add a server in Settings › MCP servers.
-          </DropdownMenuItem>
-        ) : groups.length === 0 ? (
-          <DropdownMenuItem disabled>No match</DropdownMenuItem>
-        ) : (
-          groups.map((group, index) => (
-            <React.Fragment key={group.label}>
-              {index > 0 && <DropdownMenuSeparator />}
-              {/* `index`, not `first:` — every label is its own group's first child. */}
-              <div className="px-3 pb-1 pt-1.5 text-xs font-medium text-muted-foreground">{group.label}</div>
-              {group.items.map((server) => {
-                const required = requiredBy(server.id)
-                return (
-                  <ServerRow
-                    key={server.id}
-                    server={server}
-                    on={on(server.id) || required !== null}
-                    locked={required !== null}
-                    lockReason={required ? `required by ${required}` : undefined}
-                    onToggle={(next) => toggle("mcpServerIds", server.id, next)}
-                  />
-                )
-              })}
-            </React.Fragment>
-          ))
-        )}
-        {own.mcpServerIds.length > 0 && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem closeOnClick={false} onClick={() => set("mcpServerIds", [])}>
-              Clear this thread&rsquo;s servers
-            </DropdownMenuItem>
-          </>
-        )}
-        <MenuAddItem
-          add={{
-            label: "Manage servers…",
-            onSelect: () => {
-              setOpen(false)
-              void navigate(settingsPath("mcp"))
-            },
-          }}
-        />
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
+          <CostMark cost={cost} />
+        </>
+      }
+      /* The count is the point of the row: which of a library this thread
+         carries. It stays "2 of 9" on a started thread, unlike the skills
+         group's bare figure — a link is still the reader's to change, it
+         only lands on the next spawn, which is what the view says. */
+      value={selected.length === 0 ? `${mcpServers.length}` : `${selected.length} of ${mcpServers.length}`}
+      /* The box is about *this* opening of the view, never the last one. */
+      onOpenChange={(open) => !open && setQuery("")}
+      search={searchable ? { label: "servers", value: query, onChange: setQuery } : undefined}
+    >
+      <CostNote cost={cost} />
+      {stagedLinks?.mcpServerIds !== undefined && (
+        <PanelNote className="text-primary">applies on next send</PanelNote>
+      )}
+      {mcpServers.length === 0 ? (
+        <PanelNote>Nothing in the library yet. Add a server in Settings › MCP servers.</PanelNote>
+      ) : groups.length === 0 ? (
+        <PanelNote>No match</PanelNote>
+      ) : (
+        groups.map((group) => (
+          <PanelSection key={group.label} label={group.label}>
+            {group.items.map((server) => {
+              const required = requiredBy(server.id)
+              return (
+                <ServerRow
+                  key={server.id}
+                  server={server}
+                  on={on(server.id) || required !== null}
+                  locked={required !== null}
+                  lockReason={required ? `required by ${required}` : undefined}
+                  onToggle={(next) => toggle("mcpServerIds", server.id, next)}
+                />
+              )
+            })}
+          </PanelSection>
+        ))
+      )}
+      {own.mcpServerIds.length > 0 && (
+        <PanelSection>
+          <PanelRow label="Clear this thread’s servers" onSelect={() => set("mcpServerIds", [])} />
+        </PanelSection>
+      )}
+      <ConfigAddRow add={{ label: "Manage servers…", onSelect: () => void navigate(settingsPath("mcp")) }} />
+    </PanelSubmenu>
   )
 }

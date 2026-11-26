@@ -10,6 +10,7 @@ import type {
   TpsStats,
   TurnGeneration,
   WireError,
+  ThreadStatus as LiveThreadStatus,
 } from "@daedalus/protocol"
 import { IDLE_PHASE, isOpening, type ConnPhase } from "../thread/phase"
 import type { SessionMeta } from "../settings"
@@ -199,6 +200,8 @@ export interface ThreadState {
   stagedConfig: StagedConfig | null
 }
 
+export type ServerStatus = "loading" | "online" | "offline"
+
 export interface State {
   sessions: SessionMeta[]
   /**
@@ -212,9 +215,34 @@ export interface State {
    * left to fetch.
    */
   sessionWindow: { ids: string[]; total: number }
+  /** The same bookkeeping per connected server, by server id — the unified
+      view pages every server's list separately (each has its own offset), and
+      `sessionWindow` above is their sum, so a reader that only wants "how many
+      are loaded, and is there more" never learns there are several. */
+  sessionWindows: Record<string, { ids: string[]; total: number }>
+  /** Whether each connected server's list has answered this page-load. Not a
+      health reading (the thread connections own that): `loading` until its
+      first page lands, `offline` when that read failed. */
+  servers: Record<string, ServerStatus>
   // Which thread is open and which screen is showing live in the URL — see lib/router.
   threads: Record<string, ThreadState>
+  /**
+   * Every thread's running state as the server's events socket last said it
+   * (`/events`, lib/server-events), by server id and then thread id.
+   *
+   * Deliberately its own slice and never a patch of `sessions`: a slow
+   * `refreshSessions` reply carries a snapshot read before the newest status
+   * frame, and writing statuses into the rows would let it overwrite the newer
+   * one. A server's map exists only while its socket is open — it is replaced
+   * whole by `hello` and dropped when the socket closes, so a status nobody can
+   * prove any more is never drawn. Read through `liveLookup` (thread/statuses),
+   * after the thread's own live socket and before the row.
+   */
+  liveStatus: LiveStatus
 }
+
+/** `State.liveStatus`: server id → thread id → the server's absolute record. */
+export type LiveStatus = Record<string, Record<string, LiveThreadStatus>>
 
 /** Whether work may still be in flight for the subagent readings (rows, the
     agents count, the inspector): a turn open, or background work the server

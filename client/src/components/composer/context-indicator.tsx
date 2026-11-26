@@ -8,7 +8,7 @@ import { useState } from "react"
 import { ChevronDownIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Popover, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelTrigger } from "@/components/ui/panel"
 import { Notice } from "@/components/notice"
 import {
   OpenInInspector,
@@ -335,8 +335,8 @@ export function ContextIndicator({
   /* `turnUsage` is filled in turn order, so its last entry is the newest turn. */
   const lastTurn = Object.values(thread.turnUsage).at(-1)
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
+    <Panel open={open} onOpenChange={setOpen}>
+      <PanelTrigger
         render={
           <Button
             variant="ghost"
@@ -474,6 +474,6 @@ export function ContextIndicator({
         )}
         <PlanUsage thread={thread} meta={meta} actions={actions} />
       </ReadingPopoverContent>
-    </Popover>
+    </Panel>
   )
 }

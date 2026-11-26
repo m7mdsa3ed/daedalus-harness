@@ -3,12 +3,14 @@
    server derives the owning worktree. Everything below it is the source-control
    view's surface and the turn-changes tab's: the per-turn reads, the
    working-tree status, the stash, the log and the branches. */
-import { api, loadSettings, ApiError, type ServerSettings } from "@/lib/settings"
+import { api, ApiError, type ServerSettings } from "@/lib/settings"
+import { serverForProject } from "@/lib/server-map"
 
 export type Comparison = "worktree" | "staged" | "head"
 
-function server(): ServerSettings {
-  const settings = loadSettings()
+function server(projectId: string): ServerSettings {
+  // The project's own server — every route here is about one project.
+  const settings = serverForProject(projectId)
   if (!settings) throw new ApiError({ status: 0, path: "/api", serverMessage: "not connected" })
   return settings
 }
@@ -26,7 +28,7 @@ export function gitFileAt(
     typeof comparison === "string" ? { path, comparison } : { path, rev: comparison.rev }
   )
   return api<{ content: string; missing: boolean }>(
-    server(),
+    server(projectId),
     `${base(projectId)}/file?${search.toString()}`
   )
 }

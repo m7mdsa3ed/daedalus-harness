@@ -46,7 +46,7 @@ import {
   settingsRootPath,
 } from "@/lib/router"
 import type { Actions } from "@/lib/actions"
-import { useProjects } from "@/lib/queries/catalog"
+import { useAllProjects } from "@/lib/queries/catalog"
 import { useAutomations } from "@/lib/queries/automations"
 import type { ServerSettings } from "@/lib/settings"
 
@@ -114,7 +114,7 @@ function LegacyRedirect({ to }: { to: (params: Readonly<Params>, search: string)
     that is its own section stays one line rather than saying its name twice
     in two sizes. */
 export function usePageHeading(): (path: string) => PageHeading | null {
-  const projects = useProjects()
+  const projects = useAllProjects()
   const automations = useAutomations().data ?? []
   return (path) => {
     const pathname = path.split("?")[0]

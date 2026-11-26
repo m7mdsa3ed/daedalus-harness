@@ -342,6 +342,25 @@ const assertOneStep = (out, kids) => {
   assert.deepEqual(out[0].children.map((r) => r.id), ["s1:1", "s1:2"])
   // A script that has made no call yet is still the script's row, so it does not remount when one lands.
   assert.equal(buildRows(reduce([[tool("s2", script)]]), false, true)[0].kind, "script")
+
+  // Grouped, back-to-back scripts (and a plain call beside them) are one run of
+  // steps, each script one step with its own calls still inside it.
+  const run = buildRows(
+    reduce([
+      [tool("a", script)],
+      [tool("a:1", { name: "read_file" })],
+      [tool("b", script)],
+      [tool("b:1", { name: "grep" })],
+      [tool("c", { name: "read_file" })],
+    ]),
+    true,
+    true
+  )
+  assert.equal(run.length, 1)
+  assert.equal(run[0].kind, "tool-group")
+  assert.deepEqual(run[0].items.map((i) => i.id), ["a", "b", "c"])
+  assert.deepEqual(run[0].children.map((r) => `${r.kind}:${r.id}`), ["script:a", "script:b", "tool:c"])
+  assert.deepEqual(run[0].children[0].children.map((r) => r.id), ["a:1"])
 }
 
 console.log("subagents.check: ok")

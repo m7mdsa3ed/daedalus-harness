@@ -4,7 +4,7 @@ import { ChevronLeft, ChevronRight, Plus } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { ButtonGroup } from "@/components/ui/button-group"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { Empty } from "@/components/empty"
 import { useIsNarrow } from "@/hooks/use-device"
 import { COLOR_DOT } from "@/lib/boards"
@@ -78,18 +78,18 @@ export function CalendarView({ statuses, tasks, ctx, onOpen, onCreate }: ViewPro
 
   /** A day's "+": the quick add in a popover, due that day at noon. */
   const addOn = (day: number, className?: string) => (
-    <Popover>
-      <PopoverTrigger
+    <Panel>
+      <PanelTrigger
         render={
           <Button type="button" variant="ghost" size="icon-sm" title={`Add task due ${dayLabel(day)}`} className={cn(ICON_BTN, "text-muted-foreground", className)}>
             <Plus />
           </Button>
         }
       />
-      <PopoverContent align="end" className="w-72 gap-2 p-2">
+      <PanelContent layout="card" align="end" className="w-72 gap-2 p-2">
         <QuickAdd open label="Add task" onCreate={async (title) => void (await onCreate({ title, dueAt: day + NOON }))} />
-      </PopoverContent>
-    </Popover>
+      </PanelContent>
+    </Panel>
   )
 
   const rows = (list: Task[]) => (
@@ -196,19 +196,19 @@ export function CalendarView({ statuses, tasks, ctx, onOpen, onCreate }: ViewPro
                   )
                 })}
                 {list.length > MAX_PER_DAY && (
-                  <Popover>
-                    <PopoverTrigger
+                  <Panel>
+                    <PanelTrigger
                       render={
                         <Button type="button" variant="ghost" size="sm" className="h-6 justify-start px-1.5 text-xs text-muted-foreground pointer-coarse:h-9">
                           +{list.length - MAX_PER_DAY} more
                         </Button>
                       }
                     />
-                    <PopoverContent align="start" className="max-h-96 w-80 gap-2 overflow-y-auto p-2">
+                    <PanelContent layout="card" align="start" className="max-h-96 w-80 gap-2 overflow-y-auto p-2">
                       <p className="px-1 text-sm font-medium">{dayLabel(day)}</p>
                       {rows(list)}
-                    </PopoverContent>
-                  </Popover>
+                    </PanelContent>
+                  </Panel>
                 )}
               </div>
             )

@@ -26,13 +26,7 @@ import { loadNewTaskDraft } from "@/lib/task-drafts"
 import type { BoardLocation } from "@/lib/tasks-location"
 import { useProjects } from "@/lib/queries/catalog"
 import { useIsNarrow } from "@/hooks/use-device"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { ProjectIcon } from "@/components/entity-icon"
 import { ErrorNote } from "@/components/error-note"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -345,27 +339,27 @@ function BulkBar({
           </Button>
         }
       />
-      <DropdownMenu>
-        <DropdownMenuTrigger
+      <Panel>
+        <PanelTrigger
           render={
             <Button type="button" variant="ghost" size="icon-sm" aria-label="More actions" className={ICON_BTN}>
               <MoreHorizontal />
             </Button>
           }
         />
-        <DropdownMenuContent align="end" side="top" className="w-44">
-          <DropdownMenuItem onClick={() => onPatch({ archived: true })}>
+        <PanelContent align="end" side="top" className="w-44">
+          <PanelItem onClick={() => onPatch({ archived: true })}>
             <Archive /> Archive
-          </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => onPatch({ archived: false })}>
+          </PanelItem>
+          <PanelItem onClick={() => onPatch({ archived: false })}>
             <ArchiveRestore /> Restore
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" onClick={onDelete}>
+          </PanelItem>
+          <PanelSeparator />
+          <PanelItem variant="destructive" onClick={onDelete}>
             <Trash2 /> Delete…
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+          </PanelItem>
+        </PanelContent>
+      </Panel>
       <Button type="button" variant="ghost" size="icon-sm" onClick={onClear} aria-label="Clear selection" title="Clear selection" className={ICON_BTN}>
         <X />
       </Button>
@@ -799,11 +793,11 @@ export function BoardWorkspace({ location, actions }: { location: BoardLocation;
       <div className="flex min-h-0 min-w-0 flex-col">
         {/* Board header. */}
         <header className={cn("flex h-12 shrink-0 items-center gap-2", INSET_X)}>
-          <DropdownMenu>
+          <Panel>
             {/* The board is the page: its name is the page's heading, and the
                 switcher it opens is the heading's own control. */}
             <h1 className="flex min-w-0">
-              <DropdownMenuTrigger
+              <PanelTrigger
                 render={
                   <Button type="button" variant="ghost" size="sm" className="max-w-[min(24rem,60cqw)] font-heading text-base pointer-coarse:h-11">
                     <BoardMark board={board} />
@@ -813,35 +807,35 @@ export function BoardWorkspace({ location, actions }: { location: BoardLocation;
                 }
               />
             </h1>
-            <DropdownMenuContent align="start" className="w-64">
+            <PanelContent align="start" className="w-64">
               {boards.map((b) => (
-                <DropdownMenuItem key={b.id} onClick={() => openBoard(b.id)}>
+                <PanelItem key={b.id} onClick={() => openBoard(b.id)}>
                   <BoardMark board={b} />
                   <span className="flex-1 truncate">{b.name}</span>
                   <span className="font-mono text-xs text-muted-foreground">{b.key}</span>
                   <Count>{counts.get(b.id) ?? 0}</Count>
-                </DropdownMenuItem>
+                </PanelItem>
               ))}
               {savedViews.length > 0 && (
                 <>
-                  <DropdownMenuSeparator />
+                  <PanelSeparator />
                   {savedViews.map((v) => {
                     const Icon = MODES.find((m) => m.id === v.kind)?.icon ?? SquareKanban
                     return (
-                      <DropdownMenuItem key={v.id} onClick={() => pickView(v)}>
+                      <PanelItem key={v.id} onClick={() => pickView(v)}>
                         <Icon />
                         <span className={cn("flex-1 truncate", v.id === activeViewId && "font-medium")}>{v.name}</span>
-                      </DropdownMenuItem>
+                      </PanelItem>
                     )
                   })}
                 </>
               )}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={newBoard}>
+              <PanelSeparator />
+              <PanelItem onClick={newBoard}>
                 <Plus /> New board…
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+              </PanelItem>
+            </PanelContent>
+          </Panel>
           {project && (
             <span className="hidden shrink-0 items-center gap-1 text-xs text-muted-foreground @panel-sm:inline-flex">
               <ProjectIcon project={project} className="size-4" /> {project.name}
@@ -864,35 +858,35 @@ export function BoardWorkspace({ location, actions }: { location: BoardLocation;
             >
               <Settings2 />
             </Button>
-            <DropdownMenu>
-              <DropdownMenuTrigger
+            <Panel>
+              <PanelTrigger
                 render={
                   <Button type="button" variant="ghost" size="icon-sm" aria-label="Board options" title="Board options" className={cn("text-muted-foreground", ICON_BTN)}>
                     <MoreHorizontal />
                   </Button>
                 }
               />
-              <DropdownMenuContent align="end" className={MENU_WIDTH}>
+              <PanelContent align="end" className={MENU_WIDTH}>
                 {narrow && (
-                  <DropdownMenuItem onClick={() => setBoardDialog({ open: true, board })}>
+                  <PanelItem onClick={() => setBoardDialog({ open: true, board })}>
                     <Settings2 /> Board settings…
-                  </DropdownMenuItem>
+                  </PanelItem>
                 )}
-                <DropdownMenuItem onClick={newBoard}>
+                <PanelItem onClick={newBoard}>
                   <Plus /> New board…
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setColumnDialog({ open: true, status: null })}>
+                </PanelItem>
+                <PanelItem onClick={() => setColumnDialog({ open: true, status: null })}>
                   <FolderKanban /> Add column…
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setSprintDialog({ open: true, sprint: null })}>
+                </PanelItem>
+                <PanelItem onClick={() => setSprintDialog({ open: true, sprint: null })}>
                   <Rocket /> New sprint…
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem disabled={boards.length <= 1} onClick={() => setDeletingBoard(true)} variant="destructive">
+                </PanelItem>
+                <PanelSeparator />
+                <PanelItem disabled={boards.length <= 1} onClick={() => setDeletingBoard(true)} variant="destructive">
                   <Trash2 /> Delete board…
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                </PanelItem>
+              </PanelContent>
+            </Panel>
           </span>
         </header>
 

@@ -24,14 +24,15 @@ import { useNavigate } from "react-router"
 
 import { useSidebar } from "@/components/ui/sidebar"
 import { KEYS } from "@/lib/shortcuts"
-import { searchThreads, type SearchResult } from "@/lib/search"
-import { useServer } from "@/lib/server-context"
+import { searchAllThreads, type SearchResult } from "@/lib/search"
+import { serverForSession } from "@/lib/server-map"
+import { useConnectedServers } from "@/lib/server-context"
 import { activityAt, isListed } from "@/lib/settings"
-import { useProjects } from "@/lib/queries/catalog"
-import { currentThreadId, threadPath } from "@/lib/router"
+import { useAllProjects } from "@/lib/queries/catalog"
+import { currentThreadId, navigateTo, threadPath } from "@/lib/router"
 import { requestComposerFocus } from "@/lib/composer-focus"
 import { threadDock } from "@/lib/workspace/thread-docks"
-import { useLiveTurnActive, useStoreSelect } from "@/lib/store"
+import { useLiveSessions, useTurnActive } from "@/lib/thread/statuses"
 import { useLocation } from "react-router"
 import { usePalette } from "./context"
 import { OrderedList, type PaletteGroup, type PaletteItem } from "./list"
@@ -47,13 +48,13 @@ const RECENT_LIMIT = 8
 
 export function SearchPage({ threadScoped = false }: { threadScoped?: boolean }) {
   const palette = usePalette()
-  const settings = useServer()
-  const sessions = useStoreSelect((store) => store.sessions)
-  const projects = useProjects()
+  const servers = useConnectedServers()
+  const sessions = useLiveSessions()
+  const projects = useAllProjects()
   /* One boolean per row, off a map whose identity only moves when a turn
      starts or stops — subscribing to `threads` here redrew the palette on
      every token of every thread. */
-  const liveTurnActive = useLiveTurnActive()
+  const turnActive = useTurnActive()
   const navigate = useNavigate()
   const location = useLocation()
   const { setOpenMobile } = useSidebar()
@@ -74,7 +75,10 @@ export function SearchPage({ threadScoped = false }: { threadScoped?: boolean })
     setLoading(true)
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
-      searchThreads(settings, query, controller.signal, sessionId ?? undefined)
+      /* A thread-scoped search asks the thread's own server; the palette's
+         asks every connected one. */
+      const scoped = sessionId ? [serverForSession(sessionId)].filter((s): s is NonNullable<typeof s> => !!s) : servers
+      searchAllThreads(scoped, query, controller.signal, sessionId ?? undefined)
         .then((results) => {
           if (controller.signal.aborted) return
           setHits(results)
@@ -94,13 +98,13 @@ export function SearchPage({ threadScoped = false }: { threadScoped?: boolean })
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [query, settings, sessionId])
+  }, [query, servers, sessionId])
 
   const open = (sessionId: string) =>
     palette.run(() => {
       setOpenMobile(false)
       requestComposerFocus(sessionId)
-      void navigate(threadPath(sessionId))
+      navigateTo(threadPath(sessionId), { pick: true })
     })
 
   const projectName = (projectId: string) =>
@@ -130,7 +134,7 @@ export function SearchPage({ threadScoped = false }: { threadScoped?: boolean })
       session,
       group: "Threads",
       project: projects.find((project) => project.id === session.projectId) ?? "Other",
-      running: liveTurnActive.get(session.id) ?? session.promptActive,
+      running: turnActive.get(session.id) ?? session.promptActive,
       onSelect: () => open(session.id),
       always: true,
     })

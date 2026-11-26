@@ -22,6 +22,7 @@ import { openInItems } from "@/components/open-in-menu"
 import { useIsMobile } from "@/hooks/use-device"
 import { projectPath } from "@/lib/router"
 import { startRouteDrag } from "@/lib/workspace/route-drag"
+import { middleClickProps, openWithGesture } from "@/lib/workspace/open-gesture"
 import { activityAt, type SessionMeta } from "@/lib/settings"
 import { cn } from "@/lib/utils"
 import { PROJECT_PAGE_SIZE, SECTION_BODY } from "./scale"
@@ -54,6 +55,7 @@ export function ProjectSection({
   logoUrl,
   cwd,
   description,
+  server,
   sessions,
   onNewThread,
   onOpenProject,
@@ -61,6 +63,9 @@ export function ProjectSection({
   id: string
   name: string
   logoUrl?: string
+  /** The server the project lives on — drawn only with several connected, and
+      dimmed while that server's list could not be read. */
+  server?: { name: string; offline: boolean }
   /** Where the project lives — the heading's hover card names it. Absent for
       "Other", which stands for projects the catalog no longer has. */
   cwd?: string
@@ -117,6 +122,8 @@ export function ProjectSection({
         {description}
       </span>,
     ])
+  if (server)
+    readingRows.push(["Server", server.offline ? `${server.name} · offline` : server.name])
   if (cwd)
     readingRows.push([
       "Path",
@@ -152,6 +159,13 @@ export function ProjectSection({
          strip it lands on, or a column beside that group. */
       draggable={!!page && !isMobile}
       onDragStart={!page || isMobile ? undefined : (event) => startRouteDrag(event, page)}
+      /* The heading is the project's page: ⌘/Ctrl, middle or Shift click
+         opens it the way the row's menu does (`open-gesture.ts`). A plain
+         click does what the heading always did. */
+      onClickCapture={page ? (event: React.MouseEvent) => {
+        if (openWithGesture(event, page)) event.stopPropagation()
+      } : undefined}
+      {...middleClickProps(page)}
       /* Two hover controls need twice the gutter the primitive reserves for
          one. `!` because the primitive's own `pr-8` arrives from a
          `group-has-…/menu-item:` variant, a two-class specificity that beats a
@@ -172,6 +186,21 @@ export function ProjectSection({
         <FolderIcon className="text-muted-foreground" />
       )}
       <span className="min-w-0 flex-1 truncate">{name}</span>
+      {/* Which server: quiet on purpose, and only when there is more than one
+          to tell apart. It shares the count's hover gutter. */}
+      {server && (
+        <span
+          title={server.offline ? `${server.name} — offline` : server.name}
+          className={cn(
+            "max-w-20 shrink-0 truncate text-[10px] text-muted-foreground transition-opacity group-hover/menu-item:opacity-0",
+            server.offline && "opacity-60"
+          )}
+        >
+          {server.offline && <span aria-hidden className="me-1 inline-block size-1.5 rounded-full bg-muted-foreground align-middle" />}
+          {server.name}
+          {server.offline && <span className="sr-only"> (offline)</span>}
+        </span>
+      )}
       {/* The words ride along for a screen reader only: the number is a tally
           beside a mark, and the hover card says both in full. */}
       {needsYou > 0 && (
@@ -266,6 +295,7 @@ export function FoldableGroup({
   count,
   defaultOpen = true,
   expandOn,
+  flush,
   children,
 }: {
   groupKey: string
@@ -276,6 +306,10 @@ export function FoldableGroup({
   defaultOpen?: boolean
   /** Open the tier when this key changes, without changing its saved fold preference. */
   expandOn?: string | null
+  /** The children are sidebar groups of their own (a server's project
+      sections), so they sit beside the heading rather than inside a second
+      group's padding. */
+  flush?: boolean
   children: React.ReactNode
 }) {
   const [stored, setFold] = useFold(groupKey, defaultOpen)
@@ -322,10 +356,13 @@ export function FoldableGroup({
             />
           </CollapsibleTrigger>
         </div>
-        <CollapsibleContent className="harness-collapse">
-          <SidebarGroupContent>{children}</SidebarGroupContent>
-        </CollapsibleContent>
+        {!flush && (
+          <CollapsibleContent className="harness-collapse">
+            <SidebarGroupContent>{children}</SidebarGroupContent>
+          </CollapsibleContent>
+        )}
       </SidebarGroup>
+      {flush && <CollapsibleContent className="harness-collapse">{children}</CollapsibleContent>}
     </Collapsible>
   )
 }

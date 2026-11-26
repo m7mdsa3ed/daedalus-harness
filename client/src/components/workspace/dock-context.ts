@@ -68,8 +68,13 @@ export interface WorkspaceDock {
   openChat: (sessionId: string, options?: OpenPanelOptions) => void
   /** Navigate the tab in front to a route — what the address bar does. */
   openPage: (path: string, options?: { newTab?: boolean }) => void
-  /** Navigate the tab in front, or open one if it cannot be (a pin, none). */
-  navigateActive: (path: string) => void
+  /** What the address bar does: a tab already showing the place comes forward,
+      else the tab in front becomes it — both per the reader's `tabNavigation`
+      — and a pinned tab, or none, gets a new one. `pop` is the browser's own
+      Back/Forward, which steps the tab whose history holds the route; `ask`
+      says the reader picked this thread, the one case `tabNavigation: "ask"`
+      may put the question (`lib/workspace/open-where.ts`). */
+  navigateActive: (path: string, options?: { pop?: boolean; ask?: boolean }) => void
   /** A new tab, always — ⌘N, the sidebar's row, the palette. On the New tab
       page unless told where. */
   openTab: (path?: string) => void
@@ -81,11 +86,15 @@ export interface WorkspaceDock {
    * (`side`). A phone folds every split back, so `side` is ignored below `md`
    * — the route lands as a tab, which is the only shape a phone has.
    */
-  openRoute: (path: string, options?: { side?: SplitSide; group?: string }) => void
-  /** Spend the landing console's tab: the thread started from it takes its
-      place rather than standing beside a "New thread" tab that has nothing
-      left to do. A no-op unless the console is the active, unpinned tab. */
-  consumeConsole: () => void
+  openRoute: (path: string, options?: { side?: SplitSide; group?: string; index?: number }) => void
+  /** One step back or forward in a tab's own history (the tab in front, or
+      `id`), bringing it forward. False when there is nowhere to go. */
+  goBack: (id?: string) => boolean
+  goForward: (id?: string) => boolean
+  /** Where a tab (the one in front, or `id`) has been and can return to. */
+  tabHistory: (id?: string) => { back: readonly string[]; forward: readonly string[] }
+  /** Bring an open panel to the front by id. */
+  focusPanel: (id: string) => void
   closePanel: (id: string) => Promise<void>
   closeOthers: (id: string) => Promise<void>
   closeToTheRight: (id: string) => Promise<void>
@@ -149,8 +158,9 @@ export interface WorkspaceDock {
 
   /* ── Tab groups ──
      Dockview's own: a coloured, labelled, collapsible run of tabs inside one
-     strip. The chip carries rename, colour and collapse (dockview's menu); the
-     dock owns what has to go through a guarded close. */
+     strip. The chip is ours (`tab-group-chip.tsx`) and so is its menu
+     (`tab-group-menu.tsx`); the dock owns what has to go through a guarded
+     close, and what knows about projects. */
   /** Put a tab in a tab group of its strip — an existing one by id, or `null`
       for a new one. Answers the tab group's id. */
   addToTabGroup: (id: string, tabGroupId: string | null) => string | null
@@ -159,6 +169,11 @@ export interface WorkspaceDock {
   tabGroupsBeside: (id: string) => { groups: TabGroupRow[]; current?: string }
   /** Close every tab of a tab group through the guarded door, pins excepted. */
   closeTabGroup: (groupId: string, tabGroupId: string) => Promise<void>
+  /** The name a tab group's tabs suggest (`lib/workspace/tab-groups.ts`); empty
+      when they share nothing worth saying. */
+  suggestTabGroupName: (groupId: string, tabGroupId: string) => string
+  /** One named group per project in a strip, or in every strip without one. */
+  groupByProject: (groupId?: string) => void
 
   /* ── The bottom panel ──
      A dockview edge group: a panel moved there leaves the grid for a strip

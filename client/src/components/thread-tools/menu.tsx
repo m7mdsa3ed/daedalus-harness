@@ -20,12 +20,7 @@
  */
 
 import { useDispatch } from "@/lib/store"
-import {
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-} from "@/components/ui/dropdown-menu"
+import { PanelRow, PanelSection } from "@/components/ui/panel"
 import type { Actions, LinkKey } from "@/lib/actions"
 import { mcpNeedsAuth, type SessionMeta } from "@/lib/settings"
 import type { StagedConfig } from "@daedalus/protocol"
@@ -116,12 +111,7 @@ export function ThreadToolsSections({
   const canEdit = editable || !meta.draft
   const common = { editable: canEdit, needsAuth, agentName: agent?.name }
   return (
-    <>
-    <DropdownMenuSeparator />
-    <DropdownMenuGroup>
-      <DropdownMenuLabel>
-        {stagedLinks ? "Tools — applies on next send" : "Tools"}
-      </DropdownMenuLabel>
+    <PanelSection label={stagedLinks ? "Tools — applies on next send" : "Tools"}>
       <ToolSection
         {...common}
         title="Skills"
@@ -145,18 +135,14 @@ export function ThreadToolsSections({
       />
       {/* Only when there is something of the thread's own to take back. */}
       {editable && extra > 0 && (
-        <DropdownMenuItem
-          onClick={() => actions.configureDraft(meta.id, { skillIds: [] }, remember)}
-        >
-          Clear this thread&rsquo;s tools
-        </DropdownMenuItem>
+        <PanelRow
+          label="Clear this thread’s tools"
+          onSelect={() => actions.configureDraft(meta.id, { skillIds: [] }, remember)}
+        />
       )}
       {!editable && stagedLinks && (
-        <DropdownMenuItem onClick={() => void actions.cancelStagedConfig(meta.id)}>
-          Cancel pending tool changes
-        </DropdownMenuItem>
+        <PanelRow label="Cancel pending tool changes" onSelect={() => void actions.cancelStagedConfig(meta.id)} />
       )}
-    </DropdownMenuGroup>
-    </>
+    </PanelSection>
   )
 }

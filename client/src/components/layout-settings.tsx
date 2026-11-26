@@ -59,11 +59,13 @@ import {
   Globe,
   Gauge,
   History,
+  Info,
   ListFilter,
   Pin,
   ArrowUpDown,
   UserRound,
   ListTree,
+  FolderTree,
   Maximize2,
   Palette,
   MessageSquareText,
@@ -71,6 +73,7 @@ import {
   Rows3,
   SeparatorHorizontal,
   Sparkles,
+  SquareArrowOutUpRight,
   Terminal as TerminalIcon,
   UnfoldVertical,
   WrapText,
@@ -532,6 +535,34 @@ const INTERFACE_GROUPS: Category[] = [
     hint: "Show workspace tabs or navigate from the sidebar.",
     items: [
       {
+        key: "tabNavigation",
+        icon: SquareArrowOutUpRight,
+        title: "Opening a thread",
+        description: (options) =>
+          options.tabNavigation === "replace"
+            ? "A sidebar row, ⌘K or a link replaces the tab in front, even when another tab already shows that thread. Back in the tab returns to what it showed."
+            : options.tabNavigation === "newTab"
+              ? "A sidebar row, ⌘K or a link opens a new tab, unless a tab already shows that thread — then it comes forward."
+              : options.tabNavigation === "switch"
+                ? "A sidebar row, ⌘K or a link brings forward a tab already showing that thread; otherwise it replaces the tab in front, and Back in the tab returns to what it showed."
+                : "A sidebar row, ⌘K or a link brings forward a tab already showing that thread; otherwise you are asked whether it takes the tab in front or a new one. Tick Remember there to stop asking.",
+        options: [
+          { value: "ask", label: "Ask" },
+          { value: "switch", label: "This tab" },
+          { value: "newTab", label: "New tab" },
+          { value: "replace", label: "Always replace" },
+        ],
+        children: [
+          {
+            key: "tabSwitchHint",
+            icon: Info,
+            title: "Say when an open tab comes forward",
+            description:
+              "A short note when a thread you clicked was already open, with Open here too for when you meant a second copy.",
+          },
+        ],
+      },
+      {
         key: "hideWorkspaceTabs",
         icon: Rows3,
         title: "Hide tab strips",
@@ -544,6 +575,13 @@ const INTERFACE_GROUPS: Category[] = [
         title: "Second row on tabs",
         description:
           "The line under every tab's title: a thread's project and model, a page's section, a shell's directory. Off, tabs are a single, shorter line.",
+      },
+      {
+        key: "autoGroupTabs",
+        icon: FolderTree,
+        title: "Group tabs by project",
+        description:
+          "File tabs into one named, coloured group per project in each strip, as they open. A project with a single tab stays ungrouped, and groups you made yourself are left alone.",
       },
       {
         key: "tabAgentIcon",

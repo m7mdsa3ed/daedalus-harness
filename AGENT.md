@@ -83,6 +83,15 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   thread *as it is* — a live process gets its socket, a retired one is read from its
   journal. Only a send or the button puts a process back. The four codes that mean the
   thread is gone or taken over (4000/4001/4002/4004) are still said once, with a button.
+- **A thread nobody has open learns its status from `/events`, never from a refetched row.**
+  One server-wide socket per device (`server-events.ts`, feature `serverEvents`): `hello` is
+  a whole snapshot, then `thread_status` is **absolute** and `thread_gone` drops; everything
+  else is an `invalidate` hint, **never data** — the GET routes stay the owners. **A
+  subscriber is never a peer** (push fires only while a thread has none). Read once per tick
+  through the row's own `readThreadStatus`, said on change only, never for a token. **A
+  separate socket by design**, not a multiplex of `/ws`/`/terminal`/the browser socket
+  (head-of-line blocking, per-socket backpressure and deflate, per-thread close codes, ladder
+  and cursor). → `docs/protocol.md` "Server events".
 - **A run of streamed chunks is replayed as the one event it draws, and the merge is a
   read** (`coalescedPage`) — never an append, because a cursor resuming *inside* a run has
   to be answerable, and it is only answerable from rows nothing merged. The merged event
@@ -461,10 +470,9 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   chat none of them were about. Inside a page tab `--app-header-h` is the measured overlap,
   so no route pads for a header that is not over it; the title is written forward only,
   never "Page". The tab wears the mark its sidebar row wears (`PageIcon`).
-- **The console is spent by the thread it starts** (`consumeConsole`, on the chat route effect,
-  asked *before* the chat opens because opening it is what makes it the active panel, and only
-  for a routed draft — the console mints one and navigates to it before sending, so it can
-  never spend a page tab you are merely reading). Closing the last tab lands on it.
+- **The New tab page is spent by what it opens**: navigating a New tab page (`/`) always lands
+  in that tab and is never put on its Back. Closing the last tab lands on it. (Tab history,
+  `tabNavigation` and the rest of the tab rules: `CLAUDE.md`.)
 - **A tab is an isolated outlet, like a browser's, and "New tab" is the front door.** It shows whatever it
   is navigated to and can show anything — **including what another tab is already showing**: the same
   thread, settings section or project page may stand in as many tabs as you open, so a tab is never

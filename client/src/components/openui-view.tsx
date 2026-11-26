@@ -32,7 +32,7 @@ import { Renderer, type ActionEvent } from "@openuidev/react-lang"
 import { InfoIcon, WandSparklesIcon } from "lucide-react"
 import { Prose } from "@/components/prose"
 import { Button } from "@/components/ui/button"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { useOpenuiActions } from "@/lib/openui/actions"
 import { openuiRenderLibrary } from "@/lib/openui/library"
 import { positionalize } from "@/lib/openui/named-args"
@@ -176,8 +176,8 @@ export function OpenuiView({ code, streaming }: { code: string; streaming: boole
             Fix and draw
           </Button>
         )}
-        <Popover>
-          <PopoverTrigger
+        <Panel>
+          <PanelTrigger
             render={
               <Button
                 type="button"
@@ -190,12 +190,12 @@ export function OpenuiView({ code, streaming }: { code: string; streaming: boole
           >
             <InfoIcon aria-hidden data-icon="inline-start" />
             Not drawn
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-[min(20rem,calc(var(--float-w)-2rem))] space-y-1 text-sm">
+          </PanelTrigger>
+          <PanelContent layout="card" align="end" className="w-[min(20rem,calc(var(--float-w)-2rem))] space-y-1 text-sm">
             <p className="font-medium">{verdict === "parse" ? "Could not be read" : "Drew nothing"}</p>
             <p className="text-pretty text-muted-foreground">{WHY[verdict]}</p>
-          </PopoverContent>
-        </Popover>
+          </PanelContent>
+        </Panel>
         </div>
       </div>
     )

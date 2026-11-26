@@ -12,6 +12,12 @@
      next, so a slow device skips frames instead of falling behind. The newest
      is kept rather than dropped because a screencast only sends on change: a
      dropped *last* frame would leave a stale picture until the page moved.
+     Every frame is acked once it is drawn or skipped (`frameAck`, when
+     `hello.frameAcks` says the server paces by it), which is what keeps the
+     server from queueing frames faster than this end draws them.
+   - **Motion** (mouse moves, wheels) is held for one animation frame and
+     merged (`coalesceInput`), so a trackpad's burst is one dispatch per frame
+     rather than one per event; anything else flushes it first, in order.
 
    The token is in the query string for the reason `terminals.ts` gives: the
    WebSocket constructor cannot set a header. */
@@ -19,6 +25,7 @@ import {
   BROWSER_CLOSE,
   BROWSER_PROTOCOL_VERSION,
   BROWSER_SOCKET_PATH,
+  coalesceInput,
   decodeBrowserFrame,
   type BrowserAgentActivity,
   type BrowserCommand,
@@ -113,6 +120,10 @@ export class BrowserSocket {
   private attempts = 0
   private timer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
+  /** The server said it paces frames by our acks. */
+  private acks = false
+  private motion: BrowserCommand | null = null
+  private motionFrame: number | null = null
 
   constructor(url: string) {
     this.url = url
@@ -149,6 +160,9 @@ export class BrowserSocket {
     if (this.disposed) return
     this.clearTimer()
     this.ws?.close(1000)
+    this.dropMotion()
+    this.acks = false
+    this.pending = null
     this.set({ status: "connecting", ended: null })
     const ws = new WebSocket(this.url)
     ws.binaryType = "arraybuffer"
@@ -186,6 +200,7 @@ export class BrowserSocket {
   dispose() {
     this.disposed = true
     this.clearTimer()
+    this.dropMotion()
     this.sink = null
     this.pending = null
     const ws = this.ws
@@ -203,12 +218,43 @@ export class BrowserSocket {
     this.timer = null
   }
 
-  /** Send a command. False when there is no open socket to send it on. */
+  /** Send a command. False when there is no open socket to send it on.
+      Motion waits for the next animation frame, merged with what follows it. */
   send(command: BrowserCommand): boolean {
     const ws = this.ws
     if (!ws || ws.readyState !== WebSocket.OPEN) return false
+    if (command.type === "wheel" || (command.type === "mouse" && command.event === "mouseMoved")) {
+      const merged = this.motion ? coalesceInput(this.motion, command) : null
+      if (this.motion && !merged) this.flushMotion()
+      this.motion = merged ?? command
+      this.motionFrame ??= requestAnimationFrame(() => {
+        this.motionFrame = null
+        this.flushMotion()
+      })
+      return true
+    }
+    this.flushMotion()
     ws.send(JSON.stringify(command))
     return true
+  }
+
+  private flushMotion() {
+    const motion = this.motion
+    this.motion = null
+    const ws = this.ws
+    if (motion && ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(motion))
+  }
+
+  private dropMotion() {
+    if (this.motionFrame !== null) cancelAnimationFrame(this.motionFrame)
+    this.motionFrame = null
+    this.motion = null
+  }
+
+  /** Done with one binary frame. Straight onto the socket, never behind motion. */
+  private ackFrame() {
+    const ws = this.ws
+    if (this.acks && ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "frameAck" } satisfies BrowserCommand))
   }
 
   /* ── Inbound ── */
@@ -229,6 +275,7 @@ export class BrowserSocket {
           this.end(0, `The server speaks browser protocol ${message.version}; this app speaks ${BROWSER_PROTOCOL_VERSION}.`, false)
           return
         }
+        this.acks = message.frameAcks === true
         this.set({
           status: "open",
           viewerId: message.viewerId,
@@ -278,6 +325,8 @@ export class BrowserSocket {
 
   private onFrame(data: ArrayBuffer) {
     if (this.decoding) {
+      /* A frame still waiting is replaced, and done with. */
+      if (this.pending) this.ackFrame()
       this.pending = data
       return
     }
@@ -285,11 +334,11 @@ export class BrowserSocket {
   }
 
   private async decode(data: ArrayBuffer) {
-    const frame = decodeBrowserFrame(data)
-    /* Another tab's frame, sent before the server switched: not ours to draw. */
-    if (!frame || frame.header.tabId !== this.state.front) return this.next()
     this.decoding = true
     try {
+      const frame = decodeBrowserFrame(data)
+      /* Another tab's frame, sent before the server switched: not ours to draw. */
+      if (!frame || frame.header.tabId !== this.state.front) return
       const bitmap = await createImageBitmap(new Blob([frame.jpeg as Uint8Array<ArrayBuffer>], { type: "image/jpeg" }))
       if (this.disposed || frame.header.tabId !== this.state.front) bitmap.close()
       else {
@@ -300,6 +349,7 @@ export class BrowserSocket {
     } catch {
       /* A truncated JPEG: the next frame replaces it. */
     } finally {
+      this.ackFrame()
       this.decoding = false
       this.next()
     }

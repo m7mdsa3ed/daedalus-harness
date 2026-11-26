@@ -1,4 +1,4 @@
-import { api, loadServers, type ServerSettings } from "./settings"
+import { api, connectedServers, loadServers, type ServerSettings } from "./settings"
 import { pushRegistration } from "./pwa"
 
 /** Skip a re-POST when this device already told this server this token. Keyed
@@ -110,6 +110,19 @@ export async function setupPush(settings: ServerSettings): Promise<void> {
  * revoked (no worker, an unsupported browser); `deleteToken` then keeps the
  * browser from holding a subscription nothing will use.
  */
+/** Register on every server this page lists. With the unified view a
+    device has threads on each of them, and a turn that finishes on one with no
+    tab attached is a push only that server can send. */
+export async function setupPushAll(): Promise<void> {
+  await Promise.allSettled(connectedServers().map((server) => setupPush(server)))
+}
+
+/** The other half, for a device turning system notifications off: every
+    stored server that may hold this device's token. */
+export async function teardownPushAll(): Promise<void> {
+  await Promise.allSettled(loadServers().map((server) => teardownPush(server)))
+}
+
 export async function teardownPush(settings: ServerSettings): Promise<void> {
   const cached = readCachedToken(settings)
   localStorage.removeItem(tokenKey(settings))

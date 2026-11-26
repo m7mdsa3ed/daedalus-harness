@@ -56,7 +56,7 @@ export type MenuRowProps = {
 
 /**
  * The inside of a row, for whichever menu part is holding it: put it in a
- * `DropdownMenuItem`, a `DropdownMenuSubTrigger` or a `ContextMenuItem` with
+ * `PanelItem` or a `PanelSubTrigger` with
  * `className={MENU_ROW}` and the three read as one list.
  */
 export function MenuRow({ icon, label, hint, shortcut, trailing }: MenuRowProps) {
@@ -72,7 +72,7 @@ export function MenuRow({ icon, label, hint, shortcut, trailing }: MenuRowProps)
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate leading-5 whitespace-nowrap">{label}</span>
         {hint && (
-          <span className="truncate text-xs leading-4 whitespace-nowrap text-muted-foreground group-focus/dropdown-menu-item:text-accent-foreground/70 group-focus/context-menu-item:text-accent-foreground/70">
+          <span className="truncate text-xs leading-4 whitespace-nowrap text-muted-foreground group-focus-visible/panel-item:text-foreground/70">
             {hint}
           </span>
         )}

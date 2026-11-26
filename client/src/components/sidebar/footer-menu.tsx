@@ -2,7 +2,7 @@
    same trigger, same placement (upward on the rail, downward on a phone). */
 import type * as React from "react"
 import { Button } from "@/components/ui/button"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { useSidebar } from "@/components/ui/sidebar"
 import { cn } from "@/lib/utils"
 import { FOOTER_ICON } from "./scale"
@@ -20,21 +20,21 @@ export function FooterMenuButton({
 }) {
   const { isMobile, setOpenMobile } = useSidebar()
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
+    <Panel>
+      <PanelTrigger
         render={
           <Button variant="ghost" size="icon-sm" title={title} aria-label={title} className={FOOTER_ICON}>
             {icon}
           </Button>
         }
       />
-      <DropdownMenuContent
+      <PanelContent
         align="start"
         side={isMobile ? "bottom" : "top"}
         className={cn(contentClassName)}
       >
         {children({ isMobile, setOpenMobile })}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PanelContent>
+    </Panel>
   )
 }

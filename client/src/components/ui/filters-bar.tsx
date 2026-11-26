@@ -16,11 +16,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel";
 import {
   ResponsiveDialog,
   ResponsiveDialogContent,
@@ -353,12 +349,12 @@ export function FiltersBar({
           </ResponsiveDialogContent>
         </ResponsiveDialog>
       ) : (
-        <Popover>
-          <PopoverTrigger render={filterButton!} />
-          <PopoverContent align="start" sideOffset={8} className="w-[min(20rem,calc(var(--float-w)-2rem))] gap-3 p-3">
+        <Panel>
+          <PanelTrigger render={filterButton!} />
+          <PanelContent layout="card" align="start" sideOffset={8} className="w-[min(20rem,calc(var(--float-w)-2rem))] gap-3 p-3">
             {filterContent}
-          </PopoverContent>
-        </Popover>
+          </PanelContent>
+        </Panel>
       ))}
 
       {trailing && (

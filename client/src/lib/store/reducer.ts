@@ -12,6 +12,7 @@ import type {
   TpsStats,
   TurnGeneration,
   WireError,
+  ThreadStatus as LiveThreadStatus,
 } from "@daedalus/protocol"
 import { sameRow } from "../settings"
 import type { AskProfiles, SessionMeta } from "../settings"
@@ -20,7 +21,7 @@ import type { ConnPhase } from "../thread/phase"
 import { mintItemId } from "./items"
 import type { ErrorItem, PendingElicitation, PendingPermission, TextItem, ThreadItem } from "./items"
 import { emptyThread } from "./thread"
-import type { State, ThreadState } from "./thread"
+import type { ServerStatus, State, ThreadState } from "./thread"
 import { applyMetaUpdate, settleTools } from "./session-update"
 import { addTps } from "@daedalus/tps"
 import { addUsage, pushUserMessage } from "./messages"
@@ -33,7 +34,25 @@ export type Action =
       (on a `reset`) the only ones the list is allowed to drop; `total` is how
       many live threads the server holds behind them. `reset` replaces the
       window, an append extends it. */
-  | { type: "session-page"; sessions: SessionMeta[]; ids: string[]; total: number; reset: boolean }
+  | { type: "session-page"; serverId: string; sessions: SessionMeta[]; ids: string[]; total: number; reset: boolean }
+  /** Which servers this page lists, and how each one's list is doing. `seed`
+      replaces the set (a boot); a status names one. */
+  | { type: "servers-seed"; ids: string[] }
+  | { type: "server-status"; id: string; status: ServerStatus }
+  /** A server is no longer listed: its rows and its window go. A thread of it
+      that is still on screen keeps its `threads` entry until the tab closes. */
+  | { type: "forget-server"; id: string }
+  /** The server's events socket (lib/server-events), written into
+      `liveStatus` and never into `sessions` — see `State.liveStatus`.
+      `live-hello` replaces that server's whole map (the snapshot every
+      connection opens with), `live-status` sets one thread's absolute record,
+      `live-gone` drops one (trashed or purged), and `live-drop` forgets the
+      server's map because its socket closed: what it said can no longer be
+      proven, so the row is believed again. */
+  | { type: "live-hello"; serverId: string; statuses: Record<string, LiveThreadStatus> }
+  | { type: "live-status"; serverId: string; id: string; status: LiveThreadStatus }
+  | { type: "live-gone"; serverId: string; id: string }
+  | { type: "live-drop"; serverId: string }
   /** Rows loaded outside the page — a thread asked for by id because a tab or a
       URL names it and it sits past the loaded window. Merged in and never a
       window row, so a later page cannot drop it. */
@@ -63,6 +82,9 @@ export type Action =
           | "isolate"
         >
       >
+      /** Present when the draft moves to a project on another server: the
+          server it will now be created on (undefined = the primary). */
+      serverId?: string
     }
   | { type: "draft-config-option"; id: string; configId: string; value: string | boolean }
   /** A live profile/model/effort change, from this device or another. Patches
@@ -306,6 +328,17 @@ function dedupeRows(rows: SessionMeta[]): SessionMeta[] {
   return order.map((id) => last.get(id) as SessionMeta)
 }
 
+/** Every server's window as one: what the sidebar counts and pages against. */
+function sumWindows(windows: Record<string, { ids: string[]; total: number }>): { ids: string[]; total: number } {
+  const ids: string[] = []
+  let total = 0
+  for (const window of Object.values(windows)) {
+    ids.push(...window.ids)
+    total += window.total
+  }
+  return { ids, total }
+}
+
 export function reducer(state: State, action: Action): State {
   switch (action.type) {
     case "batch":
@@ -316,31 +349,80 @@ export function reducer(state: State, action: Action): State {
          recounted. Identity is kept where the server's account of a row has not
          moved (`sameRow`), the same bargain the whole-list refresh made: every
          consumer of a row is a subscription, and the chat panel's reaction to a
-         new row object is to *open the thread*. */
+         new row object is to *open the thread*.
+
+         Per server: with the unified view each connected server pages its own
+         list, so a page only ever replaces or extends *that* server's window,
+         and another server's rows are never this page's to drop. */
       const previous = new Map(state.sessions.map((session) => [session.id, session]))
       const incoming = action.sessions.map((next) => {
         const old = previous.get(next.id)
         return old && sameRow(old, next) ? old : next
       })
+      const own = state.sessionWindows[action.serverId] ?? { ids: [], total: 0 }
+      let sessions: SessionMeta[]
+      let window: { ids: string[]; total: number }
       if (action.reset) {
         /* A reset is the server's account of the window, so a row it no longer
            names is gone — purged, or trashed on another device. The rows the
            window never held stay: a draft, which no server list carries, and a
            row this device asked for by id (a pinned thread, an open tab), which
            is not a window row and so is nobody's to drop here. */
-        const window = new Set(state.sessionWindow.ids)
-        const kept = state.sessions.filter((session) => !window.has(session.id))
-        return {
-          ...state,
-          sessions: dedupeRows([...kept, ...incoming]),
-          sessionWindow: { ids: action.ids, total: action.total },
-        }
+        const held = new Set(own.ids)
+        const kept = state.sessions.filter((session) => !held.has(session.id))
+        sessions = dedupeRows([...kept, ...incoming])
+        window = { ids: action.ids, total: action.total }
+      } else {
+        sessions = dedupeRows([...state.sessions, ...incoming])
+        window = { ids: [...own.ids, ...action.ids], total: action.total }
       }
+      const sessionWindows = { ...state.sessionWindows, [action.serverId]: window }
+      return { ...state, sessions, sessionWindows, sessionWindow: sumWindows(sessionWindows) }
+    }
+    case "servers-seed": {
+      const servers: Record<string, ServerStatus> = {}
+      for (const id of action.ids) servers[id] = state.servers[id] ?? "loading"
+      return { ...state, servers }
+    }
+    case "server-status":
+      return state.servers[action.id] === action.status
+        ? state
+        : { ...state, servers: { ...state.servers, [action.id]: action.status } }
+    case "forget-server": {
+      const { [action.id]: _window, ...sessionWindows } = state.sessionWindows
+      const { [action.id]: _status, ...servers } = state.servers
+      const { [action.id]: _live, ...liveStatus } = state.liveStatus
       return {
         ...state,
-        sessions: dedupeRows([...state.sessions, ...incoming]),
-        sessionWindow: { ids: [...state.sessionWindow.ids, ...action.ids], total: action.total },
+        sessions: state.sessions.filter((session) => session.serverId !== action.id),
+        sessionWindows,
+        sessionWindow: sumWindows(sessionWindows),
+        servers,
+        liveStatus,
       }
+    }
+    case "live-hello":
+      return { ...state, liveStatus: { ...state.liveStatus, [action.serverId]: action.statuses } }
+    case "live-status": {
+      const own = state.liveStatus[action.serverId]
+      /* A status for a server whose socket is not open (no `hello` yet, or
+         dropped since) has no snapshot to belong to; the next `hello` says it. */
+      if (!own) return state
+      return {
+        ...state,
+        liveStatus: { ...state.liveStatus, [action.serverId]: { ...own, [action.id]: action.status } },
+      }
+    }
+    case "live-gone": {
+      const own = state.liveStatus[action.serverId]
+      if (!own || !(action.id in own)) return state
+      const { [action.id]: _gone, ...rest } = own
+      return { ...state, liveStatus: { ...state.liveStatus, [action.serverId]: rest } }
+    }
+    case "live-drop": {
+      if (!(action.serverId in state.liveStatus)) return state
+      const { [action.serverId]: _dropped, ...liveStatus } = state.liveStatus
+      return { ...state, liveStatus }
     }
     case "session-extra": {
       const previous = new Map(state.sessions.map((session) => [session.id, session]))
@@ -397,11 +479,14 @@ export function reducer(state: State, action: Action): State {
              ids are the agent's own, and the helper models name ids in the old
              profile's catalog, so they go with the config choices. */
           const rescoped =
-            action.next.agentId !== undefined || action.next.profileId !== undefined
+            action.next.agentId !== undefined || action.next.profileId !== undefined || "serverId" in action
           return {
             ...s,
             ...(rescoped ? { configChoices: undefined, modeId: undefined, helperModels: undefined } : null),
             ...action.next,
+            /* A move to another server's project: everything the draft carried
+               named the old server's rows, and the new one is its home. */
+            ...("serverId" in action ? { serverId: action.serverId } : null),
           }
         }),
       }

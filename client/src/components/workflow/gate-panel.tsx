@@ -9,7 +9,7 @@ import { BellRingIcon, HourglassIcon, MoonIcon, SendIcon, ShieldQuestionIcon } f
 import { useElapsed } from "@/components/step-row"
 import { Button } from "@/components/ui/busy-button"
 import { Input } from "@/components/ui/input"
-import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelContent, PanelDescription, PanelHeader, PanelTitle, PanelTrigger } from "@/components/ui/panel"
 import { Textarea } from "@/components/ui/textarea"
 import { Field, INSET } from "@/components/settings/primitives"
 import { reportError } from "@/lib/errors"
@@ -175,20 +175,20 @@ function SignalSender({ name: preset, run, disabled }: { name: string; run: RunR
   }
   return (
     <div className="ps-5">
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger
+      <Panel open={open} onOpenChange={setOpen}>
+        <PanelTrigger
           render={<Button type="button" size="sm" variant="outline" disabled={disabled} />}
         >
           <SendIcon aria-hidden />
           Send signal
-        </PopoverTrigger>
-        <PopoverContent align="start" className="w-80">
-          <PopoverHeader>
-            <PopoverTitle className="text-sm">Send a signal</PopoverTitle>
-            <PopoverDescription className="text-xs">
+        </PanelTrigger>
+        <PanelContent layout="card" align="start" className="w-80">
+          <PanelHeader>
+            <PanelTitle className="text-sm">Send a signal</PanelTitle>
+            <PanelDescription className="text-xs">
               Wakes the run waiting on this name. The value reaches it as JSON.
-            </PopoverDescription>
-          </PopoverHeader>
+            </PanelDescription>
+          </PanelHeader>
           <Field label="Name">
             <Input value={name} onChange={(e) => setName(e.target.value)} spellCheck={false} />
           </Field>
@@ -212,8 +212,8 @@ function SignalSender({ name: preset, run, disabled }: { name: string; run: RunR
           >
             Send
           </Button>
-        </PopoverContent>
-      </Popover>
+        </PanelContent>
+      </Panel>
     </div>
   )
 }

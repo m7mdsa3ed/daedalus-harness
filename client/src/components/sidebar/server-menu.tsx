@@ -12,14 +12,7 @@ import * as React from "react"
 import { useQueries } from "@tanstack/react-query"
 import { ChevronRightIcon, Plus, ServerIcon } from "lucide-react"
 import { useNavigate } from "react-router"
-import {
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-} from "@/components/ui/dropdown-menu"
+import { PanelGroup, PanelItem, PanelLabel, PanelRadioGroup, PanelRadioItem, PanelSeparator } from "@/components/ui/panel"
 import { StatusBadge } from "@/components/settings/primitives"
 import { useSidebar } from "@/components/ui/sidebar"
 import { compatOf } from "@/lib/compat"
@@ -57,14 +50,14 @@ function ServerRows({ servers }: { servers: ServerSettings[] }) {
     return (
       // The address is the hint line, kept monospaced (MenuRow's hint is its
       // one `leading-4` span).
-      <DropdownMenuRadioItem key={server.id} value={server.id} className={cn(MENU_ROW, "[&_span.leading-4]:font-mono")}>
+      <PanelRadioItem key={server.id} value={server.id} className={cn(MENU_ROW, "[&_span.leading-4]:font-mono")}>
         <MenuRow
           icon={<ServerIcon />}
           label={server.name}
           hint={serverHost(server.url)}
           trailing={compat !== "ok" ? <StatusBadge tone="warn">{COMPAT_LABEL[compat]}</StatusBadge> : undefined}
         />
-      </DropdownMenuRadioItem>
+      </PanelRadioItem>
     )
   })
 }
@@ -97,22 +90,22 @@ export function ServerIconButton({
       {() => (
         <>
       {/* GroupLabel throws outside a group, so the label rides inside one. */}
-      <DropdownMenuGroup>
-        <DropdownMenuLabel>Servers</DropdownMenuLabel>
-        <DropdownMenuRadioGroup
+      <PanelGroup>
+        <PanelLabel>Servers</PanelLabel>
+        <PanelRadioGroup
           value={settings.id}
           onValueChange={(next) => next && next !== settings.id && setActiveServer(next)}
         >
           <ServerRows servers={servers} />
-        </DropdownMenuRadioGroup>
-      </DropdownMenuGroup>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem onClick={onAddServer} className={MENU_ROW}>
+        </PanelRadioGroup>
+      </PanelGroup>
+      <PanelSeparator />
+      <PanelItem onClick={onAddServer} className={MENU_ROW}>
         <MenuRow icon={<Plus />} label="Add server…" />
-      </DropdownMenuItem>
-      <DropdownMenuItem onClick={handleManage} className={MENU_ROW}>
+      </PanelItem>
+      <PanelItem onClick={handleManage} className={MENU_ROW}>
         <MenuRow icon={<ChevronRightIcon />} label="Manage servers" />
-      </DropdownMenuItem>
+      </PanelItem>
         </>
       )}
     </FooterMenuButton>

@@ -37,7 +37,7 @@ import { SkeletonText } from "@/components/ui/skeletons"
 import { MessageAttachments } from "@/components/message-attachments"
 import { splitOpenuiFences } from "@/lib/openui/fences"
 import { loadAgentTranscript, useAgentTranscript } from "@/lib/agent-transcripts"
-import { api, loadSettings } from "@/lib/settings"
+import { api } from "@/lib/settings"
 import { reportError } from "@/lib/errors"
 import { useServer } from "@/lib/server-context"
 import { useThreadId } from "@/lib/thread-id-context"
@@ -122,7 +122,7 @@ import {
   railPlain,
   useRailSlots,
 } from "@/components/thread-items/rail"
-import { BatchLanes, groupTreatment } from "@/components/thread-items/group-style"
+import { BatchLanes, ScriptRibbon, groupTreatment } from "@/components/thread-items/group-style"
 import { UserMessageText, UserMessageFold } from "@/components/thread-items/user-message"
 import {
   childToolTitle,
@@ -437,9 +437,10 @@ export const ToolRun = React.memo(function ToolRun({
           />
         </span>
       </button>
-      {/* The batch's shape under its header, folded or open: one bar per call
-          on the batch's own clock, so the overlap is drawn rather than said. */}
-      {framed && !branch && <BatchLanes tools={tools} now={laneNow} />}
+      {/* The group's shape under its header, folded or open: a batch's calls as
+          lanes on its own clock, so the overlap is drawn rather than said; a
+          script's as a ribbon in the order the code made them. */}
+      {!branch && (script ? <ScriptRibbon tools={tools} /> : parallel && <BatchLanes tools={tools} now={laneNow} />)}
       <AnimatePresence initial={false}>
         {showing.length > 0 && (
           /* One rail for both states, so expanding a peeking run grows the list
@@ -505,7 +506,7 @@ export const ToolRun = React.memo(function ToolRun({
                 <div className={cn("relative isolate", !branch && !already.has(item.id) && "harness-item-in")}>
                   {/* Nested rows retain their own same-view fold; direct items use
                       the ordinary step renderer and preserve a live thought tail. */}
-                  {item.kind === "run" || item.kind === "tool-group" ? (
+                  {item.kind === "run" || item.kind === "tool-group" || item.kind === "script" ? (
                     <RowView row={item} showTimestamps={showTimestamps} streaming={tail && index === showing.length - 1} nested />
                   ) : item.kind === "tool" ? (
                     <ToolStep item={item} showTimestamp={showTimestamps} />
@@ -1094,10 +1095,10 @@ function NativeStepTranscript({
   const events = useAgentTranscript(transcript.dir, transcript.agentId)
   const [failed, setFailed] = React.useState(false)
   const { dir, agentId } = transcript
+  // The transcript's own thread's server — this row is drawn inside it.
+  const settings = useServer()
 
   React.useEffect(() => {
-    const settings = loadSettings()
-    if (!settings) return
     let cancelled = false
     const read = (force: boolean) =>
       loadAgentTranscript(settings, dir, agentId, force).then(
@@ -1114,7 +1115,7 @@ function NativeStepTranscript({
       cancelled = true
       clearInterval(timer)
     }
-  }, [dir, agentId, active])
+  }, [settings, dir, agentId, active])
 
   const rows = React.useMemo(() => buildRows(workflowAgentItems(events), false, active), [events, active])
 
@@ -1738,6 +1739,7 @@ function batchSpanOfRow(item: ToolGroup["children"][number]): BatchSpan {
      is when the batch above stopped being written, so the wait drawn under it
      leaves the thinking out — the thought's own title line already says it. */
   if (item.kind === "thought") return { end: item.endedAt ?? item.at, quiet: true }
+  if (item.kind === "script") return batchSpanOf(item.head)
   if (item.kind !== "run" && item.kind !== "tool-group") return {}
   const spans = item.items.map(batchSpanOfRow)
   const start = Math.min(...spans.map((span) => span.start ?? Infinity))

@@ -10,8 +10,9 @@ import { cancelPrewarm } from "../prewarm"
 import { postJson, type ActionsCore } from "./core"
 
 export function lifecycleActions(core: ActionsCore) {
-  const { settings, dispatch, getState, threads, recordError, refreshSessions, reconnectThread } =
-    core
+  const { dispatch, getState, threads, recordError, refreshSessions, reconnectThread, serverOf } = core
+  /* The server a draft is stored under: the one it will be created on. */
+  const draftServerId = (sessionId: string) => serverOf(sessionId).id
 
   return {
     /** Name a thread by hand.
@@ -29,11 +30,11 @@ export function lifecycleActions(core: ActionsCore) {
       const known = getState().sessions.find((s) => s.id === sessionId)
       if (!known || known.draft) {
         dispatch({ type: "rename-session", id: sessionId, title: next })
-        patchDraft(settings.id, sessionId, { title: next })
+        patchDraft(draftServerId(sessionId), sessionId, { title: next })
         return
       }
       const { title: named } = await api<{ title: string }>(
-        settings,
+        serverOf(sessionId),
         `/api/sessions/${sessionId}`,
         { method: "PATCH", body: JSON.stringify({ title: next }) }
       )
@@ -51,7 +52,7 @@ export function lifecycleActions(core: ActionsCore) {
       const session = getState().sessions.find((s) => s.id === sessionId)
       if (!session || session.draft) return
       const { pinnedAt } = await api<{ pinnedAt: number | null }>(
-        settings,
+        serverOf(sessionId),
         `/api/sessions/${sessionId}`,
         { method: "PATCH", body: JSON.stringify({ pinned: !session.pinnedAt }) }
       )
@@ -67,7 +68,7 @@ export function lifecycleActions(core: ActionsCore) {
       const session = getState().sessions.find((s) => s.id === sessionId)
       if (!session || session.draft) return
       const { hiddenAt } = await api<{ hiddenAt: number | null }>(
-        settings,
+        serverOf(sessionId),
         `/api/sessions/${sessionId}`,
         { method: "PATCH", body: JSON.stringify({ hidden: !session.hiddenAt }) }
       )
@@ -83,7 +84,7 @@ export function lifecycleActions(core: ActionsCore) {
       const session = getState().sessions.find((s) => s.id === sessionId)
       if (!session || session.draft) return
       const { notify } = await api<{ notify: boolean | null }>(
-        settings,
+        serverOf(sessionId),
         `/api/sessions/${sessionId}`,
         { method: "PATCH", body: JSON.stringify({ notify: !threadNotifies(session) }) }
       )
@@ -96,7 +97,7 @@ export function lifecycleActions(core: ActionsCore) {
     async setAskProfiles(sessionId: string, askProfiles: AskProfiles) {
       const session = getState().sessions.find((s) => s.id === sessionId)
       if (!session || session.draft) return
-      const res = await api<{ askProfiles: AskProfiles }>(settings, `/api/sessions/${sessionId}`, {
+      const res = await api<{ askProfiles: AskProfiles }>(serverOf(sessionId), `/api/sessions/${sessionId}`, {
         method: "PATCH",
         body: JSON.stringify({ askProfiles }),
       })
@@ -107,10 +108,11 @@ export function lifecycleActions(core: ActionsCore) {
         server refuses uncommitted work unless `force`, naming what would be
         lost — the caller shows that and asks again. */
     async removeWorktree(sessionId: string, force = false) {
-      await api(settings, `/api/sessions/${sessionId}/worktree${force ? "?force=1" : ""}`, {
+      const server = serverOf(sessionId)
+      await api(server, `/api/sessions/${sessionId}/worktree${force ? "?force=1" : ""}`, {
         method: "DELETE",
       })
-      await refreshSessions()
+      await refreshSessions(server)
     },
 
     /** Reversible: the agent process dies, the thread moves to Trash.
@@ -126,17 +128,19 @@ export function lifecycleActions(core: ActionsCore) {
          told about. Same guard `togglePin` makes. */
       const session = getState().sessions.find((s) => s.id === sessionId)
       if (!session || session.draft) {
+        const server = serverOf(sessionId)
         dispatch({ type: "drop-draft-session", id: sessionId })
-        forgetDraft(settings.id, sessionId)
+        forgetDraft(server.id, sessionId)
         /* Unconditional and unknown-inclusive: the branch above is exactly the
            set of ids a prewarm could be holding, and asking about one the
            server never warmed is a 404 nobody reads. */
-        cancelPrewarm(settings, sessionId)
+        cancelPrewarm(server, sessionId)
         return
       }
+      const server = serverOf(sessionId)
       threads.destroy(sessionId)
-      await api(settings, `/api/sessions/${sessionId}`, { method: "DELETE" })
-      await refreshSessions()
+      await api(server, `/api/sessions/${sessionId}`, { method: "DELETE" })
+      await refreshSessions(server)
     },
 
     /** The same, for several at once — a project's list, where deleting the
@@ -152,39 +156,46 @@ export function lifecycleActions(core: ActionsCore) {
           .sessions.filter((s) => s.draft)
           .map((s) => s.id)
       )
+      const touched = new Map<string, ReturnType<typeof serverOf>>()
       try {
         for (const id of sessionIds) {
+          const server = serverOf(id)
           if (drafts.has(id)) {
             dispatch({ type: "drop-draft-session", id })
-            forgetDraft(settings.id, id)
-            cancelPrewarm(settings, id)
+            forgetDraft(server.id, id)
+            cancelPrewarm(server, id)
             continue
           }
           threads.destroy(id)
-          await api(settings, `/api/sessions/${id}`, { method: "DELETE" })
+          touched.set(server.id, server)
+          await api(server, `/api/sessions/${id}`, { method: "DELETE" })
         }
       } finally {
-        await refreshSessions()
+        /* One refresh per server the deletes reached — the session list is the
+           same read however many rows moved on it. */
+        await Promise.all([...touched.values()].map((server) => refreshSessions(server)))
       }
     },
 
     /** Back out of Trash. The thread returns process-less; opening it revives. */
     async restoreThread(sessionId: string) {
-      await api(settings, `/api/sessions/${sessionId}/restore`, { method: "POST" })
-      await refreshSessions()
+      const server = serverOf(sessionId)
+      await api(server, `/api/sessions/${sessionId}/restore`, { method: "POST" })
+      await refreshSessions(server)
     },
 
     /** The irreversible one — after this only the agent's own store has it. */
     async purgeThread(sessionId: string) {
+      const server = serverOf(sessionId)
       if (getState().sessions.find((s) => s.id === sessionId)?.draft) {
         dispatch({ type: "drop-draft-session", id: sessionId })
-        forgetDraft(settings.id, sessionId)
-        cancelPrewarm(settings, sessionId)
+        forgetDraft(server.id, sessionId)
+        cancelPrewarm(server, sessionId)
         return
       }
       threads.destroy(sessionId)
-      await api(settings, `/api/sessions/${sessionId}?purge=1`, { method: "DELETE" })
-      await refreshSessions()
+      await api(server, `/api/sessions/${sessionId}?purge=1`, { method: "DELETE" })
+      await refreshSessions(server)
     },
 
     /**
@@ -211,13 +222,14 @@ export function lifecycleActions(core: ActionsCore) {
       turnId: string,
       scope: "conversation" | "files" | "both"
     ): Promise<void> {
+      const server = serverOf(sessionId)
       try {
-        await postJson(settings, `/api/sessions/${sessionId}/rewind`, { turnId, scope })
+        await postJson(server, `/api/sessions/${sessionId}/rewind`, { turnId, scope })
       } catch (error) {
         recordError(sessionId, error, "Couldn't rewind this thread")
         throw error
       }
-      const listed = await refreshSessions()
+      const listed = await refreshSessions(server)
       /* The journal was cleared under this socket, so the saved cursor is
          past the end of a log that has just started again — drop the socket
          and the cursor with it, exactly as the respawn tail above does, and
@@ -244,13 +256,15 @@ export function lifecycleActions(core: ActionsCore) {
         round trip, and the caller can navigate on the answer. */
     async forkThread(sessionId: string, turnId: string): Promise<string> {
       const id = uuid()
+      /* A branch is made where its parent lives — and lives there after. */
+      const server = serverOf(sessionId)
       try {
-        await postJson(settings, `/api/sessions/${sessionId}/fork`, { turnId, id })
+        await postJson(server, `/api/sessions/${sessionId}/fork`, { turnId, id })
       } catch (error) {
         recordError(sessionId, error, "Couldn't fork this thread")
         throw error
       }
-      const listed = await refreshSessions()
+      const listed = await refreshSessions(server)
       const forked = listed.find((session) => session.id === id)
       if (!forked) {
         throw new Error("The branch was created but never listed — reopen it from the sidebar.")

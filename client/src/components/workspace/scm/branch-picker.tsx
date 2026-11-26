@@ -21,17 +21,15 @@ import * as React from "react"
 import { CheckIcon, CloudDownloadIcon, GitBranchIcon, PlusIcon, SparklesIcon } from "lucide-react"
 
 import {
-  Combobox,
-  ComboboxContent,
-  ComboboxEmpty,
-  ComboboxInput,
-  ComboboxGroup,
-  ComboboxItem,
-  ComboboxLabel,
-  ComboboxList,
-  ComboboxSeparator,
-  ComboboxTrigger,
-} from "@/components/ui/combobox"
+  Panel,
+  PanelContent,
+  PanelGroup,
+  PanelItem,
+  PanelLabel,
+  PanelSearch,
+  PanelSeparator,
+  PanelTrigger,
+} from "@/components/ui/panel"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { canUseAi, gitPick } from "@/lib/ai-picks"
@@ -197,66 +195,53 @@ export function BranchPicker({
   }
 
   return (
-    <Combobox
+    <Panel
       open={open}
       onOpenChange={(next: boolean) => {
         setOpen(next)
         if (!next) setTyped("")
       }}
-      items={[...shownLocals, ...shownRemotes]}
-      /* Ours already filtered by the same needle; Base UI's pass was a second
-         walk over the same list. */
-      filter={null}
-      inputValue={typed}
-      onInputValueChange={(value: unknown) => setTyped(typeof value === "string" ? value : "")}
-      disabled={disabled}
     >
       {/* The trigger is the caller's control — the panel header's branch
           button, the composer's row — so nothing is styled here beyond letting
           it shrink. */}
-      <ComboboxTrigger className={cn("min-w-0", className)}>{children}</ComboboxTrigger>
-      <ComboboxContent align="start" className="w-64">
-        <ComboboxInput
-          placeholder={unborn ? "Name a branch" : "Switch or create…"}
-          showTrigger={false}
-          /* Filtering is ours alone (`filter={null}` on the root) — and the
-             create row, which is not an item, is ours to decide about. */
-          className="w-full"
+      <PanelTrigger disabled={disabled} className={cn("min-w-0", className)}>
+        {children}
+      </PanelTrigger>
+      <PanelContent align="start" className="w-64">
+        <PanelSearch
+          value={typed}
+          onChange={setTyped}
+          label={unborn ? "branch name" : "branches"}
         />
-        <ComboboxList>
-          {/* Every label is inside its own Group: `Combobox.GroupLabel` reads a
-              group context, and one on its own throws (Base UI error 18). */}
+        <div className="min-h-0 flex-1 overflow-y-auto">
           {shownLocals.length > 0 && (
-            <ComboboxGroup>
-              <ComboboxLabel>Branches</ComboboxLabel>
+            <PanelGroup>
+              <PanelLabel>Branches</PanelLabel>
               {shownLocals.map((name) => (
-                <ComboboxItem key={name} value={name} onClick={() => pick({ branch: name })}>
+                <PanelItem key={name} onClick={() => pick({ branch: name })}>
                   {name === branch ? (
                     <CheckIcon className="text-foreground" />
                   ) : (
                     <GitBranchIcon className="text-muted-foreground" />
                   )}
                   <span className="min-w-0 truncate font-mono text-sm">{name}</span>
-                </ComboboxItem>
+                </PanelItem>
               ))}
-            </ComboboxGroup>
+            </PanelGroup>
           )}
 
           {shownRemotes.length > 0 && (
-            <ComboboxGroup>
-              {shownLocals.length > 0 && <ComboboxSeparator />}
-              <ComboboxLabel>Remote — checked out as a tracking branch</ComboboxLabel>
+            <PanelGroup>
+              {shownLocals.length > 0 && <PanelSeparator />}
+              <PanelLabel>Remote — checked out as a tracking branch</PanelLabel>
               {shownRemotes.map((name) => (
-                <ComboboxItem
-                  key={name}
-                  value={name}
-                  onClick={() => pick({ branch: name, track: true })}
-                >
+                <PanelItem key={name} onClick={() => pick({ branch: name, track: true })}>
                   <CloudDownloadIcon className="text-muted-foreground" />
                   <span className="min-w-0 truncate font-mono text-sm">{name}</span>
-                </ComboboxItem>
+                </PanelItem>
               ))}
-            </ComboboxGroup>
+            </PanelGroup>
           )}
 
           {hidden > 0 && (
@@ -267,19 +252,16 @@ export function BranchPicker({
 
           {offerCreate && (
             <>
-              {(shownLocals.length > 0 || shownRemotes.length > 0) && <ComboboxSeparator />}
-              <ComboboxItem
-                value={typedName}
-                onClick={() => pick({ branch: typedName, create: true })}
-              >
+              {(shownLocals.length > 0 || shownRemotes.length > 0) && <PanelSeparator />}
+              <PanelItem onClick={() => pick({ branch: typedName, create: true })}>
                 <PlusIcon className="text-muted-foreground" />
                 <span className="min-w-0 truncate">
                   Create <span className="font-mono text-sm">{typedName}</span>
                 </span>
-              </ComboboxItem>
+              </PanelItem>
             </>
           )}
-        </ComboboxList>
+        </div>
 
         {/* Outside the list, because it is not a branch: it is the one row that
             writes into the box instead of picking out of it. Kept visible with
@@ -305,10 +287,12 @@ export function BranchPicker({
 
         {/* Only reachable with an empty box: with anything typed the create row
             above is what "no matches" looks like. */}
-        <ComboboxEmpty>
-          {unborn ? "No commits yet — type a name to start a branch." : "No branches."}
-        </ComboboxEmpty>
-      </ComboboxContent>
-    </Combobox>
+        {shownLocals.length === 0 && shownRemotes.length === 0 && !offerCreate && (
+          <p className="px-2 py-3 text-center text-xs text-muted-foreground">
+            {unborn ? "No commits yet — type a name to start a branch." : "No branches."}
+          </p>
+        )}
+      </PanelContent>
+    </Panel>
   )
 }

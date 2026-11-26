@@ -5,7 +5,6 @@
    SubagentStep) stays in thread-items, which imports from here — never the
    reverse, so the two files cannot cycle. */
 import * as React from "react"
-import type * as acp from "@daedalus/acp"
 import {
   ChevronRightIcon,
   CopyIcon,
@@ -44,7 +43,7 @@ import {
   Timestamp,
 } from "@/components/tool-parts"
 import { Prose } from "@/components/prose"
-import { TodoList } from "@/components/tool-views"
+import { TodoList, checklistEntries, usePreviousChecklist } from "@/components/tool-views"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Message, MessageContent } from "@/components/ui/message"
 import { copyText, formatElapsed, StepMeta, StepRow, yieldToTextSelection } from "@/components/step-row"
@@ -52,7 +51,7 @@ import { useRowState } from "@/lib/row-open"
 import { useStreamedText } from "@/hooks/use-streamed-text"
 import type { StreamEffect } from "@/lib/stream-words"
 import { resolveStreamEffect, useLayoutOptionsContext } from "@/lib/layout-options"
-import { shortPath, toolHeading, type TaskNotification, type TodoEntry } from "@/lib/tools"
+import { shortPath, toolHeading, type TaskNotification } from "@/lib/tools"
 import type { TurnSources } from "@/lib/sources"
 import { stripPromptSuggestions } from "@/lib/suggestions"
 import { dominantTextDir } from "@/lib/text-direction"
@@ -924,14 +923,12 @@ export const SourcesStrip = React.memo(function SourcesStrip({ turn }: { turn: T
 })
 SourcesStrip.displayName = "SourcesStrip"
 
-/** ACP's own plan entries, in the shape `TodoList` draws. The two vocabularies
-    already agree on `content` and on all three statuses; this is the cast that
-    says so. */
-const toTodo = (entry: acp.PlanEntry): TodoEntry => ({
-  content: entry.content,
-  status: entry.status,
-  priority: entry.priority,
-})
+/** ACP's plan as a checklist, drawn as what it changed since the last one. */
+function PlanChecklist({ item }: { item: PlanItem }) {
+  const previous = usePreviousChecklist(item)
+  const todos = React.useMemo(() => checklistEntries(item), [item])
+  return <TodoList todos={todos} previous={previous} />
+}
 
 export const PlanStep = React.memo(function PlanStep({ item }: { item: PlanItem }) {
   /* A plan the agent wrote as prose, or parked in a file. Neither has entries,
@@ -974,7 +971,7 @@ export const PlanStep = React.memo(function PlanStep({ item }: { item: PlanItem 
          input, and a reader should not be able to tell which — where the list
          was read from is `lib/tools`' problem, not a difference in how a
          checklist looks. */
-      detail={<TodoList todos={item.entries.map(toTodo)} />}
+      detail={<PlanChecklist item={item} />}
       persistKey={item.id}
     />
   )

@@ -20,12 +20,7 @@ import { Empty } from "@/components/empty"
 import { Field, FormSection, INSET, lines, Section } from "@/components/settings/primitives"
 import { GroupRowsSkeleton } from "@/components/ui/skeletons"
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { Panel, PanelContent, PanelItem, PanelTrigger } from "@/components/ui/panel"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
@@ -172,8 +167,8 @@ export function TriggersPanel({ routineId, runsIn }: { routineId: string; runsIn
   }
 
   const addMenu = (
-    <DropdownMenu>
-      <DropdownMenuTrigger
+    <Panel>
+      <PanelTrigger
         render={
           <Button type="button" size="sm" variant="outline">
             <PlusIcon data-icon="inline-start" />
@@ -181,23 +176,23 @@ export function TriggersPanel({ routineId, runsIn }: { routineId: string; runsIn
           </Button>
         }
       />
-      <DropdownMenuContent align="start" className="w-64">
+      <PanelContent align="start" className="w-64">
         {/* A commit trigger watches a project's checkout; a thread automation's
             thread is not one, so the server would refuse it. */}
         {(Object.keys(KIND_BLURB) as RoutineTriggerKind[]).filter((kind) => !(kind === "git" && runsIn === "session")).map((kind) => {
           const Icon = TRIGGER_KIND[kind].icon
           return (
-            <DropdownMenuItem key={kind} onClick={() => void add(kind)}>
+            <PanelItem key={kind} onClick={() => void add(kind)}>
               <Icon className="size-4 text-muted-foreground" />
               <span className="flex min-w-0 flex-col">
                 <span className="truncate">{TRIGGER_KIND[kind].label}</span>
                 <span className="truncate text-xs text-muted-foreground">{KIND_BLURB[kind]}</span>
               </span>
-            </DropdownMenuItem>
+            </PanelItem>
           )
         })}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PanelContent>
+    </Panel>
   )
 
   return (

@@ -59,7 +59,7 @@ import { PanelToolbar } from "@/components/workspace/primitives"
 export { InspectorCard }
 import { buildRows, type Row, type SubagentGroup, type WorkflowGroup } from "@/lib/transcript-rows"
 import { extractSubagent, formatMcpName, loadedTools, parseMcpToolName, toolHeading, type LoadedTool } from "@/lib/tools"
-import { useAgents, useProfiles, useProjects } from "@/lib/queries/catalog"
+import { useAgents, useProfiles, useAllProjects } from "@/lib/queries/catalog"
 import { useFeature } from "@/lib/queries/surfaces"
 
 function workflowProgress(workflow: WorkflowGroup) {
@@ -335,7 +335,7 @@ function WorkflowPreview({ workflows }: { workflows: WorkflowGroup[] }) {
 function DetailsTab({ thread, meta, rows }: { thread: ThreadState; meta: SessionMeta; rows: Row[] }) {
   const agents = useAgents()
   const profiles = useProfiles()
-  const projects = useProjects()
+  const projects = useAllProjects()
   const workflows = workflowGroups(rows)
   const groups = activityGroups(rows)
   const requests = thread.items.filter((item) => item.kind === "user").length

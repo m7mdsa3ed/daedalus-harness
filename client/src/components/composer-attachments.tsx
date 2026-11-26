@@ -30,7 +30,7 @@ import {
   AttachmentTrigger,
 } from "@/components/ui/attachment"
 import { Button } from "@/components/ui/button"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { Spinner } from "@/components/ui/spinner"
 import { resolveDelivery } from "@daedalus/delivery"
 import { attachmentObjectUrl, formatBytes } from "@/lib/attachments"
@@ -85,8 +85,8 @@ export function useAttachmentDelivery(
 ): AttachmentDelivery {
   const profiles = useProfiles()
   const probed = usePromptCapabilities(
-    meta ? optionKey(meta.profileId, meta.agentId) : "",
-    meta ? [optionKey(`default:${meta.agentId}`, meta.agentId)] : []
+    meta ? optionKey(meta.profileId, meta.agentId, meta.serverId) : "",
+    meta ? [optionKey(`default:${meta.agentId}`, meta.agentId, meta.serverId)] : []
   )
   const profileId = meta?.profileId
   const model = meta?.model

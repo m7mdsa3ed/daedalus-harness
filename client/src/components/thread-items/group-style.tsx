@@ -12,13 +12,23 @@
    are the overlap, a long bar is the slow call holding the batch up.
 
    ── One column ──
-   The frame sits **flush on the transcript's column** — the same edge a step
-   row's hover ground, a todo card, the thinking panel and the gap rule are on.
-   It does not bleed (`docs/client.md`: a bleed beside cards that all sit on the
-   column reads as a box that does not line up). */
+   The frame sits **exactly on the transcript's column** — both edges on the
+   same lines as the thinking card, a todo card and the prose. It used to bleed
+   4px past them to keep its inner rows on the step rows' lines, and that read
+   as a box out of line with everything beside it; a card holds its contents
+   inset, like the thinking card does.
+
+   ── Two shapes ──
+   A parallel batch is calls *at the same time*, so its strip is lanes on the
+   batch's clock. A `repl` script's calls are a *sequence* the code made, so its
+   strip is a ribbon: one segment per call, in order. Both colour each call by
+   its kind (`KIND_BARS`), the hue its step row's mark wears — grey bars read
+   as a loading skeleton, not as a reading. */
 import * as React from "react"
 import { formatElapsed } from "@/components/step-row"
+import { KIND_BARS } from "@/components/tool-parts"
 import type { ToolItem } from "@/lib/store"
+import { toolKindOf, webInput } from "@/lib/tools"
 import { cn } from "@/lib/utils"
 
 export interface GroupTreatment {
@@ -27,26 +37,27 @@ export interface GroupTreatment {
   frame: string
 }
 
-/* Marked by its ground, never by an edge: the wash is the `!` run's strength
-   (`bg-primary/[0.04]`, one shape for "this stretch is marked"), so the batch
-   reads as a highlighted stretch of the transcript rather than a card dropped
-   into it. A live batch deepens the same wash, because it is the one thing on
-   screen still happening — said by tone, not by a heavier box.
-   `-mx-1 w-[calc(100%+0.5rem)] px-1`, and the numbers are not free: every step
-   row carries the same `-mx-1 px-1`, holding its content on the column while
-   its hover ground bleeds 4px out. The wash is that same ground and bleeds
-   exactly as far, so its mark, title, chevron and inner rail sit on the same
-   lines as the plain rows beside it. Without the bleed the wash's content sat
-   4px in on both sides — a batch's mark and chevron out of line with every
-   sibling row in the run. The clips that hold a group carry the room
-   (`-mx-2 px-2` in `rows.tsx`, `thread-view.tsx`, `thread-cards.tsx`). */
+/* A card on the column: the app's edge tone (`ring-foreground/10`, what a
+   card's border is) over a faint ground, `px-2` so the rows inside — which
+   carry StepRow's `-mx-1 px-1` hover bleed — have the room to bleed into and
+   still clear the edge. A live group takes the accent on the same weight, so
+   "still coming back" is said by hue rather than by a heavier box. */
 export function groupTreatment(live: boolean): GroupTreatment {
   return {
     frame: cn(
-      "-mx-1 w-[calc(100%+0.5rem)] rounded-xl bg-primary/[0.04] px-1 py-0.5 transition-colors duration-300",
-      live && "bg-primary/[0.07]"
+      "w-full rounded-xl bg-muted/30 px-2 py-1 ring-1 ring-foreground/10 transition-[box-shadow,background-color] duration-300",
+      live && "bg-primary/[0.04] ring-primary/30"
     ),
   }
+}
+
+/** The bar colour for one call: its kind's hue, a web search filed with the
+    searches it is. */
+function barOf(tool: ToolItem, failed: boolean, running: boolean): string {
+  if (failed) return "bg-destructive/70"
+  const kind = toolKindOf(tool)
+  const hue = KIND_BARS[webInput(tool)?.query ? "search" : kind] ?? KIND_BARS.other
+  return cn(hue, running && "harness-lane-live")
 }
 
 /* More lanes than this and the strip stops being a reading and becomes a
@@ -97,10 +108,7 @@ export function BatchLanes({ tools, now }: { tools: ToolItem[]; now: number | nu
             className={cn("relative w-full rounded-full bg-foreground/[0.05]", thin ? "h-[3px]" : "h-1")}
           >
             <span
-              className={cn(
-                "harness-lane absolute inset-y-0 rounded-full",
-                lane.failed ? "bg-destructive/70" : lane.running ? "harness-lane-live bg-primary/70" : "bg-primary/35"
-              )}
+              className={cn("harness-lane absolute inset-y-0 rounded-full", barOf(lane.tool, lane.failed, lane.running))}
               style={{
                 insetInlineStart: `${lane.left}%`,
                 /* A call that took no measurable time still draws a dot. */
@@ -110,6 +118,40 @@ export function BatchLanes({ tools, now }: { tools: ToolItem[]; now: number | nu
             />
           </div>
         ))}
+      </div>
+    </div>
+  )
+}
+
+/* Past this many calls a segment is too narrow to tell apart, so the gaps
+   thin to a hairline and the ribbon keeps its width. */
+const RIBBON_WIDE = 24
+
+/** A script's calls as one ribbon, a segment each in the order the code made
+ *  them, coloured by kind: "read, read, grep, read" at a glance, the one still
+ *  out sweeping and a failed one destructive. Untimed calls draw too — order is
+ *  all a sequence needs, so a replayed script keeps its ribbon. One call draws
+ *  nothing: the header already names it. */
+export function ScriptRibbon({ tools }: { tools: ToolItem[] }) {
+  if (tools.length < 2) return null
+  const dense = tools.length > RIBBON_WIDE
+  return (
+    <div aria-hidden className="pe-6 ps-7 pb-1.5 pt-1">
+      <div className={cn("flex h-1.5 w-full", dense ? "gap-px" : "gap-[3px]")}>
+        {tools.map((tool, index) => {
+          const running = tool.status === "in_progress" || tool.status === "pending"
+          return (
+            <span
+              key={tool.id}
+              title={`${index + 1}/${tools.length} · ${tool.title}${running ? " · running" : ""}`}
+              style={{ "--lane-i": index } as React.CSSProperties}
+              className={cn(
+                "harness-lane min-w-px flex-1 rounded-[2px] first:rounded-s-full last:rounded-e-full",
+                barOf(tool, tool.status === "failed", running)
+              )}
+            />
+          )
+        })}
       </div>
     </div>
   )

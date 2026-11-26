@@ -12,10 +12,10 @@ import { AtSignIcon, FileTextIcon, LinkIcon, SquareCheckIcon, type LucideIcon } 
 import { TASK_KEY } from "@/lib/task-mentions"
 import { useKindFace } from "@/lib/mentions"
 
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { CopyButton } from "@/components/ui/copy-button"
 import { ProjectIcon } from "@/components/entity-icon"
-import { useProjects } from "@/lib/queries/catalog"
+import { useAllProjects } from "@/lib/queries/catalog"
 import { useLinkPreview } from "@/lib/queries/surfaces"
 import { cn } from "@/lib/utils"
 
@@ -75,14 +75,14 @@ export function ChipBody({
   const faceClass = "inline-flex min-w-0 items-baseline gap-1 [&_svg]:pointer-events-none"
   if (preview) {
     return (
-      <Popover>
-        <PopoverTrigger
+      <Panel>
+        <PanelTrigger
           render={<button type="button" className={faceClass} aria-label={`Preview ${label}`} />}
         >
           {face}
-        </PopoverTrigger>
-        <PopoverContent className="w-[min(32rem,calc(var(--float-w)-2rem))] p-0">{preview}</PopoverContent>
-      </Popover>
+        </PanelTrigger>
+        <PanelContent layout="card" className="w-[min(32rem,calc(var(--float-w)-2rem))] p-0">{preview}</PanelContent>
+      </Panel>
     )
   }
   if (onClick) {
@@ -99,7 +99,7 @@ export function ChipBody({
    the project, with its logo, because that is what the person picked. */
 export function useMentionFace(path: string): ChipFace {
   const trimmed = path.replace(/\/+$/, "")
-  const project = useProjects().find((p) => p.cwd.replace(/\/+$/, "") === trimmed)
+  const project = useAllProjects().find((p) => p.cwd.replace(/\/+$/, "") === trimmed)
   // A typed reference (`@thread:abc`) wears its source's face (lib/mentions/).
   const kind = useKindFace(path)
   if (kind) return kind

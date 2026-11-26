@@ -14,7 +14,7 @@ import { useState } from "react"
 import { GitBranchIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Popover, PopoverTrigger } from "@/components/ui/popover"
+import { Panel, PanelTrigger } from "@/components/ui/panel"
 import {
   OpenInInspector,
   READING_MARK,
@@ -35,8 +35,8 @@ export function RepoIndicator({ meta }: { meta: SessionMeta }) {
   const label = repos[0].branch ?? "detached"
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
+    <Panel open={open} onOpenChange={setOpen}>
+      <PanelTrigger
         render={
           <Button
             variant="ghost"
@@ -70,6 +70,6 @@ export function RepoIndicator({ meta }: { meta: SessionMeta }) {
           ))}
         </ul>
       </ReadingPopoverContent>
-    </Popover>
+    </Panel>
   )
 }

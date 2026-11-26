@@ -1211,8 +1211,10 @@ function settledBy(
   return { ...group, head: { ...group.head, state }, active: state === "running" }
 }
 
-/** How often a card re-reads its run: briskly while open, lazily while folded
-    (the badge and the hold toggle still have to be right), never once settled. */
+/** How often a card re-reads its run when the server cannot push its journal
+    (no events socket, or it is down — `useWorkflowRun` stands the poll down
+    otherwise): briskly while open, lazily while folded (the badge and the hold
+    toggle still have to be right), never once settled. */
 const POLL_OPEN_MS = 2_000
 const POLL_FOLDED_MS = 10_000
 
