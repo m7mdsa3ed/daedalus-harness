@@ -1038,8 +1038,11 @@ export function ThreadView({
                     parallel group's wash hangs 8px past. The room is the widest
                     bleed, not the usual one: at 4px the wash's own ring survived
                     on the top and bottom edges only, so a batch read as a box
-                    sliced off at the sides. */
-                <MessageScrollerItem key={row.id} messageId={row.id} className="-mx-2 px-2">
+                    sliced off at the sides. `-my-1 py-1` is the same bargain
+                    vertically: a group frame fills its row's full height, so
+                    its outset ring (and a focus ring) was cut off top and
+                    bottom. Net zero, so the transcript's spacing is unchanged. */
+                <MessageScrollerItem key={row.id} messageId={row.id} className="-mx-2 -my-1 px-2 py-1">
                   {/* Everything the row draws sits in one box that can go
                       dormant once the row is settled history — see dormant.tsx.
                       The item itself stays, in flow, at its height. */}
