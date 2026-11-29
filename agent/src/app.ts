@@ -18,6 +18,14 @@ import {
   RESUME_METHOD,
   type PauseResponse,
 } from "./hold.js";
+import {
+  applyGoalAction,
+  GOAL_CONTROL_METHOD,
+  GOAL_IN_PROMPT_CAPABILITY,
+  goalCapability,
+  goalUpdate,
+  parseGoalRequest,
+} from "./goal.js";
 import { Session } from "./session.js";
 import { handlePrompt, type TurnDeps } from "./turn.js";
 import { Emitter } from "./updates.js";
@@ -222,6 +230,7 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
     );
     session.messages = history.messages;
     session.lastTokens = history.lastTokens;
+    session.goal = history.goal;
     /* The mode the thread was left in — a load that answers default for a
        thread running in plan mode is the reset this record exists to stop.
        Guarded on the known ids, so a record written by a newer runtime
@@ -238,6 +247,22 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
       }
     }
     announceCommands(client, session);
+    /* The goal is absolute state, not journaled history, so a load says it
+       again rather than replaying it — and *before* the response, as Codex's
+       load does: the harness states the process's goal when the handshake
+       ends, so one said after it reads as a clear and then the goal again.
+       The client already knows this id (it asked for it). Notify only: the
+       store already holds this goal. */
+    if (session.goal) {
+      try {
+        await client.notify("session/update", {
+          sessionId: session.id,
+          update: goalUpdate(session.goal),
+        } as acp.SessionNotification);
+      } catch {
+        // The connection is going away; the stored record is what the next load reads.
+      }
+    }
     return {
       modes: session.modeState(),
       configOptions: session.configOptions(booleanCapable()),
@@ -245,8 +270,7 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
   };
 
   const announceCommands = (ctx: acp.AgentContext, session: Session) => {
-    if (!session.commands.length) return;
-    /* After the response — a notification about a session the client has not
+    /* Never empty: `/goal` is always offered. After the response — a notification about a session the client has not
        been told the id of yet is one it cannot file. */
     queueMicrotask(() => {
       void ctx
@@ -305,7 +329,16 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
           _meta: {
             [PAUSE_CAPABILITY]: true,
             [COMPACT_CAPABILITY]: true,
+            [GOAL_IN_PROMPT_CAPABILITY]: true,
             jetbrains: { air: { version: 1, capabilities: [CUSTOM_INSTRUCTIONS_CAPABILITY] } },
+          },
+        },
+        /* The InitializeResponse's own `_meta` — where claude-agent-acp and
+           codex-acp advertise the AIR goal extension, and so where the harness
+           reads it. The block above stays where persona capabilities are read. */
+        _meta: {
+          jetbrains: {
+            air: { version: 1, capabilities: [CUSTOM_INSTRUCTIONS_CAPABILITY], goal: goalCapability() },
           },
         },
       } satisfies acp.InitializeResponse;
@@ -494,6 +527,17 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
       const session = get(params.sessionId);
       session.resume();
       return { paused: false, turnActive: session.turnActive } satisfies PauseResponse;
+    })
+    /* AIR's goal control (`goal.ts`). It changes the goal and says so; it never
+       runs the model. A pause or clear during a turn lands at its next step
+       boundary and the turn ends normally; a set or resume while idle only
+       marks the goal active — the harness sends a `/goal` prompt when it
+       wants the work to happen. */
+    .onRequest(GOAL_CONTROL_METHOD, parseGoalRequest, async ({ params, client }) => {
+      const session = get(params.sessionId);
+      applyGoalAction(session, params.action, params.objective);
+      await new Emitter(client, session.id, store).publishGoal(session.goal);
+      return {};
     })
     /* The second button that comment asked for. Three cases, and which one you
        are in is decided by where the loop is standing, not by what the caller

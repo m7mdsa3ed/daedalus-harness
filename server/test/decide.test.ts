@@ -14,9 +14,9 @@ import { HttpError } from "../src/http-error.js";
 import { appSettings, db, profiles as profilesTable } from "../src/db/index.js";
 import { createProfile, deleteProfile } from "../src/profiles.js";
 import {
-  PERSONA_DECISION_DEFAULTS,
-  readPersonaDecision,
-  setPersonaDecision,
+  DECISION_DEFAULTS,
+  readDecisionThresholds,
+  setDecisionThresholds,
   setSideDefault,
   sideCandidates,
 } from "../src/side-models.js";
@@ -179,14 +179,16 @@ await test("side-models: the decision lane lists and stores both System One wire
   }
 });
 
-await test("side-models: the persona thresholds default, store, merge and refuse", async () => {
-  assert.deepEqual(await readPersonaDecision(), PERSONA_DECISION_DEFAULTS);
-  assert.deepEqual(await setPersonaDecision({ margin: 0.3 }), { minProbability: 0.5, margin: 0.3 });
-  assert.deepEqual(await readPersonaDecision(), { minProbability: 0.5, margin: 0.3 });
-  await assert.rejects(setPersonaDecision({ minProbability: 1.5 }), (e) => e instanceof HttpError && e.status === 400);
-  await assert.rejects(setPersonaDecision({ margin: Number.NaN }), (e) => e instanceof HttpError && e.status === 400);
-  assert.equal((await readPersonaDecision()).margin, 0.3, "a refusal stores nothing");
-  await setPersonaDecision(PERSONA_DECISION_DEFAULTS);
+await test("side-models: each question's thresholds default, store, merge and refuse", async () => {
+  assert.deepEqual(await readDecisionThresholds("persona"), DECISION_DEFAULTS.persona);
+  assert.deepEqual(await readDecisionThresholds("model"), DECISION_DEFAULTS.model);
+  assert.deepEqual(await setDecisionThresholds("persona", { margin: 0.3 }), { minProbability: 0.5, margin: 0.3 });
+  assert.deepEqual(await readDecisionThresholds("persona"), { minProbability: 0.5, margin: 0.3 });
+  assert.deepEqual(await readDecisionThresholds("model"), DECISION_DEFAULTS.model, "one question's numbers are not the other's");
+  await assert.rejects(setDecisionThresholds("model", { minProbability: 1.5 }), (e) => e instanceof HttpError && e.status === 400);
+  await assert.rejects(setDecisionThresholds("persona", { margin: Number.NaN }), (e) => e instanceof HttpError && e.status === 400);
+  assert.equal((await readDecisionThresholds("persona")).margin, 0.3, "a refusal stores nothing");
+  await setDecisionThresholds("persona", DECISION_DEFAULTS.persona);
 });
 
 server.close();

@@ -91,47 +91,48 @@ export const KIND_ICONS: Record<string, React.ComponentType<{ className?: string
 /* One accent per tool kind, shared by the step rows and grouped avatars. Keep
    each hue distinct so a mixed group can be scanned by icon color alone.
    These are categories, not status, so they keep their own hues rather than
-   the success/warning/destructive tokens. */
+   the success/warning/destructive tokens — the `--kind-*` tokens in
+   index.css, which is where a theme moves them. */
 export const KIND_COLORS: Record<string, string> = {
-  read: "text-cyan-600 dark:text-cyan-400",
-  edit: "text-orange-600 dark:text-orange-400",
-  delete: "text-red-600 dark:text-red-400",
-  move: "text-amber-600 dark:text-amber-400",
-  search: "text-blue-600 dark:text-blue-400",
-  execute: "text-emerald-600 dark:text-emerald-400",
-  think: "text-violet-600 dark:text-violet-400",
-  fetch: "text-teal-600 dark:text-teal-400",
-  switch_mode: "text-indigo-600 dark:text-indigo-400",
-  other: "text-slate-600 dark:text-slate-400",
+  read: "text-kind-read",
+  edit: "text-kind-edit",
+  delete: "text-kind-delete",
+  move: "text-kind-move",
+  search: "text-kind-search",
+  execute: "text-kind-execute",
+  think: "text-kind-think",
+  fetch: "text-kind-fetch",
+  switch_mode: "text-kind-switch-mode",
+  other: "text-kind-other",
 }
 
 /* The matching tinted avatar tile for each kind's foreground accent. */
 export const KIND_CHIPS: Record<string, string> = {
-  read: "bg-cyan-500/12",
-  edit: "bg-orange-500/12",
-  delete: "bg-red-500/12",
-  move: "bg-amber-500/12",
-  search: "bg-blue-500/12",
-  execute: "bg-emerald-500/12",
-  think: "bg-violet-500/12",
-  fetch: "bg-teal-500/12",
-  switch_mode: "bg-indigo-500/12",
-  other: "bg-slate-500/12",
+  read: "bg-kind-read/12",
+  edit: "bg-kind-edit/12",
+  delete: "bg-kind-delete/12",
+  move: "bg-kind-move/12",
+  search: "bg-kind-search/12",
+  execute: "bg-kind-execute/12",
+  think: "bg-kind-think/12",
+  fetch: "bg-kind-fetch/12",
+  switch_mode: "bg-kind-switch-mode/12",
+  other: "bg-kind-other/12",
 }
 
 /* The same hue as a solid bar, for the strips that draw one segment per call
    (a parallel batch's lanes, a script's ribbon in `group-style.tsx`). */
 export const KIND_BARS: Record<string, string> = {
-  read: "bg-cyan-500/70",
-  edit: "bg-orange-500/70",
-  delete: "bg-red-500/70",
-  move: "bg-amber-500/70",
-  search: "bg-blue-500/70",
-  execute: "bg-emerald-500/70",
-  think: "bg-violet-500/70",
-  fetch: "bg-teal-500/70",
-  switch_mode: "bg-indigo-500/70",
-  other: "bg-slate-500/60",
+  read: "bg-kind-read/70",
+  edit: "bg-kind-edit/70",
+  delete: "bg-kind-delete/70",
+  move: "bg-kind-move/70",
+  search: "bg-kind-search/70",
+  execute: "bg-kind-execute/70",
+  think: "bg-kind-think/70",
+  fetch: "bg-kind-fetch/70",
+  switch_mode: "bg-kind-switch-mode/70",
+  other: "bg-kind-other/60",
 }
 
 /* One accent per MCP integration, for the chip that names it and the disc the

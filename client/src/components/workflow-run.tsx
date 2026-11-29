@@ -51,7 +51,6 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { TokenSummary } from "@/components/token-usage"
-import { KIND_CHIPS, KIND_COLORS } from "@/components/tool-parts"
 import { extractSubagent, readableStep, toolHeading, toolOutputText } from "@/lib/tools"
 import type { Row, SubagentBatch, SubagentGroup, WorkflowGroup } from "@/lib/transcript-rows"
 import { formatTokens, sumUsage } from "@/lib/tokens"
@@ -930,7 +929,7 @@ function RunHead({
         aria-hidden
         className={cn(
           "flex size-7 shrink-0 items-center justify-center rounded-lg",
-          tint ? EXTRA_BADGE[tint] : cn(KIND_CHIPS.other, KIND_COLORS.other)
+          tint ? EXTRA_BADGE[tint] : "bg-muted text-muted-foreground"
         )}
       >
         <Icon className="size-3.5 group-hover/run:hidden" />

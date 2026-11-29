@@ -624,7 +624,7 @@ const isDirectColor = (value: string) =>
     Two of the tokens a theme can now set (`--composer`, `--surface`) are
     declared in index.css as `color-mix(…)` over other tokens, and a custom
     property's computed value is its *substituted text*, not a colour: reading
-    `--composer` off the root gives back the literal `color-mix(in oklch, …)`.
+    `--composer` off the root gives back the literal `color-mix(in oklab, …)`.
     So the value is assigned to a real property on a throwaway element, whose
     computed value the browser must resolve, and the result is normalized to
     hex through a canvas — the same round-trip `applyThemeColor` uses, and for

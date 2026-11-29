@@ -22,6 +22,7 @@ prompt and its tool descriptions.
 | **Who answers permission prompts** | the autonomy policy | live |
 | **Pause / resume the turn** | the composer's pause toggle (beside Stop), a workflow's hold toggle | live (`_daedalus/session/pause`) |
 | **Continue a turn that failed** | the same toggle, after changing the model | live (`_daedalus/session/resume`) |
+| **Set, pause, resume or clear a goal** | `/goal <objective>`, `/goal pause|resume|clear`, or AIR's `_session/goal` | live; continues only inside a prompt |
 | **Continue a stopped subagent** | the parent agent uses `list_agents`, then `send_message` with the child ID or name | saved child conversation, resumed at a complete step |
 
 Three of those are worth expanding.
@@ -46,6 +47,32 @@ against the new model and the turn carries on. Nothing recovers by itself — th
 fallback model and no long backoff, because which model to move to is the one thing the
 harness cannot guess. A thread with nobody in front of it — a workflow step, a scheduled
 run — never holds; it fails fast, because the run is waiting on the turn to settle.
+
+**A goal keeps a prompt working, and never starts one.** This runtime speaks the
+AIR goal extension the way claude-agent-acp and codex-acp do (`src/goal.ts`):
+advertised at the initialize answer's top-level `_meta.jetbrains.air.goal`,
+controlled by `_session/goal` (`set` takes a trimmed objective of at most 4000
+characters) and by `/goal` prompts, and published as a `session_info_update`
+whose `_meta.jetbrains.air.goal` is the whole snapshot or `null`. The semantics
+are Codex's: while a goal is active the model has `get_goal` and `update_goal`
+and the objective is in its instructions; when a run ends without
+`update_goal` marking it `complete` or `blocked`, the same `session/prompt`
+hands it a short continuation message and goes again, counting `iterations`,
+tokens and time. It stops on the verdict, a pause or clear (read at the next
+step boundary; the turn then ends as `end_turn`), a cancel, a hold — the hold
+is the user's to release, never the loop's — or after
+`DAEDALUS_AGENT_GOAL_MAX_ITERATIONS` runs (default 25), as `limited`; `0` turns
+the continuation off — the goal is still tracked and the tools still offered, but
+a run that stops ends the prompt. A pause that lands as a run ends holds at the
+continuation boundary until a resume (which continues) or a cancel. A `set`
+or `resume` on an idle session only marks the goal active; work happens when
+the harness sends `/goal <objective>` or `/goal resume`. The goal is a record
+in the session log, so load and resume restore it and say it again — before
+answering, because the harness takes the goal a process has published by the
+end of its handshake as the one that stands. A fork keeps the goal but pauses an
+active one (a record appended after the copied log), so the fork does not start a
+continuation of its own. A `/goal` sent while a turn runs is a steer: it changes
+the goal at once and is answered when that turn ends.
 
 **Tool failures have a separate diagnostic log.** Every failed tool call is
 appended to `~/.daedalus-agent/tool-errors.jsonl` (or the configured

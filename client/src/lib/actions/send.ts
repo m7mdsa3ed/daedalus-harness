@@ -12,7 +12,7 @@
 
    Split out of the one 1500-line `useActions` memo; see `lib/actions.ts`. */
 
-import type { AttachmentRef } from "@daedalus/protocol"
+import type { AttachmentRef, GoalAction } from "@daedalus/protocol"
 import { describeError, errorText } from "../errors"
 import { ApiError } from "../settings"
 import { toast } from "../toast"
@@ -427,6 +427,20 @@ export function sendActions(
         recordError(sessionId, error, "Couldn't compact the conversation")
         throw error
       }
+    },
+
+    /** Drive the session's goal (AIR `_session/goal`). Nothing is dispatched:
+        the absolute `goal` event moves the chip, this device's included.
+        `set` and `resume` start work, so they go through `ready()` like a send
+        and bring a retired thread back; `pause` and `clear` act on a running
+        session and refuse without one, like the pause toggle. The caller
+        reports a failure. */
+    async goal(sessionId: string, action: GoalAction, objective?: string) {
+      const socket =
+        action === "set" || action === "resume"
+          ? await threads.for(sessionId).ready()
+          : requireLive(sessionId)
+      await socket.goal(action, objective)
     },
 
     /**

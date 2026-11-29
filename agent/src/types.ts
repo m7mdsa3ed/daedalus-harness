@@ -26,6 +26,8 @@ export interface SessionInfoUpdate {
   sessionUpdate: "session_info_update";
   title?: string;
   updatedAt?: string;
+  /** AIR's goal snapshot rides here (`jetbrains.air.goal`, `goal.ts`). */
+  _meta?: Record<string, unknown>;
 }
 
 export type AnySessionUpdate =

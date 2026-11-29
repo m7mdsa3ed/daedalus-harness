@@ -200,7 +200,7 @@ function SwipeActionButton({
     >
       <span
         className={cn(
-          "grid h-9 w-9 place-items-center rounded-full transition-[background-color,color,transform] duration-150 group-hover:bg-background group-active:scale-95",
+          "grid size-9 place-items-center rounded-full transition-[background-color,color,transform] duration-150 group-hover:bg-background group-active:scale-95",
           ACTION_TONE_CLASS[action.tone ?? "neutral"],
         )}
       >

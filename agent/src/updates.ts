@@ -1,4 +1,5 @@
 import type * as acp from "./acp.js";
+import { publishGoal, type GoalState } from "./goal.js";
 import type { SessionStore, ToolErrorRecord } from "./persistence.js";
 import type { AnySessionUpdate, UpdateParams } from "./types.js";
 
@@ -59,6 +60,14 @@ export class Emitter {
   /** Keep diagnostics out of transcript replay while attributing child calls to their own session. */
   logToolError(record: Omit<ToolErrorRecord, "sessionId">): void {
     this.store.appendToolError({ ...record, sessionId: this.childId ?? this.sessionId });
+  }
+
+  /** The goal snapshot (`goal.ts`): persisted as the session's goal record and
+      said live. Not journaled as an update — it is absolute state, like the
+      hold, and a load or resume says the restored goal again instead of
+      replaying every change it went through. */
+  async publishGoal(goal: GoalState | null): Promise<void> {
+    await publishGoal(this.store, this.sessionId, goal, (u) => this.transient(u));
   }
 
   /** Live-only: notified but not journaled (live progress like terminal deltas). */

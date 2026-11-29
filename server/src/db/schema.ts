@@ -138,6 +138,17 @@ export interface ModelDef {
       decision/completion model whose wire has not been chosen — which the
       adapter refuses to call rather than guessing a protocol. */
   wire?: ModelWire;
+  /** Whether a new thread's first message may be routed to this model
+      (`classify/model.ts`). Opt-in, chat models only: every candidate is a
+      label in a `choice` answer that sums to one, so each one added makes the
+      rest less sure. Absent = never a routing label. */
+  routable?: boolean;
+  /** What a message this model should answer looks like, in one sentence —
+      the label's criterion, read by the decision model as `label - criteria`.
+      Written about the *message*, never the model's capabilities: a
+      capability blurb is what every candidate claims, and the classifier ties.
+      Empty falls back to `description`. */
+  routeCriteria?: string;
 }
 
 /** `{name, value}` pairs — the shape the MCP library already stores. */
@@ -646,9 +657,13 @@ export const projects = pgTable("projects", {
   /** The persona a new thread here starts under; null for none, like `sessions.persona_id`. */
   defaultPersonaId: text("default_persona_id"),
   /** Whether a new thread here may have its first message classified into a
-      persona (`persona-classify.ts`). On unless turned off; the global
+      persona (`classify/persona.ts`). On unless turned off; the global
       `config.classifyPersona: false` turns it off everywhere. */
   defaultClassifyPersona: boolean("default_classify_persona").notNull().default(true),
+  /** Whether a new thread here may have its first message routed to one of its
+      profile's `routable` models (`classify/model.ts`). On unless turned off;
+      the global `config.classifyModel: false` turns it off everywhere. */
+  defaultClassifyModel: boolean("default_classify_model").notNull().default(true),
   /** Which voice backend a call on a thread in this project uses (`voice.ts`);
       the first scope asked. Null = no say, the profile's then the default. */
   defaultVoiceProvider: text("default_voice_provider"),

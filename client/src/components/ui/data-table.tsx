@@ -110,9 +110,9 @@ const ACTION_TONE_SWIPE_BG: Record<
 > = {
   neutral: "",
   primary: "bg-primary text-primary-foreground",
-  success: "bg-success text-white",
-  warning: "bg-warning text-white",
-  danger: "bg-destructive text-white",
+  success: "bg-success text-background",
+  warning: "bg-warning text-background",
+  danger: "bg-destructive text-background",
 };
 
 export interface BulkAction<TData> {
@@ -768,13 +768,13 @@ const MobileCard = React.memo(function MobileCard<TData extends RowData>({
                 <span
                   aria-hidden
                   className={cn(
-                    "flex h-5 w-5 items-center justify-center rounded-full border",
+                    "flex size-5 items-center justify-center rounded-full border",
                     sel
                       ? "border-primary bg-primary text-primary-foreground"
                       : "border-input bg-background",
                   )}
                 >
-                  {sel && <Check className="h-3 w-3" />}
+                  {sel && <Check className="size-3" />}
                 </span>
               ),
               className: ACTION_TONE_SWIPE_BG.primary,

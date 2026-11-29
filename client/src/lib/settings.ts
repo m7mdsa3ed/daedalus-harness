@@ -952,6 +952,12 @@ export interface ModelOption {
   kind?: ModelKind
   /** How a decision/completion model is called. Absent on a chat model. */
   wire?: ModelWire
+  /** Whether a new thread's first message may be routed to this model
+      (`server/src/classify/model.ts`). Chat models only; absent = never. */
+  routable?: boolean
+  /** What a message this model should answer looks like, in one sentence —
+      the routing label's criterion. Empty falls back to `description`. */
+  routeCriteria?: string
 }
 
 /** The kinds a profile's catalogue can hold — one column, so the wire is not
@@ -1086,9 +1092,12 @@ export interface ProjectDefaults {
       that predates personas coming back. */
   personaId?: string
   /** Whether a new thread's first message may pick its persona, on the
-      thread's Small helper model; absent from a server without
+      install's decision model; absent from a server without
       `personaClassify`. */
   classifyPersona?: boolean
+  /** Whether a new thread's first message may pick its model out of the
+      profile's routable ones; absent from a server without `classifyAhead`. */
+  classifyModel?: boolean
   /** Which profile and model a thread here asks each agent with (the `agent` tool). */
   askProfiles: AskProfiles
   /** Voice backend for calls on a thread here; "" or absent = the profile's,
@@ -1207,6 +1216,11 @@ export interface SessionMeta {
   /** Client-only, draft-only: settings picked against the option set the agent
       last advertised (`lib/agent-options`), replayed once session/new answers. */
   configChoices?: Record<string, string | boolean>
+  /** Client-only, draft-only: which classifiable picks the reader made by hand
+      on this draft (`"persona"`, `"model"`). A first message never moves one
+      of these (`server/src/classify/gate.ts`); a value the draft took from its
+      project is not in it. */
+  handPicked?: string[]
   /** Client-only, draft-only: the permission mode picked before the thread
       exists, from the agent's remembered `modes` (`lib/agent-options`). Applied
       by the server right after session/new; once the thread runs, its own

@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { ModelMessage } from "ai";
 import type { UpdateParams } from "./types.js";
+import type { GoalState } from "./goal.js";
 
 export interface IndexEntry {
   sessionId: string;
@@ -69,6 +70,13 @@ interface ModeRecord {
   t: "mode";
   mode: string;
 }
+/* The AIR goal as it last stood (`goal.ts`), `null` once cleared. State
+   like the mode: the last record wins, it survives compaction, and a load
+   restores it and says it again. */
+interface GoalRecord {
+  t: "goal";
+  goal: GoalState | null;
+}
 /* A compaction barrier: on read, messages before it are dropped — the summary
    message that follows it is what the model sees, while the update records
    (the human-readable transcript) are all kept for replay. */
@@ -113,6 +121,7 @@ type Record_ =
   | UpdateRecord
   | CompactRecord
   | ModeRecord
+  | GoalRecord
   | SubagentRecord
   | SubagentMessagesRecord
   | SubagentStatusRecord;
@@ -123,6 +132,8 @@ export interface SessionHistory {
   updates: UpdateParams[];
   /** The last confirmed mode, or null when the session never left default. */
   mode: string | null;
+  /** The goal the session was left with, or null when none stands. */
+  goal: GoalState | null;
   /** What the provider last said the *root* loop's context measured, out of
       the journaled `usage_update`s. Restored on load so a revived thread knows
       how full it already is: a session that comes back at 190k of a 200k
@@ -320,6 +331,10 @@ export class SessionStore {
     this.append(sessionId, { t: "mode", mode });
   }
 
+  setGoal(sessionId: string, goal: GoalState | null): void {
+    this.append(sessionId, { t: "goal", goal });
+  }
+
   appendCompaction(sessionId: string): void {
     this.append(sessionId, { t: "compact" });
   }
@@ -369,6 +384,7 @@ export class SessionStore {
       messages: [],
       updates: [],
       mode: null,
+      goal: null,
       lastTokens: 0,
       subagents: [],
     };
@@ -385,6 +401,7 @@ export class SessionStore {
       else if (record.t === "msg") history.messages.push(record.m);
       else if (record.t === "compact") history.messages = [];
       else if (record.t === "mode") history.mode = record.mode;
+      else if (record.t === "goal") history.goal = record.goal ?? null;
       else if (record.t === "subagent") {
         subagents.set(record.id, {
           id: record.id,
@@ -603,7 +620,20 @@ export class SessionStore {
        lines then follow it, source meta skipped — line 0 is always the
        source's own. */
     this.create(newId, cwd);
-    for (const line of raw.slice(1, cut)) this.appendRaw(newId, line);
+    let goal: GoalState | null = null;
+    for (const line of raw.slice(1, cut)) {
+      this.appendRaw(newId, line);
+      const record = line.includes('"t":"goal"') ? parse(line) : null;
+      if (record?.t === "goal") goal = record.goal ?? null;
+    }
+    /* A fork inherits the goal, never its momentum: an active one would set
+       the fork's first prompt off on a continuation nobody asked it for. It
+       is kept, objective and counters, as paused — the reader sees it and
+       resumes it if that is what the fork is for. Appended, so the copied
+       lines stay byte for byte. */
+    if (goal?.status === "active") {
+      this.setGoal(newId, { ...goal, status: "paused", lastReason: "paused by fork", updatedAt: Date.now() });
+    }
     if (source?.title) this.touch(newId, source.title);
     return newId;
   }

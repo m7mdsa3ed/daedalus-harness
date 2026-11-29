@@ -87,7 +87,7 @@ export function BilledBar({
       <dl className={cn("text-xs", legend === "grid" ? "grid grid-cols-2 gap-x-4 gap-y-1" : "space-y-1")}>
         {shown.map((part) => (
           <div key={part.label} className="flex min-w-0 items-center gap-1.5">
-            <span aria-hidden className="size-2 shrink-0 rounded-[3px]" style={{ background: part.color, ...part.style }} />
+            <span aria-hidden className="size-2 shrink-0 rounded-xs" style={{ background: part.color, ...part.style }} />
             <dt className="min-w-0 flex-1 truncate text-muted-foreground">{part.label}</dt>
             {part.hint && <span className="shrink-0 tabular-nums text-muted-foreground">{part.hint}</span>}
             <dd className="shrink-0 font-medium tabular-nums">{format(part.tokens)}</dd>
@@ -127,7 +127,7 @@ export function Chips({ items, mono = false }: { items: string[]; mono?: boolean
       {[...counts].map(([item, n]) => (
         <span
           key={item}
-          className={cn("max-w-full truncate rounded-md bg-muted px-1.5 py-0.5 text-[11px] leading-4 text-muted-foreground", mono && "font-mono")}
+          className={cn("max-w-full truncate rounded-md bg-muted px-1.5 py-0.5 text-2xs leading-4 text-muted-foreground", mono && "font-mono")}
         >
           {item}
           {n > 1 ? ` ×${n}` : ""}
@@ -219,7 +219,7 @@ export function ReadingHero({
           <Ring percent={cache} className="absolute inset-0 size-12" />
           <span className="flex flex-col items-center leading-none">
             <span className="text-xs font-semibold tabular-nums">{cache}%</span>
-            <span className="mt-0.5 text-[9px] text-muted-foreground">cached</span>
+            <span className="mt-0.5 text-3xs text-muted-foreground">cached</span>
           </span>
         </div>
       )}
@@ -244,7 +244,7 @@ export function Facts({ items }: { items: (Fact | null | false | undefined | "")
     <dl className="grid auto-cols-fr grid-flow-col divide-x rounded-lg bg-muted/50 py-2">
       {shown.map((fact) => (
         <div key={fact.label} className="min-w-0 px-2.5">
-          <dt className="truncate text-[11px] text-muted-foreground">{fact.label}</dt>
+          <dt className="truncate text-2xs text-muted-foreground">{fact.label}</dt>
           <dd className={cn("truncate text-sm font-medium tabular-nums", fact.valueClass)}>{fact.value}</dd>
         </div>
       ))}
@@ -425,7 +425,7 @@ function BreakdownGroup({ title, total, rows }: { title: string; total: number; 
        for it — the composer's popover is narrower than a step's. */
     <div className="@container min-w-0 space-y-1.5">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{title}</span>
+        <span className="text-2xs font-medium tracking-wider text-muted-foreground uppercase">{title}</span>
         <span className="text-sm font-semibold tabular-nums">{formatTokens(total)}</span>
       </div>
       <div className="flex h-1.5 w-full gap-px overflow-hidden rounded-full bg-muted" aria-hidden>
@@ -443,23 +443,23 @@ function BreakdownGroup({ title, total, rows }: { title: string; total: number; 
             title={row.value === null ? `${row.label}: not reported` : `${row.label}: ${row.value.toLocaleString()} (${percent(row.value)})`}
           >
             <div className="flex min-w-0 items-center gap-1.5">
-              <span aria-hidden className="size-2 shrink-0 rounded-[3px]" style={{ background: row.color, opacity: row.value ? 1 : 0.35 }} />
+              <span aria-hidden className="size-2 shrink-0 rounded-xs" style={{ background: row.color, opacity: row.value ? 1 : 0.35 }} />
               <dt className="min-w-0 flex-1 truncate text-muted-foreground">{row.label}</dt>
               {row.value === null ? (
-                <dd className="shrink-0 text-[11px] text-muted-foreground italic">not reported</dd>
+                <dd className="shrink-0 text-2xs text-muted-foreground italic">not reported</dd>
               ) : (
                 <>
                   <dd className="shrink-0 font-medium tabular-nums">
                     {row.approx ? "~" : ""}
                     {formatTokens(row.value)}
                   </dd>
-                  <dd className="hidden w-8 shrink-0 text-end text-[11px] tabular-nums text-muted-foreground @min-[10.5rem]:block">
+                  <dd className="hidden w-8 shrink-0 text-end text-2xs tabular-nums text-muted-foreground @min-[10.5rem]:block">
                     {percent(row.value)}
                   </dd>
                 </>
               )}
             </div>
-            {row.hint && <p className="ps-3.5 text-[10px] leading-3 text-muted-foreground/80">{row.hint}</p>}
+            {row.hint && <p className="ps-3.5 text-3xs leading-3 text-muted-foreground/80">{row.hint}</p>}
           </div>
         ))}
       </dl>

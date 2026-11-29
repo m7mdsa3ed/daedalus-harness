@@ -1,7 +1,9 @@
 # Persona classification on a decision model, not a chat model
 
-_Status: shipped. `persona-classify.ts` runs on the decision lane (`personaLane()` -> `sideTarget("decision")`);
-the text below is the reasoning for moving it off a chat model, which it used to use._
+_Status: shipped, then superseded in shape. Persona classification is now one question of the
+`server/src/classify/` pipeline (with model routing beside it), asked ahead of the send by
+`POST /api/classify` and read by `POST /api/sessions`; `persona-classify.ts` is gone. The text below
+is still the reasoning for asking a decision model rather than a chat model._
 
 ## Why
 

@@ -1,7 +1,14 @@
 # Project routing: a suggest-only chip on the New tab
 
-_Status: proposal. Nothing here is built. It reuses the decision lane that persona classification already
-runs on (`docs/plans/persona-decision.md`); read that first._
+_Status: built, as the third question of the `server/src/classify/` pipeline (`classify/project.ts`).
+What landed differs from the plan below in four ways: there is no `/api/route/project` — the ask is the
+pipeline's `POST /api/classify`, in the same one decision call as persona and model, and the chip reads
+`GET /api/classify/:id/project?key=`; the current project is the escape label `stay` rather than a
+second rule, so "same as current" and "close second" are both just the judge's margin; at most eight
+projects are labelled, the most recently worked in; and there is no `moveDraft` — the chip calls
+`configureDraft(id, {projectId}, true, {suggested: true})`, which re-points the same draft id (so the
+words stay) and does not write the remembered project. Dismissing marks `project` in `handPicked`.
+Feature `projectSuggest`, thresholds `projectDecision` (0.65 / 0.25), `config.classifyProject`._
 
 ## Why
 
@@ -35,7 +42,7 @@ presses it. There is no auto-apply switch in this plan (see Open questions).
 
 ## The call
 
-A module beside `persona-classify.ts`, `server/src/project-route.ts`, deliberately the same shape.
+A third question of the `server/src/classify/` pipeline (`classify/project.ts`), beside the persona and model ones: its own labels, gate and thresholds, the shared judge and the one decision call. Unlike them it only ever suggests (see below), so it reads the ahead answer without applying it.
 
 ```ts
 {

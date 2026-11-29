@@ -92,6 +92,22 @@ export function isToolLayout(value: unknown): value is ToolLayout {
   return TOOL_LAYOUTS.some((layout) => layout === value)
 }
 
+/** The app shell's arrangement: which frame lays out the sidebar, the header
+    and the dock (`lib/shell-layouts.ts` is the registry and holds the copy).
+    The first is the default. */
+export const SHELL_LAYOUT_IDS = ["classic", "rail", "stage"] as const
+export type ShellLayout = (typeof SHELL_LAYOUT_IDS)[number]
+
+/* Each frame's own settings. A key belongs to one layout and is named for it
+   (`classic*`, `rail*`, `stage*`); Settings draws them under the
+   Layout picker only while that layout is the one picked. */
+/** The rail's width: its column and the marks in it scale together. */
+export const RAIL_SIZES = ["compact", "default", "large"] as const
+export type RailSize = (typeof RAIL_SIZES)[number]
+/** How wide Stage's navigator drawer opens. */
+export const STAGE_NAV_WIDTHS = ["narrow", "default", "wide"] as const
+export type StageNavWidth = (typeof STAGE_NAV_WIDTHS)[number]
+
 /** The sidebar's arrangement, and how its list is read. Each tuple's first
     entry is its default; `CHOICES` is what stored values are checked against. */
 export const SIDEBAR_VARIANTS = ["sidebar", "inset"] as const
@@ -294,6 +310,27 @@ export interface LayoutOptions {
    *  click, so a change lands on the next page. */
   earlierPage: EarlierPageSize
 
+  /** Which frame arranges the shell (`SHELL_LAYOUTS`, lib/shell-layouts.ts).
+      The dock is one instance above every frame, so a change keeps its tabs. */
+  shellLayout: ShellLayout
+  /** Classic: a collapsed sidebar slides back over the work while the
+      pointer rests on the window's edge. */
+  classicPeek: boolean
+  /** Classic: fold the sidebar while the window is too narrow for it and
+      the work side by side, and bring it back when the room returns. */
+  classicAutoCollapse: boolean
+  /** Rail: how wide the rail of marks is. */
+  railSize: RailSize
+  /** Rail: the running, needs-you and unread readings on each mark. */
+  railReadings: boolean
+  /** Stage: the palette drawn as a search field across the bar. Off, it is
+      one icon beside the bell. */
+  stageSearch: boolean
+  /** Stage: the trail of the panel in front, beside the brand. */
+  stageCrumbs: boolean
+  /** Stage: the navigator drawer's width. */
+  stageNavWidth: StageNavWidth
+
   /* ── Sidebar ── every key here begins `sidebar` (`isSidebarOption`). */
   /** `sidebar` is a flush rail beside the content; `inset` floats the content
       as a rounded card on the shell's ground. */
@@ -383,6 +420,14 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   historyWindow: "10",
   earlierPage: "20",
   streamSpeed: "natural",
+  shellLayout: "classic",
+  classicPeek: true,
+  classicAutoCollapse: false,
+  railSize: "default",
+  railReadings: true,
+  stageSearch: true,
+  stageCrumbs: true,
+  stageNavWidth: "default",
   sidebarVariant: "sidebar",
   sidebarSort: "recent",
   sidebarFilter: "all",
@@ -423,6 +468,9 @@ const KEYS = Object.keys(LAYOUT_DEFAULTS) as (keyof LayoutOptions)[]
 
 /** The values a plain choice may hold; anything else in storage is dropped. */
 const CHOICES: Partial<Record<keyof LayoutOptions, readonly string[]>> = {
+  shellLayout: SHELL_LAYOUT_IDS,
+  railSize: RAIL_SIZES,
+  stageNavWidth: STAGE_NAV_WIDTHS,
   sidebarVariant: SIDEBAR_VARIANTS,
   sidebarSort: SIDEBAR_SORTS,
   sidebarFilter: SIDEBAR_FILTERS,

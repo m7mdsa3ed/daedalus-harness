@@ -58,7 +58,7 @@ export function SwipeableRow({
   const rightActions: BeuiSwipeAction[] = (onSwipeLeft ?? []).map((action, index) => ({
     id: String(index),
     label: action.label,
-    icon: action.icon ?? <Trash2 className="h-5 w-5" />,
+    icon: action.icon ?? <Trash2 className="size-5" />,
     tone: action.className?.includes("destructive") ? "danger" : "neutral",
     onClick: action.onClick,
   }));
@@ -66,7 +66,7 @@ export function SwipeableRow({
   const leftActions: BeuiSwipeAction[] = (onSwipeRight ?? []).map((action, index) => ({
     id: `right-${index}`,
     label: action.label,
-    icon: action.icon ?? <Pencil className="h-5 w-5" />,
+    icon: action.icon ?? <Pencil className="size-5" />,
     tone: action.className?.includes("destructive") ? "danger" : "neutral",
     onClick: action.onClick,
   }));

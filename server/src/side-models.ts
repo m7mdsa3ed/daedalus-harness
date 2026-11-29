@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { appSettings, db, type ModelDef } from "./db/index.js";
 import { HttpError } from "./http-error.js";
 import { getProfile, listProfiles, type Profile } from "./profiles.js";
+import type { DecisionThresholds } from "./classify/judge.js";
 
 /* ── Side models: one (profile, model) default per lane ──
  *
@@ -185,52 +186,69 @@ export async function sideTarget(
   return { profile, model: resolved.default.model };
 }
 
-/* ── The persona question's thresholds ──
+/* ── Each question's thresholds ──
  *
  * A decision answers with a distribution, so "pick the top label" is not a
  * decision: the pick must clear `minProbability` and beat the runner-up by
- * `margin` (`persona-classify.ts`). They are the persona question's numbers, not
- * the lane's — the lane is install-wide and will have other consumers — so they
- * are their own `app_settings` key, read as defensively as `readStored`: a row
- * somebody hand-edited is the defaults, never a crash on a first send.
+ * `margin` (`classify/judge.ts`). They are each question's numbers, not the
+ * lane's — the lane is install-wide and answers every question the pipeline
+ * asks — so each is its own `app_settings` key, read as defensively as
+ * `readStored`: a row somebody hand-edited is the defaults, never a crash on a
+ * first send.
+ *
+ * The model question starts stricter than the persona one: a wrong persona costs
+ * a tone, a wrong model costs money and capability on every turn after it.
  */
-export interface PersonaDecisionThresholds {
-  minProbability: number;
-  margin: number;
-}
+export type DecisionQuestionName = "persona" | "model" | "project";
+export const DECISION_QUESTIONS: readonly DecisionQuestionName[] = ["persona", "model", "project"];
 
-export const PERSONA_DECISION_DEFAULTS: PersonaDecisionThresholds = { minProbability: 0.5, margin: 0.15 };
-const PERSONA_DECISION_KEY = "personaDecision";
+/** The project question is the strictest, though it only suggests: a chip that
+    is wrong teaches the reader to ignore the chip. */
+export const DECISION_DEFAULTS: Record<DecisionQuestionName, DecisionThresholds> = {
+  persona: { minProbability: 0.5, margin: 0.15 },
+  model: { minProbability: 0.6, margin: 0.2 },
+  project: { minProbability: 0.65, margin: 0.25 },
+};
+/** `personaDecision` predates the other questions, so it keeps its key. */
+const DECISION_KEYS: Record<DecisionQuestionName, string> = {
+  persona: "personaDecision",
+  model: "modelDecision",
+  project: "projectDecision",
+};
 
 const unit = (value: unknown, fallback: number): number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1 ? value : fallback;
 
-export async function readPersonaDecision(): Promise<PersonaDecisionThresholds> {
-  const row = (await db.select().from(appSettings).where(eq(appSettings.key, PERSONA_DECISION_KEY)).limit(1))[0];
-  if (!row) return PERSONA_DECISION_DEFAULTS;
+export async function readDecisionThresholds(question: DecisionQuestionName): Promise<DecisionThresholds> {
+  const defaults = DECISION_DEFAULTS[question];
+  const row = (await db.select().from(appSettings).where(eq(appSettings.key, DECISION_KEYS[question])).limit(1))[0];
+  if (!row) return defaults;
   try {
     const parsed = JSON.parse(row.value) as { minProbability?: unknown; margin?: unknown } | null;
     return {
-      minProbability: unit(parsed?.minProbability, PERSONA_DECISION_DEFAULTS.minProbability),
-      margin: unit(parsed?.margin, PERSONA_DECISION_DEFAULTS.margin),
+      minProbability: unit(parsed?.minProbability, defaults.minProbability),
+      margin: unit(parsed?.margin, defaults.margin),
     };
   } catch {
-    return PERSONA_DECISION_DEFAULTS;
+    return defaults;
   }
 }
 
 /** Store the thresholds; a number outside 0..1 is refused where the person is looking. */
-export async function setPersonaDecision(next: Partial<PersonaDecisionThresholds>): Promise<PersonaDecisionThresholds> {
+export async function setDecisionThresholds(
+  question: DecisionQuestionName,
+  next: Partial<DecisionThresholds>,
+): Promise<DecisionThresholds> {
   for (const [name, value] of Object.entries(next)) {
     if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
       throw new HttpError(`${name} must be a number from 0 to 1`, 400);
     }
   }
-  const merged = { ...(await readPersonaDecision()), ...next };
+  const merged = { ...(await readDecisionThresholds(question)), ...next };
   const value = JSON.stringify(merged);
   await db
     .insert(appSettings)
-    .values({ key: PERSONA_DECISION_KEY, value })
+    .values({ key: DECISION_KEYS[question], value })
     .onConflictDoUpdate({ target: appSettings.key, set: { value } });
   return merged;
 }

@@ -249,6 +249,34 @@ export interface ThreadHold {
   error?: WireError;
 }
 
+/** What a goal can be asked to do over `_session/goal` — the union of what
+    claude-agent-acp (`set`, `clear`), codex-acp (all four) and the Daedalus
+    agent advertise at `_meta.jetbrains.air.goal.actions`. A session offers only
+    the actions its runtime listed (`session_config.goalActions`). */
+export type GoalAction = "set" | "pause" | "resume" | "clear";
+
+/**
+ * A session's long-running goal, as the runtime reports it on a
+ * `session_info_update` at `_meta.jetbrains.air.goal` (AIR goal extension v1),
+ * normalized into one shape. Both the `goal` event and `caught_up` carry it,
+ * the way the hold has one shape. `null` on the wire means no goal.
+ *
+ * Fields beyond `objective` and `status` are each runtime's own and optional:
+ * Claude reports `iterations`/`lastReason` (its Stop-hook judge), Codex
+ * `tokenBudget`/`tokensUsed`/`timeUsedSeconds`. Times are epoch ms.
+ */
+export interface ThreadGoal {
+  objective: string;
+  status: "active" | "paused" | "blocked" | "complete" | "limited";
+  iterations?: number;
+  lastReason?: string | null;
+  tokenBudget?: number | null;
+  tokensUsed?: number;
+  timeUsedSeconds?: number;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
 export interface WireError {
   code: number;
   message: string;
@@ -979,6 +1007,14 @@ export type ThreadCommand =
       `compaction_update` / `compaction_summary_chunk` updates every peer
       already receives and replays — so this has only its `reply`. */
   | { id: number; cmd: "compact" }
+  /** Drive the session's goal. Only an action the runtime listed in
+      `session_config.goalActions`. `set` and `resume` start work, so they
+      go through the harness's own prompt door (a `/goal …` message — queued
+      or steered like any other, so the turn is the harness's), and so do
+      `pause` and `clear` on an idle thread; only into a running turn do
+      they go straight to `_session/goal` (bounded). Answered with `reply`;
+      the outcome is the absolute `goal` event. */
+  | { id: number; cmd: "goal"; action: GoalAction; objective?: string }
   /* ---- the queue ----
      `queue_add` is `prompt` from a client that already knows the thread is
      busy — on an idle thread it drains at once, so there is one path. Queue
@@ -1075,6 +1111,15 @@ export const REPLAY_CHUNK_BYTES = 256 * 1024;
  * step-capped window.
  */
 export const REPLAY_WINDOW_BYTES = 50 * 1024;
+
+/**
+ * The step window a resume is answered with when it cannot be a delta — its
+ * cursor lands inside a run a closed turn's compaction rewrote. A resume asks
+ * for no window (it knows the size of the delta it wants), so without this the
+ * fallback replayed the whole thread. Ten is the client's default
+ * `historyWindow`; `earlier` offers the rest back as for any window.
+ */
+export const RESUME_FALLBACK_STEPS = 10;
 
 /** How many journaled steps one `load_earlier` page returns when the caller
     does not say. A **step** is a turn — the log is cut only at `turn_started`
@@ -1231,6 +1276,16 @@ export type ThreadEvent =
           busy forever. Said after the replay, so the server's word is last.
           Absent means nothing is running. */
       background?: true;
+      /** The session's goal, in the shape the `goal` event carries it — the
+          newest snapshot the runtime reported (`Session.goal`), said after the
+          replay for the same reason `context` is: a windowed replay may hold
+          none, and an older page holds an older one. Absent means no goal. */
+      goal?: ThreadGoal;
+      /** The goal actions the *live* process offers (\`AcpBridge.goalActions\`),
+          the last word over any replayed \`session_config.goalActions\`: a window
+          may not hold the handshake's config, and a retired thread has no
+          process to drive a goal on. Absent means none offered right now. */
+      goalActions?: GoalAction[];
       /** How full the agent says its context window is, from the newest
           `usage_update` this thread has ever produced (`Session.context`).
           Rides here for the same reason the three above do — it is state, not
@@ -1331,6 +1386,11 @@ export type ThreadEvent =
           provider's bill per step" from it. Same carrier and rules as
           `canPause`; absent on an event journaled before it existed. */
       callsVia?: CallsVia;
+      /** Which `_session/goal` actions the runtime advertised at the
+          handshake (`_meta.jetbrains.air.goal.actions`, controlMethod
+          `_session/goal`). Same carrier and rules as `canPause`; absent means
+          no goal controls. */
+      goalActions?: GoalAction[];
     }
   /** A mode, model or reasoning-effort change that landed while a turn was
       running (`AcpBridge.setMode`/`setConfigOption` with a prompt in flight).
@@ -1380,6 +1440,12 @@ export type ThreadEvent =
       turn is. Background work is neither an error nor a hold; it is why a
       thread with nothing in flight is not idle. */
   | { ev: "background"; active: boolean }
+  /** The session's goal changed, or was cleared (`goal: null`). Absolute and
+      live-only like `background`: the snapshot rides a journaled
+      `session_info_update` as well, but the newest is the row's
+      (`Session.goal`), so `caught_up` carries it and a replay never decides
+      it. To every peer including the one that asked. */
+  | { ev: "goal"; goal: ThreadGoal | null }
   /** This thread's agent started driving its project's browser
       (`builtin:browser`, docs/plans/browser.md): said once per thread per
       server boot, on its first tool call, by the `/bm` route — the harness's

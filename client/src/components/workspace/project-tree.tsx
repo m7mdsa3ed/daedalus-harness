@@ -481,9 +481,9 @@ export function ProjectFiles({
                   <span className="flex w-full min-w-0 items-center gap-1.5">
                     <span className="min-w-0 truncate text-xs font-medium">{match.path.slice(match.path.lastIndexOf("/") + 1)}</span>
                     <span className="shrink-0 text-xs text-muted-foreground">:{match.line}</span>
-                    <span className="min-w-0 flex-1 truncate text-right text-[11px] text-muted-foreground">{dirname(match.path)}</span>
+                    <span className="min-w-0 flex-1 truncate text-right text-2xs text-muted-foreground">{dirname(match.path)}</span>
                   </span>
-                  <span className="w-full truncate font-mono text-[11px] text-muted-foreground">{match.text.trim()}</span>
+                  <span className="w-full truncate font-mono text-2xs text-muted-foreground">{match.text.trim()}</span>
                 </button>
               ))}
               {content.data?.truncated && <Note>More lines match than are listed.</Note>}

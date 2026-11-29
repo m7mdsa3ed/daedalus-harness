@@ -461,6 +461,198 @@ await test("the byte budget measures what the wire carries, not the envelope", a
   );
 });
 
+/* ---- seq is a position, not a count: a log may have gaps ---- */
+
+/** Delete rows by seq, the way compacting a closed turn will: what survives
+    keeps its own seq, and nothing is renumbered. */
+async function punch(sessionId: string, seqs: number[]): Promise<void> {
+  await journal.flush();
+  const { and, eq, inArray } = await import("drizzle-orm");
+  await db.delete(schema.sessionEvents)
+    .where(and(eq(schema.sessionEvents.sessionId, sessionId), inArray(schema.sessionEvents.seq, seqs)));
+}
+
+await test("replayFrames honours `to` across a gap and stops", async () => {
+  const s = await owner();
+  for (let i = 0; i < 10; i += 1) journal.append(s, solid(`e${i}`, `c${i}`));
+  await punch(s.id, [2, 3, 4, 5]);
+  assert.deepEqual((await replayed(s.id, 0, 8)).map((e) => e.seq), [0, 1, 6, 7], "nothing at or past the bound");
+  assert.deepEqual((await replayed(s.id, 3)).map((e) => e.seq), [6, 7, 8, 9], "a cursor inside the gap resumes after it");
+});
+
+await test("paging across gaps never sends a row twice", async () => {
+  /* The regression: the cursor used to move by the page's row count, so a page
+     that spanned a gap left the cursor behind the rows it had already read and
+     the next page sent them again. */
+  const s = await owner();
+  const total = REPLAY_CHUNK_SIZE * 2 + 50;
+  for (let i = 0; i < total; i += 1) journal.append(s, solid("z", `c${i}`));
+  await punch(s.id, Array.from({ length: total }, (_, i) => i).filter((i) => i % 3 === 1));
+  const seqs = (await replayed(s.id)).map((e) => e.seq);
+  const expected = Array.from({ length: total }, (_, i) => i).filter((i) => i % 3 !== 1);
+  assert.deepEqual(seqs, expected, "every surviving row once, in order");
+  const bounded = (await replayed(s.id, 0, REPLAY_CHUNK_SIZE + 7)).map((e) => e.seq);
+  assert.deepEqual(bounded, expected.filter((i) => i < REPLAY_CHUNK_SIZE + 7), "and a bound past the first page holds");
+});
+
+await test("earlierPage reads whole turns across a gap", async () => {
+  const s = await owner();
+  for (let n = 0; n < 3; n += 1) turn(s, n, 4, 10); // 6 rows a turn
+  await punch(s.id, [7, 8, 9]); // three of turn 1's four chunks
+  const page = await journal.earlierPage(s.id, 12, 1);
+  assert.equal(page.from, 6);
+  assert.deepEqual(page.events.map((e) => e.ev), ["turn_started", "update", "turn_ended"]);
+  assert.deepEqual(page.events.map((e) => e.seq), [6, 10, 11], "the surviving chunk at its own seq");
+});
+
+/* ---- compaction: a closed turn's runs are written as the events they draw ---- */
+
+/** A thought chunk, the row compaction exists for. */
+const thought = (text: string): ThreadEvent =>
+  ({ ev: "update", update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } } }) as ThreadEvent;
+
+/** A replay as data: key order is jsonb's on one side and the merge's on the
+    other, so two replays are compared parsed, never as bytes. */
+const asData = (events: JournaledEvent[]) => JSON.parse(JSON.stringify(events)) as unknown[];
+
+/** One closed turn of 12 rows — started 0, a thought run 1..3, a tool call 4,
+    a message run 5..8, a tool call 9, a lone chunk 10, ended 11 (offset by
+    the log's length) — answering the `turn_ended` seq. */
+async function mixedTurn(s: JournalOwner, n: number): Promise<number> {
+  journal.append(s, { ev: "turn_started", turnId: `t${n}` } as unknown as ThreadEvent);
+  for (const piece of ["Let", " me", " think"]) {
+    journal.append(s, thought(piece));
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  journal.append(s, solid("a tool", `tool${n}`));
+  for (const piece of ["The", " answer", " is", " 42"]) journal.append(s, update(piece));
+  journal.append(s, solid("another", `tool${n}b`));
+  journal.append(s, update("alone"));
+  const ended = journal.append(s, { ev: "turn_ended", turnId: `t${n}`, stopReason: "end_turn" } as unknown as ThreadEvent);
+  return (ended as { seq: number }).seq;
+}
+
+async function ftsRows(sessionId: string): Promise<{ seq: number; text: string }[]> {
+  await journal.flush(); // the index is written with the rows, at the flush
+  const { sql } = await import("drizzle-orm");
+  const result = await db.execute<{ seq: number; text: string }>(
+    sql`select seq, text from session_events_fts where session_id = ${sessionId} order by seq`,
+  );
+  return result.rows.map((row) => ({ seq: Number(row.seq), text: row.text }));
+}
+
+await test("a compacted turn replays exactly as the read-merged one did", async () => {
+  const s = await owner();
+  await mixedTurn(s, 0);
+  const end = await mixedTurn(s, 1);
+  const before = await replayed(s.id);
+  const result = await journal.compactTurn(s.id, "t1", end);
+  assert.deepEqual(result, { runs: 2, removed: 5 }, "two runs of 3 and 4 rows, one survivor each");
+  const after = await replayed(s.id);
+  assert.deepEqual(asData(after), asData(before), "same events, same seqs, same text and ends");
+  assert.ok(after.every((e) => !("compactedFrom" in e)), "the journal's own field never reaches the wire");
+  assert.equal((await journal.eventsFrom(s.id, 0)).length, 24 - 5, "and the rows are gone");
+});
+
+await test("compaction is idempotent and leaves other turns alone", async () => {
+  const s = await owner();
+  await mixedTurn(s, 0);
+  const end = await mixedTurn(s, 1);
+  await journal.compactTurn(s.id, "t1", end);
+  const rows = (await journal.eventsFrom(s.id, 0)).map((e) => e.seq);
+  assert.deepEqual(await journal.compactTurn(s.id, "t1", end), { runs: 0, removed: 0 }, "nothing left to merge");
+  assert.deepEqual((await journal.eventsFrom(s.id, 0)).map((e) => e.seq), rows);
+  assert.equal(rows.filter((seq) => seq < 12).length, 12, "turn 0 still has every row");
+});
+
+await test("a stale schedule compacts nothing", async () => {
+  /* The log was cleared and refilled between the turn ending and the
+     compaction running, so the seq now names a different conversation. */
+  const s = await owner();
+  const end = await mixedTurn(s, 0);
+  assert.deepEqual(await journal.compactTurn(s.id, "other", end), { runs: 0, removed: 0 }, "another turn's id");
+  assert.deepEqual(await journal.compactTurn(s.id, "t0", end - 1), { runs: 0, removed: 0 }, "a row that is not a turn_ended");
+  assert.equal((await journal.eventsFrom(s.id, 0)).length, 12);
+});
+
+await test("a run past the size cap compacts into the same pieces the read cuts", async () => {
+  const s = await owner();
+  journal.append(s, { ev: "turn_started", turnId: "t0" } as unknown as ThreadEvent);
+  const piece = "y".repeat(Math.ceil(REPLAY_CHUNK_BYTES * 0.6));
+  for (let i = 0; i < 3; i += 1) journal.append(s, thought(piece));
+  const ended = journal.append(s, { ev: "turn_ended", turnId: "t0", stopReason: "end_turn" } as unknown as ThreadEvent);
+  const before = await replayed(s.id);
+  assert.equal(before.length, 4, "turn_started, two pieces, turn_ended");
+  assert.deepEqual(await journal.compactTurn(s.id, "t0", (ended as { seq: number }).seq), { runs: 2, removed: 1 });
+  assert.deepEqual(asData(await replayed(s.id)), asData(before));
+});
+
+await test("a subagent's chunks stay their own run through compaction", async () => {
+  const s = await owner();
+  journal.append(s, { ev: "turn_started", turnId: "t0" } as unknown as ThreadEvent);
+  const child = (text: string) =>
+    ({ ev: "update", sessionId: "sub-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } }) as unknown as ThreadEvent;
+  journal.append(s, update("mine "));
+  journal.append(s, update("too"));
+  journal.append(s, child("child "));
+  journal.append(s, child("says"));
+  const ended = journal.append(s, { ev: "turn_ended", turnId: "t0", stopReason: "end_turn" } as unknown as ThreadEvent);
+  await journal.compactTurn(s.id, "t0", (ended as { seq: number }).seq);
+  const events = await replayed(s.id);
+  assert.deepEqual(events.map(chunkText), ["", "mine too", "child says", ""]);
+  assert.equal((events[2] as { sessionId?: string }).sessionId, "sub-1");
+});
+
+await test("the search index moves with the log", async () => {
+  const s = await owner();
+  const end = await mixedTurn(s, 0);
+  assert.equal((await ftsRows(s.id)).filter((row) => row.text === "The" || row.text === "answer").length, 2, "one row a chunk, before");
+  await journal.compactTurn(s.id, "t0", end);
+  const rows = await ftsRows(s.id);
+  assert.ok(rows.some((row) => row.text === "The answer is 42" && row.seq === 8), "one row the run, at its last seq");
+  assert.ok(rows.some((row) => row.text === "Let me think" && row.seq === 3));
+  assert.ok(!rows.some((row) => row.text === "answer"), "and the chunk rows are gone");
+  assert.ok(rows.some((row) => row.text === "alone"), "a lone chunk keeps its own");
+});
+
+await test("a compaction does not run under a reader, and waits out none", async () => {
+  const s = await owner();
+  const end = await mixedTurn(s, 0);
+  const release = await journal.holdRead(s.id);
+  assert.equal(await journal.compactTurn(s.id, "t0", end), "busy");
+  release();
+  release(); // idempotent
+  assert.deepEqual(await journal.compactTurn(s.id, "t0", end), { runs: 2, removed: 5 });
+});
+
+await test("an unfinished replay holds compaction off until it is returned", async () => {
+  const s = await owner();
+  for (let i = 0; i < REPLAY_CHUNK_SIZE * 2; i += 1) journal.append(s, solid("z", `c${i}`));
+  const end = await mixedTurn(s, 0);
+  const frames = journal.replayFrames(s.id, 0, true);
+  await frames.next(); // one page out, the rest still to come
+  assert.equal(await journal.compactTurn(s.id, "t0", end), "busy");
+  await frames.return(undefined as never);
+  assert.notEqual(await journal.compactTurn(s.id, "t0", end), "busy");
+});
+
+await test("a cursor inside a compacted run is detected; one on its edge is not", async () => {
+  const s = await owner();
+  const end = await mixedTurn(s, 0); // thought run 1..3, message run 5..8
+  assert.equal(await journal.cutsCompactedRun(s.id, 2), false, "nothing is compacted yet");
+  await journal.compactTurn(s.id, "t0", end);
+  assert.equal(await journal.cutsCompactedRun(s.id, 2), true, "mid-run: holds the head, the row holds it all");
+  assert.equal(await journal.cutsCompactedRun(s.id, 3), true, "on the survivor itself");
+  assert.equal(await journal.cutsCompactedRun(s.id, 1), false, "at the run's start, the row is all news");
+  assert.equal(await journal.cutsCompactedRun(s.id, 4), false, "just past it");
+  assert.equal(await journal.cutsCompactedRun(s.id, 6), true, "inside the second run");
+  assert.deepEqual(
+    (await replayed(s.id, 4)).map((e) => e.seq),
+    [4, 8, 9, 10, 11],
+    "a resume past a run reads the gap as a position",
+  );
+});
+
 await test("an event carrying a NUL is journaled, not dropped", async () => {
   const s = await owner();
   journal.append(s, update("before\0after"));
@@ -468,6 +660,26 @@ await test("an event carrying a NUL is journaled, not dropped", async () => {
   const [back] = await journal.eventsFrom(s.id, 0);
   assert.ok(back, "the row landed — unscrubbed, Postgres refuses it with 22P05");
   assert.ok(!JSON.stringify(back).includes("\\u0000"), "and the NUL is gone");
+});
+
+await test("prune drops a log whose newest event predates the cutoff, never a live or a fresh one", async () => {
+  const stale = await owner();
+  const live = await owner();
+  const fresh = await owner();
+  const empty = await owner();
+  for (const s of [stale, live, fresh]) journal.append(s, update("x"));
+  await journal.flush();
+  /* `at` is the write stamp, so age two of the logs by hand: the retention
+     sweep reads it per thread, the newest row deciding. */
+  const { inArray } = await import("drizzle-orm");
+  await db.update(schema.sessionEvents).set({ at: 1_000 }).where(inArray(schema.sessionEvents.sessionId, [stale.id, live.id]));
+  const dropped = await journal.prune(2_000, [live.id]);
+  assert.ok(dropped.includes(stale.id), "the stale log is dropped");
+  assert.ok(!dropped.includes(live.id), "a live thread's log is kept however old");
+  assert.ok(!dropped.includes(fresh.id), "a log written after the cutoff is kept");
+  assert.ok(!dropped.includes(empty.id), "a thread with no log is not stale");
+  assert.equal((await journal.eventsFrom(stale.id, 0)).length, 0, "and its rows are gone");
+  assert.equal((await journal.eventsFrom(live.id, 0)).length, 1);
 });
 
 console.log(`\n${passed} passed${failures.length ? `, ${failures.length} failed: ${failures.join(", ")}` : ""}`);

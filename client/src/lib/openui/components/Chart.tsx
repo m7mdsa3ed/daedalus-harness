@@ -276,9 +276,9 @@ function HeatmapPlot({ labels, series }: { labels: string[]; series: { name: str
               <span
                 key={columnIndex}
                 role="cell"
-                className="flex aspect-square min-h-4 items-center justify-center rounded-[4px] text-[0.6875rem] tabular-nums text-foreground"
+                className="flex aspect-square min-h-4 items-center justify-center rounded-[4px] text-2xs tabular-nums text-foreground"
                 style={{
-                  background: live ? `color-mix(in oklch, var(--chart-1) ${intensity}%, var(--muted))` : "var(--muted)",
+                  background: live ? `color-mix(in oklab, var(--chart-1) ${intensity}%, var(--muted))` : "var(--muted)",
                   opacity: live ? 1 : 0.45,
                 }}
                 title={`${label}, ${s.name}: ${live ? value : "no value"}`}

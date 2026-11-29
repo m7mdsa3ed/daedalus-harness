@@ -49,7 +49,7 @@ import { databaseUrl, getConfig, loadConfig } from "./config.js";
 import { WEB_SEARCH_SERVER_NAME, toMcpServerEnv } from "./websearch.js";
 import { pruneWebSearchUsage, recordWebSearchUsage } from "./websearch-usage.js";
 import { KNOWLEDGE_SERVER_NAME, toKnowledgeServerEnv } from "./knowledge-db.js";
-import { AcpBridge, resolveAgentSpawn, spawnProcess, toWireError, type BridgeHost, type ConfigNoticeLabel, type SpawnSpec } from "./acp-bridge.js";
+import { AcpBridge, isGoalCommand, planGoalAction, resolveAgentSpawn, sameGoal, spawnProcess, toWireError, type BridgeHost, type ConfigNoticeLabel, type SpawnSpec } from "./acp-bridge.js";
 import { archiveAgentSessions } from "./session-archive.js";
 import { AcpPool, detachAllConnections, flushAllProcessStates, pool, type AcpConnection } from "./acp-connection.js";
 import { makeBridgeHost, makeCallThread } from "./bridge-host.js";
@@ -74,10 +74,12 @@ import {
   type AttachmentRef,
   type HistoryLost,
   type CancelReply,
+  type GoalAction,
   type PendingItem,
   type PromptReply,
   type StagedConfig,
   type ThreadEvent,
+  type ThreadGoal,
   type ThreadStatus,
   type TpsStats,
   type WireError,
@@ -300,6 +302,13 @@ export interface Session {
   context: acp.UsageUpdate | null;
   /** Min/max measured turn rate and its weighted-average inputs. */
   tps: TpsStats | null;
+  /** The goal the runtime last reported (AIR `_session/goal`), normalized —
+      current state, so `caught_up` hands it over after the replay rather than
+      leaving it to a window that may not hold the snapshot. In memory only:
+      Codex re-publishes its persisted goal on load and resume, and Claude's
+      lives and dies with its process, so a row would only ever be stale. Set
+      by `emit` from the bridge's absolute `goal` event; null = none. */
+  goal: ThreadGoal | null;
   /** Events ever journaled for this session. `cursor` is an index into this,
       not into any array — the log itself is a table (see session-journal.ts),
       so nothing about a long thread is held in memory. */
@@ -663,8 +672,10 @@ export interface SessionEvents {
   onElicitationRequest?: (session: Session) => void;
   /** `error` is the error the prompt failed with, when it failed. `promptText`
       is the message that opened the turn, so a notification can say what was
-      asked and not merely that something finished. */
-  onTurnEnd?: (session: Session, error?: unknown, promptText?: string) => void;
+      asked and not merely that something finished. `reply` is the prose the
+      turn closed on (`AcpBridge.closingProse`), so it can be read for a
+      question to the reader (`classify/turn-end.ts`). */
+  onTurnEnd?: (session: Session, error?: unknown, promptText?: string, reply?: string) => void;
   /** The process is gone — retired, collapsed, or the thread deleted. Fired
       for every session, live or not; the workflow runner cancels whatever this
       thread was orchestrating. */
@@ -922,6 +933,7 @@ export class SessionManager {
         project: null,
         liveAcpSessionId: null,
         historyLost: null,
+        goal: null,
         /* Picked up where the last process left it, because the rows it wrote
            are still there — see SessionJournal.nextSeqBySession for why a
            count that restarted at 0 would collide. */
@@ -1376,6 +1388,13 @@ export class SessionManager {
         };
       }
     }
+    /* The goal is absolute, so the session keeps the newest and a repeat says
+       nothing — a respawn's handshake restates it, and a runtime may publish
+       the same snapshot twice. Live-only: never buffered, never journaled. */
+    if (event.ev === "goal") {
+      if (sameGoal(session.goal, event.goal)) return;
+      session.goal = event.goal;
+    }
     if (session.loadBuffer && JOURNALED.has(event.ev)) {
       session.loadBuffer.push([event, except, mirrored]);
       return;
@@ -1465,6 +1484,10 @@ export class SessionManager {
          a user who was still reading the answer. */
     }
     const out = JOURNALED.has(event.ev) ? this.log.append(session, event) : event;
+    /* A closed turn's streamed runs are rewritten as the events they draw
+       (`SessionJournal.compactTurn`), off this path. Only the thread's own
+       turn: a mirrored one is a step's, compacted under the step's thread. */
+    if (out.ev === "turn_ended" && !mirrored) this.log.scheduleCompaction(session.id, out.turnId, out.seq);
     const subs = this.subscribers.get(session.id);
     if (subs) for (const fn of subs) fn(out);
     this.publishStatus(session, event);
@@ -2118,6 +2141,7 @@ export class SessionManager {
       lastTurnError: null,
       context: null,
       tps: null,
+      goal: null,
       eventCount: 0,
       stderr: [],
       stderrCount: 0,
@@ -3979,7 +4003,10 @@ export class SessionManager {
        boundary, so the sender must not draw one of its own. */
     /* A persona change waiting to be said rides this prompt, whichever door
        it came through — a send, a drained queue row, a steer. */
-    const suffix = session.personaPending
+    /* Never onto a `/goal` command: the runtime reads the message's whole text
+       as the objective, so the note would become part of the goal. It waits
+       for the next message instead. */
+    const suffix = session.personaPending && !isGoalCommand(text)
       ? personaSwitchBlock(session.personaId ? await personaLibrary.get(session.personaId) : null)
       : undefined;
     const { deferred } = await bridge.prompt(text, peer, turnId, { ...opts, suffix });
@@ -4109,6 +4136,32 @@ export class SessionManager {
     const result = await bridge.resume();
     if (session.bridge !== bridge || session.exited) throw new Error("the agent process is gone");
     return result;
+  }
+
+  /**
+   * Drive the thread's goal (AIR `_session/goal`). Gated on what this
+   * runtime advertised (`planGoalAction`), then one of two doors. A `/goal …`
+   * message through `prompt` — the composer's own door, queued behind a
+   * running turn, so the turn it opens is the harness's to count, journal and
+   * settle — for `set` and `resume`, and for `pause` and `clear` on an idle
+   * thread, where a runtime may answer the control request with a turn of its
+   * own. Into a running turn — ours, or the runtime's own goal continuation
+   * (`AcpBridge.goalWorking`) — `pause` and `clear` are the control request
+   * itself (`AcpBridge.requestGoal`, bounded). No origin peer: nobody drew the
+   * bubble, so every peer is told by `turn_started`. Either way the outcome is
+   * the runtime's next snapshot, the `goal` event.
+   */
+  async goal(id: string, action: GoalAction, objective?: string): Promise<PromptReply | Record<string, never>> {
+    const session = this.requireSession(id);
+    const bridge = await this.whenSpawnable(session);
+    /* A goal continuing on the runtime's own turns is a running turn too: a
+       `/goal pause` prompt would wait for Codex's turn slot behind the very
+       work it means to stop, where the request does not. */
+    const plan = planGoalAction(bridge.goalActions, action, objective, bridge.promptActive || bridge.goalWorking);
+    if (plan.via === "prompt") return await this.prompt(id, plan.text);
+    const reply = await bridge.requestGoal(plan.action);
+    if (session.bridge !== bridge || session.exited) throw new Error("the agent process is gone");
+    return reply;
   }
 
   queueSteer(id: string, itemId: string): Promise<{ turnId: string }> {
@@ -4576,6 +4629,7 @@ export class SessionManager {
     queueClear: (id) => this.queueClear(id),
     stopTurn: (id, reclaim) => this.stopTurn(id, reclaim),
     resumeTurn: (id) => this.resumeTurn(id),
+    goal: (id, action, objective) => this.goal(id, action, objective),
     enrichError: (session, error) => enrichError(session, error),
   });
 

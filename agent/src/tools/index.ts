@@ -12,6 +12,7 @@ import { makeTaskTool, taskMeta } from "./task.js";
 import { makeAgentMessageTools } from "./agent-messages.js";
 import { SEARCH_TOOL, searchToolsMeta } from "./tool-search.js";
 import { makeReplTool, NOT_IN_REPL, REPL_TOOL, replAvailable, replMeta } from "./repl.js";
+import { getGoalMeta, makeGoalTools, updateGoalMeta } from "./goal.js";
 
 export type { ToolMeta, ToolRuntime } from "./context.js";
 
@@ -69,6 +70,8 @@ export function buildTools(rt: ToolRuntime, opts: BuildToolsOptions = {}): Built
     [SEARCH_TOOL]: searchToolsMeta,
     list_agents: { kind: "other", title: () => "List subagents" },
     [REPL_TOOL]: replMeta,
+    get_goal: getGoalMeta,
+    update_goal: updateGoalMeta,
     send_message: {
       kind: "other",
       title: (input) => `Message subagent: ${String(inputOf(input).agent ?? "agent")}`,
@@ -107,6 +110,11 @@ export function buildTools(rt: ToolRuntime, opts: BuildToolsOptions = {}): Built
   if (delegate) {
     tools.task = makeTaskTool(rt);
     Object.assign(tools, makeAgentMessageTools(rt));
+  }
+  /* The goal is the session's, so a subagent loop never marks it. Offered in
+     plan mode too: deciding a goal is blocked writes nothing. */
+  if (!opts.subagent && rt.session.goal?.status === "active") {
+    Object.assign(tools, makeGoalTools(rt));
   }
   /* Last, over everything — built-ins, MCP, the subagent's own set — because
      what reaches the model is the request's size and no single tool is the

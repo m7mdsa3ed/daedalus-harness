@@ -357,7 +357,7 @@ export function WebPanel({ api, params }: IDockviewPanelProps<WebPanelParams>) {
           >
             <button type="button" className="flex min-w-0 max-w-40 items-center gap-1.5 outline-none" onClick={() => open(tab.path)}>
               <span className="truncate">{tab.name}</span>
-              {tab.hint && <span className="truncate text-[11px] text-muted-foreground">{tab.hint}</span>}
+              {tab.hint && <span className="truncate text-2xs text-muted-foreground">{tab.hint}</span>}
             </button>
             <button
               type="button"

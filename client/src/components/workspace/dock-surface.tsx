@@ -23,7 +23,7 @@ import {
 } from "@/components/workspace/dock-context"
 import type { DockController } from "@/components/workspace/dock"
 import { useRouteDrop } from "@/components/workspace/dock-drop"
-import { syncHeaderOverlap } from "@/components/workspace/dock-header"
+import { subscribeAppHeader, syncHeaderOverlap } from "@/components/workspace/dock-header"
 import { PanelContainer } from "@/components/workspace/panel-container"
 import { PanelTab } from "@/components/workspace/panel-tab"
 import { PagePanel } from "@/components/workspace/page-panel"
@@ -451,14 +451,22 @@ export function WorkspaceDock({
          first measured with — on a phone, half the width, which draws the tab
          over against the right edge and never corrects itself. */
       const headerResize = new ResizeObserver(syncOverlap)
-      const header = document.querySelector<HTMLElement>("[data-app-header]")
-      if (header) {
+      const observeHeader = () => {
+        headerResize.disconnect()
+        const header = document.querySelector<HTMLElement>("[data-app-header]")
+        if (!header) return
         headerResize.observe(header)
         for (const cluster of header.querySelectorAll<HTMLElement>(
           "[data-header-left], [data-header-right]"
         ))
           headerResize.observe(cluster)
       }
+      observeHeader()
+      /* A shell layout swap mounts a new header under this same dock. */
+      const stopHeader = subscribeAppHeader(() => {
+        observeHeader()
+        syncOverlap()
+      })
       queueMicrotask(sync)
       apiRef.current = api
       onReady(api)
@@ -467,6 +475,7 @@ export function WorkspaceDock({
         if (overlapFrame !== undefined) cancelAnimationFrame(overlapFrame)
         window.removeEventListener("resize", syncOverlap)
         headerResize.disconnect()
+        stopHeader()
         disposables.forEach((disposable) => disposable.dispose())
       }
     },

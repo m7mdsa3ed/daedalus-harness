@@ -146,7 +146,7 @@ export function ScriptRibbon({ tools }: { tools: ToolItem[] }) {
               title={`${index + 1}/${tools.length} · ${tool.title}${running ? " · running" : ""}`}
               style={{ "--lane-i": index } as React.CSSProperties}
               className={cn(
-                "harness-lane min-w-px flex-1 rounded-[2px] first:rounded-s-full last:rounded-e-full",
+                "harness-lane min-w-px flex-1 rounded-xs first:rounded-s-full last:rounded-e-full",
                 barOf(tool, tool.status === "failed", running)
               )}
             />

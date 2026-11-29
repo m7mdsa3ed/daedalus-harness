@@ -2,10 +2,12 @@ import type * as acp from "@daedalus/acp"
 import type {
   AttachmentRef,
   CallsVia,
+  GoalAction,
   QueuedMessage,
   QuotaSnapshot,
   SessionUpdate,
   StagedConfig,
+  ThreadGoal,
   ThreadRetry,
   TurnChanges,
   TurnTick,
@@ -80,6 +82,7 @@ export type Action =
           | "skillIds"
           | "commandIds"
           | "isolate"
+          | "handPicked"
         >
       >
       /** Present when the draft moves to a project on another server: the
@@ -125,6 +128,13 @@ export type Action =
       Absolute, from the `background` event and the `background` field of
       `caught_up`. */
   | { type: "background"; id: string; active: boolean }
+  /** The session's goal, or none (`goal: null`). Absolute, from the `goal`
+      event and the `goal` field of `caught_up`. */
+  | { type: "goal"; id: string; goal: ThreadGoal | null }
+  /** The goal actions the live process offers. Absolute, from `caught_up`
+      (and a `load_earlier` re-fold putting back what stood) — where
+      `session_config.goalActions` is the replay's word, this is the server's. */
+  | { type: "goal-actions"; id: string; goalActions: GoalAction[] }
   /** The thread's agent is on this tab of its project's browser
       (`browser_activity`). Live-only: never journaled, never replayed. */
   | { type: "browser-activity"; id: string; projectId: string; tabId: string }
@@ -241,6 +251,8 @@ export type Action =
       canPause?: boolean
       canCompact?: boolean
       callsVia?: CallsVia
+      /** Not the hole above: absent means no goal controls. */
+      goalActions?: GoalAction[]
     }
   | { type: "mode"; id: string; modeId: string }
   | { type: "config-options"; id: string; configOptions: acp.SessionConfigOption[] }
@@ -808,6 +820,7 @@ export function reducer(state: State, action: Action): State {
         canPause: action.canPause ?? thread(state, action.id).canPause,
         canCompact: action.canCompact ?? thread(state, action.id).canCompact,
         callsVia: action.callsVia ?? thread(state, action.id).callsVia,
+        goalActions: action.goalActions ?? [],
       })
     case "paused":
       return withThread(state, action.id, {
@@ -824,6 +837,19 @@ export function reducer(state: State, action: Action): State {
       /* No-op when unchanged: the event is only sent on a transition, but a
          `caught_up` says it every attach. */
       return t.background === action.active ? state : withThread(state, action.id, { background: action.active })
+    }
+    case "goal": {
+      const t = thread(state, action.id)
+      /* No-op when there was none and still is: `caught_up` says it on every
+         attach. */
+      return t.goal === null && action.goal === null ? state : withThread(state, action.id, { goal: action.goal })
+    }
+    case "goal-actions": {
+      const t = thread(state, action.id)
+      const same =
+        t.goalActions.length === action.goalActions.length &&
+        t.goalActions.every((a, i) => a === action.goalActions[i])
+      return same ? state : withThread(state, action.id, { goalActions: action.goalActions })
     }
     case "browser-activity":
       return withThread(state, action.id, {

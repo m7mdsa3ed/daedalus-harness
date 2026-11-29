@@ -92,11 +92,16 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   separate socket by design**, not a multiplex of `/ws`/`/terminal`/the browser socket
   (head-of-line blocking, per-socket backpressure and deflate, per-thread close codes, ladder
   and cursor). → `docs/protocol.md` "Server events".
-- **A run of streamed chunks is replayed as the one event it draws, and the merge is a
-  read** (`coalescedPage`) — never an append, because a cursor resuming *inside* a run has
-  to be answerable, and it is only answerable from rows nothing merged. The merged event
-  stands at its run's **last** seq. Downstream of it, what spans the log is counted in seqs
-  and never in events: `EarlierPage.from`, and the replay's progress.
+- **A run of streamed chunks is replayed as the one event it draws: an open turn is merged
+  when it is read, a closed turn is compacted in place** (`coalescedPage`, `compactTurn`).
+  Never at append, because a cursor resuming *inside* a live run has to be answerable from
+  rows nothing merged. After `turn_ended` the runs are rewritten as the events the read
+  would send, at the run's **last** seq, and the rest of the run's rows go. **Seq gets gaps
+  and is never renumbered**, so every reader moves by seq, never by row count. A resume whose
+  cursor lands inside a compacted run (`compactedFrom < cursor`) is answered as a fresh
+  window. A replay holds `holdRead` for its length, and compaction never runs under one.
+  Downstream, what spans the log is counted in seqs and never in events: `EarlierPage.from`,
+  and the replay's progress. → `docs/plans/journal-compaction.md`.
 - **A restart keeps the journal and drops the load's narration, not the other way round**
   (`restart.kept`): the clear is what made a setting change cost every peer a rebuild, and it
   took the turn boundaries `rewindPoint`, the turn rail and every window are read from with
@@ -166,6 +171,19 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   write is what is delayed — down to the last step whose tool calls all came back. An
   assistant message carrying a call with no result is what the next `session/load` hands back
   to a provider that rejects it.
+- **A goal is the runtime's; the harness reads it, drives it and draws it** (AIR
+  `_session/goal`, feature `sessionGoal`). The offer is the `initialize` answer's **top-level**
+  `_meta.jetbrains.air.goal` (`session_config.goalActions`), the goal is the snapshot on a
+  `session_info_update` — absolute and live-only as the `goal` event, newest on `caught_up`,
+  and a respawn says only what *this* process published by the end of its handshake. `set` and
+  `resume` go through the prompt door as a `/goal …` message (queued, counted, no persona note),
+  and so do `pause` and `clear` on an idle thread — a runtime may answer the direct request with
+  a turn of its own; only into a running turn (ours, or the runtime continuing the goal on its own) are they the request, bounded and never cancelled.
+  A `/goal` row is never joined to another by Send now. **An `active` goal with no prompt of ours
+  in flight is background work** (Codex continues on turns of its own), except after a cancelled
+  or failed turn, on a closed process, or on a runtime that advertises `daedalus/goal-in-prompt`
+  — the Daedalus agent, whose continuation lives inside the one `session/prompt`.
+  → `docs/protocol.md` "Goals".
 - **Subagents: the store is flat, the transcript is a tree.** Ownership is resolved in one
   place and lands as `parentId`; consumers reading `thread.items` must ignore `parentId`
   items where the thread's own are meant. OpenCode's children are read off the side of the
@@ -506,18 +524,26 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   one of these drags is in flight (`html[data-route-drag]`, `index.css`), or the drop fell through it.
 - **Sidebar order and the period a row is filed under are `activityAt` — the last turn, never
   `createdAt`. Reading is not activity.** Pinned and Recents are shortcuts, not places.
-- **The sidebar has two contents and the *active panel* picks, never a route match of its
-  own.** Settings sections are its content while the panel in front of you is a settings page
-  (`sidebar/settings-nav.tsx`); threads otherwise. This was tried and reverted once, when the
-  sidebar read `/settings` directly and a settings tab open beside a chat rewrote the sidebar
-  of the chat you were reading. What makes it correct is that **the dock writes the focused
-  panel's path to the URL** (`onDidActivePanelChange`), so the route *is* the active panel's
-  descriptor — focusing the chat gives the threads back on the same gesture, and focusing a
-  terminal navigates nowhere, which is why the sidebar does not change under one. Settings
-  therefore carries **no second sidebar of its own**; the in-page `SectionPicker` survives for
-  the one surface the sidebar cannot reach, a phone, where it is a drawer that closed when you
-  tapped Settings — and that gate is `isMobile` (the device), never the panel's width, because
-  a narrow settings panel on a desktop still has the sidebar beside it.
+- **The shell's arrangement is a frame, picked by the reader; the dock is one instance above
+  it.** `layoutOptions.shellLayout` (device-local, Settings > Appearance > Interface > Shell)
+  picks a frame from `SHELL_LAYOUTS` (`lib/shell-layouts.ts`: classic, rail, stage). A
+  frame is **pure arrangement over shared parts** (`components/shell/`: `BrandRow`,
+  `NavContent`, `FooterIcons`, `HeaderBand`/`HeaderControls`, `DockSlot`) fed one bound
+  `ShellFrameProps`; `AppShell` keeps every effect, the provider, the palette and the dialogs.
+  **The dock is never a frame's child**: `AppShell` portals the one `WorkspaceDock` into a host
+  element that is *moved* into whichever `DockSlot` is mounted, so a swap keeps every tab,
+  connection and scroll. A frame renders exactly one `DockSlot` and one `HeaderBand` in the
+  slot's positioned box, keeps the navigation reachable on a phone, and toggles it only through
+  the provider (`toggleSidebar`, on the rebindable `sidebar` chord; a drawer claims the desktop
+  state with `useTransientSidebar` rather than writing the persisted column). **Wherever a
+  frame draws navigation it has the same two contents**, the thread list or the settings
+  sections (`sidebar/settings-nav.tsx`), and **the reader picks, never the route or the active
+  panel**: the gear swaps in the sections and "Back to threads" swaps them out (stepping a
+  settings tab Back, `dock.goBack`), held once in `AppShell` (`settingsNav`), so every frame
+  shows the same choice and a layout switch keeps it. A section row is what opens a page, in
+  the tab in front. Settings carries **no second sidebar of its own**; the in-page
+  `SectionPicker` survives for a phone, gated on `isMobile` (the device), never the panel's
+  width. See `docs/client.md` "Shell layouts".
 - **A settings group is a card, and a box inside one is `INSET`** (`settings/primitives.tsx`):
   a caption in small caps above a bordered, filled, `shadow-sm` box whose rows are divided by
   hairlines. The inset is the **card's**, not the row's — pages put raw elements into a `Group`

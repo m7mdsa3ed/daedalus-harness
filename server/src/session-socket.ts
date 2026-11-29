@@ -1,11 +1,11 @@
 import { WebSocket } from "ws";
 import type * as acp from "./acp.js";
-import type { CancelReply, EarlierPage, PromptReply, StagedConfig, ThreadCommand, ThreadEvent, ThreadHold, ThreadRetry, TpsStats, WireError } from "./protocol.js";
+import type { CancelReply, EarlierPage, GoalAction, PromptReply, StagedConfig, ThreadCommand, ThreadEvent, ThreadGoal, ThreadHold, ThreadRetry, TpsStats, WireError } from "./protocol.js";
 import { toWireError } from "./acp-bridge.js";
 import { queueItems } from "./session-queue.js";
 import type { SessionJournal } from "./session-journal.js";
 import type { Peer, Session } from "./sessions.js";
-import { childRequest, REPLAY_WINDOW_BYTES } from "./protocol.js";
+import { childRequest, REPLAY_WINDOW_BYTES, RESUME_FALLBACK_STEPS } from "./protocol.js";
 
 /* The hold, in the one shape the `paused` event carries it (`AcpBridge.hold`),
    so an attaching peer and a live one can never disagree about why a turn is
@@ -42,6 +42,20 @@ function contextFields(session: Session): { context?: acp.UsageUpdate } {
 
 function tpsFields(session: Session): { tps?: TpsStats } {
   return session.tps ? { tps: session.tps } : {};
+}
+
+/* And the goal, for the reason the context reading is handed over: the
+   snapshots ride journaled `session_info_update`s, so a window may hold none
+   and an older page an older one. The session's newest wins, said last. */
+function goalFields(session: Session): { goal?: ThreadGoal; goalActions?: GoalAction[] } {
+  /* What the live process offers, which is the last word over a replayed
+     `session_config`: a windowed attach may hold none, and a retired thread's
+     journal holds the offer of a process that is gone. No process, no field. */
+  const actions = session.bridge?.goalActions ?? [];
+  return {
+    ...(session.goal ? { goal: session.goal } : {}),
+    ...(actions.length > 0 ? { goalActions: [...actions] } : {}),
+  };
 }
 
 /* And whether background work is still running — a workflow this thread's
@@ -93,6 +107,10 @@ export interface SocketHost {
   stopTurn(id: string, reclaim: boolean): Promise<CancelReply>;
   /** Continue a held turn, taking a staged change first when there is one. */
   resumeTurn(id: string): Promise<{ paused: boolean }>;
+  /** Drive the goal: gated on the runtime's advertised actions, `set`/`resume`
+      (and an idle `pause`/`clear`) through the prompt door, `pause`/`clear`
+      into a running turn as `_session/goal`. */
+  goal(id: string, action: GoalAction, objective?: string): Promise<PromptReply | Record<string, never>>;
   enrichError(session: Session, error: WireError): WireError;
 }
 
@@ -202,6 +220,36 @@ export class SessionSocket {
        and let `attached.from` tell the truth: `from: 0` is the client's cue to
        reset and rebuild. */
     if (cursor > session.eventCount) cursor = 0;
+    /* Held from here to the end of the replay, so the log the decisions below
+       are made against is the log that is sent (`SessionJournal.holdRead`). */
+    const release = await this.host.journal.holdRead(session.id);
+    try {
+      return await this.attachReplay(session, peer, ws, cursor, to, batch, opts);
+    } finally {
+      release();
+    }
+  }
+
+  private async attachReplay(
+    session: Session,
+    peer: Peer,
+    ws: WebSocket,
+    cursor: number,
+    to: number,
+    batch: boolean,
+    opts: { window?: number },
+  ): Promise<string | null> {
+    /* And a cursor inside a run that a closed turn's compaction has since
+       rewritten as one row: the client holds the run's head and the row holds
+       all of it, so a delta would draw the head twice. Answered as a fresh
+       window, which is what `attached.from` tells the client to rebuild from. */
+    let window = opts.window && opts.window > 0 ? opts.window : 0;
+    if (cursor > 0 && (await this.host.journal.cutsCompactedRun(session.id, cursor))) {
+      cursor = 0;
+      /* The client asked for a delta, so it named no window; without one this
+         rebuild would be the whole thread. */
+      window ||= RESUME_FALLBACK_STEPS;
+    }
     const resumed = cursor > 0;
 
     /* A client that named a window wants the tail, not the thread: an archive
@@ -222,7 +270,6 @@ export class SessionSocket {
        turn takes the log's headless start along with it — is that method's, and
        the reasoning is written there. */
     const journal = this.host.journal;
-    const window = opts.window && opts.window > 0 ? opts.window : 0;
     const from = resumed ? cursor : await journal.windowStart(session.id, window, REPLAY_WINDOW_BYTES);
 
     this.send(peer, {
@@ -250,7 +297,7 @@ export class SessionSocket {
        rebuild itself; a client that says it can unroll a chunk gets the whole
        replay in a handful of frames instead. Frames come out pre-serialized
        (see `replayFrames`), so they go straight onto the socket. */
-    for await (const frame of journal.replayFrames(session.id, from, batch, to)) {
+    for await (const frame of journal.replayFrames(session.id, from, batch, to, true)) {
       /* The peer went away mid-replay. Without this the generator keeps paging
          SQLite and serializing frames for a socket nobody is on the other end
          of — the whole window, for nothing. */
@@ -277,6 +324,7 @@ export class SessionSocket {
       ...stagedFields(session),
       ...contextFields(session),
       ...tpsFields(session),
+      ...goalFields(session),
       ...backgroundFields(session, this.host),
     });
     /* Caught up: everything held while the replay was on the wire goes out now,
@@ -346,9 +394,30 @@ export class SessionSocket {
     // Same clamp as `attach`: a cursor past the end of the log means the log
     // shrank under the client, and `from: 0` is its cue to rebuild.
     if (cursor > to) cursor = 0;
-    const resumed = cursor > 0;
     const journal = this.host.journal;
-    const window = opts.window && opts.window > 0 ? opts.window : 0;
+    // Held across the decision and the replay, as `attach` does — see there.
+    const release = await journal.holdRead(session.id);
+    try {
+      yield* this.snapshotReplay(session, cursor, to, opts);
+    } finally {
+      release();
+    }
+  }
+
+  private async *snapshotReplay(
+    session: Session,
+    cursor: number,
+    to: number,
+    opts: { window?: number },
+  ): AsyncGenerator<string> {
+    const journal = this.host.journal;
+    // And the same compacted-run check and fallback window as `attach` — see there.
+    let window = opts.window && opts.window > 0 ? opts.window : 0;
+    if (cursor > 0 && (await journal.cutsCompactedRun(session.id, cursor))) {
+      cursor = 0;
+      window ||= RESUME_FALLBACK_STEPS;
+    }
+    const resumed = cursor > 0;
     const from = resumed ? cursor : await journal.windowStart(session.id, window, REPLAY_WINDOW_BYTES);
 
     const attached: ThreadEvent = {
@@ -365,7 +434,7 @@ export class SessionSocket {
     };
     yield `{"attached":${JSON.stringify(attached)},"frames":[`;
     let first = true;
-    for await (const frame of journal.replayFrames(session.id, from, true, to)) {
+    for await (const frame of journal.replayFrames(session.id, from, true, to, true)) {
       yield first ? frame : `,${frame}`;
       first = false;
     }
@@ -379,6 +448,7 @@ export class SessionSocket {
       ...stagedFields(session),
       ...contextFields(session),
       ...tpsFields(session),
+      ...goalFields(session),
       ...backgroundFields(session, this.host),
     };
     yield `],"caughtUp":${JSON.stringify(caughtUp)}}`;
@@ -533,6 +603,11 @@ export class SessionSocket {
            change may leave by (see `resumeTurn`), and the flush can replace the
            process this `bridge` names. */
         this.run(session, peer, command.id, () => this.host.resumeTurn(session.id));
+        return;
+      case "goal":
+        /* Not a bridge call: `set` and `resume` are messages, and a message
+           goes through the manager's prompt door like a composer send. */
+        this.run(session, peer, command.id, () => this.host.goal(session.id, command.action, command.objective));
         return;
       case "compact":
         this.run(session, peer, command.id, () => bridge.compact());

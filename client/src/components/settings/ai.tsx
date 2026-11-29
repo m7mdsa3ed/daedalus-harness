@@ -36,7 +36,15 @@ import { useTableFilter } from "@/lib/use-table-filter"
 import { Empty } from "@/components/empty"
 import { aiCapable, enhancePick, formBuilderPick, gitPick, modelPickLabel, type AiPick } from "@/lib/ai-picks"
 import { useFeature } from "@/lib/queries/surfaces"
-import { usePersonaDecision, usePersonaPrompt, useSetPersonaDecision, useSetSideModel, useSideModel, type SideLane } from "@/lib/queries/side-models"
+import {
+  useDecisionPrompt,
+  useDecisionThresholds,
+  useSetDecisionThresholds,
+  useSetSideModel,
+  useSideModel,
+  type DecisionQuestion,
+  type SideLane,
+} from "@/lib/queries/side-models"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { ErrorNote } from "@/components/error-note"
@@ -354,12 +362,13 @@ const COLUMNS: ColumnDef<Helper, unknown>[] = [
   },
 ]
 
-/* ── Persona classification: the decision lane's first consumer ──
-   The model is the lane's pair above — global, one for the install. These two
-   numbers are the persona question's reading of its answer: a distribution is
-   not a decision until it clears a floor and leads the runner-up. Written when
-   the field is left, not per keystroke, and a value outside 0..1 is refused
-   here rather than stored and silently ignored. */
+/* ── First-message classification: the decision lane's consumer ──
+   The model is the lane's pair above — global, one for the install — and it
+   answers every question in one call (`server/src/classify/pipeline.ts`). Each
+   question has its own two numbers, its reading of its answer: a distribution
+   is not a decision until it clears a floor and leads the runner-up. Written
+   when the field is left, not per keystroke, and a value outside 0..1 is
+   refused here rather than stored and silently ignored. */
 function ThresholdField({
   label,
   hint,
@@ -397,38 +406,64 @@ function ThresholdField({
   )
 }
 
-function PersonaDecisionSettings() {
-  const lane = useSideModel("decision")
-  const thresholds = usePersonaDecision()
-  const set = useSetPersonaDecision()
-  const canShowPrompt = useFeature("personaPrompt")
-  const [showPrompt, setShowPrompt] = React.useState(false)
-  const prompt = usePersonaPrompt(canShowPrompt && showPrompt)
+/** One question's pair of numbers. */
+function QuestionThresholds({ question, noun }: { question: DecisionQuestion; noun: string }) {
+  const thresholds = useDecisionThresholds(question)
+  const set = useSetDecisionThresholds(question)
   const save = (patch: { minProbability?: number; margin?: number }) =>
     set.mutate(patch, { onError: (err) => toast.error(err.message) })
   return (
-    <Section
-      label="Persona classification"
-      hint={
-        lane.default
-          ? `A new thread's first message is read by ${lane.default.label} on ${lane.default.profileName}. It only moves a persona nobody picked, and a project can turn it off in Settings › Projects.`
-          : "No decision model is available, so nothing is classified. Add a model of kind decision to a profile and pick it in the row above."
-      }
-    >
+    <>
       <ThresholdField
-        label="Minimum confidence"
-        hint="The persona it picks must score at least this. Higher means it moves a persona less often."
+        label={`${noun[0]!.toUpperCase()}${noun.slice(1)}: minimum confidence`}
+        hint={`The ${noun} it picks must score at least this. Higher means it moves a ${noun} less often.`}
         value={thresholds.minProbability}
         onCommit={(minProbability) => save({ minProbability })}
       />
       <ThresholdField
-        label="Lead over the runner-up"
+        label={`${noun[0]!.toUpperCase()}${noun.slice(1)}: lead over the runner-up`}
         hint="And beat the next label by at least this much. A near tie is the pick that costs most to get wrong."
         value={thresholds.margin}
         onCommit={(margin) => save({ margin })}
       />
+    </>
+  )
+}
+
+function ClassificationSettings() {
+  const lane = useSideModel("decision")
+  const routing = useFeature("classifyAhead")
+  const suggesting = useFeature("projectSuggest")
+  const canShowPrompt = useFeature("personaPrompt")
+  const [showPrompt, setShowPrompt] = React.useState(false)
+  const prompt = useDecisionPrompt(canShowPrompt && showPrompt, routing)
+  return (
+    <Section
+      label="First-message classification"
+      hint={
+        lane.default
+          ? `A new thread's first message is read by ${lane.default.label} on ${lane.default.profileName}${
+              routing ? ", while it is still being typed," : ""
+            } to pick the persona${
+              routing ? " and, among a profile's routable models, the model" : ""
+            } that answers it${
+              suggesting ? ", and to suggest another project when the words read as belonging there (never moved without you)" : ""
+            }. It only moves what nobody picked, and a project can turn either off in Settings › Projects.`
+          : "No decision model is available, so nothing is classified. Add a model of kind decision to a profile and pick it in the row above."
+      }
+    >
+      <QuestionThresholds question="persona" noun="persona" />
+      {routing && <QuestionThresholds question="model" noun="model" />}
+      {suggesting && <QuestionThresholds question="project" noun="project" />}
       {canShowPrompt && (
-        <Row title="Show the prompt" subtitle="What the decision model is sent, built from your personas.">
+        <Row
+          title="Show the prompt"
+          subtitle={
+            routing
+              ? "What the decision model is sent, built from your personas and each profile's routable models."
+              : "What the decision model is sent, built from your personas."
+          }
+        >
           <Switch checked={showPrompt} onCheckedChange={setShowPrompt} aria-label="Show the prompt" />
         </Row>
       )}
@@ -509,7 +544,7 @@ export function AiPage() {
           />
         </Section>
       )}
-      {capable.length > 0 && canClassify && <PersonaDecisionSettings />}
+      {capable.length > 0 && canClassify && <ClassificationSettings />}
     </>
   )
 }
@@ -551,7 +586,7 @@ export function AiHelperPage() {
             <ModelSelect helper={helper} />
           </Field>
         </FormSection>
-        {helper.id === "decision" && canClassify && <PersonaDecisionSettings />}
+        {helper.id === "decision" && canClassify && <ClassificationSettings />}
         <FormActions busy={false} done={back} />
       </PageForm>
     </>

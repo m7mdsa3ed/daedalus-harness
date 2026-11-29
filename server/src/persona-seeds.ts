@@ -8,7 +8,7 @@ import { personas, type PersonaDef } from "./library.js";
  * Why these and not the first set. A persona is two things at once: the text a
  * whole thread runs under (`personas.ts`, `resolvePersonaSpawn`) and a *label*
  * the decision model picks from on a thread's first message
- * (`persona-classify.ts`: `criteria` is `name — description`, nothing else).
+ * (`classify/persona.ts`: `criteria` is `name — description`, nothing else).
  * The first built-ins were working-style dials — Think more, Think less, Lazy,
  * Quick fix, Plan first — and a first message almost never says which of those
  * the reader wants: "fix the login bug" is a Quick fix, a Think more and a Lazy

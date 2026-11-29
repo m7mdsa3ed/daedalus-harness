@@ -81,7 +81,7 @@ export function makeBridgeHost(session: Session, owner: BridgeHostOwner): Bridge
     /* The drain runs here, synchronously after `turn_ended` was journaled,
        so the log reads turn_ended(continued) → turn_started(combined). The
        push says "turn finished" only for a turn nothing follows. */
-    onTurnSettled: ({ error, interrupted, continued, turnId, promptText }) => {
+    onTurnSettled: ({ error, interrupted, continued, turnId, promptText, reply }) => {
       owner.settleWaiters(session, turnId, { error, interrupted });
       /* A turn is what spends the plan, so it is also what dates the reading.
          Before the `continued` return: a queue draining into the next turn is
@@ -92,7 +92,7 @@ export function makeBridgeHost(session: Session, owner: BridgeHostOwner): Bridge
         owner.drainQueue(session);
         return;
       }
-      if (watchers(session) === 0 && !session.parentSessionId) owner.events.onTurnEnd?.(session, error, promptText);
+      if (watchers(session) === 0 && !session.parentSessionId) owner.events.onTurnEnd?.(session, error, promptText, reply);
     },
     /* Two callbacks where there was one, and the gap between them is the
        point — but the gap is about *precedence*, not about whether to write

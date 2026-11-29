@@ -178,7 +178,7 @@ export function MetaCell({
     <div className={cn("flex min-w-0 items-center gap-2.5", className)}>
       {icon && <span className="flex shrink-0 items-center">{icon}</span>}
       <div className="min-w-0">
-        <dt className="text-[11px] leading-4 font-medium tracking-wider text-muted-foreground uppercase">{label}</dt>
+        <dt className="text-2xs leading-4 font-medium tracking-wider text-muted-foreground uppercase">{label}</dt>
         <dd className="max-w-[24rem] truncate leading-5">{children}</dd>
       </div>
     </div>

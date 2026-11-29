@@ -1652,6 +1652,75 @@ tray), `preload.cjs` (`window.desktop`, typed in `lib/theme.tsx`). The renderer'
   that turn ends instead. See `docs/profiles-and-config.md`. The rule generalises: a dialog
   in front of a reversible action is a tax on every use of it to insure against one.
 
+## Shell layouts
+
+The app shell's arrangement is a **frame**: a component that lays out the shell's parts and owns
+nothing else. The reader picks one in Settings > Appearance > Interface > Shell; the pick is
+`layoutOptions.shellLayout`, device-local like every other reading of how the app is drawn, and is
+read during render, so a change swaps the frame on the next commit.
+
+**The registry** is `lib/shell-layouts.ts`: `SHELL_LAYOUTS` (a record keyed by id) and
+`SHELL_LAYOUT_LIST` (the ids' order, `SHELL_LAYOUT_IDS` in `lib/layout-options.ts`). Each
+`ShellLayoutDef` is `{ id, label, description, load, phoneFallback }`; the picker's tile and its
+description line are drawn from it (`layout-settings.tsx`, `ShellLayoutPreview` for the
+thumbnail). Classic is imported statically because it is the default; every other frame is a
+chunk `load` fetches. `useShellFrame` keeps the frame already on screen until the picked one's
+chunk is in -- a Suspense fallback flashed Classic's column on every first switch, and a layout
+option is a store write that cannot be a transition -- and `shell-layouts.ts` fetches the saved
+layout's chunk as it loads, so a boot in Rail does not paint Classic first.
+
+**The frame contract** (`ShellFrameProps`):
+
+- `AppShell` owns every effect (the route-to-tab bridge, close-on-navigate, pull-to-refresh, the
+  chords including the rebindable `sidebar` toggle, the palette, the dialogs), the
+  `SidebarProvider` (100dvh, safe-area padding, `--sidebar-width`), the threads/settings toggle
+  (`nav.settingsNav`) and the **one dock instance**. The dock is portalled into a host element
+  that is moved (`moveBefore` where the browser has it, else `appendChild`) into the newest mounted
+  `DockSlot` (`shell/dock-area.tsx`), so no frame ever renders the dock and a swap never remounts
+  it.
+- A frame renders **exactly one `DockSlot` and exactly one `HeaderBand`**, the band inside the same
+  `position: relative` box as the slot, so the top groups' strips can join its row; a band that
+  mounts later calls `announceAppHeader` and the dock re-measures (`workspace/dock-header.ts`).
+  The band is the `data-drag-region` and carries the safe-area top (`--app-inset-top`); a column
+  that stands beside it carries its own drag-region row at the header's height.
+- A frame spreads each part's group onto the part: `<BrandRow {...brand} />`,
+  `<NavContent {...nav} />`, `<FooterIcons {...footer} />`, `<HeaderControls {...header} />`.
+  `FooterIcons` takes `orientation` and `menuSide` (which way its space/server/bell menus open);
+  the bell alone also takes `side`/`align`.
+- The navigation stays reachable on a phone. Its open state is the provider's (`useSidebar`):
+  a frame toggles it through `toggleSidebar`, and a frame whose navigation is a drawer rather than
+  a column claims the desktop state with `useTransientSidebar` (closed on claim and release, never
+  persisted), so Classic's column comes back as the reader left it.
+- `sidebarResizer` finds its box by `closest('[data-slot="sidebar"]')` and sizes it by the
+  pointer's distance from that box's left edge, so it works for a box standing anywhere.
+- A frame never reads the route to decide what the navigation shows; `settingsNav` does.
+
+**Adding a layout**: add the id to `SHELL_LAYOUT_IDS`; write `components/shell/frames/<id>-frame.tsx`
+exporting the frame (its own parts under `components/shell/<id>/`); add the `ShellLayoutDef` with a
+lazy `frame`, a one-line `description` and an honest `phoneFallback`; add its thumbnail branch to
+`ShellLayoutPreview`. Colours are tokens only, no `asChild` (Base UI's `render`), motion behind
+`motion-reduce`.
+
+**The layouts and their phone fallbacks**:
+
+- **Classic**: the shadcn sidebar beside the dock. Phone: the sidebar is the offcanvas sheet behind
+  the header's toggle.
+- **Rail**: a 56px rail of project marks (with running/needs-you/unread dots) and a list column the
+  picked project scopes, one resizable box. Phone: the rail is a bottom bar above the home
+  indicator (hidden while the keyboard is up, and `--safe-bottom` zeroed under it), and the list
+  is the sheet a mark opens.
+- **Stage**: no standing navigation; one title bar (brand, breadcrumb, a centred search pill that
+  opens the palette, the bell and the gear) in flow above the dock, and the navigator drawer
+  summoned by the toggle or the `sidebar` chord. Phone: one row of title bar, the breadcrumb
+  dropped, the navigator a sheet.
+
+**Each layout has its own settings**, drawn under the Layout picker only while that layout is
+picked (the item's `when`), and each key is named for its layout: `classicPeek` (the edge hover
+that brings a collapsed sidebar back, `html[data-sidebar-peek="off"]`) and `classicAutoCollapse` (folds below 1024px, reopens only a column it folded), `railSize` (48/56/72px,
+through `--rail-w`/`--rail-item`; the phone's bar is never resized) and `railReadings`,
+`stageSearch` (field or icon), `stageCrumbs` and `stageNavWidth` (16/20/26rem drawer). A new layout adds its keys to `LayoutOptions`
+with its own prefix and its rows to the Layout item's `children`.
+
 ## The dock
 
 **Things changed the model after it was written; read the rest with them in mind.** A tab is an
@@ -1665,6 +1734,15 @@ exists. **Splits are even**: a new group takes an equal share of its row or colu
 (`workspace/dock-sizes.ts`, from `onDidAddGroup`, skipped while a layout is being restored), and a
 double-click on a divider evens out the views it separates — in the main dock and in a thread's own dock
 (whose new panes keep the width their kind opens at).
+
+- **The shell's arrangement is a frame, and the dock is never a frame's child.** `shellLayout`
+  (Settings > Appearance > Interface > Shell) picks one of `SHELL_LAYOUTS` (`lib/shell-layouts.ts`:
+  classic, rail, stage); `AppShell` keeps every effect and hands the frame `ShellFrameProps`,
+  the parts in `components/shell/` already bound. The one dock is portalled into a host element that
+  is *moved* into whichever `DockSlot` the frame renders (`shell/dock-area.tsx`, `moveBefore` where the
+  browser has it), so a swap keeps every tab, connection and scroll. A frame renders exactly one
+  `DockSlot` and one `HeaderBand`, the band in the slot's `position: relative` box; a band that mounts
+  later calls `announceAppHeader` and the dock re-binds its header observer (`dock-header.ts`).
 
 - **How much of a panel the floating app header covers is measured, never assumed.** The
   header is an overlay across the top of the column, so the tab strip and every panel's content

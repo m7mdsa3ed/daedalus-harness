@@ -175,14 +175,15 @@ export function makeThreadCallbacks(
     /* The session's whole settings state, from wherever it changed: the
        handshake, this device, or another one. It is absolute, so applying it
        twice is the same as applying it once. */
-    onSessionConfig: (modes, modeId, configOptions, promptCapabilities, canPause, canCompact, callsVia) => {
+    onSessionConfig: (modes, modeId, configOptions, promptCapabilities, canPause, canCompact, callsVia, goalActions) => {
       if (
         modes !== undefined ||
         configOptions !== undefined ||
         promptCapabilities !== undefined ||
         canPause !== undefined ||
         canCompact !== undefined ||
-        callsVia !== undefined
+        callsVia !== undefined ||
+        goalActions !== undefined
       ) {
         /* Left out means unchanged, and the reducer is what resolves it:
            inside a batched replay this action is not committed yet, so reading
@@ -197,6 +198,7 @@ export function makeThreadCallbacks(
           canPause,
           canCompact,
           callsVia,
+          goalActions,
         })
       } else if (modeId) {
         send({ type: "mode", id, modeId })
@@ -423,6 +425,9 @@ export function makeThreadCallbacks(
     },
     onBackground: (active) => {
       send({ type: "background", id, active })
+    },
+    onGoal: (goal) => {
+      send({ type: "goal", id, goal })
     },
     onBrowserActivity: (projectId, tabId) => {
       send({ type: "browser-activity", id, projectId, tabId })

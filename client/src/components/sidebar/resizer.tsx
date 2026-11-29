@@ -31,7 +31,12 @@
      element genuinely got wider, but it is no longer asked to recompute its
      style as well. The inline value is removed on release so the wrapper's —
      which is React's, from the state committed on the same event — is what
-     stands at rest, and nothing is left shadowing it. */
+     stands at rest, and nothing is left shadowing it.
+
+   The width is the pointer's distance from the resized box's own left edge,
+   read once at press, never `clientX` itself: a frame may stand the box
+   anywhere (`components/shell/frames/`), and only one at the window's edge
+   made those two the same number. */
 import * as React from "react"
 
 const KEY = "sidebar_width"
@@ -52,6 +57,8 @@ export function useSidebarWidth() {
      nothing is scheduled — never 0, which is a real rAF handle. */
   const pending = React.useRef<number | null>(null)
   const frame = React.useRef<number | null>(null)
+  /* The box's left edge at press, in viewport px. */
+  const origin = React.useRef(0)
 
   const write = (value: string) => {
     live.current = value
@@ -107,12 +114,13 @@ export function useSidebarWidth() {
       onPointerDown={(event) => {
         if (event.button !== 0) return
         sidebar.current = event.currentTarget.closest<HTMLElement>('[data-slot="sidebar"]')
+        origin.current = sidebar.current?.getBoundingClientRect().left ?? 0
         sidebar.current?.setAttribute("data-resizing", "")
         event.currentTarget.setPointerCapture(event.pointerId)
       }}
       onPointerMove={(event) => {
         if (!sidebar.current) return
-        pending.current = event.clientX
+        pending.current = event.clientX - origin.current
         if (frame.current === null) frame.current = requestAnimationFrame(flush)
       }}
       onPointerUp={() => {

@@ -121,3 +121,21 @@ export function syncHeaderOverlap(api: DockviewApi): void {
   }
   notifyDockLayout()
 }
+
+/* -- A header that mounts later --
+   The dock binds its header observer once, when dockview is ready. A shell
+   layout swap (`components/shell/frames/`) replaces the header element under a
+   dock that stays mounted, so the new header says so and the dock re-binds and
+   re-measures. A first mount with no dock listening is a no-op. */
+const headerListeners = new Set<() => void>()
+
+export function announceAppHeader(): void {
+  for (const listener of headerListeners) listener()
+}
+
+export function subscribeAppHeader(listener: () => void): () => void {
+  headerListeners.add(listener)
+  return () => {
+    headerListeners.delete(listener)
+  }
+}

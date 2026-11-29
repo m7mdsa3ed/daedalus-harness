@@ -130,7 +130,7 @@ function PartsLegend({ parts, total }: { parts: PromptParts; total: number }) {
     <dl className="grid gap-x-6 gap-y-1.5 text-xs @panel-sm:grid-cols-2">
       {rows.map((row) => (
         <div key={row.key} className="flex items-center gap-2">
-          <span aria-hidden className="size-2.5 shrink-0 rounded-[3px]" style={row.style} />
+          <span aria-hidden className="size-2.5 shrink-0 rounded-xs" style={row.style} />
           <dt className="min-w-0 flex-1 truncate text-muted-foreground">{row.label}</dt>
           <dd className="tabular-nums">{row.value === null ? <span className="text-muted-foreground">not visible</span> : approx(row.value)}</dd>
           <dd className="w-9 shrink-0 text-end tabular-nums text-muted-foreground">{row.value === null ? "" : pct(row.value, total)}</dd>
@@ -251,7 +251,7 @@ function CalledChips({ call, max = 3 }: { call: ThreadCall; max?: number }) {
             key={name}
             title={name}
             className={cn(
-              "inline-flex max-w-full items-center gap-1 truncate rounded-md @panel-sm:max-w-40 px-1.5 py-0.5 font-mono text-[11px] leading-none",
+              "inline-flex max-w-full items-center gap-1 truncate rounded-md @panel-sm:max-w-40 px-1.5 py-0.5 font-mono text-2xs leading-none",
               mcp ? cn(mcpTint(mcp.server).wash, mcpTint(mcp.server).accent) : "bg-muted text-foreground/80"
             )}
           >
@@ -260,7 +260,7 @@ function CalledChips({ call, max = 3 }: { call: ThreadCall; max?: number }) {
           </span>
         )
       })}
-      {counts.length > max && <span className="text-[11px] text-muted-foreground">+{counts.length - max}</span>}
+      {counts.length > max && <span className="text-2xs text-muted-foreground">+{counts.length - max}</span>}
     </span>
   )
 }
@@ -386,7 +386,7 @@ function ServerGroup({ group, total, defaultOpen }: { group: ServerStat; total: 
         </span>
       </CollapsibleTrigger>
       <CollapsibleContent className="border-t px-4 pb-1">
-        <div className="hidden grid-cols-[minmax(0,1fr)_3rem_4.5rem_4.5rem_4.5rem] gap-x-3 pt-2 text-[11px] font-medium text-muted-foreground @panel-sm:grid">
+        <div className="hidden grid-cols-[minmax(0,1fr)_3rem_4.5rem_4.5rem_4.5rem] gap-x-3 pt-2 text-2xs font-medium text-muted-foreground @panel-sm:grid">
           <span>Tool</span>
           <span className="text-end">Called</span>
           <span className="text-end" title="What its definition costs on every call">Definition</span>
@@ -458,7 +458,7 @@ function MiniStat({ label, value, hint }: { label: string; value: string; hint?:
     <div className="min-w-0 rounded-xl bg-muted/50 px-3 py-2">
       <p className="truncate text-xs text-muted-foreground">{label}</p>
       <p className="truncate text-base font-semibold tabular-nums">{value}</p>
-      {hint && <p className="truncate text-[11px] text-muted-foreground">{hint}</p>}
+      {hint && <p className="truncate text-2xs text-muted-foreground">{hint}</p>}
     </div>
   )
 }
@@ -683,10 +683,10 @@ function CallChart({
           )
         })}
       </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
         {CACHE_PARTS.map((part) => (
           <span key={part.key} className="inline-flex items-center gap-1">
-            <span aria-hidden className="size-2 rounded-[3px]" style={{ background: part.color }} />
+            <span aria-hidden className="size-2 rounded-xs" style={{ background: part.color }} />
             {part.label}
           </span>
         ))}
@@ -727,7 +727,7 @@ function GapRow({ gap }: { gap: Gap | undefined }) {
   if (!gap || gap.ms < GAP_MIN_MS) return null
   const why = gapWhy(gap)
   return (
-    <li className="flex items-center gap-2 px-3 py-1 text-[11px] text-muted-foreground" title={`${formatDuration(gap.ms)} after the previous response: ${why}`}>
+    <li className="flex items-center gap-2 px-3 py-1 text-2xs text-muted-foreground" title={`${formatDuration(gap.ms)} after the previous response: ${why}`}>
       <span aria-hidden className="w-6 shrink-0 border-t border-dashed" />
       <span className="shrink-0 tabular-nums">+{formatDuration(gap.ms)}</span>
       <span className="min-w-0 truncate">{why}</span>
@@ -799,9 +799,9 @@ function CallRow({
         </span>
         <span className="flex min-w-0 items-center gap-1.5">
           {call.who !== "turn" && call.who !== "subagent" && (
-            <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] leading-none text-muted-foreground">{WHO[call.who]}</span>
+            <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-3xs leading-none text-muted-foreground">{WHO[call.who]}</span>
           )}
-          {call.called?.length ? <CalledChips call={call} max={2} /> : <span className="truncate font-mono text-[11px] text-muted-foreground">{call.finishReason ?? "—"}</span>}
+          {call.called?.length ? <CalledChips call={call} max={2} /> : <span className="truncate font-mono text-2xs text-muted-foreground">{call.finishReason ?? "—"}</span>}
         </span>
         <Waterfall call={call} start={start} span={span} child={call.childId !== undefined} className="order-last col-span-4 @panel-sm:order-none @panel-sm:col-span-1" />
         <span className="text-end tabular-nums" title={`${formatTokens(b.prompt)} prompt · ${formatTokens(b.output)} out`}>
@@ -862,18 +862,18 @@ function TurnBlock({
         <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium">{label}</span>
-          <span className="block truncate text-[11px] tabular-nums text-muted-foreground">
+          <span className="block truncate text-2xs tabular-nums text-muted-foreground">
             {turnCalls.length} call{turnCalls.length === 1 ? "" : "s"}
             {span > 0 && ` · ${formatDuration(span)}`} · {formatTokens(b.output)} out
           </span>
         </span>
         <span className="shrink-0 text-end">
           <span className="block text-xs font-medium tabular-nums">{formatTokens(b.prompt + b.output)}</span>
-          {cache !== null && <span className={cn("block text-[11px] tabular-nums", cacheTone(cache))}>{cache}% cached</span>}
+          {cache !== null && <span className={cn("block text-2xs tabular-nums", cacheTone(cache))}>{cache}% cached</span>}
         </span>
       </CollapsibleTrigger>
       <CollapsibleContent className="border-t">
-        <div className="hidden grid-cols-[2.25rem_minmax(0,1fr)_minmax(5rem,38%)_3.5rem_2.75rem] gap-x-2 px-3 pt-2 pb-1 text-[10px] font-medium tracking-wide text-muted-foreground uppercase @panel-sm:grid">
+        <div className="hidden grid-cols-[2.25rem_minmax(0,1fr)_minmax(5rem,38%)_3.5rem_2.75rem] gap-x-2 px-3 pt-2 pb-1 text-3xs font-medium tracking-wider text-muted-foreground uppercase @panel-sm:grid">
           <span>Step</span>
           <span>Asked for</span>
           <span>Waterfall</span>
@@ -889,7 +889,7 @@ function TurnBlock({
           {lanes.map(([lane, laneCalls], index) => (
             <li key={lane || "own"} className={cn(lanes.length > 1 && index > 0 && "mt-1 border-t border-dashed pt-1")}>
               {(lanes.length > 1 || lane !== "") && (
-                <p className="flex items-center gap-1.5 px-3 pt-1.5 pb-0.5 text-[11px] font-medium text-muted-foreground">
+                <p className="flex items-center gap-1.5 px-3 pt-1.5 pb-0.5 text-2xs font-medium text-muted-foreground">
                   {lane ? <BotIcon className="size-3 shrink-0 text-chart-4" /> : <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-chart-2" />}
                   <span className="min-w-0 truncate">{lane ? (laneNames.get(lane) ?? `Subagent ${lanes[0][0] === "" ? index : index + 1}`) : "This thread"}</span>
                   <span className="shrink-0 font-normal tabular-nums">
@@ -998,7 +998,7 @@ function Timeline({
           Show {Math.min(TURNS_SHOWN, turns.length - limit)} older turn{turns.length - limit === 1 ? "" : "s"} of {turns.length - limit}
         </button>
       )}
-      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[11px] text-muted-foreground">
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-2xs text-muted-foreground">
         <span className="inline-flex items-center gap-1">
           <span aria-hidden className="h-1.5 w-3 rounded-full bg-chart-1/45" /> waiting for first token
         </span>
@@ -1103,7 +1103,7 @@ export default function TracePanel({ thread, meta }: { thread: ThreadState; meta
         />
         {usage && <TokenBreakdown usage={usage} split={split} />}
         {door && (missing.length > 0 || door === "usage") && (
-          <p className="border-t pt-2 text-[11px] leading-4 text-muted-foreground">
+          <p className="border-t pt-2 text-2xs leading-4 text-muted-foreground">
             {DOOR_WORDS[door]}
             {missing.length > 0 && ` Not visible: ${missing.join(", ")}.`}
           </p>

@@ -481,7 +481,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   started with, as it does rules; on the `systemPrompt` door a revive carries the current one.
 - **The built-ins are roles, because they are also the classifier's labels**
   (`server/src/persona-seeds.ts`, `seedPersonas` at boot after the legacy-prompt migration).
-  `persona-classify.ts` asks the decision model to label a first message with `name — description`
+  `classify/persona.ts` asks the decision model to label a first message with `name — description`
   and nothing else, so a persona earns a seed only if a first message can reveal it: a bug report
   is the Debugger's, "review this" the Reviewer's, "should we use X or Y" the Architect's, and each
   `description` is written as that criterion — what the message looks like, then what the role

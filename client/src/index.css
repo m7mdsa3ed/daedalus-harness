@@ -107,6 +107,17 @@
   --color-step-think: var(--step-think);
   --color-step-command: var(--step-command);
   --color-step-tool: var(--step-tool);
+  --color-kind-read: var(--kind-read);
+  --color-kind-edit: var(--kind-edit);
+  --color-kind-delete: var(--kind-delete);
+  --color-kind-move: var(--kind-move);
+  --color-kind-search: var(--kind-search);
+  --color-kind-execute: var(--kind-execute);
+  --color-kind-think: var(--kind-think);
+  --color-kind-fetch: var(--kind-fetch);
+  --color-kind-switch-mode: var(--kind-switch-mode);
+  --color-kind-other: var(--kind-other);
+  --color-kind-harness: var(--kind-harness);
   /* The code palette, as Tailwind colours, for the one surface that is neither
      a markdown fence nor a Monaco buffer: the JSON tree. That palette already
      has a home (`--code-*`, below), and the names here follow the *roles* the
@@ -140,14 +151,24 @@
   --font-heading: var(--app-font-heading);
   --font-mono: var(--app-font-mono);
 
-  /* The type scale is Tailwind's and shadcn's, untouched: `text-sm` is the
+  /* The type scale is Tailwind's and shadcn's: `text-sm` is the
      body (chat prose, sidebar, settings, controls), `text-xs` the meta and
-     caption tier, `text-base` a title. (`--text-xs` used to be raised to 14px
+     caption tier, `text-base` a title. Two steps sit below it, and they are
+     the only sizes smaller than `text-xs` the app draws: `text-2xs` (11px)
+     for dense meta — a trace's columns, a small-caps group label, a chip in
+     a reading — and `text-3xs` (10px) for a count badge, an avatar's
+     initials and a tick label. A `text-[11px]` written inline was how these
+     drifted to five spellings of two sizes; they are never bumped by the
+     read surfaces, like `text-xs`. (`--text-xs` used to be raised to 14px
      and the kit written in it, which made every registry badge, kbd and
      tooltip a body-size block.) `text-caption` is an alias of `text-xs`, so
      the registry's command menu, which names it, gets the caption tier. */
   --text-caption: var(--text-xs);
   --text-caption--line-height: var(--text-xs--line-height);
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-3xs: 0.625rem;
+  --text-3xs--line-height: 0.875rem;
 
   /* Container breakpoints for the dock (`components/workspace/panel-container`).
      Deliberately the pixel values of `sm:` and `md:` rather than Tailwind's own
@@ -181,6 +202,8 @@
   --default-transition-timing-function: var(--ease);
   --ease-out: var(--ease);
   --ease-in-out: var(--ease);
+  /* `ease-surface`: how every floating surface arrives (`lib/surface-motion.ts`). */
+  --ease-surface: var(--ease-emphasized);
   --color-hover: var(--hover);
   --color-active: var(--active);
   --color-focus-ring: var(--focus-ring);
@@ -331,8 +354,8 @@
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
   --sidebar-ring: oklch(0.708 0 0);
-  --scrollbar-thumb: color-mix(in oklch, var(--foreground) 18%, transparent);
-  --scrollbar-thumb-hover: color-mix(in oklch, var(--foreground) 28%, transparent);
+  --scrollbar-thumb: color-mix(in oklab, var(--foreground) 18%, transparent);
+  --scrollbar-thumb-hover: color-mix(in oklab, var(--foreground) 28%, transparent);
   /* No track. A 6px lane of `--muted` down the side of every scrollable box is
      a second edge on a surface that already has one — and on the transparent
      ones (the transcript, a panel, anything over the app's blur) it was a bar
@@ -377,7 +400,7 @@
      turned the shelf a heavy grey; at a few percent the strip is barely off the
      box, light and airy, and the step is carried by the *lowest* perceptible
      tint rather than by a grey. */
-  --shelf: color-mix(in oklch, var(--composer) 96%, var(--foreground) 4%);
+  --shelf: color-mix(in oklab, var(--composer) 96%, var(--foreground) 4%);
 
   /* ── The hue a shelf item wears ──
      The shelf holds things of different *kinds* — a file riding along with the
@@ -446,7 +469,7 @@
      header band and not just across a desktop gutter. Light is this
      declaration; `.dark` overrides it below, because the card sits at the
      opposite end of the ramp there. */
-  --app-ground: color-mix(in oklch, var(--foreground) calc(7 * var(--app-ground-step) * 1%), var(--background));
+  --app-ground: color-mix(in oklab, var(--foreground) calc(7 * var(--app-ground-step) * 1%), var(--background));
 
   /* One content width for the whole session column. */
   --harness-chat-width: 748px;
@@ -524,6 +547,23 @@
   --step-think: oklch(0.685 0.169 237.323);
   --step-command: oklch(0.556 0.015 286.067);
   --step-tool: oklch(0.606 0.25 292.717);
+  /* One hue per ACP tool kind (`KIND_COLORS`, tool-parts.tsx): categories,
+     not status, so they are not `--success`/`--destructive` — but they are
+     tokens like the three above, so a theme can move them and no component
+     spells a Tailwind palette name. Inks here; the chip and the bar are the
+     same token at a wash (`bg-kind-read/12`, `/70`). `harness` is the
+     harness's own MCP calls, which wear a hue no ACP kind does. */
+  --kind-read: oklch(0.609 0.126 221.723);
+  --kind-edit: oklch(0.646 0.222 41.116);
+  --kind-delete: oklch(0.577 0.245 27.325);
+  --kind-move: oklch(0.666 0.179 58.318);
+  --kind-search: oklch(0.546 0.245 262.881);
+  --kind-execute: oklch(0.596 0.145 163.225);
+  --kind-think: oklch(0.541 0.281 293.009);
+  --kind-fetch: oklch(0.6 0.118 184.704);
+  --kind-switch-mode: oklch(0.511 0.262 276.966);
+  --kind-other: oklch(0.446 0.043 257.281);
+  --kind-harness: oklch(0.591 0.293 322.896);
   --hover: var(--muted);
   --active: var(--accent);
   --overlay: 0 0 0;
@@ -567,7 +607,7 @@
      tucked behind.) Deeper than the light step's mix for the same reason it is
      the other direction: there is less room between the composer and the
      background down here, so it takes more of it to read. */
-  --shelf: color-mix(in oklch, var(--composer) 44%, var(--background) 56%);
+  --shelf: color-mix(in oklab, var(--composer) 44%, var(--background) 56%);
   /* The shell steps the other way here: `--background` is the darkest tone in
      every dark palette and the content card is already `--background`, so the
      frame has to lift rather than sink. A step toward the foreground (the light
@@ -581,7 +621,7 @@
      black" was. Light does not move:
      its foreground is near-black, so the same percentages are a landslide
      there, and a near-white frame against a white card already reads. */
-  --app-ground: color-mix(in oklch, var(--foreground) calc(16 * var(--app-ground-step) * 1%), var(--background));
+  --app-ground: color-mix(in oklab, var(--foreground) calc(16 * var(--app-ground-step) * 1%), var(--background));
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
@@ -616,8 +656,8 @@
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.556 0 0);
-  --scrollbar-thumb: color-mix(in oklch, var(--foreground) 22%, transparent);
-  --scrollbar-thumb-hover: color-mix(in oklch, var(--foreground) 34%, transparent);
+  --scrollbar-thumb: color-mix(in oklab, var(--foreground) 22%, transparent);
+  --scrollbar-thumb-hover: color-mix(in oklab, var(--foreground) 34%, transparent);
   --scrollbar-track: transparent;
 
   /* Brighter on black: the same hues dialled up a step so they carry in the
@@ -625,6 +665,17 @@
   --step-think: oklch(0.746 0.16 232.661);
   --step-command: oklch(0.705 0.015 286.067);
   --step-tool: oklch(0.702 0.183 293.541);
+  --kind-read: oklch(0.789 0.154 211.53);
+  --kind-edit: oklch(0.75 0.183 55.934);
+  --kind-delete: oklch(0.704 0.191 22.216);
+  --kind-move: oklch(0.828 0.189 84.429);
+  --kind-search: oklch(0.707 0.165 254.624);
+  --kind-execute: oklch(0.765 0.177 163.223);
+  --kind-think: oklch(0.702 0.183 293.541);
+  --kind-fetch: oklch(0.777 0.152 181.912);
+  --kind-switch-mode: oklch(0.673 0.182 276.935);
+  --kind-other: oklch(0.704 0.04 256.788);
+  --kind-harness: oklch(0.74 0.238 322.16);
   --overlay: 255 255 255;
 }
 
@@ -824,7 +875,7 @@
   /* What an element without its own focus style draws — the registry's
      `ring-ring/50` as an outline, so a bare focusable reads like a stock one. */
   :focus-visible {
-    outline: 2px solid color-mix(in oklch, var(--ring) 50%, transparent);
+    outline: 2px solid color-mix(in oklab, var(--ring) 50%, transparent);
     outline-offset: 2px;
   }
 }
@@ -835,22 +886,27 @@
    mixes its token toward transparent so the blur actually shows through.
    Unlayered so it outranks the bg-popover/bg-card utility on the element —
    which is also why a Card's ground cannot be changed at its call site: a box
-   that wants another ground is an Item (`variant="muted"`) or a plain div. */
+   that wants another ground is an Item (`variant="muted"`) or a plain div.
+
+   Every `color-mix` in this app is `in oklab`, never `in oklch`: a mix in a
+   polar space hands back a `none` hue for `transparent` (and for some near-grey
+   pairs), Chrome paints `none` as 0deg, and a theme's cool dark card came out
+   maroon. oklab has no hue to lose, so the mix keeps the theme's own colour. */
 @supports (backdrop-filter: blur(0)) or (-webkit-backdrop-filter: blur(0)) {
   [data-slot="card"] {
-    background-color: color-mix(in oklch, var(--card) calc(80% + 20% * var(--app-solid)), transparent);
+    background-color: color-mix(in oklab, var(--card) calc(80% + 20% * var(--app-solid)), transparent);
   }
 
   /* Dialog content stays the opaque --popover token: a modal reads better as
      a solid panel than as glass over a dimmed page. */
   [data-slot="sheet-content"] {
-    background-color: color-mix(in oklch, var(--popover) calc(78% + 22% * var(--app-solid)), transparent);
+    background-color: color-mix(in oklab, var(--popover) calc(78% + 22% * var(--app-solid)), transparent);
   }
 
   [data-slot="panel-content"],
   [data-slot="select-content"],
   [data-slot="command-dialog"] {
-    background-color: color-mix(in oklch, var(--popover) calc(72% + 28% * var(--app-solid)), transparent);
+    background-color: color-mix(in oklab, var(--popover) calc(72% + 28% * var(--app-solid)), transparent);
   }
 }
 
@@ -940,6 +996,10 @@
   --dur: 200ms;
   --dur-slow: 320ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
+  /* The Panel's curve, and through it every surface's: a fast start that
+     settles long, for things that arrive (popups, views, rows, a box growing
+     to its content). State changes stay on --ease. */
+  --ease-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
   --stream-ease: var(--ease);
   /* Sweep. The ramp is the CSS half of `TAIL_WORDS` — the pass stamps `--tail`
      in words, this is what divides it back into a 0…1 position — so the two
@@ -1056,23 +1116,28 @@
   animation: skeleton-shimmer 2.6s linear infinite;
 }
 
-/* A panel view's rows rise into place one after another when it is drawn
-   (`useReveal`, `ui/panel.tsx`): each row carries its place as `--panel-i`, and
-   the view is marked `data-panel-reveal` only for the length of the sweep, so
-   a row that changes later (a check, a filter) is never re-animated. `both`
-   holds the start frame during each row's delay. */
-@keyframes panel-row-reveal {
+/* A surface's rows rise into place one after another when it is drawn
+   (`hooks/use-reveal.ts`; a panel view, a select, a combobox): each row
+   carries its place as `--reveal-i`, and the list is marked `data-reveal`
+   only for the length of the sweep, so a row that changes later (a check, a
+   filter) is never re-animated. `both` holds the start frame during each
+   row's delay. A select laid over its trigger does not rise: the picked row
+   has to land exactly on the value it replaces. */
+@keyframes reveal-rise {
   from {
     opacity: 0;
     transform: translateY(4px);
   }
 }
-[data-panel-reveal] :is([data-panel-row], [data-panel-reveal-item]) {
-  animation: panel-row-reveal 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  animation-delay: calc(var(--panel-i, 0) * 18ms);
+[data-reveal] :is([data-panel-row], [data-reveal-item]) {
+  animation: reveal-rise 220ms var(--ease-emphasized) both;
+  animation-delay: calc(var(--reveal-i, 0) * 18ms);
+}
+[data-side="none"] [data-reveal] [data-reveal-item] {
+  animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-panel-reveal] :is([data-panel-row], [data-panel-reveal-item]) {
+  [data-reveal] :is([data-panel-row], [data-reveal-item]) {
     animation: none;
   }
 }
@@ -1080,8 +1145,8 @@
 /* A passage an aside was started on (`aside-highlights.ts`). Only colours
    and decorations apply to a highlight — no cursor, no padding. */
 ::highlight(aside) {
-  background-color: color-mix(in oklch, var(--primary) 16%, transparent);
-  text-decoration: underline dotted color-mix(in oklch, var(--primary) 60%, transparent);
+  background-color: color-mix(in oklab, var(--primary) 16%, transparent);
+  text-decoration: underline dotted color-mix(in oklab, var(--primary) 60%, transparent);
   text-underline-offset: 3px;
 }
 
@@ -1274,7 +1339,7 @@
    not turn every card into a pastel block. `neutral` resolves to the shelf
    itself, which is why a kind with no tone is a card with no wash at all. */
 [data-strip-tone] {
-  background-color: color-mix(in oklch, var(--shelf) 88%, var(--strip-tone, var(--shelf)) 12%);
+  background-color: color-mix(in oklab, var(--shelf) 88%, var(--strip-tone, var(--shelf)) 12%);
 }
 
 /* ── A built-in MCP server's hue ──
@@ -1411,6 +1476,12 @@ html[data-desktop="true"] [data-drag-region] :is(button, a, input, select, texta
 html[data-window-controls-overlay="true"] [data-drag-region] :is(button, a, input, select, textarea, [role="button"], [data-no-drag]) {
   -webkit-app-region: no-drag;
 }
+/* A modal's backdrop drawn over the title bar is a click to dismiss, not a
+   handle: drag regions are geometric, so it has to say so itself. */
+html[data-desktop="true"] [data-slot="sheet-overlay"],
+html[data-window-controls-overlay="true"] [data-slot="sheet-overlay"] {
+  -webkit-app-region: no-drag;
+}
 
 /* macOS traffic lights sit over the sidebar's top-left corner. The header only
    makes room for them — dragging belongs to its brand row ([data-drag-region],
@@ -1460,7 +1531,7 @@ html.dark[data-desktop-vibrancy="true"] {
   --app-veil: 45%;
 }
 html[data-desktop-vibrancy="true"] body::before {
-  background-color: color-mix(in oklch, var(--background) var(--app-veil), transparent);
+  background-color: color-mix(in oklab, var(--background) var(--app-veil), transparent);
 }
 /* The wrapper is the third ground, and the `inset` variant paints it: shadcn's
    `has-data-[variant=inset]:bg-sidebar` is what the card floats on, and it is
@@ -1546,7 +1617,9 @@ html[data-desktop-vibrancy="true"] [data-sidebar="sidebar"] {
 @media (width >= 48rem) {
   /* The threshold. A pseudo-element rather than a node, so it costs no DOM and
      is not tabbable; hovering it is a hover of the wrapper it belongs to. */
-  [data-slot="sidebar"][data-collapsible="offcanvas"][data-state="collapsed"]::after {
+  /* Off with Classic's "Reveal on the edge" (`html[data-sidebar-peek="off"]`):
+     no strip, nothing to hover, so the rail stays folded until the toggle. */
+  html:not([data-sidebar-peek="off"]) [data-slot="sidebar"][data-collapsible="offcanvas"][data-state="collapsed"]::after {
     content: "";
     position: fixed;
     inset-block: 0;
@@ -1628,7 +1701,7 @@ html[data-desktop-vibrancy="true"] [data-sidebar="sidebar"] {
    keep the header's own actions from sliding under them. The sidebar's brand
    row is a drag region too but never sits under the overlay, so it is left
    out — padding it pushed New thread and Search off the row's end. */
-html[data-desktop="true"]:not([data-desktop-platform="darwin"]) [data-drag-region]:not([data-sidebar="header"] *) {
+html[data-desktop="true"]:not([data-desktop-platform="darwin"]) [data-drag-region]:not([data-sidebar="header"] *, [data-caption-clear="false"]) {
   /* The overlay's measured width (Electron publishes `env(titlebar-area-*)` for
      a `titleBarOverlay`) plus 28px of air, so the last tab and the + stop short
      of the buttons instead of touching them; 148px is the fallback for a build
@@ -1672,7 +1745,7 @@ html[data-desktop="true"][data-desktop-platform="darwin"]
    Both ends keep the app's own `px-4` gutter as a floor: a band whose tabs run
    flush into the caption buttons is the thing this rule exists to stop, and on
    the side the buttons are not, the gutter is the whole answer. */
-html[data-window-controls-overlay="true"] [data-drag-region]:not([data-sidebar="header"] *) {
+html[data-window-controls-overlay="true"] [data-drag-region]:not([data-sidebar="header"] *, [data-caption-clear="false"]) {
   padding-right: max(
     1rem,
     var(--wco-inset-right, calc(100vw - env(titlebar-area-width, 100vw) - env(titlebar-area-x, 0px)))
@@ -1722,7 +1795,7 @@ html[data-window-controls-overlay="true"] {
   --tw-prose-links: var(--foreground);
   --tw-prose-bold: var(--foreground);
   --tw-prose-counters: var(--muted-foreground);
-  --tw-prose-bullets: color-mix(in oklch, var(--foreground) 35%, transparent);
+  --tw-prose-bullets: color-mix(in oklab, var(--foreground) 35%, transparent);
   --tw-prose-hr: var(--border);
   --tw-prose-quotes: var(--muted-foreground);
   --tw-prose-quote-borders: var(--border);
@@ -1730,7 +1803,7 @@ html[data-window-controls-overlay="true"] {
   --tw-prose-kbd: var(--foreground);
   --tw-prose-code: var(--foreground);
   --tw-prose-pre-code: var(--foreground);
-  --tw-prose-pre-bg: color-mix(in oklch, var(--muted) 55%, transparent);
+  --tw-prose-pre-bg: color-mix(in oklab, var(--muted) 55%, transparent);
    --tw-prose-th-borders: var(--border);
    --tw-prose-td-borders: var(--border);
  }
@@ -1818,7 +1891,7 @@ html[data-window-controls-overlay="true"] {
    here rather than per surface — and `--code-*` below is the same hues again for
    Monaco, which cannot read a CSS class. */
 :is(.prose, .openui-code) :where(.hljs-comment, .hljs-quote) {
-  color: color-mix(in oklch, var(--muted-foreground) 85%, transparent);
+  color: color-mix(in oklab, var(--muted-foreground) 85%, transparent);
   font-style: italic;
 }
 :is(.prose, .openui-code) :where(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-name) {
@@ -1845,7 +1918,7 @@ html[data-window-controls-overlay="true"] {
   color: var(--destructive);
 }
 :is(.prose, .openui-code) :where(.hljs-meta, .hljs-punctuation, .hljs-operator) {
-  color: color-mix(in oklch, var(--foreground) 60%, transparent);
+  color: color-mix(in oklab, var(--foreground) 60%, transparent);
 }
 :is(.prose, .openui-code) :where(.hljs-emphasis) { font-style: italic; }
 :is(.prose, .openui-code) :where(.hljs-strong) { font-weight: 600; }
@@ -1876,14 +1949,14 @@ html[data-window-controls-overlay="true"] {
    fenced code above: a file and a diff of that file in a tool call should read
    as the same language, not as two products. */
 :root {
-  --code-comment: color-mix(in oklch, var(--muted-foreground) 85%, transparent);
+  --code-comment: color-mix(in oklab, var(--muted-foreground) 85%, transparent);
   --code-keyword: oklch(0.55 0.15 285);
   --code-string: oklch(0.5 0.13 150);
   --code-number: oklch(0.55 0.13 40);
   --code-function: oklch(0.52 0.13 250);
   --code-property: oklch(0.52 0.1 210);
   --code-type: oklch(0.55 0.11 320);
-  --code-punctuation: color-mix(in oklch, var(--foreground) 60%, transparent);
+  --code-punctuation: color-mix(in oklab, var(--foreground) 60%, transparent);
 }
 .dark {
   --code-keyword: oklch(0.78 0.13 290);
@@ -1901,8 +1974,8 @@ html[data-window-controls-overlay="true"] {
    leading edge as well as behind the text, so a band running off the bottom of
    the viewport still reads as one region rather than a stripe per line. */
 .daedalus-reveal-band {
-  background-color: color-mix(in oklch, var(--primary) 10%, transparent);
-  box-shadow: inset 2px 0 0 0 color-mix(in oklch, var(--primary) 55%, transparent);
+  background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+  box-shadow: inset 2px 0 0 0 color-mix(in oklab, var(--primary) 55%, transparent);
 }
 
 /* Off-screen transcript rows skip layout through `MessageScrollerItem`'s own
@@ -2576,13 +2649,13 @@ html .dockview-theme-abyss {
      full height of the view, which put a hairline through the tab band and
      down the gap between two rounded slabs. */
   --dv-separator-border: transparent;
-  --dv-drag-over-background-color: color-mix(in oklch, var(--primary) 8%, transparent);
+  --dv-drag-over-background-color: color-mix(in oklab, var(--primary) 8%, transparent);
   --dv-drag-over-border-color: var(--primary);
   --dv-edge-dock-indicator-color: var(--primary);
   --dv-icon-hover-background-color: var(--accent);
   --dv-tabs-container-scrollbar-color: var(--border);
   --dv-sash-color: transparent;
-  --dv-active-sash-color: color-mix(in oklch, var(--primary) 60%, transparent);
+  --dv-active-sash-color: color-mix(in oklab, var(--primary) 60%, transparent);
   --dv-tab-margin: 0;
   --dv-tab-border-radius: 0;
 }
@@ -2915,7 +2988,7 @@ html .dv-tab-group-chip-continuation {
 html .tab-group-chip[data-front]:not(.dock-nested *) {
   background-color: var(--background);
   box-shadow:
-    inset 0 0 0 1px color-mix(in oklch, var(--foreground) var(--app-edge), transparent),
+    inset 0 0 0 1px color-mix(in oklab, var(--foreground) var(--app-edge), transparent),
     var(--shadow-glass);
 }
 html:not([data-sidebar-layout="inset"]) .tab-group-chip[data-front]:not(.dock-nested *) {
@@ -2936,7 +3009,7 @@ html .tab-group-chip-front {
   font-weight: 500;
 }
 html .tab-group-chip[data-front] .tab-group-chip-arrow {
-  border-inline-start-color: color-mix(in oklch, var(--foreground) var(--app-edge), transparent);
+  border-inline-start-color: color-mix(in oklab, var(--foreground) var(--app-edge), transparent);
 }
 
 /* The menu's mark for the tab in front: the group's colour, as a dot. */
@@ -3017,7 +3090,7 @@ html .dock-nested .tab-group-chip {
 }
 html .dock-nested .tab-group-chip:hover,
 html .dock-nested .tab-group-chip[data-open] {
-  background-color: color-mix(in oklch, var(--foreground) 6%, transparent);
+  background-color: color-mix(in oklab, var(--foreground) 6%, transparent);
 }
 
 /* A phone's strip is the one tab you are on (below), so a chip labelling a run
@@ -3076,7 +3149,7 @@ html .dock-nested .dv-groupview > .dv-tabs-and-actions-container {
      (`clearHeader`) - nonzero only where the outer group is an overlay (flush). */
   margin-top: var(--dock-header-overlap, 0px);
   padding: 0 4px;
-  background-color: color-mix(in oklch, var(--foreground) 3%, var(--background));
+  background-color: color-mix(in oklab, var(--foreground) 3%, var(--background));
   border-bottom: 1px solid var(--border);
 }
 
@@ -3162,7 +3235,7 @@ html .dock-nested .dv-groupview.dv-groupview-edge .dv-tab:focus-visible::after {
 html .dv-drop-target > .dv-drop-target-dropzone > .dv-drop-target-selection,
 html .dv-drop-target-container .dv-drop-target-anchor {
   border-radius: var(--radius-xl);
-  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--primary) 40%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--primary) 40%, transparent);
 }
 
 html .dv-drop-target > .dv-drop-target-dropzone > .dv-drop-target-selection.dv-drop-target-selection-line,
@@ -3550,15 +3623,15 @@ html .dock-tab[data-active] [data-tab-mark] {
    titles is not a strip — once four or five are open, the only thing marking one
    cell off the next is where the text happens to stop. */
 html .dock-tab:not([data-active]) {
-  background-color: color-mix(in oklch, var(--foreground) 4%, transparent);
+  background-color: color-mix(in oklab, var(--foreground) 4%, transparent);
   /* The same hairline as every raised item on the strip, at rest strength. */
-  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) calc(var(--app-edge) / 2), transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) calc(var(--app-edge) / 2), transparent);
 }
 
 /* Hover sits BETWEEN the two weights rather than on top of the active one: a
    step off the resting ground and still short of the card. */
 html .dock-tab:not([data-active]):hover {
-  background-color: color-mix(in oklch, var(--foreground) 8%, transparent);
+  background-color: color-mix(in oklab, var(--foreground) 8%, transparent);
 }
 
 html .dock-tab[data-active] {
@@ -3567,7 +3640,7 @@ html .dock-tab[data-active] {
      `ring-edge` hairline and `shadow-glass` the box and the strip's controls
      wear, so the tab you are on and the toggle beside it are one material. */
   box-shadow:
-    inset 0 0 0 1px color-mix(in oklch, var(--foreground) var(--app-edge), transparent),
+    inset 0 0 0 1px color-mix(in oklab, var(--foreground) var(--app-edge), transparent),
     var(--shadow-glass);
 }
 
@@ -3583,7 +3656,7 @@ html .dock-tab[data-active] {
     background-color: var(--dock-mobile-tab-ground);
     /* Same edge + depth as `STRIP_GROUND`'s mobile controls. */
     box-shadow:
-      inset 0 0 0 1px color-mix(in oklch, var(--foreground) var(--app-edge), transparent),
+      inset 0 0 0 1px color-mix(in oklab, var(--foreground) var(--app-edge), transparent),
       var(--shadow-glass);
   }
 }
@@ -3623,7 +3696,7 @@ html .dock-tab[data-active] {
   }
 
   html:not([data-sidebar-layout="inset"]) .dock-tab:not(.dock-nested *):not([data-active]):hover {
-    background-color: color-mix(in oklch, var(--foreground) 7%, transparent);
+    background-color: color-mix(in oklab, var(--foreground) 7%, transparent);
   }
 
   /* The divider: centred in the 4px two chips' `mx-0.5` leave between them,
@@ -3637,7 +3710,7 @@ html .dock-tab[data-active] {
     bottom: 30%;
     width: 1px;
     border-radius: 1px;
-    background-color: color-mix(in oklch, var(--foreground) 14%, transparent);
+    background-color: color-mix(in oklab, var(--foreground) 14%, transparent);
     pointer-events: none;
     transition: opacity 120ms ease;
   }
@@ -3655,13 +3728,13 @@ html .dock-tab[data-active] {
      tab's own hover here, so a control pointed at on a hovered tab would vanish
      into it. A step up on the tab that is not in front keeps it a button. */
   html:not([data-sidebar-layout="inset"]) .dock-tab:not(.dock-nested *):not([data-active]) [data-tab-action]:hover {
-    background-color: color-mix(in oklch, var(--foreground) 14%, transparent);
+    background-color: color-mix(in oklab, var(--foreground) 14%, transparent);
   }
 
   html:not([data-sidebar-layout="inset"]) .dock-tab:not(.dock-nested *)[data-active] {
     background-color: var(--composer);
     box-shadow:
-      inset 0 0 0 1px color-mix(in oklch, var(--foreground) var(--app-edge), transparent),
+      inset 0 0 0 1px color-mix(in oklab, var(--foreground) var(--app-edge), transparent),
       var(--shadow-glass);
   }
 
@@ -3674,9 +3747,9 @@ html .dock-tab[data-active] {
      at half strength, the hairline at rest, no lift, and its title in the
      foreground. Focus is still the lift and the full ground. */
   html:not([data-sidebar-layout="inset"]) .dv-tab.dv-active-tab .dock-tab:not(.dock-nested *):not([data-active]) {
-    background-color: color-mix(in oklch, var(--composer) 55%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) calc(var(--app-edge) / 2), transparent);
-    color: color-mix(in oklch, var(--foreground) 85%, transparent);
+    background-color: color-mix(in oklab, var(--composer) 55%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) calc(var(--app-edge) / 2), transparent);
+    color: color-mix(in oklab, var(--foreground) 85%, transparent);
   }
 
   html:not([data-sidebar-layout="inset"]) .dv-tab.dv-active-tab .dock-tab:not(.dock-nested *):not([data-active]):hover {
@@ -3685,7 +3758,7 @@ html .dock-tab[data-active] {
   }
 
   html:not([data-sidebar-layout="inset"]) .dv-tab.dv-active-tab .dock-tab:not(.dock-nested *):not([data-active]) [data-tab-mark] {
-    color: color-mix(in oklch, var(--foreground) 85%, transparent);
+    color: color-mix(in oklab, var(--foreground) 85%, transparent);
   }
 
   /* The tab in the hand keeps its lift (the ghost rule above is outranked here). */
@@ -4102,22 +4175,22 @@ html[data-sidebar-layout="inset"] .dv-render-overlay:not(.dock-nested *) {
 /* The composer's glass fills, as a utility because `bg-composer/80` is a fixed
    alpha and cannot follow `--app-solid` (see BLUR_PRESETS). */
 @utility bg-composer-glass {
-  background-color: color-mix(in oklch, var(--composer) calc(80% + 20% * var(--app-solid)), transparent);
+  background-color: color-mix(in oklab, var(--composer) calc(80% + 20% * var(--app-solid)), transparent);
 }
 @utility ring-edge {
-  --tw-ring-color: color-mix(in oklch, var(--foreground) var(--app-edge), transparent);
+  --tw-ring-color: color-mix(in oklab, var(--foreground) var(--app-edge), transparent);
 }
 /* Floating surfaces (menus, popovers, dialogs) wore a half-strength hairline,
    `ring-foreground/5`: the same edge at half. */
 @utility ring-edge-float {
-  --tw-ring-color: color-mix(in oklch, var(--foreground) calc(var(--app-edge) / 2), transparent);
+  --tw-ring-color: color-mix(in oklab, var(--foreground) calc(var(--app-edge) / 2), transparent);
 }
 /* For surfaces that have always been separated by their ground alone (the
    shelf's cards, the inset dock's cards): only the part of `--app-edge` above
    Default's 10%. A flat theme's edge (18%) is what says the surface is there,
    and at 10% this is transparent, so Default is unchanged. */
 @utility ring-edge-extra {
-  --tw-ring-color: color-mix(in oklch, var(--foreground) max(0%, calc(var(--app-edge) - 10%)), transparent);
+  --tw-ring-color: color-mix(in oklab, var(--foreground) max(0%, calc(var(--app-edge) - 10%)), transparent);
 }
 /* The focus ring for the composer: the ring token, but quiet. Its strength
    follows the colour's chroma — a neutral primary (black, white: Grok, ChatGPT)
@@ -4127,7 +4200,7 @@ html[data-sidebar-layout="inset"] .dv-render-overlay:not(.dock-nested *) {
   --tw-ring-color: oklch(from var(--ring) l c h / min(0.45, calc(0.22 + c * 1.2)));
 }
 @utility bg-composer-glass-hi {
-  background-color: color-mix(in oklch, var(--composer) calc(90% + 10% * var(--app-solid)), transparent);
+  background-color: color-mix(in oklab, var(--composer) calc(90% + 10% * var(--app-solid)), transparent);
 }
 /* The composer's collapsed pill and the scroll-to-end button are one control,
    so they wear one utility: the same box, glass and ring. Position stays with

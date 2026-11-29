@@ -48,11 +48,11 @@ export const Badges = defineComponent({
         <div role="img" aria-label={items.map((item) => item.text).join(", ")} className="flex items-center">
           {shown.map((item, index) => (
             <Avatar key={index} title={item.text} className={cn("size-7 ring-2 ring-background", index > 0 && "-ms-2")}>
-              <AvatarFallback className="text-[0.6875rem]">{initials(item.text)}</AvatarFallback>
+              <AvatarFallback className="text-2xs">{initials(item.text)}</AvatarFallback>
             </Avatar>
           ))}
           {rest > 0 && (
-            <span className="-ms-2 flex size-7 items-center justify-center rounded-full bg-muted text-[0.6875rem] font-medium text-muted-foreground tabular-nums ring-2 ring-background">
+            <span className="-ms-2 flex size-7 items-center justify-center rounded-full bg-muted text-2xs font-medium text-muted-foreground tabular-nums ring-2 ring-background">
               +{rest}
             </span>
           )}

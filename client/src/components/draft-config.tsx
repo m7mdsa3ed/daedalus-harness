@@ -47,6 +47,7 @@ import { useIsMobile } from "@/hooks/use-device";
 import { useMenuShortcut } from "@/hooks/use-hotkey";
 import type { ShortcutId } from "@/lib/shortcuts";
 import { McpSection } from "@/components/thread-tools/mcp-section";
+import { ProjectSuggestionChip } from "@/components/composer/project-suggestion";
 import { ThreadToolsSections } from "@/components/thread-tools/menu";
 import { cn } from "@/lib/utils";
 import type { Actions } from "@/lib/actions";
@@ -253,6 +254,9 @@ export function DraftScopeRow({
           editable={editable && remember}
           onToggle={(isolate) => configure({ isolate })}
         />
+        {editable && remember && meta.draft && (
+          <ProjectSuggestionChip meta={meta} actions={actions} projects={pickable} />
+        )}
       </nav>
       {trailing && <span className="flex shrink-0 items-center gap-1">{trailing}</span>}
     </div>

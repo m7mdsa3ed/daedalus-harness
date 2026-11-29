@@ -27,6 +27,8 @@ import { useRender } from "@base-ui/react/use-render"
 import { mergeProps } from "@base-ui/react/merge-props"
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, SearchIcon, XIcon } from "lucide-react"
 import { useCoarsePointer } from "@/hooks/use-device"
+import { useReveal } from "@/hooks/use-reveal"
+import { SIZE_MOTION, SURFACE_MOTION, VIEW_MOTION } from "@/lib/surface-motion"
 import { cn } from "@/lib/utils"
 
 const ROOT = "root"
@@ -297,29 +299,6 @@ export function PanelPortal({ children }: { children?: React.ReactNode }) {
 
 /** Past this many rows the stagger stops growing: a long list should not take
     longer to arrive than a short one. */
-const REVEAL_STAGGER = 14
-
-/**
- * Rows rise into place, one after another, when a view is drawn: each row is
- * given its place in the list (`--panel-i`) and the view is marked
- * `data-panel-reveal` for as long as the sweep takes (`index.css`). Layout
- * effect, so the first frame already holds the rows at their start.
- */
-function useReveal(ref: React.RefObject<HTMLElement | null>, key?: unknown) {
-  React.useLayoutEffect(() => {
-    const el = ref.current
-    if (!el || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return
-    const rows = el.querySelectorAll<HTMLElement>("[data-panel-row], [data-panel-reveal-item]")
-    rows.forEach((row, i) => row.style.setProperty("--panel-i", String(Math.min(i, REVEAL_STAGGER))))
-    el.setAttribute("data-panel-reveal", "")
-    const done = window.setTimeout(() => el.removeAttribute("data-panel-reveal"), 260 + REVEAL_STAGGER * 18)
-    return () => {
-      window.clearTimeout(done)
-      el.removeAttribute("data-panel-reveal")
-    }
-  }, [ref, key])
-}
-
 /** Content that arrives after its view opened (a list that was loading) rises
     in the same way the view's own rows did. `revealKey` replays it. */
 export function PanelReveal({
@@ -351,7 +330,7 @@ export function PanelSkeletonRow({ icon = true, description = false, value = fal
   value?: boolean
 }) {
   return (
-    <div data-panel-reveal-item="" aria-hidden className="flex min-h-8 items-center gap-2 px-2 py-1.5 pointer-coarse:min-h-10">
+    <div data-reveal-item="" aria-hidden className="flex min-h-8 items-center gap-2 px-2 py-1.5 pointer-coarse:min-h-10">
       {icon && <span className={cn(SHIMMER, "size-4 shrink-0 rounded-full")} />}
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className={cn(SHIMMER, "h-3 w-[var(--panel-skeleton-w,60%)]")} />
@@ -448,7 +427,7 @@ function useSearchUi(search: PanelSearchOptions | undefined) {
     </button>
   ) : null
   const field = shown ? (
-    <div className="relative mb-1 shrink-0 animate-in fade-in-0 slide-in-from-top-1 duration-200 motion-reduce:animate-none">
+    <div className={cn("relative mb-1 shrink-0 slide-in-from-top-1", VIEW_MOTION)}>
       <SearchIcon aria-hidden className="pointer-events-none absolute start-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
       <input
         /* On a touch device only the reader's tap puts the caret here. */
@@ -503,7 +482,10 @@ export function PanelSearch(props: PanelSearchOptions) {
 /* ── Content ── */
 
 const SHELL =
-  "z-50 flex max-h-(--available-height) flex-col origin-(--transform-origin) overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl bg-popover text-sm text-popover-foreground shadow-2xl ring-1 ring-foreground/5 outline-hidden duration-150 dark:ring-foreground/10 data-[side=bottom]:slide-in-from-top-2 data-[side=top]:slide-in-from-bottom-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+  cn(
+  "z-50 flex max-h-(--available-height) flex-col overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl bg-popover text-sm text-popover-foreground shadow-2xl ring-1 ring-foreground/5 outline-hidden dark:ring-foreground/10",
+  SURFACE_MOTION
+)
 
 const LAYOUT = {
   menu: "w-(--anchor-width) min-w-48 p-1.5",
@@ -562,7 +544,7 @@ function AutoHeight({ children }: { children: React.ReactNode }) {
       className={cn(
         "min-h-0 shrink-0",
         moving && "overflow-hidden",
-        size?.animate && "transition-[height] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+        size?.animate && SIZE_MOTION
       )}
     >
       <div ref={inner} style={INHERIT} className="h-fit min-w-0">
@@ -576,7 +558,7 @@ const layerMotion = (state: PanelRootState, id: string) =>
   cn(
     id === state.top &&
       state.motion !== 0 &&
-      "animate-in fade-in-0 duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none",
+      VIEW_MOTION,
     id === state.top && state.motion === 1 && "slide-in-from-end-4",
     id === state.top && state.motion === -1 && "slide-in-from-start-4"
   )
@@ -901,7 +883,7 @@ export function PanelLabel({ className, inset, ...props }: React.ComponentProps<
       data-slot="panel-label"
       data-inset={inset ? "" : undefined}
       className={cn(
-        "px-2.5 pt-2 pb-1 text-[10px] leading-4 font-semibold tracking-wider text-muted-foreground uppercase data-inset:ps-9",
+        "px-2.5 pt-2 pb-1 text-2xs leading-4 font-medium tracking-wider text-muted-foreground uppercase data-inset:ps-9",
         className
       )}
       {...props}
@@ -1086,10 +1068,10 @@ export function PanelSection({
       {label && (
         <div className="flex items-center gap-1.5 px-2 pt-1 pb-1">
           {Icon && <Icon className="size-3 shrink-0 text-muted-foreground" />}
-          <span className="text-[10px] leading-4 font-semibold tracking-wider text-muted-foreground uppercase">{label}</span>
+          <span className="text-2xs leading-4 font-medium tracking-wider text-muted-foreground uppercase">{label}</span>
         </div>
       )}
-      {hint && <p className="px-2 pb-1 text-[11px] leading-snug text-muted-foreground">{hint}</p>}
+      {hint && <p className="px-2 pb-1 text-2xs leading-snug text-muted-foreground">{hint}</p>}
       {children && <div className="flex flex-col">{children}</div>}
     </section>
   )

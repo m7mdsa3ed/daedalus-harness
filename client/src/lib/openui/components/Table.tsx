@@ -48,7 +48,7 @@ function VerdictCell({ raw }: { raw: string | undefined }) {
       {Glyph ? (
         <Glyph aria-hidden className={cn("size-3.5 shrink-0 self-center", GLYPH_TONE[state])} strokeWidth={3} />
       ) : (
-        <span aria-hidden className="w-3.5 shrink-0 text-center text-[0.6875rem] text-muted-foreground">
+        <span aria-hidden className="w-3.5 shrink-0 text-center text-2xs text-muted-foreground">
           n/a
         </span>
       )}

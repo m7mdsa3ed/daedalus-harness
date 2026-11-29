@@ -472,7 +472,7 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
                 <span
                   aria-hidden
                   data-tab-copy
-                  className="shrink-0 rounded-full bg-foreground/8 px-1.5 text-[10px] leading-4 font-medium tabular-nums text-muted-foreground"
+                  className="shrink-0 rounded-full bg-foreground/8 px-1.5 text-3xs leading-4 font-medium tabular-nums text-muted-foreground"
                 >
                   {neighbours.copy}
                 </span>

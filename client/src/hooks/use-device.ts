@@ -62,6 +62,21 @@ export function useIsMobile() {
   return !!isMobile
 }
 
+/** Whether a media query matches, live. Read during render through
+    `useSyncExternalStore`, so a layout that swaps a tree on a width (a docked
+    column vs a sheet) does it on the same commit, with no effect-late frame. */
+export function useMediaQuery(query: string): boolean {
+  const subscribe = React.useCallback(
+    (onChange: () => void) => {
+      const mql = window.matchMedia(query)
+      mql.addEventListener("change", onChange)
+      return () => mql.removeEventListener("change", onChange)
+    },
+    [query]
+  )
+  return React.useSyncExternalStore(subscribe, () => window.matchMedia(query).matches, () => false)
+}
+
 /* Whether the *device's* primary pointer is a finger. Distinct from
    `useIsMobile`, which is a width: a narrow chat panel on a desktop is still
    driven by a mouse, and a tablet in landscape is wide but still a thumb. The

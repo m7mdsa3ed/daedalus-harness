@@ -89,9 +89,20 @@ export interface ServerConfig {
    */
   mcpRegistryUrl?: string;
   /** `false` turns first-message persona classification off on every project
-      (`persona-classify.ts`); unset is on, and each project can still turn it
+      (`classify/persona.ts`); unset is on, and each project can still turn it
       off for itself (`projects.default_classify_persona`). */
   classifyPersona?: boolean;
+  /** `false` turns first-message model routing off on every project
+      (`classify/model.ts`); unset is on, and each project can still turn it
+      off for itself (`projects.default_classify_model`). */
+  classifyModel?: boolean;
+  /** `false` stops the composer suggesting another project for a first
+      message (`classify/project.ts`); unset is on. */
+  classifyProject?: boolean;
+  /** `false` stops a finished turn being read for a question to the reader
+      (`classify/turn-end.ts`), so every clean end notifies as "Turn
+      finished"; unset is on. */
+  classifyTurnEnd?: boolean;
   fcm?: FcmConfig;
   webSearch?: WebSearchConfig;
 }
@@ -164,6 +175,9 @@ export function loadConfig(): ServerConfig {
     ...(existing.mcpOauthRedirectBase ? { mcpOauthRedirectBase: existing.mcpOauthRedirectBase } : {}),
     ...(existing.mcpRegistryUrl ? { mcpRegistryUrl: existing.mcpRegistryUrl } : {}),
     ...(existing.classifyPersona === false ? { classifyPersona: false } : {}),
+    ...(existing.classifyModel === false ? { classifyModel: false } : {}),
+    ...(existing.classifyProject === false ? { classifyProject: false } : {}),
+    ...(existing.classifyTurnEnd === false ? { classifyTurnEnd: false } : {}),
     ...(existing.fcm ? { fcm: existing.fcm as FcmConfig } : {}),
     ...(existing.webSearch ? { webSearch: existing.webSearch as WebSearchConfig } : {}),
   };

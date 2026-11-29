@@ -140,7 +140,9 @@ export const foldCaughtUp: Fold<"onCaughtUp"> = (
   context,
   retry,
   tps,
-  background
+  background,
+  goal,
+  goalActions
 ) => {
   const { host, sink } = ctx
   const id = host.id
@@ -195,6 +197,15 @@ export const foldCaughtUp: Fold<"onCaughtUp"> = (
      *are* journaled, so the replay's last word about it is whatever the run was
      saying when it died — `running`, forever. */
   send({ type: "background", id, active: !!background })
+  /* And the goal, for the reason the context reading is here: the server keeps
+     the newest on the row, and a windowed replay may hold none of the updates
+     that reported it. Absent is no goal, so this also clears one. */
+  send({ type: "goal", id, goal: goal ?? null })
+  /* And what the live process offers to do with it — after the replay's
+     `session_config`s, because those are the offer of whichever process
+     wrote them: a retired thread's journal ends on one that still names
+     `set`, with no process left to set a goal on. Absent is none. */
+  send({ type: "goal-actions", id, goalActions: goalActions ?? [] })
   flush()
 }
 
@@ -234,5 +245,10 @@ export const foldRewound: Fold<"onRewound"> = (ctx, earlier) => {
      re-fold to state it again, so the value carried across the reset is
      what stands. */
   send({ type: "thread-context", id, context: before?.context ?? null })
+  /* And the goal with what may be done to it, on the same terms: the
+     widened window's `session_config`s and snapshots are older than what
+     `caught_up` stated, and nothing states it again. */
+  send({ type: "goal", id, goal: before?.goal ?? null })
+  send({ type: "goal-actions", id, goalActions: before?.goalActions ?? [] })
   flush()
 }

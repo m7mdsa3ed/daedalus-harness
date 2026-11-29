@@ -45,7 +45,7 @@ import { FoldableGroup, ProjectSection } from "./groups"
 import { ThreadList } from "./thread-list"
 import type { ThreadStatus } from "./thread-row"
 import { EmptyTrash } from "./trash"
-import { markSeen, useUnreadIds } from "./activity"
+import { useUnreadIds } from "./activity"
 import { ViewMenu } from "./view"
 import { useLiveSessions, useThreadStatuses } from "@/lib/thread/statuses"
 import type { Actions } from "@/lib/actions"
@@ -66,7 +66,7 @@ const SERVER_PAGE_SIZE = 8
     it holds several, and still bounded so the next server stays in reach. */
 const SERVER_BODY = "max-h-[min(28rem,55vh)] overflow-y-auto overscroll-contain"
 import { useActiveChat, useOpenThreads } from "@/lib/workspace/open-threads"
-import { activityAt, inSpace as isInSpace, isListed, type Project, type SessionMeta } from "@/lib/settings"
+import { inSpace as isInSpace, isListed, type Project, type SessionMeta } from "@/lib/settings"
 import { useStoreSelect, type ThreadItem } from "@/lib/store"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/busy-button"
@@ -277,17 +277,8 @@ export function ThreadSidebar({ actions }: { actions: Actions }) {
     return { running, needsYou }
   }, [sessions, statuses, inSpace])
 
-  /* The thread in front of you is read: stamp it with the activity it showed,
-     now and whenever a turn ends under your eyes. Never while the window is
-     away — a turn that lands on the thread you left open was not read by
-     anybody, and stamping it would throw the news away before you came back.
-     Coming back re-runs this, which is the read. */
-  const activeSession = sessions.find((session) => session.id === activeThreadId)
-  const activeAt = activeSession ? activityAt(activeSession) : 0
-  React.useEffect(() => {
-    if (!away && activeSession) markSeen(activeSession)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the stamp is the dependency, not the object
-  }, [away, activeSession?.id, activeAt])
+  /* The read stamp for the thread in front is the shell's (`useMarkActiveSeen`),
+     so it holds while this list is not mounted. */
 
   const { byProject, orphans } = React.useMemo(() => {
     const byProject = new Map<string, SessionMeta[]>()

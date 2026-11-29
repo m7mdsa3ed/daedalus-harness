@@ -1,9 +1,11 @@
 import type * as acp from "@daedalus/acp"
 import type {
   CallsVia,
+  GoalAction,
   QueuedMessage,
   QuotaSnapshot,
   StagedConfig,
+  ThreadGoal,
   ThreadRetry,
   TurnChanges,
   TurnTick,
@@ -73,6 +75,15 @@ export interface ThreadState {
       Not whether it compacts — ACP's `compaction_update` is any agent's to send,
       and most send it without ever taking an instruction. */
   canCompact: boolean
+  /** The session's long-running goal (AIR `_session/goal`), as the runtime
+      last reported it — the `goal` event, and `caught_up` on attach. Null
+      means no goal. Absolute and live-only like `background`: the server
+      keeps the newest on the row, so a replay never decides it. */
+  goal: ThreadGoal | null
+  /** Which goal actions the runtime takes (`session_config.goalActions`).
+      Absolute: a `session_config` without the field means none, so a respawn
+      onto a runtime without goals takes the controls away. */
+  goalActions: GoalAction[]
   /** Every ask currently parked, oldest first. Parallel tool calls can block on
       more than one permission at once (the server holds a map of them), so this
       is a queue and not a slot: a second `permission` event used to overwrite
@@ -264,6 +275,8 @@ export const emptyThread: ThreadState = {
   browserTab: null,
   canPause: false,
   canCompact: false,
+  goal: null,
+  goalActions: [],
   permissions: [],
   elicitations: [],
   queue: [],

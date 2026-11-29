@@ -15,7 +15,6 @@ import { Button } from "@/components/ui/button"
 import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { Skeleton } from "@/components/ui/skeleton"
 import { NotificationRowsSkeleton } from "@/components/ui/skeletons"
-import { useSidebar } from "@/components/ui/sidebar"
 import {
   useInbox,
   useMarkNotificationsRead,
@@ -25,11 +24,24 @@ import { ErrorNote } from "@/components/error-note"
 import { inlineFromQuery } from "@/lib/errors"
 import { cn } from "@/lib/utils"
 import { FOOTER_ICON } from "@/components/sidebar/scale"
+import { useFooterMenuSide, type FooterMenuSide } from "@/components/sidebar/footer-menu"
 
 /** The glance is the newest few; the page is the rest. */
 const GLANCE = 8
 
-export function NotificationIconButton() {
+export function NotificationIconButton({
+  side: sideProp,
+  align = "start",
+  className,
+}: {
+  /** Which way the card opens. Defaults to the footer's (`useFooterMenuSide`):
+      upward on a desktop sidebar, downward on the phone sheet. A frame that
+      stands the bell in a top bar says `bottom`. */
+  side?: FooterMenuSide
+  /** `start` from a left-hand column; `end` from the right end of a bar. */
+  align?: "start" | "end"
+  className?: string
+} = {}) {
   /* The query cache owns the read: the badge fetches on mount, opening
      re-fetches, and returning to the window re-fetches via focus — the three
      moments the old module store asked for by hand. */
@@ -37,7 +49,8 @@ export function NotificationIconButton() {
   const error = React.useMemo(() => inlineFromQuery(readError, "Couldn't read the inbox"), [readError])
   const markRead = useMarkNotificationsRead()
   const navigate = useNavigate()
-  const { isMobile } = useSidebar()
+  const footerSide = useFooterMenuSide()
+  const side = sideProp ?? footerSide
   const [open, setOpen] = React.useState(false)
 
   const unread = inbox?.unread ?? 0
@@ -66,7 +79,7 @@ export function NotificationIconButton() {
             /* The count rides the bell's corner: in a row of icons there is no
                trailing slot for it, and the number is a property of this button
                rather than a fourth label. */
-            className={cn(FOOTER_ICON, "relative")}
+            className={cn(FOOTER_ICON, "relative", className)}
             aria-label={unread > 0 ? `Notifications (${unread} unread)` : "Notifications"}
             title={unread > 0 ? `Notifications (${unread} unread)` : "Notifications"}
           >
@@ -85,8 +98,8 @@ export function NotificationIconButton() {
           the footer is mid-screen there, and a card opening up would go off the
           top (and into the keyboard's way). */}
       <PanelContent layout="card"
-        align="start"
-        side={isMobile ? "bottom" : "top"}
+        align={align}
+        side={side}
         className="w-[min(24rem,calc(var(--float-w)-1rem))] gap-0 p-0"
       >
         {/* `overflow-hidden` is not decoration: the popup is `rounded-2xl` and

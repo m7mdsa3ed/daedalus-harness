@@ -9,9 +9,8 @@ import { streamFormBuilder } from "../ai.js";
 import { getAgent, profileHasAgent } from "../registry.js";
 import { defaultProfileFor, getProfile, profileSupports, resolveProfileAgent } from "../profiles.js";
 import { mcpServers, personas } from "../library.js";
-import { getConfig } from "../config.js";
-import { classifyGate, classifyPersona, personaLane } from "../persona-classify.js";
-import { readPersonaDecision } from "../side-models.js";
+import { ahead, draftFacts } from "../classify/index.js";
+import { classifyFirstMessage, INLINE_TIMEOUT_MS, type Classification } from "../classify/pipeline.js";
 import { getProject } from "../projects.js";
 import { getTask } from "../tasks-board.js";
 import { archiveFilterOf, listAgentSessions } from "../session-list.js";
@@ -191,6 +190,7 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
       aside,
       taskId,
       prompt,
+      handPicked,
     } = await c.req.json();
     // The thread's own picks, on top of the project's and the profile's. Stale
     // ids link nothing (db/links.ts), so nothing here has to be validated.
@@ -243,49 +243,40 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
         ? { text: prompt.text as string, attachmentIds: ids(prompt.attachmentIds) }
         : null;
     const draftPersona = typeof personaId === "string" && personaId ? personaId : null;
+    const draftModel = typeof model === "string" ? model : "";
     const run = async (): Promise<Created> => {
-      /* The first message may pick the persona (`persona-classify.ts`) — but
-         only one nobody picked: the draft still carries the project's default.
-         Here and not later because no row and no agent exist yet, so the pick
-         is a spawn input rather than a respawn. It is asked of the install's
-         decision model and of nothing else: no decision model, no call.
-         The lane's profile is what must be reachable, not the thread's, so a
-         thread on a virtual Default is classified too. */
-      const skip = classifyGate({
-        text: first?.text,
-        globalSwitch: getConfig().classifyPersona,
-        projectSwitch: project.defaults?.classifyPersona,
-        draftPersonaId: draftPersona,
-        projectPersonaId: project.defaults?.personaId,
-      });
-      /* What the thread says about it, when there is anything to say: a pick, or
-         why there was none. A feature that fails in silence cannot be told from
-         one that does not work, so only the reader's own switches stay quiet. */
-      let said: string | null = skip && !skip.silent ? `not classified — ${skip.reason}` : null;
-      const lane = skip ? null : await personaLane();
-      let persona = draftPersona;
-      const catalogue = lane ? await personas.list() : [];
-      if (!skip && !lane) {
-        said = "not classified — no decision model is available (Settings › AI)";
-      } else if (lane && first && !catalogue.some((p) => p.id !== draftPersona)) {
-        said = "not classified — there is no other persona to choose from";
-      } else if (lane && first) {
-        const outcome = await classifyPersona({
-          profile: lane.profile,
-          model: lane.model,
-          projectName: project.name,
+      /* The first message may pick the persona and the model it runs on
+         (`classify/pipeline.ts`) — only ones nobody picked by hand, and only
+         here, before `create`, so a pick is a spawn input and never a respawn.
+         The answer was usually asked for while the draft was being written
+         (`POST /api/classify`), so this reads it rather than waiting on the
+         decision model; a send about different words, or from a client that
+         never asked, is classified now, as it always was. The lane's profile
+         is what must be reachable, not the thread's, so a thread on a virtual
+         Default is classified too. */
+      let classified: Classification | null = null;
+      if (first) {
+        const { draft, key } = await draftFacts({
+          profile,
+          agentId,
+          project,
+          model: draftModel,
+          personaId: draftPersona,
+          handPicked: Array.isArray(handPicked) ? handPicked.filter((x: unknown): x is string => typeof x === "string") : undefined,
           text: first.text,
-          personas: catalogue,
-          thresholds: await readPersonaDecision(),
+          attachmentIds: first.attachmentIds,
         });
-        if (outcome.picked === null) {
-          said = `kept — ${outcome.reason}`;
-        } else {
-          persona = outcome.picked;
-          said = `${catalogue.find((p) => p.id === persona)?.name ?? persona} — ${outcome.reason}`;
-        }
+        const inline = () => classifyFirstMessage(draft, { timeoutMs: INLINE_TIMEOUT_MS });
+        classified = typeof id === "string" ? await ahead.take(id, key, inline) : await inline();
       }
-      const session = await sessions.create(profile, agentId, project, model, effort, id, configChoices, {
+      const persona = classified?.persona.picked ?? draftPersona;
+      /* A routed model keeps the draft's effort only where the model accepts
+         it: the effort was picked against the model the draft was on, and one
+         the new model has never heard of is a 400 on every turn. */
+      const routed = classified?.model.picked ? profile.models.find((m) => m.id === classified!.model.picked) : undefined;
+      const spawnModel = routed?.id ?? (draftModel || undefined);
+      const spawnEffort = routed && typeof effort === "string" && effort && !routed.reasoningEfforts.includes(effort) ? undefined : effort;
+      const session = await sessions.create(profile, agentId, project, spawnModel, spawnEffort, id, configChoices, {
         mcpServerIds: linkedIds,
         skillIds: ids(skillIds),
         commandIds: ids(commandIds),
@@ -330,21 +321,22 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
          is already in the log — so the socket the client opens next inherits a
          thread that is genuinely ready rather than one still booting. */
       await session.bridge!.ready;
-      /* Said once, in the row a hand pick writes, so the reader sees what the
-         classifier did and its undo is the ordinary persona pick. A pick reads
-         `Persona: None → Writer — 87% match for your first message; next was no persona at 9%`; everything else reads
-         `Persona: not classified — why` or `Persona: kept — why`.
+      /* Said once per question, in the row a hand pick writes, so the reader
+         sees what the classifier did and its undo is the ordinary pick. A pick
+         reads `Persona: None → Writer — 87% match for your first message; next
+         was no persona at 9%` (or `Model: A → B — …`); everything else reads
+         `… not classified — why` or `… kept — why`.
 
          It is said **after** the first message, not before: the classifier ran
          on those words and the line is about them, so it belongs under the
          bubble they draw (`turn_started`). `now` because the turn has only just
          opened — there is no step to hold it for. */
-      const sayPersona = () => {
-        if (said === null) return;
-        const name = (id: string | null) => (id && catalogue.find((p) => p.id === id)?.name) || "None";
-        session.bridge!.noteConfigChange("Persona", persona !== draftPersona ? name(draftPersona) : undefined, said, {
-          now: true,
-        });
+      const sayClassified = () => {
+        if (!classified) return;
+        for (const [label, outcome] of [["Persona", classified.persona], ["Model", classified.model]] as const) {
+          if (outcome.said === null) continue;
+          session.bridge!.noteConfigChange(label, outcome.picked !== null ? outcome.from : undefined, outcome.said, { now: true });
+        }
       };
       /* The first message rides the create, so it is on the server the moment
          the draft is: it used to follow over a socket opened afterwards, and a
@@ -353,15 +345,15 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
          draws the bubble from it. A failure here is the prompt's, not the
          thread's: the thread exists, so it is answered, not thrown. */
       if (!first) {
-        sayPersona();
+        sayClassified();
         return { id: session.id };
       }
       try {
         const reply = await sessions.prompt(session.id, first.text, undefined, { attachmentIds: first.attachmentIds });
-        sayPersona();
+        sayClassified();
         return "turnId" in reply ? { id: session.id, turnId: reply.turnId } : { id: session.id };
       } catch (error) {
-        sayPersona();
+        sayClassified();
         return { id: session.id, promptError: error instanceof Error ? error.message : String(error) };
       }
     };

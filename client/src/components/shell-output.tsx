@@ -240,7 +240,7 @@ export function ShellOutput({
             line.kind === "section" ? (
               <div key={line.n} role="heading" aria-level={4} className="mt-2 flex items-center gap-2 pe-3 first:mt-1">
                 <span aria-hidden className="box-content w-(--gutter) shrink-0 ps-3 select-none" />
-                <span className="font-sans text-[0.7rem] font-semibold tracking-wide text-foreground uppercase">
+                <span className="font-sans text-2xs font-medium tracking-wider text-foreground uppercase">
                   {line.label}
                 </span>
                 <span aria-hidden className="h-px min-w-6 flex-1 bg-border" />

@@ -273,6 +273,11 @@ export function createCore(deps: CoreDeps) {
            it alone. Left out when nobody has named it, so the sniff still
            titles the thread from what was typed. */
         title: meta.title && meta.title !== "New thread" ? meta.title : undefined,
+        /* Which picks the reader made by hand, so a first message classifies
+           only what nobody chose (`server/src/classify/gate.ts`). Always sent,
+           an empty list included: absent is an older client, which the server
+           reads by comparing against the project instead. */
+        handPicked: meta.handPicked ?? [],
         prompt: first,
       }),
     }).finally(() => starting.delete(meta.id))

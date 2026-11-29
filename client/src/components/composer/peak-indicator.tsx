@@ -269,12 +269,12 @@ function DayStrip({ plan, now }: { plan: PeakPlan; now: number }) {
           />
         ))}
       </div>
-      <div className="flex justify-between text-[10px] leading-none tabular-nums text-muted-foreground">
+      <div className="flex justify-between text-3xs leading-none tabular-nums text-muted-foreground">
         {ticks.map((t, i) => (
           <span key={i}>{localTime(t)}</span>
         ))}
       </div>
-      <div className="flex gap-3 pt-0.5 text-[10px] leading-none text-muted-foreground">
+      <div className="flex gap-3 pt-0.5 text-3xs leading-none text-muted-foreground">
         {legend.map((entry) => (
           <Swatch key={entry.band} band={entry.band} label={entry.label} />
         ))}

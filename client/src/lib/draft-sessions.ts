@@ -115,6 +115,7 @@ function parseRow(value: unknown): SessionMeta | null {
     ...(mcpServerIds ? { mcpServerIds } : {}),
     ...(skillIds ? { skillIds } : {}),
     ...(commandIds ? { commandIds } : {}),
+    ...(stringList(row.handPicked)?.length ? { handPicked: stringList(row.handPicked) } : {}),
   }
 }
 

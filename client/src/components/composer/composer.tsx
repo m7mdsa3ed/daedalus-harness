@@ -98,6 +98,7 @@ import { ComposerAddMenu } from "@/components/composer/add-menu"
 import { EnhanceButton } from "@/components/composer/enhance-button"
 import { VoiceButton } from "@/components/composer/voice-button"
 import { PeakIndicator } from "@/components/composer/peak-indicator"
+import { GoalDialog, GoalIndicator } from "@/components/composer/goal-indicator"
 import { composerKeyDown } from "@/components/composer/keys"
 import { usePromptHistory } from "@/components/composer/prompt-history"
 import { PromptHistoryWalk } from "@/components/composer/history-menu"
@@ -257,6 +258,11 @@ export const Composer = React.memo(function Composer({
   const expandingTasks = React.useRef(false)
   const expandingMentions = React.useRef(false)
   const mentionKinds = useFeature("mentionKinds")
+  /* A goal is the runtime's (`session_config.goalActions`) and the server's to
+     carry (`sessionGoal`); "Set a goal" is offered only with no goal yet. */
+  const goalFeature = useFeature("sessionGoal")
+  const canSetGoal = goalFeature && !thread.goal && thread.goalActions.includes("set")
+  const [goalDialog, setGoalDialog] = React.useState(false)
   const composerRef = React.useRef<TextSurface>(null)
   const [expanded, setExpanded] = React.useState(false)
   const [editorOverflows, setEditorOverflows] = React.useState(false)
@@ -979,6 +985,7 @@ export const Composer = React.memo(function Composer({
         })
       }}
       onClear={clearAll}
+      onSetGoal={canSetGoal ? () => setGoalDialog(true) : undefined}
     />
   )
 
@@ -1072,6 +1079,9 @@ export const Composer = React.memo(function Composer({
                  nothing to say, so an idle thread's cluster is the ring alone. */
               trailing={
                 <>
+                  {/* The goal leads: it is the one reading with words that can
+                      run long, and the objective is what gives way. */}
+                  <GoalIndicator thread={thread} sessionId={sessionId} actions={actions} />
                   <TodoIndicator thread={thread} />
                   <AgentsIndicator thread={thread} />
                   {!draft && <AutomationsIndicator sessionId={sessionId} />}
@@ -1401,6 +1411,7 @@ export const Composer = React.memo(function Composer({
               }
             />
           )}
+          <GoalDialog open={goalDialog} onOpenChange={setGoalDialog} sessionId={sessionId} actions={actions} />
           <ScreenRecordReview
             file={screenRecord.review}
             onAccept={screenRecord.accept}

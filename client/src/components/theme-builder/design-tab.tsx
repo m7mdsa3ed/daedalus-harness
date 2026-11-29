@@ -183,7 +183,7 @@ export function SurfacesSection({ base, onChange }: SectionProps) {
           <span
             className="block size-5 rounded-md bg-card"
             style={{
-              boxShadow: `0 0 0 1px color-mix(in oklch, var(--foreground) ${EDGE_PRESETS.find((p) => p.id === id)?.value ?? "10%"}, transparent)`,
+              boxShadow: `0 0 0 1px color-mix(in oklab, var(--foreground) ${EDGE_PRESETS.find((p) => p.id === id)?.value ?? "10%"}, transparent)`,
             }}
           />
         )}

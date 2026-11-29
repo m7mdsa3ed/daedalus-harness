@@ -7,6 +7,7 @@ import { EFFORTS, type AgentEnv, type Effort } from "./env.js";
 import type { McpHandle } from "./mcp.js";
 import type { CommandDef, SkillDef } from "./commands.js";
 import type { ErrorHold, Release } from "./hold.js";
+import type { GoalState } from "./goal.js";
 import { replAvailable } from "./tools/repl.js";
 
 export type ModeId = "default" | "acceptEdits" | "bypassPermissions" | "plan";
@@ -108,6 +109,13 @@ export class Session {
       the fs tools use this to say *why* — never read, or read before someone
       else changed it — instead of "not found". */
   readFiles: Map<string, number>;
+  /** The AIR goal (`goal.ts`), persisted with the session and restored by
+      load and resume. While it is `active`, a prompt keeps running until the
+      model calls `update_goal` — inside that one `session/prompt`. */
+  goal: GoalState | null;
+  /** A goal pause or clear that arrived mid-turn: the turn stops at its next
+      step boundary and ends normally instead of continuing. Reset per turn. */
+  goalHalt: boolean;
 
   constructor(id: string, cwd: string, env: AgentEnv) {
     this.id = id;
@@ -140,6 +148,8 @@ export class Session {
     this.title = null;
     this.lastTokens = 0;
     this.readFiles = new Map();
+    this.goal = null;
+    this.goalHalt = false;
   }
 
   modeState(): acp.SessionModeState {

@@ -1,4 +1,4 @@
-import type { AcpBridge } from "./acp-bridge.js";
+import { isGoalCommand, type AcpBridge } from "./acp-bridge.js";
 import type { AttachmentRef, PromptReply, QueuedMessage, ThreadEvent } from "./protocol.js";
 import {
   clearQueue,
@@ -344,8 +344,22 @@ export class SessionQueue {
       throw new Error(
         "This thread's agent process ended while the queue was waiting for it. The queued messages are kept — sending or reviving the thread runs them.",
       );
-    return this.send(session, bridge, items);
+    return this.send(session, bridge, sendNowBatch(items));
   }
+}
+
+/**
+ * The rows one Send now sends as one prompt: all of them, in order, unless one
+ * is a `/goal …` command. Both runtimes read that message's whole text as the
+ * command, so joined to its neighbours (`combineQueued`'s blank line) it became
+ * an objective with the other messages pasted into it. A `/goal` row at the head
+ * goes alone; otherwise the run stops short of the first one. What is left stays
+ * queued and drains a row at a time after the turn (`drain`'s `[head]`).
+ */
+export function sendNowBatch(items: QueuedMessage[]): QueuedMessage[] {
+  const goalAt = items.findIndex((item) => isGoalCommand(item.text));
+  if (goalAt === 0) return items.slice(0, 1);
+  return goalAt === -1 ? items : items.slice(0, goalAt);
 }
 
 /** A drain is ONE prompt, so it is one attachment set: the rows' lists unioned

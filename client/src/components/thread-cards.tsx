@@ -726,7 +726,7 @@ VoiceStep.displayName = "VoiceStep"
     column instead of 4px right of every step beside it. No bleed for the same
     reason — beside cards and rules that all sit on that column, a box 8px
     outside it reads as an edge that does not line up. */
-const SHELL_WASH = "rounded-xl bg-emerald-500/[0.06] px-1 py-1"
+const SHELL_WASH = "rounded-xl bg-kind-execute/6 px-1 py-1"
 
 /**
  * A `!` command the reader ran against the thread's project, in the transcript

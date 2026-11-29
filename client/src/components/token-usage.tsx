@@ -355,7 +355,7 @@ export function StepTokens({
         />
         <div className="space-y-1.5 border-t pt-2">
           <Chips items={facts} />
-          <p className="text-[11px] leading-4 text-muted-foreground">{stepNote(reading, call)}</p>
+          <p className="text-2xs leading-4 text-muted-foreground">{stepNote(reading, call)}</p>
         </div>
       </ReadingPopoverContent>
     </Panel>
@@ -404,7 +404,7 @@ const REQUEST_ROW = "grid grid-cols-[1.5rem_3.5rem_2.5rem_4rem_minmax(0,1fr)] it
 function RequestList({ calls }: { calls: ThreadCall[] }) {
   return (
     <div className="text-xs">
-      <div className={cn(REQUEST_ROW, "pb-1 text-[11px] text-muted-foreground")} aria-hidden>
+      <div className={cn(REQUEST_ROW, "pb-1 text-2xs text-muted-foreground")} aria-hidden>
         <span>#</span>
         <span className="text-end">Prompt</span>
         <span className="text-end">Cache</span>
@@ -422,7 +422,7 @@ function RequestList({ calls }: { calls: ThreadCall[] }) {
             <span className="text-end">{formatTokens(prompt)}</span>
             <span className={cn("text-end", cacheTone(cache))}>{cache === null ? "—" : `${cache}%`}</span>
             <span className="text-end text-muted-foreground">{rate === null ? "—" : formatTps(rate)?.replace(" tok/s", "/s")}</span>
-            <span className="truncate font-mono text-[11px] text-muted-foreground">{call.called?.join(", ") ?? call.finishReason ?? ""}</span>
+            <span className="truncate font-mono text-2xs text-muted-foreground">{call.called?.join(", ") ?? call.finishReason ?? ""}</span>
           </li>
         )
       })}
@@ -556,7 +556,7 @@ export function TokenSummary({
         {/* The same caveat the composer's popover carries, and for the same
             reason: a turn re-sends its context once per tool call, so a total
             far above the context size is arithmetic, not a bug. */}
-        <p className="border-t pt-2 text-[11px] leading-4 text-muted-foreground">
+        <p className="border-t pt-2 text-2xs leading-4 text-muted-foreground">
           Billed across every model request in it — a turn re-sends the context once per tool call.
         </p>
       </ReadingPopoverContent>

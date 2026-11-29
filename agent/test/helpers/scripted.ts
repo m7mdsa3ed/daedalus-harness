@@ -46,6 +46,7 @@ export function testEnv(overrides: Partial<AgentEnv> = {}): AgentEnv {
     /* `local`: a test process is standalone, so the in-process `task` loop is
        what the agent has — which is what the subagent tests exercise. */
     subagents: "local",
+    goalMaxIterations: 25,
     modelPromptsFile: null,
     home: mkdtempSync(join(tmpdir(), "daedalus-agent-test-")),
     ...overrides,

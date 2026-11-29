@@ -19,6 +19,8 @@ import { MessageSquareQuoteIcon, MessageSquareTextIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ButtonGroup } from "@/components/ui/button-group"
 import { useCoarsePointer } from "@/hooks/use-device"
+import { MOUNT_MOTION } from "@/lib/surface-motion"
+import { cn } from "@/lib/utils"
 
 interface Anchor {
   text: string
@@ -83,7 +85,7 @@ export function QuoteSelection({
   const below = coarse
   return createPortal(
     <div
-      className="fixed z-50 animate-in fade-in-0 zoom-in-95"
+      className={cn("fixed z-50", MOUNT_MOTION)}
       style={{
         left: anchor.left,
         top: below ? anchor.bottom + 8 : anchor.top - 8,

@@ -31,7 +31,7 @@ const LANE_COLORS = [
   { stroke: "stroke-warning", fill: "fill-warning" },
   { stroke: "stroke-step-tool", fill: "fill-step-tool" },
   { stroke: "stroke-destructive", fill: "fill-destructive" },
-  { stroke: "stroke-teal-500", fill: "fill-teal-500" },
+  { stroke: "stroke-step-think", fill: "fill-step-think" },
 ] as const
 
 export const strokeOf = (lane: number) => LANE_COLORS[lane % LANE_COLORS.length].stroke

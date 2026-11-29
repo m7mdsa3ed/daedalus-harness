@@ -128,7 +128,7 @@ function ServerDot({ name, offline }: { name: string; offline: boolean }) {
 function NeedsYou({ count }: { count: number }) {
   if (count <= 0) return null
   return (
-    <span className="shrink-0 self-center rounded-sm bg-warning/15 px-1 text-[11px] font-medium tabular-nums text-warning">
+    <span className="shrink-0 self-center rounded-sm bg-warning/15 px-1 text-2xs font-medium tabular-nums text-warning">
       {count}
       <span className="sr-only"> need you</span>
     </span>

@@ -58,6 +58,8 @@ import { fileRoutes } from "./routes/files.js";
 import { libraryRoutes } from "./routes/library.js";
 import { sessionRoutes } from "./routes/sessions.js";
 import { prewarmRoutes } from "./routes/prewarm.js";
+import { classifyRoutes } from "./routes/classify.js";
+import { classifyTurnEnd } from "./classify/turn-end.js";
 import { taskRoutes } from "./routes/tasks.js";
 import { mentionRoutes } from "./routes/mentions.js";
 import { browserRoutes } from "./routes/browser.js";
@@ -155,7 +157,7 @@ const sessions = new SessionManager(
       await addNotification("question", s);
       push.send("The agent has a question", s.title, { sessionId: s.id, event: "questionAsked" }).catch(console.error);
     },
-    onTurnEnd: async (s, error, promptText) => {
+    onTurnEnd: async (s, error, promptText, reply) => {
       /* Not while the agent still has a workflow going. A native one answers its
          prompt at "launched" and works on, so a "Turn finished" here is the
          launch being announced as the end of the work — on the one surface
@@ -168,6 +170,23 @@ const sessions = new SessionManager(
          A notice that said only "Turn finished" told the reader nothing they
          could recognise on a lock screen. */
       const asked = promptText?.trim() ? promptText : null;
+      /* A turn that closed on a question to the reader is waiting on them as
+         surely as a permission is, so it is said as one: the `question` kind
+         and the `questionAsked` event, which every surface already reads as
+         blocking. Only a clean end is asked about, and only the decision lane
+         answers (`classify/turn-end.ts`); any other outcome is the plain
+         notice an unclassified turn always got. */
+      if (!error && config.classifyTurnEnd !== false) {
+        const verdict = await classifyTurnEnd(reply);
+        if (!verdict.needsInput && verdict.failed) console.warn(`[classify] turn-end on ${s.id}: ${verdict.reason}`);
+        if (verdict.needsInput) {
+          await addNotification("question", s, notifyBody(verdict.line) || undefined);
+          push
+            .send("Needs your input", notifyBody(s.title, verdict.line), { sessionId: s.id, event: "questionAsked" })
+            .catch(console.error);
+          return;
+        }
+      }
       const failed = errorLine(error);
       await addNotification(
         error ? "turn_failed" : "turn_finished",
@@ -340,6 +359,7 @@ fileRoutes(app);
 libraryRoutes(app, { sessions });
 sessionRoutes(app, { sessions });
 prewarmRoutes(app, { sessions });
+classifyRoutes(app, { sessions });
 voiceRoutes(app, { sessions });
 taskRoutes(app, { sessions, tasks });
 mentionRoutes(app, { sessions });

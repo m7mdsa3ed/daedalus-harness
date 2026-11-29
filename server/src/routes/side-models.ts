@@ -1,14 +1,19 @@
 import type { Hono } from "hono";
 import { z } from "zod";
 import { personas } from "../library.js";
-import { personaQuestion, personaState, QUESTION_NAME } from "../persona-classify.js";
+import { classifyState } from "../classify/pipeline.js";
+import { personaQuestion } from "../classify/persona.js";
+import { modelQuestion } from "../classify/model.js";
+import { listProfiles } from "../profiles.js";
 import {
-  readPersonaDecision,
-  setPersonaDecision,
+  DECISION_QUESTIONS,
+  readDecisionThresholds,
+  setDecisionThresholds,
   sideCandidates,
   sideDefault,
   SIDE_LANES,
   setSideDefault,
+  type DecisionQuestionName,
   type SideLane,
 } from "../side-models.js";
 
@@ -51,23 +56,40 @@ export function sideModelRoutes(app: Hono): void {
     app.delete(path, async (c) => c.json(await setSideDefault(lane, null)));
   }
 
-  /* The persona question's thresholds (`persona-classify.ts`): how sure, and how
-     far ahead of the runner-up, a decision must be before it moves a persona. */
+  /* Each question's thresholds (`classify/judge.ts`): how sure, and how far
+     ahead of the runner-up, a decision must be before it moves anything.
+     `/api/decision/persona` is the persona question's door from before there
+     was a second, and stays where it was. */
   const ThresholdsSchema = z.object({ minProbability: z.number().optional(), margin: z.number().optional() });
-  app.get("/api/decision/persona", async (c) => c.json(await readPersonaDecision()));
-  app.put("/api/decision/persona", async (c) => {
-    const parsed = ThresholdsSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) return c.json({ error: "minProbability and margin are numbers from 0 to 1" }, 400);
-    return c.json(await setPersonaDecision(parsed.data));
-  });
+  for (const question of DECISION_QUESTIONS) {
+    const path = `/api/decision/${question}`;
+    app.get(path, async (c) => c.json(await readDecisionThresholds(question)));
+    app.put(path, async (c) => {
+      const parsed = ThresholdsSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) return c.json({ error: "minProbability and margin are numbers from 0 to 1" }, 400);
+      return c.json(await setDecisionThresholds(question, parsed.data));
+    });
+  }
 
-  /* What the decision model is sent, built by the same functions from the
-     library as it stands now. The project and the message are a new thread's,
-     so they are placeholders here. Read-only: nothing is called. */
-  app.get("/api/decision/persona/prompt", async (c) =>
-    c.json({
-      state: personaState("<project name>", "<first message>"),
-      questions: { [QUESTION_NAME]: personaQuestion(await personas.list()) },
-    }),
-  );
+  /* What the decision model is sent, built by the same functions the pipeline
+     uses, from the library and the catalogue as they stand now. The project and
+     the message are a new thread's, so they are placeholders. The model question
+     is shown per profile, because its labels are one profile's routable models;
+     a profile with none is left out — it is never asked. Read-only: nothing is
+     called. `/api/decision/persona/prompt` keeps its old shape. */
+  const prompt = async (only?: DecisionQuestionName) => {
+    const questions: Record<string, unknown> = {};
+    if (!only || only === "persona") questions.persona = personaQuestion(await personas.list());
+    if (!only || only === "model") {
+      const byProfile: Record<string, unknown> = {};
+      for (const profile of await listProfiles()) {
+        const routable = profile.models.filter((m) => (m.kind ?? "chat") === "chat" && m.routable === true);
+        if (routable.length > 0) byProfile[profile.name] = modelQuestion(routable, "<the draft's model>");
+      }
+      questions.model = byProfile;
+    }
+    return { state: classifyState("<project name>", "<first message>"), questions };
+  };
+  app.get("/api/decision/persona/prompt", async (c) => c.json(await prompt("persona")));
+  app.get("/api/decision/prompt", async (c) => c.json(await prompt()));
 }

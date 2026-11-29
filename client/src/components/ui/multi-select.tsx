@@ -125,7 +125,7 @@ export function MultiSelect({
                         }}
                         onClick={(e) => handleRemove(value, e)}
                       >
-                        <X className="h-3 w-3 text-muted-foreground hover:text-foreground" />
+                        <X className="size-3 text-muted-foreground hover:text-foreground" />
                       </span>
                     </Badge>
                   );
@@ -138,7 +138,7 @@ export function MultiSelect({
               </div>
             )}
           </div>
-          <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+          <ChevronsUpDown className="ml-2 size-4 shrink-0 opacity-50" />
         
       </PanelTrigger>
       <PanelContent layout="card" className="w-[280px] p-0" align="start">
@@ -159,7 +159,7 @@ export function MultiSelect({
                 >
                   <Check
                     className={cn(
-                      "mr-2 h-4 w-4",
+                      "mr-2 size-4",
                       selectedSet.has(option.value) ? "opacity-100" : "opacity-0"
                     )}
                   />

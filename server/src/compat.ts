@@ -60,13 +60,30 @@ export const FEATURES = [
       answer `{ ok }` whatever happens, so a client that cannot warm (a hosted
       sandbox answers `false`) sends exactly as it always did. */
   "draftPrewarm",
-  /** A new thread's first message may pick its persona (`persona-classify.ts`,
+  /** A new thread's first message may pick its persona (`classify/persona.ts`,
       in `POST /api/sessions`), said as an ordinary `Persona` config notice, and
       `ProjectDefaults.classifyPersona` turns it off per project. */
   "personaClassify",
   /** `GET /api/decision/persona/prompt`: the body the persona classifier sends
       its decision model, for Settings › AI to show. */
   "personaPrompt",
+  /** A new thread's first message is classified on one pipeline
+      (`classify/pipeline.ts`): the persona and, out of the profile's
+      `ModelDef.routable` models, the model it spawns on, in one decision call,
+      said as `Persona`/`Model` notices. `POST /api/classify` and
+      `DELETE /api/classify/:id` ask it ahead of the send, on a pause in typing,
+      and `POST /api/sessions` reads that answer (`handPicked` names the picks
+      the reader made); `GET/PUT /api/decision/model` are the model question's
+      thresholds, `GET /api/decision/prompt` both questions' bodies, and
+      `ProjectDefaults.classifyModel` turns routing off per project. */
+  "classifyAhead",
+  /** The pipeline's third question (`classify/project.ts`): `POST
+      /api/classify` answers a `key`, and `GET /api/classify/:id/project?key=`
+      reads the project the draft's words read as belonging to — a suggestion
+      the composer draws as a chip and the send never applies.
+      `GET/PUT /api/decision/project` are its thresholds; `handPicked` may name
+      `project`, and `config.classifyProject: false` turns it off. */
+  "projectSuggest",
   /** `AgentStatus.auth`: the agent's own answer to ACP `auth/status` (an
       `AuthState` and the accounts it holds, display only), read by the status
       probe when `initialize` advertises `agentCapabilities.auth.status`. The
@@ -97,6 +114,8 @@ export const FEATURES = [
       for the list, the pending inbox, automation runs, the git summary and
       workflow runs. A client without this name keeps its polls. */
   "serverEvents",
+  /** `_session/goal`: `session_config.goalActions`, the `goal` command and event, `caught_up.goal`. */
+  "sessionGoal",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

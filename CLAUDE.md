@@ -107,11 +107,16 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   separate socket by design**, not a multiplex of `/ws`/`/terminal`/the browser socket
   (head-of-line blocking, per-socket backpressure and deflate, per-thread close codes, ladder
   and cursor). → `docs/protocol.md` "Server events".
-- **A run of streamed chunks is replayed as the one event it draws, and the merge is a
-  read** (`coalescedPage`) — never an append, because a cursor resuming *inside* a run has
-  to be answerable, and it is only answerable from rows nothing merged. The merged event
-  stands at its run's **last** seq. Downstream of it, what spans the log is counted in seqs
-  and never in events: `EarlierPage.from`, and the replay's progress.
+- **A run of streamed chunks is replayed as the one event it draws: an open turn is merged
+  when it is read, a closed turn is compacted in place** (`coalescedPage`, `compactTurn`).
+  Never at append, because a cursor resuming *inside* a live run has to be answerable from
+  rows nothing merged. After `turn_ended` the runs are rewritten as the events the read
+  would send, at the run's **last** seq, and the rest of the run's rows go. **Seq gets gaps
+  and is never renumbered**, so every reader moves by seq, never by row count. A resume whose
+  cursor lands inside a compacted run (`compactedFrom < cursor`) is answered as a fresh
+  window. A replay holds `holdRead` for its length, and compaction never runs under one.
+  Downstream, what spans the log is counted in seqs and never in events: `EarlierPage.from`,
+  and the replay's progress. → `docs/plans/journal-compaction.md`.
 - **A restart keeps the journal and drops the load's narration, not the other way round**
   (`restart.kept`): the clear is what made a setting change cost every peer a rebuild, and it
   took the turn boundaries `rewindPoint`, the turn rail and every window are read from with
@@ -224,6 +229,19 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   write is what is delayed — down to the last step whose tool calls all came back. An
   assistant message carrying a call with no result is what the next `session/load` hands back
   to a provider that rejects it.
+- **A goal is the runtime's; the harness reads it, drives it and draws it** (AIR
+  `_session/goal`, feature `sessionGoal`). The offer is the `initialize` answer's **top-level**
+  `_meta.jetbrains.air.goal` (`session_config.goalActions`), the goal is the snapshot on a
+  `session_info_update` — absolute and live-only as the `goal` event, newest on `caught_up`,
+  and a respawn says only what *this* process published by the end of its handshake. `set` and
+  `resume` go through the prompt door as a `/goal …` message (queued, counted, no persona note),
+  and so do `pause` and `clear` on an idle thread — a runtime may answer the direct request with
+  a turn of its own; only into a running turn (ours, or the runtime continuing the goal on its own) are they the request, bounded and never cancelled.
+  A `/goal` row is never joined to another by Send now. **An `active` goal with no prompt of ours
+  in flight is background work** (Codex continues on turns of its own), except after a cancelled
+  or failed turn, on a closed process, or on a runtime that advertises `daedalus/goal-in-prompt`
+  — the Daedalus agent, whose continuation lives inside the one `session/prompt`.
+  → `docs/protocol.md` "Goals".
 - **Subagents: the store is flat, the transcript is a tree.** Ownership is resolved in one
   place and lands as `parentId`; consumers reading `thread.items` must ignore `parentId`
   items where the thread's own are meant. **A running child whose spawn says
@@ -381,14 +399,25 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   `persona_pending`) that the journal never holds and the bubble folds out. A rewind or fork
   says it again; an agent move unfreezes it. Model and effort stay the profile's: the rows' legacy `thinking`/`effort` columns
   are declared and never read. A workflow step inherits its parent's persona; an ask does not.
-  **A new thread's first message may pick it** (`persona-classify.ts`, in `POST /api/sessions`
-  before `create`, so it is a spawn input and never a respawn): only a persona nobody picked
-  (the draft still holds the project default), only on the install's **decision model**
-  (`side-models.ts` lane, `decide.ts`: one call, a probability per persona) — never a chat
-  model, and with none chosen there is no call and no fallback — and anything but a
-  catalogue id is no pick. Said as an ordinary
-  `Persona` config notice, undone by an ordinary pick; `projects.default_classify_persona`
-  and `config.classifyPersona: false` turn it off.
+  **A new thread's first message may pick it — and its model** (`server/src/classify/`, one
+  pipeline: each question brings its labels, gate and thresholds, and all of them go to the
+  install's **decision model** in one call, read by one judge — never a chat model, and with
+  none chosen there is no call and no fallback). **Classified ahead of the send, never in its
+  path**: `POST /api/classify` on a pause in typing holds one answer per draft keyed on every
+  fact it read (typed text, pair, project, model, persona, hand-picks, an image), and
+  `POST /api/sessions` takes it only when the send's facts match — else a bounded grace, else
+  inline, before `create`, so a pick is a spawn input and never a respawn. **First message
+  only**: a started thread's picks are staged, so classification never touches the queue, a
+  steer or a staged change. Only what nobody picked moves (`SessionMeta.handPicked`, recorded
+  at the pick because publishing it onto the project makes the default comparison lie); the
+  model's labels are the thread's own profile's `ModelDef.routable` chat models, worded by
+  `routeCriteria` (the *message*, never a capability), with what a model cannot take dropped
+  before the call. **The project is the third question and is only ever suggested**
+  (`classify/project.ts`, labels the other projects with `stay` as the escape, asked ahead only):
+  the composer reads it back (`GET /api/classify/:id/project`) as a chip, and the send never
+  applies it — a wrong project is edits in the wrong repository. Said as `Persona`/`Model` config notices, undone by an ordinary pick;
+  `projects.default_classify_persona`/`_model` and `config.classifyPersona`/`classifyModel:
+  false` turn them off.
   **Saved prompts are gone** — they became `commands` rows (`legacy-prompts.ts`, once at boot,
   marker `savedPromptsToCommands`); `saved_prompts` stays declared until that has run
   everywhere. Personas are no longer copied into commands.

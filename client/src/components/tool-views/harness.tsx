@@ -64,8 +64,8 @@ export function harnessMark(item: ToolItem): {
   const action = call?.verb === "run" ? harnessAction(call.operation) : null
   return {
     Icon: action ? ACTION_ICONS[action] : BoxesIcon,
-    accent: action === "delete" ? "text-destructive" : "text-fuchsia-600 dark:text-fuchsia-400",
-    chip: action === "delete" ? "bg-destructive/12" : "bg-fuchsia-500/12",
+    accent: action === "delete" ? "text-destructive" : "text-kind-harness",
+    chip: action === "delete" ? "bg-destructive/12" : "bg-kind-harness/12",
   }
 }
 

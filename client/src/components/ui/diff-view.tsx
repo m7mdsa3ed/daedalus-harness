@@ -125,7 +125,7 @@ export function DiffView({
           <span className="ml-auto shrink-0 tabular-nums text-success">
             +{added}
           </span>
-          <span className="shrink-0 tabular-nums text-red-600 dark:text-red-400">−{removed}</span>
+          <span className="shrink-0 tabular-nums text-destructive">−{removed}</span>
         </div>
       )}
       <div className="max-h-80 overflow-auto">
@@ -165,7 +165,7 @@ export function DiffView({
                   className={cn(
                     "flex whitespace-pre",
                     row.type === "add" && "bg-success/10 text-success",
-                    row.type === "del" && "bg-red-500/10 text-red-700 dark:text-red-300"
+                    row.type === "del" && "bg-destructive/10 text-destructive"
                   )}
                 >
                   <span
@@ -201,7 +201,7 @@ function DiffSplitRow({ row }: { row: Row }) {
       <div
         className={cn(
           "whitespace-pre px-3",
-          left?.type === "del" && "bg-red-500/10 text-red-700 dark:text-red-300",
+          left?.type === "del" && "bg-destructive/10 text-destructive",
           left?.type === "eq" && "text-muted-foreground"
         )}
       >

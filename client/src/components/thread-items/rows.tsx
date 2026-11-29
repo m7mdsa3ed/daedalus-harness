@@ -1859,7 +1859,7 @@ const ToolStep = React.memo(function ToolStep({
           : isTodoTool
             ? "text-primary"
             : isSkillTool
-              ? "text-purple-600 dark:text-purple-400"
+              ? "text-step-tool"
               : KIND_COLORS[webSearch ? "search" : kind] ?? KIND_COLORS.other
       }
       iconChip={
@@ -1870,7 +1870,7 @@ const ToolStep = React.memo(function ToolStep({
             : isTodoTool
               ? "bg-primary/12"
               : isSkillTool
-                ? "bg-purple-500/12"
+                ? "bg-step-tool/12"
                 : KIND_CHIPS[webSearch ? "search" : kind] ?? KIND_CHIPS.other
       }
       toolLayout={view.toolLayout}

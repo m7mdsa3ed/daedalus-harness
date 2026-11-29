@@ -189,8 +189,8 @@ export class SessionJournal {
     return turns;
   }
 
-  /** Events in `[from, from + limit)`, in order. A range scan on (session_id,
-      seq). Parsed — the replay path deliberately does not use this; see
+  /** Up to `limit` events from seq `from` on, in order. A range scan on
+      (session_id, seq). Parsed — the replay path deliberately does not use this; see
       `replayFrames`. */
   async eventsFrom(sessionId: string, from: number, limit?: number): Promise<JournaledEvent[]> {
     await this.flush();
@@ -270,7 +270,8 @@ export class SessionJournal {
     sessionId: string,
     from: number,
     limit: number,
-  ): Promise<{ rows: number; bytes: number; events: string[] }> {
+    to?: number,
+  ): Promise<{ rows: number; lastSeq: number; bytes: number; events: string[] }> {
     const page = await this.db.execute<{ seq: number; at: string | null; txt: string | null; body: string | null }>(sql`
       select seq, at, txt,
              /* The envelope, and only where one is needed: a row that is not a
@@ -279,7 +280,7 @@ export class SessionJournal {
                 cast a replay used to pay for on every row is evaluated only for
                 the few hundred that are actually sent. */
              case when sig is null or sig is distinct from lag(sig) over (order by seq)
-                  then payload::text end as body
+                  then (payload - 'compactedFrom')::text end as body
         from (
           select seq, payload,
                  /* The row's own stamp, read off the payload rather than the
@@ -292,6 +293,7 @@ export class SessionJournal {
                  case when ${SessionJournal.RUN_CHUNK} then payload->'update'->'content'->>'text' end as txt
             from session_events
            where session_id = ${sessionId} and seq >= ${from}
+                 ${to === undefined ? sql.empty() : sql`and seq < ${to}`}
            order by seq
            limit ${limit}
         ) chunks
@@ -359,7 +361,11 @@ export class SessionJournal {
       if (run.size >= REPLAY_CHUNK_BYTES) close();
     }
     close();
-    return { rows: page.rows.length, bytes, events };
+    /* Where the page stopped, as a position in the log rather than a count of
+       rows: seq is a position, and a log is not promised to be contiguous (a
+       compacted turn keeps only the last seq of each run). -1 on an empty page. */
+    const lastSeq = page.rows.length > 0 ? Number(page.rows[page.rows.length - 1].seq) : -1;
+    return { rows: page.rows.length, lastSeq, bytes, events };
   }
 
   /**
@@ -385,8 +391,30 @@ export class SessionJournal {
     from: number,
     batch: boolean,
     to?: number,
+    /** The caller already holds a read on this log (`holdRead`) — taken before
+        it decided `from`, so no compaction can land between that decision and
+        this replay. Not re-taken: a second hold queued behind a waiting
+        compaction would wait on the first, which waits on this. */
+    held = false,
   ): AsyncGenerator<string> {
     await this.flush();
+    /* Held for the whole replay, not per page: a compaction landing between
+       two pages would leave the second page's cursor inside a run the first
+       page already sent the head of (`compactTurn`). */
+    const release = held ? () => {} : await this.holdRead(sessionId);
+    try {
+      yield* this.replayPages(sessionId, from, batch, to);
+    } finally {
+      release();
+    }
+  }
+
+  private async *replayPages(
+    sessionId: string,
+    from: number,
+    batch: boolean,
+    to?: number,
+  ): AsyncGenerator<string> {
     let cursor = from;
     let frame: string[] = [];
     let bytes = 0;
@@ -414,17 +442,18 @@ export class SessionJournal {
          reach the peer as the live events they are (see `Peer.pending`) instead
          of being sent twice — once by this trailing page and once by the
          buffer. Unbounded when the caller names none. */
-      const limit = to === undefined ? pageSize : Math.min(pageSize, to - cursor);
-      if (limit <= 0) break;
+      if (to !== undefined && cursor >= to) break;
+      const limit = pageSize;
       /* Rows in, events out — a page of chunk deltas comes back as the handful
          of events it draws, and everything else comes back as the text it is
-         stored as (`coalescedPage`). `rows` is what the cursor moves by, and it
-         is still the row count rather than the event count: seq is a position
-         in the log, and merging is something this read does to what it sends,
-         never to what the log holds. */
-      const page = await this.coalescedPage(sessionId, cursor, limit);
+         stored as (`coalescedPage`). The cursor moves to the seq after the last
+         row read, never by the row count: seq is a position in the log, and a
+         log with gaps in it would make a count walk back over rows already sent.
+         The `to` bound is applied in the query for the same reason — a row limit
+         derived from `to - cursor` overshoots `to` across a gap. */
+      const page = await this.coalescedPage(sessionId, cursor, limit, to);
       if (page.rows === 0) break;
-      cursor += page.rows;
+      cursor = page.lastSeq + 1;
       pageSize = Math.max(
         8,
         Math.min(REPLAY_CHUNK_SIZE, Math.ceil((2 * REPLAY_CHUNK_BYTES) / Math.max(1, page.bytes / page.rows))),
@@ -894,9 +923,9 @@ export class SessionJournal {
    * One number per session, driven from the `sessions` table rather than from
    * a GROUP BY over the events.
    *
-   * Both callers are `reload`, which reads the answer by session row — so the
-   * only ids that can ever be looked up are the ones this drives from, and an
-   * orphaned event's group was work with no reader. The difference is what the
+   * Its callers (`reload`, and the retention sweep's `prune`) read the answer
+   * by session row — so the only ids that can ever be looked up are the ones
+   * this drives from, and an orphaned event's group was work with no reader. The difference is what the
    * shape costs: `group by session_id` is a walk of all 1M index entries to
    * emit 466 rows, while a correlated `max()` over the same index's leading
    * column is 466 seeks straight to the last entry of each range. Sub-millisecond
@@ -936,6 +965,210 @@ export class SessionJournal {
     return this.perSessionMax(sql`max(at)`);
   }
 
+  /* ---- compaction: a closed turn's runs, written as the events they draw ---- */
+
+  /**
+   * Who is reading a session's log right now, and whether a compaction is
+   * rewriting it. One process owns the journal (fork mode, one instance), so
+   * this is the whole lock: a replay holds a read for its length, and a
+   * compaction runs only when nobody does. A compaction that finds a reader
+   * does not wait — it reports `"busy"` and is retried — so a replay that is
+   * abandoned without being returned costs that thread its compaction, never
+   * a hang.
+   */
+  private gates = new Map<string, { readers: number; writing: Promise<void> | null }>();
+
+  /** Take a read on a session's log; the answer is its release. Waits out a
+      compaction in flight, which is one short transaction. Idempotent. */
+  async holdRead(sessionId: string): Promise<() => void> {
+    let gate = this.gates.get(sessionId);
+    while (gate?.writing) {
+      await gate.writing;
+      gate = this.gates.get(sessionId);
+    }
+    if (!gate) {
+      gate = { readers: 0, writing: null };
+      this.gates.set(sessionId, gate);
+    }
+    const held = gate;
+    held.readers += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      held.readers -= 1;
+      if (held.readers === 0 && !held.writing && this.gates.get(sessionId) === held) this.gates.delete(sessionId);
+    };
+  }
+
+  private async exclusive<T>(sessionId: string, fn: () => Promise<T>): Promise<T | "busy"> {
+    let gate = this.gates.get(sessionId);
+    while (gate?.writing) {
+      await gate.writing;
+      gate = this.gates.get(sessionId);
+    }
+    if (gate && gate.readers > 0) return "busy";
+    if (!gate) {
+      gate = { readers: 0, writing: null };
+      this.gates.set(sessionId, gate);
+    }
+    const held = gate;
+    let done!: () => void;
+    held.writing = new Promise<void>((resolve) => (done = resolve));
+    try {
+      return await fn();
+    } finally {
+      held.writing = null;
+      done();
+      if (held.readers === 0 && this.gates.get(sessionId) === held) this.gates.delete(sessionId);
+    }
+  }
+
+  /**
+   * Whether a resume from `cursor` would land inside a compacted run: the
+   * first row at or after it stands for seqs before it. Such a cursor cannot
+   * be answered as a delta — the client holds the run's head and the row holds
+   * the whole run — so the attach answers it as a fresh window instead.
+   * A compacted row whose run begins at or after the cursor is all news, so
+   * the test is `compactedFrom < cursor`, not the field's presence.
+   */
+  async cutsCompactedRun(sessionId: string, cursor: number): Promise<boolean> {
+    await this.flush();
+    const result = await this.db.execute<{ cut: boolean }>(sql`
+      select coalesce((payload->>'compactedFrom')::int < ${cursor}, false) as cut
+        from session_events
+       where session_id = ${sessionId} and seq >= ${cursor}
+       order by seq
+       limit 1
+    `);
+    return result.rows.at(0)?.cut === true;
+  }
+
+  /**
+   * Compact the turn whose `turn_ended` is journaled at `endSeq`: every run
+   * of streamed chunks in it is rewritten as the event `coalescedPage` would
+   * have merged it into, standing at the run's **last** seq, and the rest of
+   * the run's rows are deleted. The open turn is still merged on read; only a
+   * closed one is rewritten, and seq is never renumbered — it gets gaps, which
+   * every reader counts as positions (`replayPages`).
+   *
+   * Idempotent, and a no-op when the row at `endSeq` is not this turn's
+   * `turn_ended` — the log was cleared and refilled since it was scheduled,
+   * and those seqs now name a different conversation.
+   */
+  async compactTurn(
+    sessionId: string,
+    turnId: string,
+    endSeq: number,
+  ): Promise<{ runs: number; removed: number } | "busy"> {
+    await this.flush();
+    return this.exclusive(sessionId, () =>
+      this.db.transaction(async (tx) => {
+        const none = { runs: 0, removed: 0 };
+        const [ended] = await tx
+          .select({ kind: eventsTable.kind, payload: eventsTable.payload })
+          .from(eventsTable)
+          .where(and(eq(eventsTable.sessionId, sessionId), eq(eventsTable.seq, endSeq)));
+        if (ended?.kind !== "turn_ended" || (ended.payload as { turnId?: string }).turnId !== turnId) return none;
+        const [started] = await tx
+          .select({ seq: eventsTable.seq })
+          .from(eventsTable)
+          .where(and(
+            eq(eventsTable.sessionId, sessionId),
+            eq(eventsTable.kind, "turn_started"),
+            lt(eventsTable.seq, endSeq),
+          ))
+          .orderBy(desc(eventsTable.seq))
+          .limit(1);
+        const floor = started?.seq ?? -1;
+        // The same boundaries `coalescedPage` draws, over the turn alone.
+        const rows = await tx.execute<{ seq: number; at: string | null; written: string; txt: string | null; body: string | null }>(sql`
+          select seq, at, written, txt,
+                 case when sig is not null and sig is distinct from lag(sig) over (order by seq)
+                      then payload::text end as body
+            from (
+              select seq, payload,
+                     payload->>'at' as at,
+                     at as written,
+                     case when ${SessionJournal.RUN_CHUNK} then ${SessionJournal.RUN_SIGNATURE} end as sig,
+                     case when ${SessionJournal.RUN_CHUNK} then payload->'update'->'content'->>'text' end as txt
+                from session_events
+               where session_id = ${sessionId} and seq > ${floor} and seq < ${endSeq}
+            ) chunks
+           order by seq
+        `);
+        const pieces = compactionPieces(rows.rows);
+        if (pieces.length === 0) return none;
+        let removed = 0;
+        /* Batched by count to keep one statement bounded: a piece is up to
+           `REPLAY_CHUNK_BYTES` of text, so twenty is a few MB at worst. */
+        for (const batch of batches(pieces, 20)) {
+          await tx.execute(sql`
+            update session_events as e set payload = v.payload::jsonb
+              from (values ${sql.join(batch.map((piece) => sql`(${piece.lastSeq}::int, ${JSON.stringify(piece.payload)}::text)`), sql`, `)})
+                as v(seq, payload)
+             where e.session_id = ${sessionId} and e.seq = v.seq
+          `);
+          const spans = batch.filter((piece) => piece.firstSeq < piece.lastSeq);
+          if (spans.length > 0) {
+            const gone = await tx.execute(sql`
+              delete from session_events
+               where session_id = ${sessionId}
+                 and (${sql.join(spans.map((piece) => sql`seq between ${piece.firstSeq} and ${piece.lastSeq - 1}`), sql` or `)})
+            `);
+            removed += gone.rowCount ?? 0;
+          }
+          /* The search index moves with the log, in the same commit: one row
+             per piece instead of one per chunk, which is also what lets a
+             phrase that spanned two chunks be found at all. Bounded by `at`
+             as well as seq because the index is (session_id, at, seq): by seq
+             alone every delete walked the thread's whole index, ~50s a batch
+             on the largest thread. An index row's `at` is its event's column,
+             written by the same `indexEventRow`. */
+          await tx.execute(sql`
+            delete from session_events_fts
+             where session_id = ${sessionId}
+               and (${sql.join(batch.map((piece) => sql`(at between ${piece.writtenFrom} and ${piece.writtenTo} and seq between ${piece.firstSeq} and ${piece.lastSeq})`), sql` or `)})
+          `);
+          for (const piece of batch) {
+            await indexEventRow(tx, {
+              sessionId,
+              seq: piece.lastSeq,
+              kind: "update",
+              payload: piece.payload,
+              at: piece.writtenTo,
+            });
+          }
+        }
+        return { runs: pieces.length, removed };
+      }),
+    );
+  }
+
+  /**
+   * Compact a turn off the emit path, once its `turn_ended` has landed. A
+   * turn being replayed to someone is left for later — backing off up to
+   * `COMPACT_ATTEMPTS` times, about ten minutes — and one never compacted is
+   * only a turn that stays as large as it was, which is never wrong.
+   */
+  scheduleCompaction(sessionId: string, turnId: string, endSeq: number, attempt = 0): void {
+    if (!COMPACT_ENABLED) return;
+    const delay = attempt === 0 ? 0 : Math.min(30_000, 1000 * 2 ** (attempt - 1));
+    setTimeout(() => {
+      this.compactTurn(sessionId, turnId, endSeq).then(
+        (result) => {
+          if (result !== "busy") return;
+          if (attempt + 1 >= COMPACT_ATTEMPTS) {
+            console.warn(`[journal] gave up compacting turn ${turnId} of ${sessionId.slice(0, 8)}: still being read`);
+            return;
+          }
+          this.scheduleCompaction(sessionId, turnId, endSeq, attempt + 1);
+        },
+        (error) => console.warn(`[journal] couldn't compact turn ${turnId} of ${sessionId.slice(0, 8)}`, error),
+      );
+    }, delay).unref();
+  }
+
   /**
    * Drop whole logs whose newest event predates `cutoff`, skipping the ids in
    * `liveIds` (a running thread's log is what its peers are attached to).
@@ -943,15 +1176,16 @@ export class SessionJournal {
    * zero their counters.
    */
   async prune(cutoff: number, liveIds: string[]): Promise<string[]> {
+    /* Driven from `sessions`, like `perSessionMax`, never a GROUP BY over the
+       events: the grouped form walked every (session_id, at) entry — 53s cold
+       on a 2M-row log, at boot and again every hour, evicting the cache the
+       replays read from — where this is one seek per thread (~10ms warm). The
+       FK cascade means no event lacks a session row, so the answer is the same;
+       a thread with no events reads `null` and is not stale, as before. */
     await this.flush();
-    const rows = await this.db
-      .select({ sessionId: eventsTable.sessionId, newest: sql<number>`max(${eventsTable.at})` })
-      .from(eventsTable)
-      .groupBy(eventsTable.sessionId)
-      .having(sql`max(${eventsTable.at}) < ${cutoff}`);
-    const stale = rows
-      .map((row) => row.sessionId)
-      .filter((id) => !liveIds.includes(id));
+    const newest = await this.perSessionMax(sql`max(at)`);
+    const live = new Set(liveIds);
+    const stale = [...newest].filter(([id, at]) => at < cutoff && !live.has(id)).map(([id]) => id);
     if (stale.length > 0) {
       await this.db.delete(eventsTable).where(inArray(eventsTable.sessionId, stale));
       await deleteSearchIndex(stale);
@@ -959,4 +1193,107 @@ export class SessionJournal {
     }
     return stale;
   }
+}
+
+/** Off with `DAEDALUS_JOURNAL_COMPACT=0`: closed turns are then left as
+    their chunk rows and merged on every read, as before compaction existed. */
+const COMPACT_ENABLED = process.env.DAEDALUS_JOURNAL_COMPACT !== "0";
+const COMPACT_ATTEMPTS = 25;
+
+interface CompactionPiece {
+  /** The first seq this piece stands for — written as `compactedFrom`. */
+  firstSeq: number;
+  /** The row that survives, and the seq the merged event stands at. */
+  lastSeq: number;
+  lastAt: number | null;
+  /** The `at` column over the piece's rows — what the search index is keyed
+      on, and so what bounds its delete. */
+  writtenFrom: number;
+  writtenTo: number;
+  payload: Record<string, unknown>;
+}
+
+/**
+ * The rows of one closed turn, cut into what `coalescedPage` would send:
+ * a run opens on a row carrying a body, continues on rows carrying only text,
+ * ends on anything else, and is cut every `REPLAY_CHUNK_BYTES` of text into
+ * pieces that each reopen from the run's head. A run of one row is left as
+ * the log wrote it — nothing merged it, so there is nothing to rewrite.
+ */
+function compactionPieces(
+  rows: { seq: number; at: string | null; written: string | number; txt: string | null; body: string | null }[],
+): CompactionPiece[] {
+  const out: CompactionPiece[] = [];
+  type Open = {
+    firstSeq: number;
+    lastSeq: number;
+    lastAt: string | null;
+    writtenFrom: number;
+    writtenTo: number;
+    texts: string[];
+    size: number;
+  };
+  let template: string | null = null;
+  let headSeq = -1;
+  let rowsInRun = 0;
+  let run: Open[] = [];
+  let open: Open | null = null;
+  const closePiece = () => {
+    if (open) run.push(open);
+    open = null;
+  };
+  const closeRun = () => {
+    closePiece();
+    if (template !== null && rowsInRun > 1) {
+      for (const piece of run) {
+        const payload = JSON.parse(template) as Record<string, unknown> & { update: { content: { text: string } } };
+        payload.seq = piece.lastSeq;
+        payload.update.content.text = piece.texts.join("");
+        if (piece.lastSeq !== headSeq && piece.lastAt !== null) payload.endAt = Number(piece.lastAt);
+        payload.compactedFrom = piece.firstSeq;
+        out.push({
+          firstSeq: piece.firstSeq,
+          lastSeq: piece.lastSeq,
+          lastAt: piece.lastAt === null ? null : Number(piece.lastAt),
+          writtenFrom: piece.writtenFrom,
+          writtenTo: piece.writtenTo,
+          payload,
+        });
+      }
+    }
+    template = null;
+    run = [];
+    rowsInRun = 0;
+  };
+  for (const row of rows) {
+    const seq = Number(row.seq);
+    if (row.txt === null) {
+      closeRun();
+      continue;
+    }
+    if (row.body !== null) {
+      closeRun();
+      template = row.body;
+      headSeq = seq;
+    }
+    if (template === null) continue; // unreachable: a run's first row carries its body
+    const written = Number(row.written);
+    open ??= { firstSeq: seq, lastSeq: seq, lastAt: null, writtenFrom: written, writtenTo: written, texts: [], size: 0 };
+    open.texts.push(row.txt);
+    open.lastSeq = seq;
+    open.writtenFrom = Math.min(open.writtenFrom, written);
+    open.writtenTo = Math.max(open.writtenTo, written);
+    if (row.at !== null) open.lastAt = row.at;
+    open.size += row.txt.length;
+    rowsInRun += 1;
+    if (open.size >= REPLAY_CHUNK_BYTES) closePiece();
+  }
+  closeRun();
+  return out;
+}
+
+function batches<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
 }

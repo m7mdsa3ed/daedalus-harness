@@ -79,7 +79,7 @@ export const List = defineComponent({
             <li key={index} className={cn("flex min-w-0 items-start gap-2.5", rail ? "pb-4 last:pb-0" : rich && LIST_ROW)}>
               {rail ? (
                 <span aria-hidden className="flex shrink-0 flex-col items-center self-stretch">
-                  <span className="flex size-5 items-center justify-center rounded-full bg-muted text-[0.6875rem] leading-none font-medium tabular-nums text-muted-foreground">
+                  <span className="flex size-5 items-center justify-center rounded-full bg-muted text-2xs leading-none font-medium tabular-nums text-muted-foreground">
                     {index + 1}
                   </span>
                   {!last && <span className="mt-1 -mb-3 w-px flex-1 bg-rule" />}
@@ -91,7 +91,7 @@ export const List = defineComponent({
                   strokeWidth={2.5}
                 />
               ) : props.numbered ? (
-                <span aria-hidden className="mt-[0.35em] w-4 shrink-0 text-center text-[0.6875rem] leading-none font-medium tabular-nums text-muted-foreground">
+                <span aria-hidden className="mt-[0.35em] w-4 shrink-0 text-center text-2xs leading-none font-medium tabular-nums text-muted-foreground">
                   {index + 1}
                 </span>
               ) : (

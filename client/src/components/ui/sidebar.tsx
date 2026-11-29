@@ -39,6 +39,10 @@ type SidebarContextProps = {
   setOpenMobile: (open: boolean) => void
   isMobile: boolean
   toggleSidebar: () => void
+  /** A frame holds the desktop open state as its own (`useTransientSidebar`):
+      it starts closed and is never persisted. */
+  transient: boolean
+  claimTransient: () => () => void
 }
 
 const SidebarContext = React.createContext<SidebarContextProps | null>(null)
@@ -56,6 +60,7 @@ function SidebarProvider({
   defaultOpen = true,
   open: openProp,
   onOpenChange: setOpenProp,
+  keyboardShortcut = true,
   className,
   style,
   children,
@@ -64,6 +69,9 @@ function SidebarProvider({
   defaultOpen?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  /** Bind the stock Cmd/Ctrl+B. Off when the app binds the toggle itself
+      (the shell does, through the rebindable `sidebar` shortcut). */
+  keyboardShortcut?: boolean
 }) {
   const isMobile = useIsMobile()
   const [openMobile, setOpenMobile] = React.useState(false)
@@ -71,9 +79,24 @@ function SidebarProvider({
   // This is the internal state of the sidebar.
   // We use openProp and setOpenProp for control from outside the component.
   const [_open, _setOpen] = React.useState(defaultOpen)
-  const open = openProp ?? _open
+  /* A frame with no standing column (a drawer) claims the desktop state: while
+     any claim is held, `open` is this transient value -- closed on claim and
+     on release, never written to the prop or the cookie -- so the persisted
+     column comes back exactly as the reader left it. */
+  const [claims, setClaims] = React.useState(0)
+  /* The ref is what `setOpen` reads, not `claims`: a claim made in a layout
+     effect must hold for a `setOpen` called by an effect of the same commit,
+     whose closure still has the pre-claim state and would persist the value. */
+  const claimsRef = React.useRef(0)
+  const [transientOpen, setTransientOpen] = React.useState(false)
+  const transient = claims > 0
+  const open = transient ? transientOpen : (openProp ?? _open)
   const setOpen = React.useCallback(
     (value: boolean | ((value: boolean) => boolean)) => {
+      if (claimsRef.current > 0) {
+        setTransientOpen((current) => (typeof value === "function" ? value(current) : value))
+        return
+      }
       const openState = typeof value === "function" ? value(open) : value
       if (setOpenProp) {
         setOpenProp(openState)
@@ -86,6 +109,16 @@ function SidebarProvider({
     },
     [setOpenProp, open]
   )
+  const claimTransient = React.useCallback(() => {
+    claimsRef.current += 1
+    setTransientOpen(false)
+    setClaims((count) => count + 1)
+    return () => {
+      claimsRef.current -= 1
+      setClaims((count) => count - 1)
+      setTransientOpen(false)
+    }
+  }, [])
 
   // Helper to toggle the sidebar.
   const toggleSidebar = React.useCallback(() => {
@@ -94,6 +127,7 @@ function SidebarProvider({
 
   // Adds a keyboard shortcut to toggle the sidebar.
   React.useEffect(() => {
+    if (!keyboardShortcut) return
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
         event.key === SIDEBAR_KEYBOARD_SHORTCUT &&
@@ -106,7 +140,7 @@ function SidebarProvider({
 
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [toggleSidebar])
+  }, [toggleSidebar, keyboardShortcut])
 
   // We add a state so that we can do data-state="expanded" or "collapsed".
   // This makes it easier to style the sidebar with Tailwind classes.
@@ -121,8 +155,10 @@ function SidebarProvider({
       openMobile,
       setOpenMobile,
       toggleSidebar,
+      transient,
+      claimTransient,
     }),
-    [state, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar]
+    [state, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar, transient, claimTransient]
   )
 
   return (
@@ -146,6 +182,16 @@ function SidebarProvider({
       </div>
     </SidebarContext.Provider>
   )
+}
+
+/** Hold the desktop open state as this component's own for as long as it is
+    mounted: closed on mount and unmount, never persisted. Answers whether the
+    claim has landed, so a first commit never reads the persisted value as
+    "open". The phone's `openMobile` is untouched. */
+function useTransientSidebar(): boolean {
+  const { transient, claimTransient } = useSidebar()
+  React.useLayoutEffect(() => claimTransient(), [claimTransient])
+  return transient
 }
 
 function Sidebar({
@@ -722,4 +768,5 @@ export {
   SidebarSeparator,
   SidebarTrigger,
   useSidebar,
+  useTransientSidebar,
 }

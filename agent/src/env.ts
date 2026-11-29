@@ -95,6 +95,12 @@ export interface AgentEnv {
    * one-level rule.
    */
   subagents: "harness" | "off" | "local";
+  /** How many model runs one `session/prompt` may spend on an active goal
+      before it stops as `limited` (`DAEDALUS_AGENT_GOAL_MAX_ITERATIONS`,
+      default 25) — the safety cap on the in-prompt continuation (`goal.ts`).
+      `0` turns the continuation off: the goal is still tracked and the model
+      still has `get_goal`/`update_goal`, but a run that stops ends the prompt. */
+  goalMaxIterations: number;
   home: string;
 }
 
@@ -111,6 +117,14 @@ function num(v: string | undefined): number | null {
   if (s === null) return null;
   const n = Number(s);
   return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** The goal cap: a whole number, `0` meaning no continuation; unset or
+    unreadable is the default. Not `num()`, which reads 0 as unset. */
+function goalCap(v: string | undefined): number {
+  const s = str(v);
+  const n = s === null ? NaN : Math.floor(Number(s));
+  return Number.isFinite(n) && n >= 0 ? n : 25;
 }
 
 /* A malformed map is treated as an absent one: the window falls back to the
@@ -209,6 +223,7 @@ export function readEnv(env: NodeJS.ProcessEnv = process.env): AgentEnv {
     autoTitle: !["0", "false", "off"].includes((str(env.DAEDALUS_AGENT_TITLES) ?? "").toLowerCase()),
     codeMode: ["1", "true", "on"].includes((str(env.DAEDALUS_AGENT_CODE_MODE) ?? "").toLowerCase()),
     subagents: (["harness", "off", "local"] as const).find((v) => v === str(env.DAEDALUS_AGENT_SUBAGENTS)) ?? "local",
+    goalMaxIterations: goalCap(env.DAEDALUS_AGENT_GOAL_MAX_ITERATIONS),
     home: str(env.DAEDALUS_AGENT_HOME) ?? join(homedir(), ".daedalus-agent"),
   };
 }

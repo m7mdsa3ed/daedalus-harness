@@ -317,7 +317,7 @@ export function ConnectScreen({
             </ol>
           </section>
           <section>
-            <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+            <h2 className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
               If it doesn't connect
             </h2>
             <dl className="mt-3 flex flex-col gap-3">

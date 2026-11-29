@@ -23,6 +23,8 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/busy-button"
 import { Input } from "@/components/ui/input"
+import { Switch } from "@/components/ui/switch"
+import { Textarea } from "@/components/ui/textarea"
 import {
   Select,
   SelectContent,
@@ -56,7 +58,7 @@ import {
 } from "@/components/ui/responsive-dialog"
 import { PickerSkeleton } from "@/components/ui/skeletons"
 import { cn } from "@/lib/utils"
-import { FIELD_GRID, Field, INSET, LogoUpload, Picker } from "./primitives"
+import { FIELD_GRID, Field, INSET, LogoUpload, Picker, Row } from "./primitives"
 
 /* ── model rows (reference: profile-models.ts) ──
    The form edits rows and converts to ModelOption[] on save. Numbers live as
@@ -94,6 +96,10 @@ export interface ModelRow {
   kind: ModelKind
   /** How a non-chat model is called. Empty on a chat model. */
   wire: ModelWire | ""
+  /** Whether a first message may be routed to this model. Chat models only. */
+  routable: boolean
+  /** One sentence: what a message this model should answer looks like. */
+  routeCriteria: string
 }
 
 let modelUid = 0
@@ -116,6 +122,8 @@ export const blankModelRow = (): ModelRow => ({
   roles: [],
   kind: "chat",
   wire: "",
+  routable: false,
+  routeCriteria: "",
 })
 
 export const candidateToRow = (candidate: ModelCandidate): ModelRow => ({
@@ -139,6 +147,8 @@ export const candidateToRow = (candidate: ModelCandidate): ModelRow => ({
   roles: candidate.roles ?? [],
   kind: candidate.kind ?? "chat",
   wire: candidate.wire ?? "",
+  routable: candidate.routable === true,
+  routeCriteria: candidate.routeCriteria ?? "",
 })
 
 export const toModelRows = (models: {
@@ -156,6 +166,8 @@ export const toModelRows = (models: {
   roles?: string[]
   kind?: ModelKind
   wire?: ModelWire
+  routable?: boolean
+  routeCriteria?: string
 }[]): ModelRow[] =>
   models.map((m) => ({
     uid: `model-${++modelUid}`,
@@ -176,6 +188,8 @@ export const toModelRows = (models: {
     roles: m.roles ?? [],
     kind: m.kind ?? "chat",
     wire: m.wire ?? "",
+    routable: m.routable === true,
+    routeCriteria: m.routeCriteria ?? "",
   }))
 
 export function rowsToModels(rows: ModelRow[]) {
@@ -194,6 +208,8 @@ export function rowsToModels(rows: ModelRow[]) {
     roles?: string[]
     kind?: ModelKind
     wire?: ModelWire
+    routable?: boolean
+    routeCriteria?: string
   }[] = []
   for (const row of rows) {
     const id = row.id.trim()
@@ -245,6 +261,11 @@ export function rowsToModels(rows: ModelRow[]) {
          kinds existed and an entry saved today are byte-identical. */
       ...(row.kind !== "chat" ? { kind: row.kind } : {}),
       ...(row.kind !== "chat" && row.wire ? { wire: row.wire } : {}),
+      /* Routing is a chat model's question — only a chat model runs a turn — so
+         a row turned into another kind drops it rather than keeping a flag
+         nothing would read. Absent when off, like `kind`. */
+      ...(row.kind === "chat" && row.routable ? { routable: true } : {}),
+      ...(row.kind === "chat" && row.routeCriteria.trim() ? { routeCriteria: row.routeCriteria.trim() } : {}),
     })
   }
   return models
@@ -266,6 +287,7 @@ const formatTokens = (tokens: number): string => {
 const summaryBadges = (row: ModelRow) => {
   const badges: string[] = []
   if (row.kind !== "chat") badges.push(row.wire ? `${row.kind} · ${row.wire}` : row.kind)
+  if (row.kind === "chat" && row.routable) badges.push("routable")
   const context = Number(row.contextWindow.trim())
   if (context > 0) badges.push(`${formatTokens(Math.round(context))} context`)
   if (row.pricingInput.trim() && row.pricingOutput.trim())
@@ -1011,6 +1033,33 @@ function ModelEditorFields({
             <GroupPicker row={row} groups={groups} onPatch={onPatch} />
           </Field>
         </div>
+        {row.kind === "chat" && (
+          <div className="@panel-sm:col-span-2 space-y-3">
+            <Row
+              title="Route first messages here"
+              subtitle="A new thread's first message may switch to this model when the decision model reads it as a fit. Only a model nobody picked by hand is moved, and only between routable models of this profile."
+            >
+              <Switch
+                checked={row.routable}
+                onCheckedChange={(routable) => onPatch({ routable })}
+                aria-label="Route first messages here"
+              />
+            </Row>
+            {row.routable && (
+              <Field
+                label="Route when the message is"
+                hint="One sentence about the messages, not the model: what a request it should answer looks like. Every model claims to be good, so capabilities make a tie. Empty uses the description."
+              >
+                <Textarea
+                  value={row.routeCriteria}
+                  onChange={(e) => onPatch({ routeCriteria: e.target.value })}
+                  placeholder="Multi-file refactors, cross-service debugging and design trade-offs"
+                  rows={2}
+                />
+              </Field>
+            )}
+          </div>
+        )}
       </div>
       <ModelTest row={row} settings={settings} profileId={profileId} baseUrl={baseUrl} apiKey={apiKey} />
       <ModelsDevMatch row={row} settings={settings} onPatch={onPatch} />

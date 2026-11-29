@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import type * as acp from "./acp.js";
+import { GOAL_COMMAND, GOAL_COMMAND_HINT } from "./goal.js";
 
 export interface CommandDef {
   name: string;
@@ -47,11 +48,23 @@ export function scanCommands(cwd: string): CommandDef[] {
 }
 
 export function toAvailableCommands(commands: CommandDef[]): acp.AvailableCommand[] {
-  return commands.map((c) => ({
-    name: c.name,
-    description: c.description,
-    input: { hint: "arguments" },
-  }));
+  /* `/goal` is the runtime's own (`goal.ts`) and is read before any file or
+     MCP command, so one of those spelled the same is never reached and is not
+     advertised twice. */
+  return [
+    ...commands
+      .filter((c) => c.name !== GOAL_COMMAND)
+      .map((c) => ({
+        name: c.name,
+        description: c.description,
+        input: { hint: "arguments" },
+      })),
+    {
+      name: GOAL_COMMAND,
+      description: "Set a goal the agent keeps working toward until it is complete, or pause, resume or clear it",
+      input: { hint: GOAL_COMMAND_HINT },
+    },
+  ];
 }
 
 /** `/name args` → the command body with $ARGUMENTS filled; null when it is not a known command. */

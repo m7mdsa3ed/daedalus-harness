@@ -9,7 +9,9 @@ import * as React from "react"
 import { createLocalStore } from "@/lib/local-store"
 import { activityAt, type SessionMeta } from "@/lib/settings"
 import { useStoreSelect } from "@/lib/store"
-import { heldOf, liveOf } from "@/lib/thread/statuses"
+import { heldOf, liveOf, useLiveSessions } from "@/lib/thread/statuses"
+import { useAway } from "@/hooks/use-app-visible"
+import { useActiveChat } from "@/lib/workspace/open-threads"
 
 /** Every thread held at a failure: the live socket, then the events socket,
     then the row (`heldOf`). Identity-stable until a membership changes, for
@@ -57,6 +59,24 @@ export function markSeen(session: SessionMeta) {
   const current = seenStore.get()
   if ((current.seen[session.id] ?? 0) >= at) return
   seenStore.set({ ...current, seen: { ...current.seen, [session.id]: at } })
+}
+
+/** The thread in front of the reader is read: stamp it with the activity it
+    showed, now and whenever a turn ends under their eyes. Mounted once by the
+    shell, so it holds in every layout and while no thread list is mounted (a
+    closed phone sheet, Stage's drawer, Rail's scoped list).
+    Never while the window is away -- a turn that lands on the thread left open
+    was not read by anybody; coming back re-runs this, which is the read. */
+export function useMarkActiveSeen(): void {
+  const sessions = useLiveSessions()
+  const activeId = useActiveChat()
+  const away = useAway()
+  const active = sessions.find((session) => session.id === activeId)
+  const activeAt = active ? activityAt(active) : 0
+  React.useEffect(() => {
+    if (!away && active) markSeen(active)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the stamp is the dependency, not the object
+  }, [away, active?.id, activeAt])
 }
 
 /** Threads whose last turn ended after the reader last looked, and that are

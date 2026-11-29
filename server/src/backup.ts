@@ -167,6 +167,9 @@ const ModelRow = z.object({
   // price above, so a bundle carries them.
   iconUrl: str.optional(),
   group: str.optional(),
+  // First-message routing, user-written like the group (`classify/model.ts`).
+  routable: z.boolean().optional(),
+  routeCriteria: str.optional(),
 });
 
 const ProfileRow = z.object({
@@ -329,6 +332,8 @@ const ProjectDefaultsRow = z.object({
   personaId: str.default(""),
   /** Absent in a bundle from before it: on, the column's own default. */
   classifyPersona: z.boolean().default(true),
+  /** Absent in a bundle from before it: on, the column's own default. */
+  classifyModel: z.boolean().default(true),
   /** A provider this install lacks is harmless: voiceSetup falls through. */
   voiceProvider: str.default(""),
   /** Absent in a bundle from before it: ask each time, as every thread did. */

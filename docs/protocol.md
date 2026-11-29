@@ -192,12 +192,20 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   of text inside 15.1MB of envelope — an average of 4.1 characters each — and the client
   folds every one of them straight back into the single item they came from (`appendText`).
   Merged, that windowed replay is 545 events and 1.35MB in place of 82,978 and 17.9MB, and
-  the transcript is identical. **The merge is a read, never a write.** A journal that merged
-  on the way in would have to answer a socket resuming *inside* a run — the cursor is an
-  event count and a merged row is one row for many of them — and every way of answering that
-  either loses the run's tail or repeats its head; computed per request from rows nothing has
-  touched, a resume simply merges what it asked for and the run is cut exactly where the
-  cursor is. Postgres decides the boundaries — `lag` over a signature that is the whole event
+  the transcript is identical. **An open turn's merge is a read, never a write.** A journal
+  that merged on the way in would have to answer a socket resuming *inside* a live run, where
+  a merged row is one row for many seqs, and every way of answering that either loses the
+  run's tail or repeats its head. Computed per request from rows nothing has touched, a resume
+  simply merges what it asked for and the run is cut exactly where the cursor is. **A closed
+  turn is compacted in place** (`SessionJournal.compactTurn`, scheduled at `turn_ended`, off
+  with `DAEDALUS_JOURNAL_COMPACT=0`): each run becomes the event this read would have sent,
+  at the same last seq and with the same `endAt`, plus a journal-only `compactedFrom` that
+  the replay strips. It runs in one transaction with the search index, which goes from one row
+  per chunk to one per run. Seq then has gaps, so `replayPages` steps by seq and bounds `to`
+  in SQL. The one resume it cannot answer, a cursor inside a compacted run, is detected
+  (`cutsCompactedRun`) and answered as a fresh window. A replay holds `holdRead` from that
+  decision to its last frame, and a compaction that finds a reader backs off rather than
+  waiting. Postgres decides the boundaries — `lag` over a signature that is the whole event
   minus what the journal itself added to it (its `seq`, and the `at` stamp `append` writes on
   every row) and minus the text, so a runtime that starts sending a new key on a chunk breaks
   the run instead of being merged away. **The clock is on that list for the same reason the seq
@@ -1074,6 +1082,88 @@ browser and events traffic into one multiplexed socket was considered and refuse
   claude-agent-acp 0.81.0 launches (2.1.280): a hook held 6s held the loop 6s and the turn
   finished normally. Codex is the next door (`"env"`, its `[hooks]` in `CODEX_CONFIG`),
   pending a way past its per-hash hook trust review.
+
+## Goals
+
+- **A goal is the runtime's, and the harness reads it, drives it and draws it** — the AIR goal
+  extension v1 (`_session/goal`), spoken by claude-agent-acp 0.108.0 (`set`, `clear`),
+  codex-acp 2.7.0 and the Daedalus agent (`set`, `pause`, `resume`, `clear`). Feature
+  `sessionGoal` (`compat.ts`); helpers and their tests are `server/src/acp-bridge.ts` and
+  `server/test/goal.test.ts`.
+- **The offer is read off `initialize`**: the answer's **top-level** `_meta.jetbrains.air.goal`
+  = `{version, controlMethod: "_session/goal", actions}` — not `agentCapabilities._meta`.
+  `parseGoalActions` takes it only for that control method at version 1 (or absent), drops
+  action names outside `GoalAction`, and the result rides `session_config.goalActions` on the
+  same carrier as `canPause` (absent = no controls; the client resets it to `[]`).
+- **The goal itself is a snapshot on `session_info_update`**, at `_meta.jetbrains.air.goal`:
+  the whole goal, or `null` once cleared. The status arrives already in the extension's
+  union — codex-acp 2.7.0 maps its own `usageLimited`/`budgetLimited` to `limited` and its
+  seconds to ms before sending (`toThreadGoalSnapshot`), so the harness never sees them.
+  `parseGoalSnapshot` normalizes both vendors' field sets into `ThreadGoal` (a seconds
+  timestamp from anyone else converted), drops a malformed one — any status outside the
+  union, `usageLimited` included — rather than repairing it, and `undefined` means the
+  update said nothing about a goal. The update journals as any update
+  does; the goal is said as the **absolute, live-only `goal` event**, deduped by
+  `SessionManager.emit` (`sameGoal`) and kept on `Session.goal`.
+- **The newest is the row's, said on `caught_up`**, never the replay's to decide: a window
+  may hold no snapshot and an earlier page an older one. So is the offer:
+  `caught_up.goalActions` is the *live* bridge's (`AcpBridge.goalActions`), absent with no
+  process, and the client folds it after the replay's `session_config`s, absent as `[]` — a
+  retired thread's journal ends on the old process's `set`, with nothing left to set a goal
+  on. A `load_earlier` re-fold has no `caught_up` after it, so `foldRewound` puts the goal
+  and the offer back as it does `turnActive` and the context reading. During `session/load` a snapshot is
+  only recorded; when the handshake ends the bridge says **this process's** goal or `null` —
+  a goal from the process before is not carried over (Claude's lives in the CLI's memory
+  and does not survive one). So **a runtime that restores a goal must re-publish it before
+  answering the load**: Codex's load and the Daedalus agent's load and resume do; Codex's
+  `session/resume` re-publishes after answering, which peers see as a brief `null`.
+- **`set` and `resume` go through the prompt door; so do `pause` and `clear` on an idle
+  thread.** The `goal` command is gated by `planGoalAction` (an action the runtime listed;
+  `set` needs a trimmed objective of at most 4000 characters, Codex's cap, that is not itself
+  a control word). `set`/`resume` start work, so they become a `/goal <objective>` /
+  `/goal resume` message through `SessionManager.prompt` — queued behind a running turn, a
+  turn the harness started and counts, no persona note appended. With no prompt of ours in
+  flight (`!promptActive`) `pause`/`clear` take that door too, as `/goal pause` /
+  `/goal clear`: claude-agent-acp 0.108.0's handler steers the command and, refused for want
+  of a turn, awaits a whole `session/prompt` of its own (`dist/v1/acp-agent.js:1424`) — a
+  turn the harness never started, journaled or settled. Only into a running turn — ours, or
+  the runtime's own goal continuation (`goalWorking`, where a `/goal pause` prompt would wait
+  for codex-acp's turn slot behind the work it means to stop) — are they
+  `connection.agent.request("_session/goal", {sessionId, action})`, **bounded**
+  (`GOAL_REQUEST_TIMEOUT_MS`, 10s): past it the reply is an error saying the action may still
+  apply, and the request is deliberately not cancelled, since `$/cancel_request` could take
+  back the pause it carried. Either way the reply is the decision and the outcome is the next
+  snapshot.
+- **A `/goal` row is never joined to another.** Both runtimes read the message's whole text as
+  the command, so Send now (`sendNowBatch`) sends a `/goal` row at the head alone and
+  otherwise stops short of the first one; the rest stay queued and drain a row at a time.
+- **An `active` goal with no prompt of ours in flight is background work**
+  (`AcpBridge.goalWorking`, ORed into `background` beside async tasks and engine runs).
+  codex-acp runs each continuation as a turn of its own after our `session/prompt` answered,
+  with no `turn_started`/`turn_ended`, so the thread used to read idle, could be idle-retired
+  mid-run and said "Turn finished" early; now the existing `background` event, the idle
+  retire's guard and `onTurnEnd`'s push gate all read it. Re-said on a snapshot, at the
+  handshake's end, when a prompt opens a turn (cleared), when a join gives its count back, and
+  right after `turn_ended` (so it is already true when `onTurnSettled` fires), and on
+  `close()`. Keyed on the snapshot and the runtime's own word, no runtime id. Three things
+  stand it down, each a goal left `active` with nothing running: a turn of ours that ended
+  cancelled or failed (`goalStopped`, until the runtime publishes a different snapshot — a
+  Stop leaves the goal `active` where the continuation lives inside the prompt), a closed
+  process, and a runtime that advertises `agentCapabilities._meta["daedalus/goal-in-prompt"]`
+  (the Daedalus agent, whose `active` goal between prompts is waiting for one — after an
+  `end_turn` it did not continue, a cap of 0, or a load's re-publish). Claude's continuation
+  is its Stop hook, also inside the prompt, but it does not advertise this, so a Claude goal
+  still `active` after its prompt answered reads as background until its snapshot clears.
+- **The Daedalus agent's continuation is inside the prompt** (`agent/src/goal.ts`,
+  `turn.ts`). `_session/goal` never runs the model: it changes the goal, persists a
+  `{t:"goal"}` record (last wins) and publishes. A `/goal` prompt runs normally; where it
+  would answer `end_turn` with the goal still active, a synthetic continue message joins the
+  history and the same `session/prompt` loops — until `update_goal` says complete or
+  blocked, a pause or clear is read at a step boundary (`stopWhen`), a cancel, a
+  non-`end_turn` stop, a hold, or `DAEDALUS_AGENT_GOAL_MAX_ITERATIONS` (25, per prompt),
+  which sets `limited`. Continuation only follows an attempt that succeeded and was saved,
+  so holds, retries and "persist nothing unfinished" are unchanged. Subagents get no goal.
+  It advertises `daedalus/goal-in-prompt` so the harness never reads its goal as background.
 
 ## Held turns — a failure waits at the same boundary
 

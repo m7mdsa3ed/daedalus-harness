@@ -78,8 +78,12 @@ export interface ProjectDefaults {
   /** The persona a new thread starts under; "" = none. */
   personaId: string;
   /** Whether a new thread's first message may pick its persona
-      (`persona-classify.ts`); only ever moves a persona nobody picked. */
+      (`classify/persona.ts`); only ever moves a persona nobody picked. */
   classifyPersona: boolean;
+  /** Whether a new thread's first message may pick its model out of the
+      profile's `routable` ones (`classify/model.ts`); only ever moves a model
+      nobody picked. */
+  classifyModel: boolean;
   /** "" = no say: the thread's profile, then the global default, picks. */
   voiceProvider: string;
   /** Profile per agent id a new thread's `ask_agent` starts with. */
@@ -102,6 +106,7 @@ export const emptyDefaults = (): ProjectDefaults => ({
   uiGroups: [...UI_GROUP_IDS],
   personaId: "",
   classifyPersona: true,
+  classifyModel: true,
   voiceProvider: "",
   askProfiles: {},
 });
@@ -127,6 +132,7 @@ export const ProjectDefaultsPatchSchema = z.object({
   uiGroups: z.array(z.string()).optional(),
   personaId: z.string().optional(),
   classifyPersona: z.boolean().optional(),
+  classifyModel: z.boolean().optional(),
   voiceProvider: z.string().optional(),
   askProfiles: z.record(z.string(), z.object({ profileId: z.string(), model: z.string().optional() })).optional(),
 });
@@ -152,6 +158,7 @@ export function projectDefaultsColumns(patch: ProjectDefaultsPatch) {
   if (patch.uiGroups !== undefined) out.defaultUiGroups = normalizeUiGroups(patch.uiGroups);
   if (patch.personaId !== undefined) out.defaultPersonaId = patch.personaId || null;
   if (patch.classifyPersona !== undefined) out.defaultClassifyPersona = patch.classifyPersona;
+  if (patch.classifyModel !== undefined) out.defaultClassifyModel = patch.classifyModel;
   if (patch.voiceProvider !== undefined) out.defaultVoiceProvider = patch.voiceProvider || null;
   if (patch.askProfiles !== undefined) out.defaultAskProfiles = Object.keys(patch.askProfiles).length ? patch.askProfiles : null;
   return out;
@@ -174,6 +181,7 @@ export const projectDefaultsOf = (row: typeof projectsTable.$inferSelect): Proje
   uiGroups: uiGroupsOf(row.defaultUiGroups, row.defaultUiBlocks),
   personaId: row.defaultPersonaId ?? "",
   classifyPersona: row.defaultClassifyPersona ?? true,
+  classifyModel: row.defaultClassifyModel ?? true,
   voiceProvider: row.defaultVoiceProvider ?? "",
   askProfiles: row.defaultAskProfiles ?? {},
 });
@@ -203,6 +211,7 @@ export function withoutDefaults(row: typeof projectsTable.$inferSelect) {
     defaultUiGroups: _ug,
     defaultPersonaId: _persona,
     defaultClassifyPersona: _classify,
+    defaultClassifyModel: _classifyModel,
     defaultVoiceProvider: _vp,
     spaceId: _space,
     ...rest

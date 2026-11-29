@@ -6,61 +6,43 @@
    effects that turn a URL into a tab, the one draft-minting front door every
    "new thread" gesture takes, the device-level dialogs, and the chords.
 
+   The arrangement itself is a *frame* (`components/shell/frames/`, picked by
+   the `shellLayout` option through `lib/shell-layouts.ts`): this file keeps
+   every effect and the one dock instance, and hands the frame its parts'
+   props. The dock is portalled into whichever `DockSlot` the frame renders
+   (`components/shell/dock-area.tsx`), so switching layouts never remounts it.
+
    The sidebar's own pieces are `components/sidebar/`; the route tree and the
    page titles are `components/routes.tsx`, the only importer of the pages. */
 import { uuid } from "@/lib/uuid"
 import * as React from "react"
-import { GitBranch, SearchIcon, Settings, XIcon } from "lucide-react"
 import { useLocation, useNavigate, useNavigationType } from "react-router"
 import type { DockviewApi } from "dockview-react"
-import { Button } from "@/components/ui/button"
-import { Logo } from "@/components/ui/logo"
-import { ProgressiveBlur } from "@/components/ui/progressive-blur"
-import { SidebarGroupsSkeleton } from "@/components/ui/skeletons"
-import {
-  Sidebar,
-  SidebarContent,
-  SidebarFooter,
-  SidebarHeader,
-  SidebarInset,
-  SidebarProvider,
-  SidebarTrigger,
-  useSidebar,
-} from "@/components/ui/sidebar"
+import { SidebarProvider, useSidebar } from "@/components/ui/sidebar"
 import { CommandPalette, useCommandPalette } from "@/components/command-palette"
 import { ImportThreadsDialog } from "@/components/import-threads"
 import { OpenWhereMenu } from "@/components/workspace/open-where-menu"
-import { NotificationIconButton } from "@/components/notifications/bell"
 import { PullToRefresh } from "@/components/pull-to-refresh"
 import { pageRoutes, usePageHeading } from "@/components/routes"
 import { type SettingsSectionId } from "@/components/settings/sections"
 import { ShortcutsHelp, useShortcutsHelp } from "@/components/shortcuts-help"
+import { DockHostContext, DockOutlet, useDockHost } from "@/components/shell/dock-area"
 import { useSidebarWidth } from "@/components/sidebar/resizer"
-import { ServerIconButton } from "@/components/sidebar/server-menu"
-import { SpaceIconButton } from "@/components/sidebar/space-menu"
-import {
-  FOOTER_ICON,
-  SettingsNav,
-  SidebarNav,
-  ThreadSidebar,
-} from "@/components/thread-sidebar"
+import { useMarkActiveSeen } from "@/components/sidebar/activity"
 import type { OpenerTarget } from "@/components/workspace/dock-context"
 import { useWorkspaceDock } from "@/components/workspace/dock"
 import { useIsMobile } from "@/hooks/use-device"
 import { WorkspaceDock } from "@/components/workspace/dock-surface"
-import { LayoutMenu } from "@/components/workspace/tab-actions"
 import { PageRoutesProvider } from "@/components/workspace/page-panel"
 import { useShortcut } from "@/hooks/use-hotkey"
 import type { Actions } from "@/lib/actions"
 import { useDesktopBridge } from "@/lib/desktop"
-import { HEADER_CHIP, STRIP_GROUND } from "@/lib/header-chrome"
 import { useChord } from "@/lib/keybindings"
 import { useActiveSpace, useAllProjects } from "@/lib/queries/catalog"
 import { useSetupState } from "@/lib/agent-setup"
 import {
   currentThreadId,
   isPicked,
-  navigateTo,
   NavigationBridge,
   settingsFormPath,
   settingsPath,
@@ -76,14 +58,12 @@ const primarySpace = (project: Project | undefined, active: string | null | unde
   project?.serverId ? undefined : homeSpace(project, active)
 import { setSidebarOpen, useSidebarOpen } from "@/lib/sidebar-layout"
 import { useLayoutOptions } from "@/lib/layout-options"
-import { formatChord } from "@/lib/shortcuts"
+import { useShellFrame, type ShellFrameProps } from "@/lib/shell-layouts"
 import { useStoreHandle, useStoreSelect } from "@/lib/store"
-import { cn } from "@/lib/utils"
 import { openTerminal } from "@/lib/workspace/open-terminal"
 import { threadDock } from "@/lib/workspace/thread-docks"
 import { HOME_PROJECT_ID, panelId, type PanelKind } from "@/lib/workspace/panels"
 import { loadActiveSpace } from "@/lib/spaces"
-import { IS_POPOUT } from "@/lib/popout"
 import { setNewTabHandler, useActiveChat } from "@/lib/workspace/open-threads"
 import { consumeQueuedPanels } from "@/lib/workspace/pending-panels"
 
@@ -98,6 +78,23 @@ function CloseSidebarOnNavigate() {
   React.useEffect(() => {
     if (isMobile) setOpenMobile(false)
   }, [key, isMobile, setOpenMobile])
+  return null
+}
+
+/** The read stamp for the thread in front, once for every layout. */
+function MarkActiveSeen() {
+  useMarkActiveSeen()
+  return null
+}
+
+/** The sidebar's toggle on the reader's own chord (`sidebar`, rebindable in
+    Settings > Keyboard), and the desktop menu's "Toggle Sidebar" through
+    `runShortcut`. The provider's stock Cmd/Ctrl+B is off (`keyboardShortcut`),
+    so a rebinding is the only binding. Every frame's toggle is this one door:
+    a column, a sheet, or a drawer that claims the state (`useTransientSidebar`). */
+function SidebarShortcut() {
+  const { toggleSidebar } = useSidebar()
+  useShortcut("sidebar", () => toggleSidebar())
   return null
 }
 
@@ -167,7 +164,7 @@ export function AppShell({
   /* The sidebar layout is the device's (Settings › Appearance): the component
      takes the variant, and the stylesheet keys the card, the gutters and the
      ground off the same fact on <html>. index.html writes it before first paint. */
-  const { sidebarVariant: variant, sidebarCompact, showTabDetails } = useLayoutOptions()
+  const { sidebarVariant: variant, sidebarCompact, showTabDetails, shellLayout } = useLayoutOptions()
   React.useEffect(() => {
     document.documentElement.dataset.sidebarLayout = variant
   }, [variant])
@@ -562,7 +559,61 @@ export function AppShell({
     onOpenSettings: openSettings,
   })
 
+  /* -- The frame's parts, bound --
+     Every part's props in one object (`ShellFrameProps`), so a frame is pure
+     arrangement: it spreads a group onto its part and owns no state of its
+     own. The threads/settings toggle stays here, so switching layouts keeps
+     whichever the reader had open. */
+  const toggleSettingsNav = () => setSettingsNav((on) => !on)
+  const backFromSettings = () => {
+    setSettingsNav(false)
+    /* A settings page in front that replaced something goes back to it -- the
+       tab's own history, the same step Cmd/Ctrl+[ takes. A settings tab with nowhere
+       to go back to stays where it is. */
+    if (location.pathname.startsWith("/settings")) dock.goBack()
+  }
+  const openPalette = () => palette.setOpen(true)
+  const frameProps: ShellFrameProps = {
+    layout: shellLayout,
+    sidebarVariant: variant,
+    isMobile,
+    loading,
+    ready,
+    settings,
+    actions,
+    brand: {
+      onHome: () => void navigate("/"),
+      onOpenPalette: openPalette,
+      paletteChord,
+    },
+    nav: {
+      settingsNav,
+      onBackFromSettings: backFromSettings,
+      actions,
+      loading,
+      onNewThread: () => startRef.current.startThread(),
+    },
+    footer: {
+      settings,
+      onAddServer,
+      settingsNav,
+      onToggleSettingsNav: toggleSettingsNav,
+    },
+    header: { isMobile, forkedFrom, onLayoutPick: dock.applyPreset },
+    forkedFrom,
+    sidebarResizer: sidebar.resizer,
+    startThread,
+    openSettings,
+    openPalette,
+    applyDockPreset: dock.applyPreset,
+  }
+  /* Read during render, never seeded into state: a pick swaps the frame on
+     the next commit. */
+  const Frame = useShellFrame(shellLayout)
+  const dockHost = useDockHost()
+
   return (
+    <DockHostContext.Provider value={dockHost}>
     <PersistedSidebarProvider
       style={{
         "--sidebar-width": sidebar.width,
@@ -578,232 +629,33 @@ export function AppShell({
           then — the location.assign fallback would be a full reload. */}
       <NavigationBridge />
       <CloseSidebarOnNavigate />
+      <MarkActiveSeen />
+      <SidebarShortcut />
       <PullToRefresh onRefresh={actions.refreshAll} />
-      {/* A flush rail: shadcn's stock `sidebar` variant, a panel with a 1px
-          edge and the column beside it filling the rest — no floating card, no
-          outer gutters. `offcanvas`, not `icon`: a 3rem column of glyphs is
-          still a column, and the toggle that brings it back lives in the app
-          header, which is on every route. */}
-      <Sidebar collapsible="offcanvas" variant={variant} className={variant === "inset" ? "p-0" : undefined}>
-        {/* The brand row is the app header's own row: the same top offset (the
-            status-bar inset, then the frame gap the column keeps above its
-            header) and the same height (`--app-header-row-h`), so the brand
-            and Search stand on one line with the tab strip's chips across the
-            seam (the frame gap is zero in the flush layout, so the offset is the
-            status-bar inset alone). */}
-        <SidebarHeader className="gap-2 px-2 pt-[var(--app-inset-top)] pb-0 md:pt-[calc(var(--app-inset-top)+var(--app-frame-gap))]">
-          <div data-drag-region className="flex h-[var(--app-header-row-h)] items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void navigate("/")}
-              aria-label="Go to homepage"
-              className="flex shrink-0 items-center gap-2 rounded-md pl-2 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-            >
-              <Logo idle className="size-4 shrink-0" />
-              <span className="brand-script text-xl leading-none">Daedalus</span>
-            </button>
-            {/* The palette, beside the brand. It is the app's own, not a
-                route's and not a dock group's — the sidebar is the one surface
-                that is on every route and never splits. */}
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className={cn(HEADER_CHIP, "ml-auto text-muted-foreground")}
-              title={`Search threads and commands (${formatChord(paletteChord)})`}
-              aria-label="Search"
-              onClick={() => palette.setOpen(true)}
-            >
-              <SearchIcon />
-            </Button>
-          </div>
-        </SidebarHeader>
-        {/* ── One sidebar, two contents, chosen by the panel in front of you ──
-            Settings sections are this sidebar's content while the active panel
-            is a settings page; the thread list is its content otherwise.
-
-            This was tried before and reverted, because the sidebar followed
-            the *route* while the panel you were reading could be a chat. What
-            makes it correct now is that the dock writes the focused panel's
-            path to the URL (`onDidActivePanelChange`), so the route IS the
-            active panel's descriptor — focus the chat beside a settings tab
-            and the sidebar is threads again, on the same gesture. Settings
-            therefore carries no second sidebar of its own; see
-            `sidebar/settings-nav.tsx`. */}
-        <SidebarContent className="gap-0">
-          {settingsNav ? (
-            <SettingsNav
-              onBack={() => {
-                setSettingsNav(false)
-                /* A settings page in front that replaced something goes back
-                   to it — the tab's own history, the same step ⌘[ takes. A
-                   settings tab with nowhere to go back to stays where it is. */
-                if (location.pathname.startsWith("/settings")) dock.goBack()
-              }}
-            />
-          ) : (
-            <>
-              {/* The nav rows sit above the list, the way the Claude desktop
-                  sidebar opens. `New project` stays reachable from
-                  /settings/projects and the command palette. */}
-              <SidebarNav onNewThread={() => startRef.current.startThread()} />
-              {loading ? (
-                <SidebarGroupsSkeleton />
-              ) : (
-                <ThreadSidebar actions={actions} />
-              )}
-            </>
-          )}
-        </SidebarContent>
-        <SidebarFooter>
-          {/* ── One row of icons ──
-              The things the panel itself needs, on one line: the space, the
-              server it is talking to, what has arrived while you were away,
-              and the way into every setting. They were two rows of labelled buttons, which cost the
-              thread list their 128px and made the panel's furniture read as
-              more places to go. Each is a control that opens something, and
-              each says its own name in a tooltip. Plan usage is not here: the
-              plans are listed on Settings › Usage and nowhere else. */}
-          <div className="flex items-center gap-0.5 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:gap-1">
-            <SpaceIconButton />
-            <ServerIconButton settings={settings} onAddServer={onAddServer} />
-            <NotificationIconButton />
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              title="Settings"
-              aria-label="Settings"
-              onClick={() => setSettingsNav((on) => !on)}
-              className={cn(
-                FOOTER_ICON,
-                settingsNav && "bg-muted text-foreground",
-                "ml-auto group-data-[collapsible=icon]:ml-0"
-              )}
-            >
-              {/* A bare gear, not the "cog with sliders": the two-tone glyph
-                  reads as noise at 16px, and the sliders half of it is the
-                  View-settings button this panel used to carry. */}
-              <Settings />
-            </Button>
-          </div>
-        </SidebarFooter>
-        {sidebar.resizer}
-      </Sidebar>
-      {/* The column the app is read in: a plain `<main>` beside the rail. The
-          header row and the dock's strips stand on the rail's own tone (one
-          band across the top of the window) and each group's content fills
-          what is below its strip on `--background`.
-
-          `min-h-0` has to be here: the provider is pinned to `100dvh`, and it
-          is what lets the scrolling column inside shrink to it. */}
-      <SidebarInset className="flex min-h-0 flex-col overflow-hidden">
-        {/* An overlay spanning the whole top, INSIDE `SidebarInset` — it is the
-            card's bar, not the window's. The dock's top groups join this row
-            (`data-header-band`; `syncHeaderOverlap` in workspace/dock-header.ts measures
-            how much of a panel it covers, which a constant answered wrongly
-            for every group not at the top), and a strip cannot join a row
-            above the box it is in. Standing it outside the sidebar wrapper as
-            a full-width strip was tried and reverted: four surfaces
-            re-pointed for one bar.
-
-            `pointer-events-none`, with each occupant turning it back on: its
-            own box is nothing but the ground its chips stand on plus the
-            blur. Left live it swallows every press that lands between them —
-            every tab of a group standing in this row, and every attempt to
-            select the first line of a transcript scrolled under it.
-
-            Below `md` the header is the same container as the transcript and
-            the composer: `px-4`, the 16px gutter they keep, so the bar's box
-            starts where the content below it does. (It was 9px — the glyph's
-            own edge on the 16px line rather than the chip's — which lined up a
-            control with the text but made the bar a wider container than
-            everything under it.)
-            `px-1` above `md`, where the chips stand on the card's own edge. The
-            tab strip in the band pads by this box's content edge
-            (`--dock-band-left`, workspace/dock-header.ts), so it follows. */}
-        <header
-          data-app-header
-          data-drag-region
-          className="pointer-events-none absolute inset-x-0 top-0 z-30 flex h-[var(--app-header-h)] items-center gap-1 bg-transparent px-4 pt-[var(--app-inset-top)] md:px-1"
-        >
-          {/* The strip is an overlay at every width (`index.css`) and the
-              transcript scrolls up under the tabs and this bar, so the bar
-              carries a progressive blur that takes those lines out of focus
-              before they reach the chips. Caveat: a backdrop filter turns off
-              the window's vibrancy/acrylic across the band. */}
-          <ProgressiveBlur
-            position="top"
-            height="calc(100% + 1rem)"
-            blurLevels={[0.4, 0.8, 1.4, 2.2, 3.4, 5.4, 8.6, 14]}
-            className={cn("absolute inset-x-0 top-0 -z-10", variant === "inset" && "hidden")}
+      {/* The arrangement, picked by the reader (`shellLayout`). A frame whose
+          chunk is still loading leaves the current one on screen. */}
+      <Frame {...frameProps} />
+      {/* The main area is the dock, on every route. The card is each group's
+          content container (`index.css`), under its tabs. The dock outlives
+          the route -- and the frame: it is portalled into the frame's
+          `DockSlot`, so background tabs keep their ACP connections and scroll
+          positions while another tab is focused or another layout is picked.
+          After the frame, so the slot holds the host before the dock's
+          effects measure anything. */}
+      <DockOutlet host={dockHost}>
+        <PageRoutesProvider value={{ routes, headingFor }}>
+          <WorkspaceDock
+            actions={actions}
+            dock={dock}
+            onReady={handleDockReady}
+            /* The strip's + is the app's "new tab": the New tab page, in a tab
+               of its own, on the strip that asked. The landing console is
+               where the dock lands when the last tab closes, not what + opens. */
+            onNewTab={(into) => dock.openRoute("/", { group: into?.group })}
+            onOpenPanel={openWorkspacePanel}
           />
-          {/* The two device-level controls. No title and no crumb — every
-              route is a tab, and the tab says the name; a thread keeps only
-              its fork badge here. Wrapped and named so the dock can measure
-              what a strip in this row has to reserve (`--dock-band-left`).
-              Nothing on the right: the bell and the palette stand in the
-              sidebar header. */}
-          {/* One 4px gutter at every width, the same one the tab strip keeps
-              between its tabs and its +/list buttons (`tab-actions.tsx`): this
-              cluster stands in that row, and 8px here against 4px there read
-              as two spacings on one line. */}
-          <div data-header-left className="flex min-w-0 items-center gap-1">
-              <SidebarTrigger className={cn(HEADER_CHIP, "pointer-events-auto shrink-0")} />
-              {/* The dock's arrangement, once, beside the toggle: it is about the
-                  whole dock, not one strip. Not on a phone, which has no splits. */}
-              {!isMobile && (
-                <LayoutMenu
-                  onPick={dock.applyPreset}
-                  className={cn(HEADER_CHIP, "pointer-events-auto shrink-0 [-webkit-app-region:no-drag]")}
-                />
-              )}
-            {/* A branch says where it came from, once, beside the tab that
-                names it — the one thing provenance is for. Clicking goes to the
-                parent thread as it is now, not to the turn it was cut at. */}
-            {IS_POPOUT && window.desktop?.closeWindow && (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                className={cn(HEADER_CHIP, "pointer-events-auto shrink-0 [-webkit-app-region:no-drag]")}
-                onClick={() => void window.desktop?.closeWindow?.()}
-                title="Close window"
-                aria-label="Close window"
-              >
-                <XIcon className="size-3.5" />
-              </Button>
-            )}
-            {forkedFrom && (
-              <Button
-                variant="outline"
-                size="xs"
-                title={`Open ${forkedFrom.title}`}
-                className="pointer-events-auto hidden min-w-0 shrink-0 text-muted-foreground sm:inline-flex"
-                onClick={() => navigateTo(threadPath(forkedFrom.id), { pick: true })}
-              >
-                <GitBranch />
-                <span className="max-w-36 truncate">{forkedFrom.title}</span>
-              </Button>
-            )}
-          </div>
-        </header>
-        {/* The main area is the dock, on every route. The card is each group's
-            content container (`index.css`), under its tabs. The dock outlives
-            the route: background tabs keep their ACP connections and scroll
-            positions while another tab is focused. */}
-        <div className="flex min-h-0 flex-1">
-          <PageRoutesProvider value={{ routes, headingFor }}>
-            <WorkspaceDock
-              actions={actions}
-              dock={dock}
-              onReady={handleDockReady}
-              /* The strip's + is the app's "new tab": the New tab page, in a tab
-                 of its own, on the strip that asked. The landing console is
-                 where the dock lands when the last tab closes, not what + opens. */
-              onNewTab={(into) => dock.openRoute("/", { group: into?.group })}
-              onOpenPanel={openWorkspacePanel}
-            />
-          </PageRoutesProvider>
-        </div>
-      </SidebarInset>
+        </PageRoutesProvider>
+      </DockOutlet>
       <CommandPalette
         open={palette.open}
         onOpenChange={palette.setOpen}
@@ -825,6 +677,7 @@ export function AppShell({
           button so it is not unmounted with a header some routes draw
           differently. */}
     </PersistedSidebarProvider>
+    </DockHostContext.Provider>
   )
 }
 
@@ -843,6 +696,6 @@ function PersistedSidebarProvider(
   props: Omit<React.ComponentProps<typeof SidebarProvider>, "open" | "onOpenChange">
 ) {
   const open = useSidebarOpen()
-  return <SidebarProvider {...props} open={open} onOpenChange={setSidebarOpen} />
+  return <SidebarProvider {...props} open={open} onOpenChange={setSidebarOpen} keyboardShortcut={false} />
 }
 

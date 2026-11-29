@@ -4,6 +4,7 @@ import type {
   CancelReply,
   CompactReply,
   EarlierPage,
+  GoalAction,
   HistoryLost,
   JournaledEvent,
   PromptReply,
@@ -15,6 +16,7 @@ import type {
   StagedConfig,
   ThreadCommand,
   ThreadEvent,
+  ThreadGoal,
   TurnChanges,
   TurnTick,
   ThreadHold,
@@ -150,7 +152,10 @@ export interface ThreadCallbacks {
     /** Whether the runtime takes a compaction request. Absent means unchanged. */
     canCompact: boolean | undefined,
     /** Which door the process's model calls come through. Absent means unchanged. */
-    callsVia: CallsVia | undefined
+    callsVia: CallsVia | undefined,
+    /** Which `_session/goal` actions the runtime takes. Unlike the fields
+        above, absent means none: the list is absolute. */
+    goalActions: GoalAction[] | undefined
   ) => void
   /** A mode, model or effort change that landed mid-turn. Journaled, so replays
       redraw it inline where it happened; rendered as a `notice` rule. */
@@ -305,7 +310,14 @@ export interface ThreadCallbacks {
         the run's own beats *are* journaled, so an archive of a run that died
         mid-flight still ends on its last `running`. A server that predates the
         field says nothing, which reads as `false`. */
-    background?: boolean
+    background?: boolean,
+    /** The session's goal, from the server's own row — state, like the
+        context reading, said after the replay. Null means no goal. */
+    goal?: ThreadGoal | null,
+    /** The goal actions the live process offers — the last word over any
+        replayed `session_config`. Empty when there is no live process (a
+        retired thread) or it offers none. */
+    goalActions?: GoalAction[]
   ) => void
   /** The turn is held at a step boundary, or released. Absolute, live-only,
       to every peer — the one that asked included. Carries *why*: `"user"` is
@@ -321,6 +333,9 @@ export interface ThreadCallbacks {
       Absolute and live-only like `onPaused`, and the reading that keeps a
       thread from looking done between a workflow's launch and its end. */
   onBackground: (active: boolean) => void
+  /** The session's goal changed, or was cleared (`null`). Absolute and
+      live-only like `onBackground`; `caught_up` hands over the current one. */
+  onGoal: (goal: ThreadGoal | null) => void
   /** This thread's agent drove the project browser and landed on `tabId`.
       Live-only, said once per thread per server boot (the `/bm` route), so
       the thread dock can bring its browser panel forward on that tab. */
@@ -672,7 +687,10 @@ export class ThreadSocket {
           event.staged ?? null,
           event.context ?? null,
           event.retry ?? null,
-          event.tps ?? null
+          event.tps ?? null,
+          event.background === true,
+          event.goal ?? null,
+          event.goalActions ?? []
         )
         return
       case "paused": {
@@ -685,6 +703,9 @@ export class ThreadSocket {
         return
       case "background":
         this.callbacks.onBackground(event.active)
+        return
+      case "goal":
+        this.callbacks.onGoal(event.goal)
         return
       case "browser_activity":
         this.callbacks.onBrowserActivity(event.projectId, event.tabId)
@@ -812,7 +833,8 @@ export class ThreadSocket {
           event.promptCapabilities,
           event.canPause,
           event.canCompact,
-          event.callsVia
+          event.callsVia,
+          event.goalActions
         )
         return
       case "config_notice":
@@ -910,6 +932,18 @@ export class ThreadSocket {
       to keep. */
   async compact(): Promise<CompactReply> {
     return (await this.request((id) => ({ id, cmd: "compact" }))) as CompactReply
+  }
+
+  /** Drive the session's goal — only an action `session_config.goalActions`
+      listed. The reply says only whether it was taken; the goal itself
+      arrives as the absolute `goal` event, this device's included. */
+  async goal(action: GoalAction, objective?: string): Promise<void> {
+    await this.request((id) => ({
+      id,
+      cmd: "goal",
+      action,
+      ...(objective !== undefined ? { objective } : {}),
+    }))
   }
 
   // ---- the queue ----

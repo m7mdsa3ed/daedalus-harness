@@ -31,10 +31,73 @@ import { recordSession } from "../server-map"
 import { saveDraft, loadDraft } from "../drafts"
 import { appMetaQuery } from "../queries/surfaces"
 import { cancelPrewarm as cancelWarm, schedulePrewarm } from "../prewarm"
+import { cancelClassify, scheduleClassify, setProjectSuggestion } from "../classify-ahead"
+import { expandPastes, loadPastes } from "../pastes"
+import { loadDraftAttachments } from "../draft-attachments"
 import type { ActionsCore } from "./core"
 
 export function draftActions(core: ActionsCore) {
   const { settings, dispatch, catalog, queryClient, serverOf, serverOfMeta } = core
+
+  /** Ask for this draft's first message to be classified once the typing
+      stops (`lib/classify-ahead.ts`), so the send reads a settled answer
+      instead of waiting on the decision model. Rides `prewarmDraft`'s trigger
+      — the draft's text changing — with its own, longer debounce and its own
+      feature gate. Everything is re-read when it fires, and every refusal and
+      failure is silent: the send classifies inline whenever this did not land
+      on its exact words. */
+  const scheduleAhead = (id: string) =>
+    scheduleClassify(id, () => {
+      const now = core.getState().sessions.find((s) => s.id === id)
+      if (!now?.draft || !now.profileId || !now.projectId) return
+      const text = expandPastes(loadDraft(id), loadPastes(id)).trim()
+      if (!text) return
+      const server = serverOf(id)
+      void queryClient
+        .ensureQueryData(appMetaQuery(server))
+        .then(async (meta) => {
+          if (!meta.features?.includes("classifyAhead")) return
+          const latest = core.getState().sessions.find((s) => s.id === id)
+          if (!latest?.draft) return
+          const asked = await api<{ ok: boolean; key?: string }>(server, "/api/classify", {
+            method: "POST",
+            body: JSON.stringify({
+              id,
+              profileId: latest.profileId,
+              agentId: latest.agentId,
+              projectId: latest.projectId,
+              model: latest.model || undefined,
+              personaId: latest.personaId ?? null,
+              handPicked: latest.handPicked ?? [],
+              text,
+              attachmentIds: loadDraftAttachments(id).map((a) => a.id),
+            }),
+          })
+          /* The project question is only ever a suggestion, so its answer comes
+             back to this device rather than to the send: read once the call has
+             had time to land, against the facts it was asked about. A project
+             the reader picked or dismissed is not asked about at all. */
+          if (!asked.key || !meta.features?.includes("projectSuggest")) return
+          if (latest.handPicked?.includes("project")) return
+          const read = await api<{ suggestion: { projectId: string; reason: string; probability: number | null } | null }>(
+            server,
+            `/api/classify/${encodeURIComponent(id)}/project?key=${encodeURIComponent(asked.key)}&wait=5000`,
+          )
+          /* Dropped if the words or the project moved while it was answering:
+             a chip about a message that is no longer the one in the box is
+             worse than none. */
+          const after = core.getState().sessions.find((s) => s.id === id)
+          if (!after?.draft || after.projectId !== latest.projectId || after.handPicked?.includes("project")) return
+          if (expandPastes(loadDraft(id), loadPastes(id)).trim() !== text) return
+          setProjectSuggestion(
+            id,
+            read.suggestion && read.suggestion.projectId !== after.projectId
+              ? { ...read.suggestion, fromProjectId: latest.projectId, text }
+              : null,
+          )
+        })
+        .catch((error) => console.warn("Couldn't classify this draft ahead", error))
+    })
 
   /** The server a project lives on: its own stamp (the unified project list
       sets it), else the primary. */
@@ -402,6 +465,7 @@ export function draftActions(core: ActionsCore) {
           | "skillIds"
           | "commandIds"
           | "isolate"
+          | "handPicked"
         >
       >,
       /** Whether the pick is also published onto the project (`publish`).
@@ -410,7 +474,13 @@ export function draftActions(core: ActionsCore) {
           thread-start — where "the model this routine runs on" is a statement
           about the routine and must not rewrite what the next thread in that
           project opens on. Default on, which is the composer. */
-      remember = true
+      remember = true,
+      /** The move came from the composer's project suggestion
+          (`lib/classify-ahead.ts`), not the picker: it re-points this draft
+          like any move — same id, so the words stay — but is not a statement
+          about where the next thread starts, so the device's remembered
+          project is left alone. */
+      opts: { suggested?: boolean } = {}
     ) {
       /* Isolation is a question about one repository: a different project
          asks it again rather than inheriting a yes it may not be able to keep. */
@@ -423,7 +493,7 @@ export function draftActions(core: ActionsCore) {
       const before = core.getState().sessions.find((s) => s.id === id)
       const moved = next.projectId !== undefined && next.projectId !== before?.projectId
       if (moved) {
-        saveThreadDefaults({ projectId: next.projectId })
+        if (!opts.suggested) saveThreadDefaults({ projectId: next.projectId })
         const target = findProject(next.projectId)
         const d = target?.defaults ?? emptyDefaults()
         const start = target && resolveThreadStart(d, catalog.profiles(serverOfProject(target)))
@@ -465,6 +535,26 @@ export function draftActions(core: ActionsCore) {
         recordSession(id, toServer.id)
         cancelWarm(fromServer, id)
       }
+      /* A persona or a model the reader picks is theirs, and a first message
+         never moves it (`server/src/classify/gate.ts`). Recorded here, from the
+         pick itself, rather than inferred later by comparing against the
+         project: the pick is also published onto the project, so after it the
+         two agree and the comparison would read it as nobody's. A move takes
+         the target project's values — nobody's pick — and a profile change
+         clears the model with the catalogue it named. */
+      const prior = before?.handPicked ?? []
+      const base = next.handPicked ?? prior
+      const handPicked = moved
+        ? ["project"]
+        : [
+            ...base.filter((name) => !(name === "model" && next.profileId !== undefined && next.model === "")),
+            ...(next.personaId !== undefined ? ["persona"] : []),
+            ...(next.model ? ["model"] : []),
+          ].filter((name, i, all) => all.indexOf(name) === i)
+      /* A project the reader moved to, by the picker or by the chip, is
+         theirs: the suggestion it answered goes, and none is asked again. */
+      if (moved) setProjectSuggestion(id, null)
+      if (handPicked.join() !== prior.join()) next = { ...next, handPicked }
       dispatch({
         type: "configure-draft",
         id,
@@ -489,7 +579,7 @@ export function draftActions(core: ActionsCore) {
         })
       }
       const current = core.getState().sessions.find((s) => s.id === id)
-      if (current && remember) publish(next, current)
+      if (current && remember && !opts.suggested) publish(next, current)
       /* A pick here can make the warm process a different one — so it stops
          answering for this draft, and the next keystroke asks again. See
          `dropsSpawn` for which picks and why. An agent or profile change
@@ -501,6 +591,12 @@ export function draftActions(core: ActionsCore) {
       const profileId = next.profileId ?? before?.profileId
       const ownsCatalog = (catalog.profiles(toServer).find((p) => p.id === profileId)?.models.length ?? 0) > 0
       if (dropsSpawn(next, ownsCatalog)) cancelWarm(toServer, id)
+      /* Every classified fact is a pick too — the pair, the project, the
+         model, the persona, what was picked by hand — so a held answer about
+         the old ones would be refused at send. Asked again now rather than on
+         the next keystroke, because a pick is often the last thing done before
+         Enter; a draft with nothing typed asks for nothing. */
+      if (loadDraft(id).trim()) scheduleAhead(id)
     },
 
     /** Ask for this draft's agent process early, so its first message resumes
@@ -535,6 +631,7 @@ export function draftActions(core: ActionsCore) {
          debounced fire so a keystroke never waits on it. Absent from the answer
          reads as "no", which costs a warm process and never a wrong one — the
          send is unaffected either way. */
+      scheduleAhead(id)
       schedulePrewarm(id, () => {
         /* Everything is re-read at the moment it fires, the words included: the
            box hands its text to `saveDraft` from an effect, so a read on the
@@ -582,6 +679,7 @@ export function draftActions(core: ActionsCore) {
       const draft = core.getState().sessions.find((s) => s.id === id)
       if (!draft?.draft) return
       cancelWarm(serverOf(id), id)
+      cancelClassify(serverOf(id), id)
     },
   }
 }

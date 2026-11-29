@@ -20,11 +20,13 @@ import type {
   AutonomyAnswer,
   CallsVia,
   CompactReply,
+  GoalAction,
   HistoryLost,
   QueuedMessage,
   RestoreState,
   SessionUpdate,
   ThreadEvent,
+  ThreadGoal,
   ThreadHold,
   SessionFailure,
   ThreadRetry,
@@ -363,6 +365,160 @@ export function parseSessionFailure(meta: unknown): SessionFailure | undefined {
   };
 }
 
+/* The AIR goal extension (v1): a long-running objective the runtime keeps
+   working toward across turns. Advertised at `initialize` as
+   `_meta.jetbrains.air.goal = {version, controlMethod, actions}` — top-level
+   `_meta`, beside `steering` — and reported as a `session_info_update` whose
+   `_meta.jetbrains.air.goal` is a snapshot, or null when the goal is gone. */
+export const GOAL_METHOD = "_session/goal";
+/** The longest objective `set` sends: codex-acp's own cap on `/goal` text,
+    applied to every runtime so one is never refused where another is not. */
+export const GOAL_OBJECTIVE_MAX = 4_000;
+const GOAL_ACTIONS: readonly GoalAction[] = ["set", "pause", "resume", "clear"];
+const GOAL_STATUSES: readonly ThreadGoal["status"][] = ["active", "paused", "blocked", "complete", "limited"];
+/** The words `/goal` reads as a control rather than an objective — Codex
+    lowercases before matching, so they are refused in any case. */
+const GOAL_KEYWORDS = new Set(["clear", "pause", "resume"]);
+
+/** `_meta.jetbrains.air.goal`, and whether the key is there at all — a
+    snapshot of `null` (cleared) and no snapshot are different statements. */
+function airGoal(meta: unknown): { present: boolean; value: unknown } {
+  const air = (meta as { jetbrains?: { air?: unknown } } | null | undefined)?.jetbrains?.air;
+  if (!air || typeof air !== "object" || !("goal" in air)) return { present: false, value: undefined };
+  return { present: true, value: (air as { goal?: unknown }).goal };
+}
+
+/** The goal actions an `initialize` answer's `_meta` offers, in the union's
+    order. Empty unless the block names `_session/goal` as its control method
+    (and is version 1 when it says): a door we do not know how to knock on is
+    no door. Unknown action names are dropped. */
+export function parseGoalActions(meta: unknown): GoalAction[] {
+  const { value } = airGoal(meta);
+  if (!value || typeof value !== "object") return [];
+  const r = value as Record<string, unknown>;
+  if (r.controlMethod !== GOAL_METHOD) return [];
+  if (r.version !== undefined && r.version !== 1) return [];
+  if (!Array.isArray(r.actions)) return [];
+  const listed = r.actions as unknown[];
+  return GOAL_ACTIONS.filter((action) => listed.includes(action));
+}
+
+/** A time the runtime reported, as epoch ms. Codex already converts its
+    seconds; Claude's `set_at` is the CLI's `Date.now()`. A value too small to
+    be a millisecond timestamp (before 2001) is read as seconds. */
+function goalEpochMs(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined;
+  return Math.round(value < 1e12 ? value * 1000 : value);
+}
+
+function goalCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * A `session_info_update`'s goal, normalized into `ThreadGoal`. `undefined`
+ * = the update says nothing about a goal (or says it malformed, which is
+ * dropped rather than repaired — the same bargain `parseSessionFailure`
+ * makes); `null` = the goal is cleared. Keys come out in one order, so two
+ * readings of the same snapshot compare equal (`sameGoal`).
+ */
+export function parseGoalSnapshot(meta: unknown): ThreadGoal | null | undefined {
+  const { present, value } = airGoal(meta);
+  if (!present) return undefined;
+  if (value === null) return null;
+  if (!value || typeof value !== "object") return undefined;
+  const r = value as Record<string, unknown>;
+  if (r.controlMethod !== undefined && r.controlMethod !== GOAL_METHOD) return undefined;
+  const objective = typeof r.objective === "string" ? r.objective.trim() : "";
+  if (!objective) return undefined;
+  const status = r.status as ThreadGoal["status"];
+  if (!GOAL_STATUSES.includes(status)) return undefined;
+  const iterations = goalCount(r.iterations);
+  const tokensUsed = goalCount(r.tokensUsed);
+  const timeUsedSeconds = goalCount(r.timeUsedSeconds);
+  const createdAt = goalEpochMs(r.createdAt);
+  const updatedAt = goalEpochMs(r.updatedAt);
+  return {
+    objective,
+    status,
+    ...(iterations !== undefined ? { iterations: Math.floor(iterations) } : {}),
+    ...(typeof r.lastReason === "string" || r.lastReason === null ? { lastReason: r.lastReason } : {}),
+    ...(r.tokenBudget === null || goalCount(r.tokenBudget) !== undefined ? { tokenBudget: r.tokenBudget as number | null } : {}),
+    ...(tokensUsed !== undefined ? { tokensUsed } : {}),
+    ...(timeUsedSeconds !== undefined ? { timeUsedSeconds } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+  };
+}
+
+/** Whether two goal readings say the same thing; absent and null are both
+    "no goal". Exact on normalized snapshots (`parseGoalSnapshot`'s key order). */
+export function sameGoal(a: ThreadGoal | null | undefined, b: ThreadGoal | null | undefined): boolean {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+/** Where a goal action goes. `set` and `resume` start work, so they are a
+    message through the harness's prompt door; so are `pause` and `clear` on
+    a thread with no turn running. Only into a running turn is `pause`/`clear`
+    the control method itself. */
+export type GoalPlan = { via: "prompt"; text: string } | { via: "request"; action: "pause" | "clear" };
+
+/** How long the direct `_session/goal` request is waited on before the reply
+    gives up on it. Never cancelled when it does: `$/cancel_request` could take
+    back the very pause it carried, and the outcome is the next snapshot anyway. */
+export const GOAL_REQUEST_TIMEOUT_MS = 10_000;
+
+/**
+ * The gate in front of every goal action: refuses one the runtime did not list
+ * (`offered`, from `parseGoalActions`), and a `set` with no objective, one
+ * past `GOAL_OBJECTIVE_MAX`, or one that is a control word (`/goal clear`
+ * would clear rather than set). Throws with the reason; never asks the agent.
+ *
+ * `turnRunning` (a prompt of ours in flight) is what sends `pause`/`clear`
+ * direct. On an idle thread they are a `/goal` message too, because a runtime
+ * may answer an idle control request with a turn of its own: claude-agent-acp
+ * 0.108's handler steers `/goal clear` and, refused for want of a turn, awaits
+ * a whole `session/prompt` of its own (`dist/v1/acp-agent.js:1424`) — one
+ * the harness never counted, journaled a start for, or settled.
+ */
+export function planGoalAction(
+  offered: readonly GoalAction[],
+  action: unknown,
+  objective?: unknown,
+  turnRunning = false,
+): GoalPlan {
+  if (!GOAL_ACTIONS.includes(action as GoalAction)) {
+    throw new Error(`"${String(action)}" is not a goal action — it is one of set, pause, resume or clear`);
+  }
+  const asked = action as GoalAction;
+  if (!offered.includes(asked)) {
+    throw new Error(
+      offered.length
+        ? `this agent's goals can be asked to ${offered.join(", ")} — not to ${asked}`
+        : "this agent does not take goals",
+    );
+  }
+  if (asked === "set") {
+    const text = typeof objective === "string" ? objective.trim() : "";
+    if (!text) throw new Error("a goal needs an objective");
+    if (text.length > GOAL_OBJECTIVE_MAX) {
+      throw new Error(`a goal's objective is at most ${GOAL_OBJECTIVE_MAX} characters — this one is ${text.length}`);
+    }
+    if (GOAL_KEYWORDS.has(text.toLowerCase())) {
+      throw new Error(`"${text}" is a goal command, not an objective — say what the goal is`);
+    }
+    return { via: "prompt", text: `/goal ${text}` };
+  }
+  if (asked === "resume") return { via: "prompt", text: "/goal resume" };
+  return turnRunning ? { via: "request", action: asked } : { via: "prompt", text: `/goal ${asked}` };
+}
+
+/** Whether a message is a `/goal …` command — whose whole text both runtimes
+    read as the objective, so nothing may be appended to it on the way out. */
+export function isGoalCommand(text: string): boolean {
+  return /^\/goal(?:\s|$)/.test(text);
+}
+
 /* The harness's own pause pair, spelled the same in `agent/src/app.ts`. ACP
    has no pause — `session/cancel` is the one interruption and it throws the
    step away — so this exists only for a runtime that owns its loop and can
@@ -375,6 +531,9 @@ const PAUSE_METHOD = "_daedalus/session/pause";
 const STEER_METHOD = "_session/steering";
 const RESUME_METHOD = "_daedalus/session/resume";
 const PAUSE_CAPABILITY = "daedalus/pause";
+/** How much of a turn's closing prose `onTurnSettled` carries: the tail, which
+    is where a question to the reader sits. */
+const CLOSING_PROSE_CHARS = 2_000;
 /* The one direction the pair never had. A pause is asked for from this end and
    answered in the same reply; a *hold* is taken at the other end — a turn that
    failed and is waiting to be told what model to try instead — so it can only
@@ -397,6 +556,11 @@ export const RETRY_NOTIFICATION = "_daedalus/session/retry";
    capability and offered through `session_config.canCompact`. */
 const COMPACT_METHOD = "_daedalus/session/compact";
 const COMPACT_CAPABILITY = "daedalus/compact";
+/* A runtime whose goal continuation lives inside the `session/prompt` it
+   answers (the Daedalus agent, `agent/src/goal.ts`). Its `active` goal with
+   no prompt of ours in flight is a goal waiting for the next message, never
+   work going on — so `goalWorking` does not read it as background. */
+const GOAL_IN_PROMPT_CAPABILITY = "daedalus/goal-in-prompt";
 
 export interface PausedParams {
   sessionId?: string;
@@ -724,6 +888,9 @@ export interface BridgeHost {
         steer joins a turn rather than opening one. A notification shows it as
         the "what was asked"; undefined when the turn had no prompt of ours. */
     promptText?: string;
+    /** The thread's own prose after its last tool call — what the turn closed
+        on, tail-capped. Absent when it closed on a tool call or said nothing. */
+    reply?: string;
   }): void;
   /** The agent accepted a `session/new` or a `session/load`: this is the
       session the running process is on. `proven` says which — a load that
@@ -921,6 +1088,13 @@ export class AcpBridge implements ConnectionRoute {
   private parkedSettle: Parameters<AcpBridge["settleTurn"]> | undefined;
   /** The runtime answers `_session/steering` (read off `initialize`). */
   private steering = false;
+  /** The `_session/goal` actions the runtime advertised (read off
+      `initialize`, `parseGoalActions`). Empty = no goals. */
+  private goalActionsOffered: GoalAction[] = [];
+  /** The newest goal this process reported, or undefined while it has said
+      nothing. Kept through a `session/load` replay, where it is not said, and
+      stated once the handshake ends (`sayGoal`). */
+  private goalSeen: ThreadGoal | null | undefined;
   private turnStartedAt: number | null = null;
   private turnToolDurationMs = 0;
   /** The turn was adopted from a previous server: its tool time is unknown. */
@@ -987,6 +1161,12 @@ export class AcpBridge implements ConnectionRoute {
       so a turn's last REAL id survives chunks that do not carry one, rather
       than being clobbered back to nothing at the end. */
   private lastSeenMessageId: string | null = null;
+  /** The thread's own prose since its last tool call in the running turn —
+      what the turn closes on, for `onTurnSettled`'s `reply` (the turn-end
+      classifier, `classify/turn-end.ts`). A tool call empties it, so a turn's
+      narration between steps is not mistaken for its answer; only the tail is
+      kept, because a question to the reader is where an answer ends. */
+  private closingProse = "";
   /** The AIR failure record the running turn's prompt answers carried, for
       `turn_ended.failure`. Cleared when a turn opens and when it ends. */
   private turnFailure: SessionFailure | undefined;
@@ -1131,6 +1311,7 @@ export class AcpBridge implements ConnectionRoute {
     this.agentCapabilities = initialized.agentCapabilities ?? {};
     const steering = (initialized._meta as { steering?: { supported?: unknown } } | null | undefined)?.steering;
     this.steering = steering?.supported === true;
+    this.goalActionsOffered = parseGoalActions(initialized._meta);
 
     if (opts.load?.resume && this.agentCapabilities.sessionCapabilities?.resume) {
       await this.resumeSession(opts);
@@ -1145,6 +1326,14 @@ export class AcpBridge implements ConnectionRoute {
     if (opts.modeId) await this.applyDraftMode(opts.modeId);
     if (opts.agentOwned) await this.applyAgentOwned(opts.agentOwned);
     if (opts.configChoices) await this.applyChoices(opts.configChoices, opts.modeId);
+    /* This process's word on the goal, now that it has had its say: what a
+       load re-published (Codex does, from its own store), or none. A goal held
+       from the process before is not this one's unless it says so — Claude's
+       lives in the CLI's memory and does not survive the process. Codex's
+       `session/resume` re-publishes after answering, which lands as a live
+       update and is said then. Deduped downstream (`SessionManager.emit`). */
+    this.sayGoal(this.goalSeen ?? null);
+    this.sayBackground();
   }
 
   /**
@@ -1720,6 +1909,17 @@ export class AcpBridge implements ConnectionRoute {
     if (own && update.sessionUpdate === "session_info_update") {
       const title = (update as { title?: unknown }).title;
       if (typeof title === "string" && title.trim()) this.host.onSessionTitle(title);
+      const goal = parseGoalSnapshot((update as { _meta?: unknown })._meta);
+      if (goal !== undefined) {
+        if (!sameGoal(this.goalSeen, goal)) this.goalStopped = false;
+        this.goalSeen = goal;
+        /* A replayed snapshot is the agent restating history; the handshake's
+           end says the one that stands. The update itself journals as normal. */
+        if (!this.historyReplay) {
+          this.sayGoal(goal);
+          this.sayBackground();
+        }
+      }
     }
     /* The first thing the model *said*, on the thread's own stream: prose,
        thought or the opening of a tool call. Not "the first update" — the
@@ -1771,6 +1971,12 @@ export class AcpBridge implements ConnectionRoute {
       update.messageId
     ) {
       this.lastSeenMessageId = update.messageId;
+    }
+    if (own && !this.historyReplay) {
+      if (update.sessionUpdate === "tool_call") this.closingProse = "";
+      else if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
+        this.closingProse = (this.closingProse + update.content.text).slice(-CLOSING_PROSE_CHARS);
+      }
     }
     this.host.emit({
       ev: "update",
@@ -2031,6 +2237,7 @@ export class AcpBridge implements ConnectionRoute {
       this.currentTurnPrompt = text;
       this.callSteps = 0;
       this.lastSeenMessageId = null;
+      this.closingProse = "";
       this.turnFailure = undefined;
       this.host.markTurnStderr();
       this.turnStartedAt = performance.now();
@@ -2050,6 +2257,8 @@ export class AcpBridge implements ConnectionRoute {
      * with the whole thread's process taken down by the throw. Counted here,
      * the turn stays open across the join, which is what a steer means. */
     this.inflight++;
+    // A prompt of ours is the turn now, not a goal working on its own.
+    if (opensTurn) this.sayBackground();
     /* Decided here, at send. Reading the files costs a `readFileSync` per
        attachment and the base64 is never held between turns. */
     let attach: Awaited<ReturnType<typeof attachmentBlocks>>;
@@ -2174,6 +2383,7 @@ export class AcpBridge implements ConnectionRoute {
       this.currentTurnPrompt = text;
       this.callSteps = 0;
       this.lastSeenMessageId = null;
+      this.closingProse = "";
       this.turnFailure = undefined;
       /* Wall clock from the original start, downtime included: the old server's
          timer died with it, and the journal's stamp is the only clock left. For a
@@ -2234,6 +2444,7 @@ export class AcpBridge implements ConnectionRoute {
       return;
     }
     this.inflight--;
+    this.sayBackground();
   }
 
   private async settleTurn(
@@ -2312,6 +2523,8 @@ export class AcpBridge implements ConnectionRoute {
     const turnId = this.currentTurnId;
     if (turnId) this.lastTurn = { id: turnId, endedAt: Date.now() };
     const promptText = this.currentTurnPrompt ?? text;
+    const reply = this.closingProse.trim();
+    this.closingProse = "";
     this.currentTurnId = null;
     this.currentTurnPrompt = null;
     if (!turnId) throw new Error("logical turn ended without an id");
@@ -2324,6 +2537,8 @@ export class AcpBridge implements ConnectionRoute {
     const stopDrains = this.stopDrainsQueue;
     this.stopDrainsQueue = false;
     const interrupted = failed !== undefined || stopReason === "cancelled";
+    // Read by the `sayBackground` after `turn_ended` below.
+    this.goalStopped = interrupted;
     const continued =
       (!interrupted || (stopDrains && failed === undefined)) && !this.closed && (await this.host.hasQueued());
     this.host.emit({
@@ -2340,8 +2555,18 @@ export class AcpBridge implements ConnectionRoute {
       ...(toolDurationMs !== undefined ? { toolDurationMs } : {}),
       ...(generation ? { generation } : {}),
     });
+    /* After `turn_ended`, so a peer reads the turn over and then the goal
+       still working; before `onTurnSettled`, whose "Turn finished" reads it. */
+    this.sayBackground();
     this.releaseIdle();
-    this.host.onTurnSettled({ error: failed, interrupted, continued, turnId, promptText: promptText ?? undefined });
+    this.host.onTurnSettled({
+      error: failed,
+      interrupted,
+      continued,
+      turnId,
+      promptText: promptText ?? undefined,
+      ...(reply ? { reply } : {}),
+    });
   }
 
   /** A staged pick, taken — `say` is "a person asked for this" for a caller
@@ -2592,6 +2817,61 @@ export class AcpBridge implements ConnectionRoute {
     return { paused: this.paused };
   }
 
+  /** The `_session/goal` actions this runtime advertised at the handshake —
+      what `planGoalAction` gates on and `session_config.goalActions` says. */
+  get goalActions(): readonly GoalAction[] {
+    return this.goalActionsOffered;
+  }
+
+  /** The goal as this process last said it; undefined until it has. */
+  get goal(): ThreadGoal | null | undefined {
+    return this.goalSeen;
+  }
+
+  /** Absolute and live-only, to every peer including the one that asked; the
+      manager keeps the newest on the session and drops a repeat. */
+  private sayGoal(goal: ThreadGoal | null): void {
+    this.host.emit({ ev: "goal", goal });
+  }
+
+  /**
+   * `pause` or `clear`, straight to the runtime's `_session/goal` — used only
+   * into a running turn, which already has a turn of the harness's around it
+   * (an idle thread sends a `/goal` message instead; see `planGoalAction`).
+   * The outcome is the runtime's next snapshot, not this reply. Gated by the
+   * caller; re-checked here so no request reaches a runtime that never listed
+   * the action.
+   *
+   * Bounded the way a steer is not: a handler may do real work before it
+   * answers (Claude's steers the command into the turn), and a reply that
+   * waited on it held the socket's command. Past `timeoutMs` the reply is an
+   * error saying so, while the request stays out — a late answer is logged,
+   * and the snapshot it produces still moves the chip.
+   */
+  async requestGoal(action: "pause" | "clear", timeoutMs = GOAL_REQUEST_TIMEOUT_MS): Promise<Record<string, never>> {
+    if (!this.goalActionsOffered.includes(action)) throw new Error(`this agent's goals cannot be asked to ${action}`);
+    const sessionId = this.requireSession();
+    const request = this.connection.agent.request<unknown>(
+      GOAL_METHOD,
+      { sessionId, action },
+      { cancellationSignal: this.lifetime.signal, stopWaitingOnCancel: true },
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        request.catch((error) => console.warn(`[acp] late ${GOAL_METHOD} ${action} failed:`, toWireError(error).message));
+        reject(new Error(`the agent did not answer the goal ${action} in ${Math.round(timeoutMs / 1000)}s — it may still apply`));
+      }, timeoutMs);
+      timer.unref();
+    });
+    try {
+      await Promise.race([request, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+    return {};
+  }
+
   /** A hold the agent took on its own — a turn that failed rather than ended.
       The turn is still open (`inflight` is unchanged), so nothing settles and
       nothing is journaled: this is state, like the pause it rides on. */
@@ -2642,8 +2922,44 @@ export class AcpBridge implements ConnectionRoute {
   get background(): boolean {
     if (this.runsActive) return true;
     for (const state of this.backgroundTasks.values()) if (state === "running") return true;
-    return false;
+    return this.goalWorking;
   }
+
+  /** A goal the runtime says is `active` while none of our prompts is in
+      flight: it is working on turns of its own. Codex runs each continuation as
+      a turn after the harness's prompt has answered, with no `session/prompt`
+      of ours around it, so without this the thread read idle, was retired from
+      under the run, and said "Turn finished" while it worked on. Keyed on the
+      snapshot and the runtime's own word — no runtime id. A runtime that
+      advertises `GOAL_IN_PROMPT_CAPABILITY` never works outside a prompt: the
+      Daedalus agent leaves a goal `active` after an `end_turn` it did not
+      continue (a cap of 0, a `max_tokens` stop) and re-publishes it on load,
+      and read as work either kept the thread busy with nothing running. A
+      closed process works on nothing. Public because it is also where a goal
+      control is sent (`SessionManager.goal`): work going on is a turn to
+      join, so pause and clear go to the request rather than queue behind it. */
+  get goalWorking(): boolean {
+    return (
+      this.goalSeen?.status === "active" &&
+      !this.promptActive &&
+      !this.goalStopped &&
+      !this.closed &&
+      !this.goalInPrompt
+    );
+  }
+
+  private get goalInPrompt(): boolean {
+    const meta = this.agentCapabilities._meta as Record<string, unknown> | null | undefined;
+    return Boolean(meta?.[GOAL_IN_PROMPT_CAPABILITY]);
+  }
+
+  /** A turn of ours ended cancelled or failed, and the runtime has published
+      no different snapshot since. A Stop leaves the goal `active` on the
+      runtimes whose continuation is inside the prompt (the Daedalus agent's
+      loop, Claude's Stop hook), and read as working it would keep the thread
+      busy — never retired, never notified — with nothing running. A runtime
+      that does work on publishes as it goes, which takes this back. */
+  private goalStopped = false;
 
   /** The runner's word on whether this thread has live asks/workflow runs. */
   setRunsActive(active: boolean): void {
@@ -2874,6 +3190,8 @@ export class AcpBridge implements ConnectionRoute {
   close(reason?: unknown): void {
     if (this.closed) return;
     this.closed = true;
+    // A goal on a process that is gone is no longer work (`goalWorking`).
+    this.sayBackground();
     /* Nothing is held by a process that is gone. Said before the turn below is
        settled, so a reader sees the hold lift and then the failure, rather than
        an error row under a card still offering to continue. A turn that was
@@ -3015,6 +3333,7 @@ export class AcpBridge implements ConnectionRoute {
           ? { promptCapabilities: this.agentCapabilities.promptCapabilities }
           : {}),
         ...(this.canPause ? { canPause: true } : {}),
+        ...(this.goalActionsOffered.length > 0 ? { goalActions: [...this.goalActionsOffered] } : {}),
         ...(this.canCompact ? { canCompact: true } : {}),
         ...(this.canFork ? { canRewind: true } : {}),
         ...(this.callsVia ? { callsVia: this.callsVia } : {}),

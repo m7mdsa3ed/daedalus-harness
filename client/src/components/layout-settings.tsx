@@ -33,7 +33,9 @@
      Code and diffs  — how an edit is drawn
      Motion          — what moves on its own
 
-   The Interface tab draws five: Tabs (the dock's), Thread list, Rows, Sub threads, Sections.
+   The Interface tab draws six: Shell (which frame arranges the app,
+   lib/shell-layouts), Tabs (the dock's), Thread list, Rows, Sub threads,
+   Sections.
 
    The sections are stacked Groups under one search (no rail, no second tab
    level); a row that differs from its default carries a dot, and the Reset
@@ -42,7 +44,14 @@ import * as React from "react"
 import {
   AlignLeft,
   AlignJustify,
+  AppWindow,
   ArrowDownToLine,
+  CircleDot,
+  MousePointer2,
+  PanelLeftClose,
+  Route,
+  Scaling,
+  Search,
   Bot,
   Braces,
   Brain,
@@ -102,7 +111,9 @@ import {
   TOOL_VARIANTS,
   toolVariantOf,
   type LayoutOptions,
+  type ShellLayout,
 } from "@/lib/layout-options"
+import { SHELL_LAYOUT_LIST, SHELL_LAYOUTS } from "@/lib/shell-layouts"
 
 type BooleanOption = {
   [K in keyof LayoutOptions]: LayoutOptions[K] extends boolean ? K : never
@@ -125,6 +136,8 @@ type SwitchItem = {
   icon: LucideIcon
   title: string
   description: string
+  /** Drawn only while this holds (a layout's own switch, under its pick). */
+  when?: (options: LayoutOptions) => boolean
   /** Drawn indented under this switch; dimmed and inert while it is off. */
   children?: Item[]
 }
@@ -529,6 +542,106 @@ const TRANSCRIPT_GROUPS: Omit<Category, "scope">[] = [
 
 const INTERFACE_GROUPS: Category[] = [
   {
+    id: "shell",
+    scope: "interface",
+    label: "Shell",
+    hint: "How the navigation, the header and the tabs are arranged around your work.",
+    items: [
+      {
+        key: "shellLayout",
+        icon: AppWindow,
+        title: "Layout",
+        description: (options) =>
+          `${SHELL_LAYOUTS[options.shellLayout].description}. On a phone: ${SHELL_LAYOUTS[options.shellLayout].phoneFallback} Your open tabs stay as they are when you switch.`,
+        tiles: true,
+        options: SHELL_LAYOUT_LIST.map((layout) => ({
+          value: layout.id,
+          label: layout.label,
+          hint: layout.description,
+          preview: () => <ShellLayoutPreview layout={layout.id} />,
+        })),
+        /* Each layout's own settings, drawn under the picker only while it is
+           the one picked. A key is one layout's and is named for it. */
+        children: [
+          {
+            key: "classicPeek",
+            icon: MousePointer2,
+            title: "Reveal on the edge",
+            description:
+              "With the sidebar collapsed, resting the pointer on the window's left edge slides it back over your work until you move away. Off, only the toggle or the shortcut brings it back.",
+            when: (options) => options.shellLayout === "classic",
+          },
+          {
+            key: "classicAutoCollapse",
+            icon: PanelLeftClose,
+            title: "Collapse on narrow windows",
+            description:
+              "Fold the sidebar away when the window gets narrower than 1024px, and bring it back when there is room again. A sidebar you closed yourself stays closed, and one you open while the window is narrow stays open.",
+            when: (options) => options.shellLayout === "classic",
+          },
+          {
+            key: "railSize",
+            icon: Scaling,
+            title: "Rail size",
+            description: (options) =>
+              options.railSize === "compact"
+                ? "A 48px rail with smaller marks, so the list beside it keeps more room. The phone's bottom bar is unchanged."
+                : options.railSize === "large"
+                  ? "A 72px rail with larger marks, easier to hit and to tell apart. The phone's bottom bar is unchanged."
+                  : "A 56px rail, sized for the marks to read at a glance. The phone's bottom bar is unchanged.",
+            when: (options) => options.shellLayout === "rail",
+            options: [
+              { value: "compact", label: "Compact" },
+              { value: "default", label: "Default" },
+              { value: "large", label: "Large" },
+            ],
+          },
+          {
+            key: "railReadings",
+            icon: CircleDot,
+            title: "Activity on marks",
+            description:
+              "A dot on a project's mark when a thread needs you or has news, and a spinner while one is running. Off, the marks stay plain; the tooltip still says the counts.",
+            when: (options) => options.shellLayout === "rail",
+          },
+          {
+            key: "stageSearch",
+            icon: Search,
+            title: "Search field",
+            description:
+              "The command palette drawn as a search field across the middle of the title bar. Off, it is one icon beside the bell, and the bar's left side takes the room.",
+            when: (options) => options.shellLayout === "stage",
+          },
+          {
+            key: "stageCrumbs",
+            icon: Route,
+            title: "Trail",
+            description:
+              "Where the panel in front is, beside the brand: its project and its name. Not drawn on a phone, where the tab already says it.",
+            when: (options) => options.shellLayout === "stage",
+          },
+          {
+            key: "stageNavWidth",
+            icon: Scaling,
+            title: "Navigator width",
+            description: (options) =>
+              options.stageNavWidth === "narrow"
+                ? "A 256px drawer: the list, and little else covered."
+                : options.stageNavWidth === "wide"
+                  ? "A 416px drawer, so long thread titles read whole."
+                  : "A 320px drawer, Classic's sidebar width. On a phone every size stops short of the screen's edge.",
+            when: (options) => options.shellLayout === "stage",
+            options: [
+              { value: "narrow", label: "Narrow" },
+              { value: "default", label: "Default" },
+              { value: "wide", label: "Wide" },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+  {
     id: "tabs",
     scope: "interface",
     label: "Tabs",
@@ -833,6 +946,68 @@ function ToolLayoutPreview({ layout, variant }: { layout: ToolLayout; variant: T
   )
 }
 
+/** A thumbnail of each shell frame, in the tool-layout tiles' vocabulary: the
+    navigation in the muted ground, the dock's strip as a hairline row, the
+    work as the background card, and what a layout leads with in primary. */
+function ShellLayoutPreview({ layout }: { layout: ShellLayout }) {
+  const line = "h-1 rounded-full bg-muted-foreground/35"
+  const strip = (
+    <span className="flex h-1.5 shrink-0 items-center gap-0.5 border-b border-muted-foreground/20 pb-0.5">
+      <span className="h-1 w-3 rounded-full bg-primary/60" />
+      <span className="h-1 w-2.5 rounded-full bg-muted-foreground/30" />
+    </span>
+  )
+  const work = (
+    <span className="flex min-w-0 flex-1 flex-col gap-1 p-1">
+      {strip}
+      <span className={cn(line, "w-3/4")} />
+      <span className={cn(line, "w-1/2")} />
+    </span>
+  )
+  return (
+    <span aria-hidden className="flex h-12 overflow-hidden rounded-md bg-background">
+      {layout === "classic" ? (
+        <>
+          <span className="flex w-1/3 shrink-0 flex-col gap-1 bg-muted p-1">
+            <span className={cn(line, "w-2/3")} />
+            <span className={cn(line, "w-full")} />
+            <span className={cn(line, "w-3/4")} />
+            <span className={cn(line, "w-1/2")} />
+          </span>
+          {work}
+        </>
+      ) : layout === "rail" ? (
+        <>
+          {/* The rail of project marks, the picked one in primary, then the
+              list column it scopes. */}
+          <span className="flex w-3 shrink-0 flex-col items-center gap-1 border-r border-muted-foreground/20 bg-muted py-1">
+            <span className="size-1.5 rounded-full bg-primary/60" />
+            <span className="size-1.5 rounded-full bg-muted-foreground/35" />
+            <span className="size-1.5 rounded-full bg-muted-foreground/35" />
+          </span>
+          <span className="flex w-1/4 shrink-0 flex-col gap-1 bg-muted/60 p-1">
+            <span className={cn(line, "w-full")} />
+            <span className={cn(line, "w-2/3")} />
+            <span className={cn(line, "w-3/4")} />
+          </span>
+          {work}
+        </>
+      ) : (
+        /* One title bar with the search field centred, the work below it
+           edge to edge; navigation is summoned, so nothing stands beside it. */
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="flex h-2.5 shrink-0 items-center gap-1 border-b border-muted-foreground/20 bg-muted px-1">
+            <span className="size-1 rounded-full bg-muted-foreground/35" />
+            <span className="mx-auto h-1.5 w-1/3 rounded-full bg-primary/40" />
+            <span className="size-1 rounded-full bg-muted-foreground/35" />
+          </span>
+          {work}
+        </span>
+      )}
+    </span>
+  )
+}
+
 /** A row reaches to the card's edges so its hover ground does too — the
     card's rows sit in `px-3 @panel-sm:px-4`. */
 const BLEED = "-mx-3 px-3 @panel-sm:-mx-4 @panel-sm:px-4"
@@ -965,7 +1140,7 @@ function Items({
   disabled?: boolean
 }) {
   return items.map((item) => {
-    if (!isSwitch(item) && item.when && !item.when(options)) return null
+    if (item.when && !item.when(options)) return null
     const on = isSwitch(item) ? options[item.key] : true
     return (
       <React.Fragment key={item.key}>

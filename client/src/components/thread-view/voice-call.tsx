@@ -175,7 +175,7 @@ const MODES: Record<CallMode, { label: string; ring: string; dot: string }> = {
   connecting: { label: "Connecting…", ring: "ring-foreground/10", dot: "bg-muted-foreground/60" },
   speaking: { label: "Speaking", ring: "ring-primary/40", dot: "bg-primary" },
   listening: { label: "Listening", ring: "ring-primary/25", dot: "bg-primary" },
-  waiting: { label: "Waiting on the agent", ring: "ring-foreground/15", dot: "bg-amber-500" },
+  waiting: { label: "Waiting on the agent", ring: "ring-foreground/15", dot: "bg-warning" },
   muted: { label: "Muted", ring: "ring-destructive/30", dot: "bg-destructive" },
   offline: { label: "Not connected", ring: "ring-foreground/10", dot: "bg-muted-foreground/40" },
 }
@@ -196,7 +196,7 @@ function Wave({ mode }: { mode: CallMode }) {
           key={i}
           className={cn(
             "voice-bar h-full w-1 origin-center rounded-full transition-colors duration-300",
-            mode === "waiting" ? "bg-amber-500" : mode === "muted" ? "bg-destructive/50" : live ? "bg-primary" : "bg-muted-foreground/40"
+            mode === "waiting" ? "bg-warning" : mode === "muted" ? "bg-destructive/50" : live ? "bg-primary" : "bg-muted-foreground/40"
           )}
           style={{
             transform: "scaleY(0.2)",
@@ -607,7 +607,7 @@ export function VoiceCall({
       <ErrorNote error={error} className="w-[min(24rem,calc(var(--float-w)-2rem))] text-left" />
       {(heard || caption) && (
         <div className="flex w-fit max-w-[min(24rem,calc(var(--float-w)-2rem))] flex-col gap-0.5">
-          <span className={cn("px-1 text-[11px] font-medium text-muted-foreground", !caption && "self-end")}>
+          <span className={cn("px-1 text-2xs font-medium text-muted-foreground", !caption && "self-end")}>
             {caption ? "Voice" : "You"}
           </span>
           <p

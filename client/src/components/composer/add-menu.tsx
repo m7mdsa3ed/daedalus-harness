@@ -4,7 +4,7 @@
    the row. The two hidden pickers are here rather than in the card because
    this menu is the only thing that clicks them. */
 import * as React from "react"
-import { AtSign, Camera, Code, FolderOpen, Paperclip, Plus, Slash, SquareTerminal, Trash2 } from "lucide-react"
+import { AtSign, Camera, Code, FolderOpen, Paperclip, Plus, Slash, SquareTerminal, Target, Trash2 } from "lucide-react"
 import { FilePicker } from "@/components/files/file-picker"
 import { useFileActions } from "@/lib/files"
 import { reportError } from "@/lib/errors"
@@ -37,6 +37,7 @@ export function ComposerAddMenu({
   onCodeBlock,
   onHistory,
   onClear,
+  onSetGoal,
 }: {
   disabled: boolean
   /** The row's one scale — 24px under a mouse, 32px under a finger. */
@@ -59,6 +60,9 @@ export function ComposerAddMenu({
   /** A prompt picked from the history submenu. */
   onHistory: (text: string) => void
   onClear: () => void
+  /** Offered only where the runtime takes `set` and the thread has no goal
+      yet — an existing one is replaced from its own chip. */
+  onSetGoal?: () => void
 }) {
   // Rebindable in Settings › Keyboard, so it is read rather than named here.
   const historyChords = useChords("historyPrev")
@@ -146,6 +150,12 @@ export function ComposerAddMenu({
               onto an empty room. */}
           {hasHistory && (
             <ComposerHistorySubmenu shortcut={formatChord(historyChords[0] ?? "")} onPick={onHistory} />
+          )}
+          {onSetGoal && (
+            <PanelItem onClick={onSetGoal}>
+              <Target />
+              Set a goal
+            </PanelItem>
           )}
           {hasContent && (
             <>

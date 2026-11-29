@@ -192,7 +192,7 @@ export function ProjectSection({
         <span
           title={server.offline ? `${server.name} — offline` : server.name}
           className={cn(
-            "max-w-20 shrink-0 truncate text-[10px] text-muted-foreground transition-opacity group-hover/menu-item:opacity-0",
+            "max-w-20 shrink-0 truncate text-3xs text-muted-foreground transition-opacity group-hover/menu-item:opacity-0",
             server.offline && "opacity-60"
           )}
         >

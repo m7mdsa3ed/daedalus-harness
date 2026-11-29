@@ -272,7 +272,7 @@ is the truth about them. What exists for the decision lane is:
   at `/v1/decisions`, a versioned-root URL rule), both response envelopes, the refusals.
 - `server/src/side-models.ts` — the lane's install-wide (profile, model), and the persona question's
   thresholds (`personaDecision`).
-- Its first consumer, `server/src/persona-classify.ts` (`docs/plans/persona-decision.md`).
+- Its first consumer, persona classification (`docs/plans/persona-decision.md`), now one question of the `server/src/classify/` pipeline beside model routing.
 - `pnpm test:decide` — a real local HTTP server asserting the path, the bearer, the body, both
   envelopes and the refusals.
 

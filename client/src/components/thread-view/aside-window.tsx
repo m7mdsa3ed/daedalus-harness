@@ -15,6 +15,8 @@ import { createPortal } from "react-dom"
 import { ExternalLinkIcon, MessageSquareTextIcon, XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { MOUNT_MOTION } from "@/lib/surface-motion"
+import { cn } from "@/lib/utils"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { ThreadView } from "@/components/thread-view/thread-view"
 import type { Actions } from "@/lib/actions"
@@ -110,7 +112,10 @@ export function AsideWindow({
     <div
       role="dialog"
       aria-label={`Aside: ${meta.title}`}
-      className="@container fixed z-50 flex min-h-60 min-w-72 max-h-[calc(var(--float-h)-16px)] max-w-[calc(var(--float-w)-16px)] resize flex-col overflow-hidden rounded-2xl bg-popover text-popover-foreground ring-edge-float animate-in fade-in-0 zoom-in-95"
+      className={cn(
+        "@container fixed z-50 flex min-h-60 min-w-72 max-h-[calc(var(--float-h)-16px)] max-w-[calc(var(--float-w)-16px)] resize flex-col overflow-hidden rounded-2xl bg-popover text-popover-foreground ring-edge-float",
+        MOUNT_MOTION
+      )}
       style={{ ...box, "--dock-content-overlap": "0px" } as React.CSSProperties}
     >
       <div

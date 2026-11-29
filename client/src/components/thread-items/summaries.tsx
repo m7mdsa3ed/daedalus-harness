@@ -125,6 +125,15 @@ const RUN_AVATARS = 6
     groups by, so the stack is a legend for the summary beside it — one mark for
     the kind, one logo per MCP integration — and its overflow counts the acts
     that did not fit, not the calls. */
+/* The overlap is a real cutout: every mark but the last is masked by a circle
+   where the next one sits (`-space-x-1.5` overlap, a 1.5px gap past its
+   0.625rem radius), mirrored in RTL. It used to be a ring painted in a guessed
+   ground colour, which drew as a visible border on any surface the guess
+   missed — a batch frame's wash, the hover, a panel. Transparent is right on
+   every ground. */
+const RUN_CUT =
+  "[--run-cut:calc(100%_+_0.25rem)] rtl:[--run-cut:-0.25rem] not-last:[mask-image:radial-gradient(circle_at_var(--run-cut)_50%,transparent_0.6875rem,#000_0.71875rem)]"
+
 export function RunAvatarStack({ items, single }: { items: RunItem[]; single?: boolean }) {
   const servers = useMcpServers()
   /* A run holds calls and setting changes, and a setting change is a rule in
@@ -137,7 +146,7 @@ export function RunAvatarStack({ items, single }: { items: RunItem[]; single?: b
     const key = callKeyOf(item)
     counts.set(key, (counts.get(key) ?? 0) + 1)
   }
-  const marks: { key: string; title: string; disc: string; node: React.ReactNode }[] = []
+  const marks: { key: string; title: string; node: React.ReactNode }[] = []
   const seen = new Set<string>()
   for (const item of calls) {
     const key = callKeyOf(item)
@@ -149,12 +158,10 @@ export function RunAvatarStack({ items, single }: { items: RunItem[]; single?: b
       const server = servers.find((entry) => mcpServerKey(entry.name) === mcpServerKey(mcp.server)) ?? null
       /* The wash is the integration's own colour (`mcpTint`), which is what
          tells two servers apart in a stack this small — the logos are 12px and
-         their art is often monochrome. It rides the inner circle, not the disc:
-         the discs overlap, so the disc itself has to stay opaque. */
+         their art is often monochrome. */
       marks.push({
         key,
         title: `${mcpServerLabel(mcp.server)} — ${count} ${pluralNoun("call", count)}`,
-        disc: "bg-background ring-1 ring-background group-hover/fold:bg-muted group-hover/fold:ring-muted",
         node: (
           <span
             className={cn(
@@ -176,7 +183,6 @@ export function RunAvatarStack({ items, single }: { items: RunItem[]; single?: b
     marks.push({
       key,
       title: `${verb.charAt(0).toUpperCase() + verb.slice(1)} ${count} ${pluralNoun(noun, count)}`,
-      disc: "bg-background ring-1 ring-background group-hover/fold:bg-muted group-hover/fold:ring-muted",
       node: (
         <span
           className={cn(
@@ -203,21 +209,16 @@ export function RunAvatarStack({ items, single }: { items: RunItem[]; single?: b
     <div aria-hidden className="flex min-w-0 items-center">
       <AvatarGroup className="-space-x-1.5">
         {shown.map((mark, index) => (
-          /* The tints are translucent, so each mark stands on an opaque disc of
-             the page's ground — an overlapped neighbour must not show through. */
           <span
             key={`${mark.key}-${index}`}
             title={mark.title}
-            className={cn(
-              "relative grid size-5 shrink-0 place-items-center rounded-full transition-colors duration-150",
-              mark.disc
-            )}
+            className={cn("relative grid size-5 shrink-0 place-items-center rounded-full", RUN_CUT)}
           >
             {mark.node}
           </span>
         ))}
         {hidden > 0 && (
-          <span className="relative flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[0.625rem] font-medium text-foreground ring-1 ring-background transition-colors duration-150 group-hover/fold:bg-background group-hover/fold:ring-muted">
+          <span className="relative flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-3xs font-medium text-foreground transition-colors duration-150 group-hover/fold:bg-background">
             +{hidden}
           </span>
         )}

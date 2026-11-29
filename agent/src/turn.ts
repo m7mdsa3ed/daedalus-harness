@@ -32,6 +32,15 @@ import type { Session } from "./session.js";
 import { buildTools, delegationTool, HARNESS_AGENT_TOOL, metaFor, type ToolMeta, type ToolRuntime } from "./tools/index.js";
 import { deferMcpTools, SEARCH_TOOL } from "./tools/tool-search.js";
 import { generateTitle } from "./title.js";
+import {
+  applyGoalAction,
+  describeGoal,
+  goalContinuation,
+  goalInstructions,
+  goalKickoff,
+  parseGoalPrompt,
+  type GoalPrompt,
+} from "./goal.js";
 import { Emitter } from "./updates.js";
 import { Meter, normalizeUsage, toAcpUsage, totalOf, type CallMetering, type StepLead, type WaitCause } from "./metering.js";
 import { Tracer, type CallHooks, type ModelCall } from "./trace.js";
@@ -83,7 +92,10 @@ export async function handlePrompt(
   if (session.compacting) await session.compacting;
 
   const text = promptText(params.prompt);
-  const expanded = (await expandCommand(session.commands, text)) ?? text;
+  /* `/goal` is the runtime's own command (`goal.ts`), read before the file
+     and MCP ones so none of them can shadow it. */
+  const goalPrompt = parseGoalPrompt(text);
+  let expanded = goalPrompt ? text : (await expandCommand(session.commands, text)) ?? text;
 
   /* A prompt landing mid-turn is steering: its content joins the running turn
      at the next model step (prepareStep drains the queue), and its JSON-RPC
@@ -94,12 +106,32 @@ export async function handlePrompt(
        is still a prompt with an image in it, and flattening it to `expanded`
        dropped the bytes while keeping the `[attached: …]` prose — the model was
        told a screenshot was there and never given it. */
-    session.steerQueue.push({ messages: [{ role: "user", content: promptContent(params.prompt, expanded) }] });
-    return new Promise<acp.PromptResponse>((resolve, reject) => {
+    /* Parked first, with nothing awaited before it: the running turn can
+       settle during any await, and `settleParked` only answers the prompts
+       already waiting — one parked after it would never be answered. */
+    const answer = new Promise<acp.PromptResponse>((resolve, reject) => {
       const parked = parkedBySession.get(session) ?? [];
       parked.push({ resolve, reject });
       parkedBySession.set(session, parked);
     });
+    if (goalPrompt) {
+      /* Its goal change and its steer land synchronously; only the notices
+         are awaited, and the answer is the turn's, not theirs. */
+      void steerGoalCommand(deps, session, ctx, params, goalPrompt).catch((err: unknown) => {
+        process.stderr.write(`could not say a steered /goal: ${errorText(err)}\n`);
+      });
+    } else {
+      session.steerQueue.push({ messages: [{ role: "user", content: promptContent(params.prompt, expanded) }] });
+    }
+    return answer;
+  }
+
+  /* A `/goal` that runs the model hands back the words to run it with; one
+     that only changes or reports the goal has already answered. */
+  if (goalPrompt) {
+    const run = await goalCommand(deps, session, ctx, goalPrompt, text);
+    if (run === null) return { stopReason: "end_turn" };
+    expanded = run;
   }
 
   session.turnActive = true;
@@ -126,6 +158,43 @@ export async function handlePrompt(
   /* And every one of them traced: the request the SDK sent joined to the
      response it got, as one `_daedalus/model_call` record (`trace.ts`). */
   const tracer = new Tracer();
+
+  /* The goal's continuation (`goal.ts`). Every model run this prompt spends
+     on an active goal is one iteration, and its tokens and wall time are the
+     goal's; `goalRuns` is this prompt's share, which is what the cap counts,
+     so a resume grants a fresh allowance. A halt is per turn. */
+  session.goalHalt = false;
+  let goalRuns = 0;
+  let goalTouched = false;
+  let goalMark: { tokens: number; at: number } | null = null;
+  const spent = () => (meter.usage ? totalOf(meter.usage) : 0);
+  const accountGoal = () => {
+    const goal = session.goal;
+    if (goalMark && goal) {
+      goal.tokensUsed += Math.max(0, spent() - goalMark.tokens);
+      goal.timeUsedSeconds += (Date.now() - goalMark.at) / 1000;
+      goal.updatedAt = Date.now();
+    }
+    goalMark = null;
+  };
+  const beginGoalRun = async () => {
+    const goal = session.goal;
+    if (!goal) return;
+    goal.iterations += 1;
+    goal.updatedAt = Date.now();
+    goalRuns += 1;
+    goalTouched = true;
+    goalMark = { tokens: spent(), at: Date.now() };
+    await emit.publishGoal(goal);
+  };
+  /* Once per turn, on every way out: the run's spend lands and the goal is
+     said as the turn leaves it. */
+  const finishGoal = async () => {
+    if (!goalTouched) return;
+    goalTouched = false;
+    accountGoal();
+    await emit.publishGoal(session.goal);
+  };
 
   /* Only a session's very first message is named: a reloaded session has no
      `title` either, but it has messages. */
@@ -204,6 +273,7 @@ export async function handlePrompt(
       content: { type: "text", text },
       messageId: randomUUID(),
     });
+    if (session.goal?.status === "active") await beginGoalRun();
 
     /* Every attempt's tokens, not the last attempt's — that is what `meter`
        is (declared above): a turn that burned 60k reading a repo, hit a quota
@@ -333,6 +403,9 @@ export async function handlePrompt(
             /* The step boundary is the only place a mid-turn compaction can
                happen, so asking for one is what ends the attempt there. */
             () => compactMidTurn,
+            /* A goal paused or cleared mid-turn: the turn ends at this
+               boundary, normally, with nothing in flight thrown away. */
+            () => session.goalHalt,
           ],
           reasoning: session.effort ?? undefined,
           maxOutputTokens: deps.env.maxOutputTokens ?? undefined,
@@ -467,10 +540,11 @@ export async function handlePrompt(
           if (compactMidTurn && outcome.finishReason === "tool-calls" && !outcome.aborted) {
             if (!compactManual) midTurnCompactions += 1;
             if (!(await compactOnce()) && !compactManual) compactionDead = true;
-            continue;
+            /* Both stopped the same boundary: compact, then end as halted. */
+            if (!session.goalHalt) continue;
           }
 
-          const stopReason: acp.StopReason = outcome.aborted
+          let stopReason: acp.StopReason = outcome.aborted
             ? "cancelled"
             : outcome.finishReason === "tool-calls" && stepsTaken >= MAX_STEPS
               ? "max_turn_requests"
@@ -490,6 +564,53 @@ export async function handlePrompt(
             attempt = 0;
             continue;
           }
+
+          /* The goal's continuation, inside this same prompt. The model said
+             it was finished with this run but not with the goal (no
+             update_goal), so it is handed a short continuation and goes again
+             — unless the user paused or cleared it, the turn did not end
+             cleanly (a cancel, a cap, a refusal), something is holding the
+             loop (a hold is the user's to release, never this loop's), or the
+             cap is spent. A cap of 0 never continues. Every run's spend lands
+             on the goal first. */
+          accountGoal();
+          const continues = () =>
+            session.goal?.status === "active" &&
+            !session.goalHalt &&
+            !abort.signal.aborted &&
+            stopReason === "end_turn" &&
+            deps.env.goalMaxIterations > 0;
+          /* A pause that landed as the run ended has missed every step
+             boundary, so this is the boundary it holds at — the same gate,
+             released by a resume and ended by a cancel. Read before deciding:
+             ending here instead left the goal active with the turn over. */
+          if (continues() && session.held && goalRuns < deps.env.goalMaxIterations) {
+            try {
+              await meter.during("heldMs", () => session.gate(abort.signal));
+            } catch (err) {
+              if (!abort.signal.aborted) throw err;
+            }
+            if (abort.signal.aborted) stopReason = "cancelled";
+          }
+          const goal = session.goal;
+          if (goal && continues()) {
+            if (goalRuns >= deps.env.goalMaxIterations) {
+              goal.status = "limited";
+              goal.lastReason = `stopped after ${goalRuns} iterations in one prompt (DAEDALUS_AGENT_GOAL_MAX_ITERATIONS)`;
+              goal.updatedAt = Date.now();
+              goalTouched = true;
+            } else if (!session.held) {
+              /* Synthetic, so not journaled as a bubble — the user never said
+                 it — but persisted: it is what the next run's history holds. */
+              const nudge: ModelMessage = { role: "user", content: goalContinuation(goal) };
+              session.messages.push(nudge);
+              deps.store.appendMessages(session.id, [nudge]);
+              await beginGoalRun();
+              attempt = 0;
+              continue;
+            }
+          }
+          await finishGoal();
 
           const promptResponse: acp.PromptResponse = {
             stopReason,
@@ -560,6 +681,7 @@ export async function handlePrompt(
       }
       /* Cancelled while held. A Stop ends a turn cleanly — the same
          `stopReason` it has always ended with — never as a failure. */
+      await finishGoal();
       const cancelled: acp.PromptResponse = {
         stopReason: "cancelled",
         usage: toAcpUsage(meter.usage),
@@ -570,6 +692,7 @@ export async function handlePrompt(
     }
   } catch (err) {
     process.stderr.write(`turn failed: ${(err as Error)?.stack ?? String(err)}\n`);
+    await finishGoal();
     /* A rejected prompt has no response to carry usage in, and the calls that
        ran before it failed were billed all the same — they ride the error. */
     const failed = withSpend(err, meter);
@@ -592,6 +715,103 @@ export async function handlePrompt(
       session.messages.push(...leftover);
       deps.store.appendMessages(session.id, leftover);
     }
+  }
+}
+
+/** A reply from the runtime itself, in the agent's voice: what a `/goal` that
+    runs no model answers with. Journaled like any answer, so a load replays it. */
+async function goalReply(emit: Emitter, text: string): Promise<void> {
+  await emit.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text }, messageId: randomUUID() });
+}
+
+/**
+ * A `/goal` prompt on an idle session. Changes the goal, says so, and answers
+ * what the model should be handed — or null when nothing is to run: the bare
+ * `/goal` (status), a pause, a clear, a resume with nothing to resume, or an
+ * objective the extension refuses. `set` and `resume` run, which is how the
+ * harness asks for work to happen.
+ */
+async function goalCommand(
+  deps: TurnDeps,
+  session: Session,
+  ctx: acp.AgentContext,
+  command: GoalPrompt,
+  text: string,
+): Promise<string | null> {
+  const emit = new Emitter(ctx, session.id, deps.store);
+  const runs = command.action === "set" || (command.action === "resume" && session.goal !== null);
+  if (!runs) {
+    /* The words are the user's, so the replay draws them; the model never
+       sees this exchange. */
+    emit.record({ sessionUpdate: "user_message_chunk", content: { type: "text", text }, messageId: randomUUID() });
+  }
+  switch (command.action) {
+    case "status":
+      await goalReply(emit, describeGoal(session.goal));
+      return null;
+    case "invalid":
+      await goalReply(emit, `Goal not set: ${command.error}.`);
+      return null;
+    case "pause":
+    case "clear": {
+      const had = session.goal !== null;
+      applyGoalAction(session, command.action);
+      await emit.publishGoal(session.goal);
+      await goalReply(emit, !had ? "No goal is set." : command.action === "pause" ? "Goal paused." : "Goal cleared.");
+      return null;
+    }
+    case "resume":
+      if (!session.goal) {
+        await goalReply(emit, "No goal to resume. Start one with `/goal <objective>`.");
+        return null;
+      }
+      applyGoalAction(session, "resume");
+      await emit.publishGoal(session.goal);
+      return goalContinuation(session.goal);
+    case "set":
+      applyGoalAction(session, "set", command.objective);
+      await emit.publishGoal(session.goal);
+      return goalKickoff(session.goal!);
+  }
+}
+
+/**
+ * A `/goal` prompt that arrived while a turn runs. Like `_session/goal`, it
+ * changes the goal now and the loop reads it at its next boundary: a pause or
+ * clear ends the turn there, a resume lets it continue, and a new objective is
+ * steered in as the words to work toward it with. Its answer is the running
+ * turn's, as any steer's is.
+ */
+async function steerGoalCommand(
+  deps: TurnDeps,
+  session: Session,
+  ctx: acp.AgentContext,
+  params: acp.PromptRequest,
+  command: GoalPrompt,
+): Promise<void> {
+  /* Everything before the first await is synchronous with the caller, which
+     is what lets the turn read the change at its very next boundary. */
+  const emit = new Emitter(ctx, session.id, deps.store);
+  switch (command.action) {
+    case "status":
+      await goalReply(emit, describeGoal(session.goal));
+      return;
+    case "invalid":
+      await goalReply(emit, `Goal not set: ${command.error}.`);
+      return;
+    case "pause":
+    case "resume":
+    case "clear":
+      applyGoalAction(session, command.action);
+      await emit.publishGoal(session.goal);
+      return;
+    case "set":
+      applyGoalAction(session, "set", command.objective);
+      session.steerQueue.push({
+        messages: [{ role: "user", content: promptContent(params.prompt, goalKickoff(session.goal!)) }],
+      });
+      await emit.publishGoal(session.goal);
+      return;
   }
 }
 
@@ -1646,6 +1866,11 @@ Nothing is implemented in plan mode. End by asking the user to approve the plan 
   const failures = session.mcp?.failures ?? [];
   if (failures.length) {
     section("MCP failures", `These MCP servers failed to start and their tools are unavailable:\n${failures.join("\n")}`);
+  }
+  /* The goal's objective, never its counters, so the prompt stays the same
+     across the iterations of one goal and the cached prefix survives them. */
+  if (session.goal?.status === "active" && !opts.subagent) {
+    section("Goal", goalInstructions(session.goal, has("update_goal"), env.goalMaxIterations > 0));
   }
   /* Last, and deliberately so. Prompt caching keys on an exact byte-for-byte
      prefix: a single changed byte near the front of the prompt invalidates

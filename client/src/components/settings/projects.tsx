@@ -322,8 +322,10 @@ export function ProjectForm({
     logoUrl: project?.logoUrl ?? "",
     voiceProvider: project?.defaults?.voiceProvider ?? "",
     classifyPersona: project?.defaults?.classifyPersona ?? true,
+    classifyModel: project?.defaults?.classifyModel ?? true,
   }))
   const canClassify = useFeature("personaClassify")
+  const canRoute = useFeature("classifyAhead")
   const qc = useQueryClient()
   const [busy, setBusy] = React.useState(false)
   const [saveError, setSaveError] = React.useState<InlineError | null>(null)
@@ -410,7 +412,10 @@ export function ProjectForm({
           </Field>
         </div>
         <div className="@panel-sm:col-span-2">
-          <Field label="Description" hint="Optional — notes about what this workspace is for.">
+          <Field
+            label="Description"
+            hint="Optional — what this workspace is for. A first message typed in another project is matched against it, to suggest switching here; empty uses the folder's README and recent thread titles."
+          >
             <Textarea
               value={form.description}
               onChange={(e) => set({ description: e.target.value })}
@@ -451,7 +456,7 @@ export function ProjectForm({
           <div className="@panel-sm:col-span-2">
             <Row
               title="Pick a persona from the first message"
-              subtitle="A new thread's first message chooses the persona that answers it, on the thread's Small helper model. Threads without one, or with a persona picked by hand, are left alone."
+              subtitle="A new thread's first message chooses the persona that answers it, on the install's decision model (Settings › AI). A persona picked by hand is left alone."
             >
               <Switch
                 checked={form.classifyPersona}
@@ -460,6 +465,23 @@ export function ProjectForm({
                   saveProjectDefaults(settings, qc, project.id, { classifyPersona })
                 }}
                 aria-label="Pick a persona from the first message"
+              />
+            </Row>
+          </div>
+        )}
+        {project && canRoute && (
+          <div className="@panel-sm:col-span-2">
+            <Row
+              title="Pick a model from the first message"
+              subtitle="A new thread's first message may switch to another of its profile's routable models (Settings › Profiles › a model › Route first messages here). A model picked by hand is left alone."
+            >
+              <Switch
+                checked={form.classifyModel}
+                onCheckedChange={(classifyModel) => {
+                  set({ classifyModel })
+                  saveProjectDefaults(settings, qc, project.id, { classifyModel })
+                }}
+                aria-label="Pick a model from the first message"
               />
             </Row>
           </div>

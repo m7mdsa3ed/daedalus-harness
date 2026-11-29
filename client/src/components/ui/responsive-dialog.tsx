@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { useIsMobile } from "@/hooks/use-device"
 import { cn } from "@/lib/utils"
 import { KEYBOARD_CENTER, KEYBOARD_RISE } from "@/lib/keyboard-inset"
+import { BACKDROP_MOTION, MODAL_MOTION } from "@/lib/surface-motion"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Cancel01Icon } from "@hugeicons/core-free-icons"
 
@@ -274,7 +275,7 @@ function ResponsiveDialogContent({
         data-slot="dialog-overlay"
         className={cn(
           OVERLAY,
-          "duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
+          BACKDROP_MOTION
         )}
       />
       <DialogPrimitive.Popup
@@ -287,7 +288,7 @@ function ResponsiveDialogContent({
           tall
             ? "max-h-[min(92svh,calc(100dvh-var(--keyboard-inset,0px)-2rem))]"
             : "max-h-[min(85svh,calc(100dvh-var(--keyboard-inset,0px)-2rem))]",
-          "duration-100 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          MODAL_MOTION,
           KEYBOARD_CENTER,
           className
         )}

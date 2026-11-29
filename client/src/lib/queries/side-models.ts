@@ -64,45 +64,60 @@ export function useSetSideModel(lane: SideLane) {
   )
 }
 
-/* The persona question's thresholds (`GET/PUT /api/decision/persona`): how sure,
-   and how far ahead of the runner-up, the decision model must be before a new
-   thread's first message moves its persona. They belong to the install like the
-   lane's pair, so they are server state, not a device pick. */
-export interface PersonaDecision {
+/* Each first-message question's thresholds (`GET/PUT /api/decision/:question`,
+   `server/src/classify/judge.ts`): how sure, and how far ahead of the runner-up,
+   the decision model must be before a new thread's first message moves its
+   persona or its model. They belong to the install like the lane's pair, so
+   they are server state, not a device pick. */
+export type DecisionQuestion = "persona" | "model" | "project"
+
+export interface DecisionThresholds {
   minProbability: number
   margin: number
 }
 
-const PERSONA_PATH = "/api/decision/persona"
-const PERSONA_DEFAULTS: PersonaDecision = { minProbability: 0.5, margin: 0.15 }
+/** The server's own defaults (`DECISION_DEFAULTS`), drawn until it answers.
+    The model question is stricter: a wrong model costs every turn after it. */
+const DEFAULTS: Record<DecisionQuestion, DecisionThresholds> = {
+  persona: { minProbability: 0.5, margin: 0.15 },
+  model: { minProbability: 0.6, margin: 0.2 },
+  project: { minProbability: 0.65, margin: 0.25 },
+}
 
-export function usePersonaDecision(): PersonaDecision {
+const thresholdsPath = (question: DecisionQuestion) => `/api/decision/${question}`
+
+export function useDecisionThresholds(question: DecisionQuestion): DecisionThresholds {
   const settings = useServer()
-  const { data } = useApiQuery<PersonaDecision>(sideModelKey(settings, "persona-decision"), PERSONA_PATH, {
-    staleTime: 30_000,
-  })
+  const { data } = useApiQuery<DecisionThresholds>(
+    sideModelKey(settings, `${question}-decision`),
+    thresholdsPath(question),
+    { staleTime: 30_000 },
+  )
   const ok = (n: unknown, fallback: number) => (typeof n === "number" && Number.isFinite(n) ? n : fallback)
   return {
-    minProbability: ok(data?.minProbability, PERSONA_DEFAULTS.minProbability),
-    margin: ok(data?.margin, PERSONA_DEFAULTS.margin),
+    minProbability: ok(data?.minProbability, DEFAULTS[question].minProbability),
+    margin: ok(data?.margin, DEFAULTS[question].margin),
   }
 }
 
-export function useSetPersonaDecision() {
+export function useSetDecisionThresholds(question: DecisionQuestion) {
   const settings = useServer()
-  return useApiMutation<Partial<PersonaDecision>, PersonaDecision>(
-    [sideModelKey(settings, "persona-decision")],
-    (s: ServerSettings, input) => api<PersonaDecision>(s, PERSONA_PATH, { method: "PUT", body: JSON.stringify(input) }),
+  return useApiMutation<Partial<DecisionThresholds>, DecisionThresholds>(
+    [sideModelKey(settings, `${question}-decision`)],
+    (s: ServerSettings, input) =>
+      api<DecisionThresholds>(s, thresholdsPath(question), { method: "PUT", body: JSON.stringify(input) }),
   )
 }
 
-/* What the persona classifier sends its decision model
-   (`GET /api/decision/persona/prompt`), read only while someone is looking:
-   it is built from the persona library, so it is always re-read when shown. */
-export function usePersonaPrompt(enabled: boolean) {
+/* What the classifier sends its decision model, read only while someone is
+   looking: built from the persona library and the routable models, so it is
+   always re-read when shown. A server with both questions answers on
+   `/api/decision/prompt`; an older one only knew the persona's. */
+export function useDecisionPrompt(enabled: boolean, both: boolean) {
   const settings = useServer()
-  return useApiQuery<unknown>(sideModelKey(settings, "persona-prompt"), `${PERSONA_PATH}/prompt`, {
-    enabled,
-    staleTime: 0,
-  })
+  return useApiQuery<unknown>(
+    sideModelKey(settings, both ? "decision-prompt" : "persona-prompt"),
+    both ? "/api/decision/prompt" : "/api/decision/persona/prompt",
+    { enabled, staleTime: 0 },
+  )
 }
