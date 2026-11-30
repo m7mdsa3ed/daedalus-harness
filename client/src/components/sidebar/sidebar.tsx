@@ -245,6 +245,12 @@ export function ThreadSidebar({ actions }: { actions: Actions }) {
     () => new Map(projects.map((project) => [project.id, project.name])),
     [projects]
   )
+  /* The row's project mark reads the same catalog, so a project renamed or
+     given a new logo lands on every row without a second query. */
+  const projectLogos = React.useMemo(
+    () => new Map(projects.map((project) => [project.id, project.logoUrl ?? ""])),
+    [projects]
+  )
   const { trashed, pinned, filed, hidden } = React.useMemo(
     () =>
       deriveTiers({
@@ -371,8 +377,8 @@ export function ThreadSidebar({ actions }: { actions: Actions }) {
     return byParent
   }, [sessions])
   const env = React.useMemo<SidebarEnv>(
-    () => ({ actions, status, pinSet, projectNames, children, unread }),
-    [actions, status, pinSet, projectNames, children, unread]
+    () => ({ actions, status, pinSet, projectNames, projectLogos, children, unread }),
+    [actions, status, pinSet, projectNames, projectLogos, children, unread]
   )
 
   /* ── Threads arrive a page at a time ──

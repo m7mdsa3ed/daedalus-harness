@@ -165,6 +165,10 @@ function ProjectThreads({
   )
   const inProject = React.useCallback((session: SessionMeta) => session.projectId === project.id, [project.id])
   const projectNames = React.useMemo(() => new Map([[project.id, project.name]]), [project.id, project.name])
+  const projectLogos = React.useMemo(
+    () => new Map([[project.id, project.logoUrl ?? ""]]),
+    [project.id, project.logoUrl]
+  )
 
   const { trashed, pinned, filed, hidden } = React.useMemo(
     () =>
@@ -206,8 +210,8 @@ function ProjectThreads({
   }, [sessions])
   const pinSet = React.useMemo(() => new Set(pins), [pins])
   const env = React.useMemo<SidebarEnv>(
-    () => ({ actions, status, pinSet, projectNames, children, unread }),
-    [actions, status, pinSet, projectNames, children, unread]
+    () => ({ actions, status, pinSet, projectNames, projectLogos, children, unread }),
+    [actions, status, pinSet, projectNames, projectLogos, children, unread]
   )
 
   /* The tabs and the thread in front are loaded on sight, as the full list

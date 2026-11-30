@@ -361,6 +361,9 @@ export interface LayoutOptions {
   sidebarSubAge: boolean
   /** The agent's mark at the start of each thread row. */
   sidebarAgentIcon: boolean
+  /** The project's mark beside it — the pair a tab's face already wears, so a
+      row says which workspace as well as which runtime. */
+  sidebarProjectIcon: boolean
   /** How long ago the thread last spoke, at the row's end. */
   sidebarShowAge: boolean
   /** The project's name on each row of a flat list (always one hover away). */
@@ -439,6 +442,7 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   sidebarSubAgentIcon: true,
   sidebarSubAge: true,
   sidebarAgentIcon: true,
+  sidebarProjectIcon: false,
   sidebarShowAge: true,
   sidebarShowProject: false,
   sidebarPeriodHeadings: true,

@@ -12,6 +12,8 @@ export interface SidebarEnv {
   pinSet: ReadonlySet<string>
   /** Project id -> name; a missing id reads "Other". */
   projectNames: ReadonlyMap<string, string>
+  /** Project id -> its logo URL ("" when it has none), for the row's mark. */
+  projectLogos: ReadonlyMap<string, string>
   /** Parent id -> its live child threads (asks, workflow steps), oldest
       first: drawn under the parent's row, never as rows of their own. */
   children: ReadonlyMap<string, SessionMeta[]>

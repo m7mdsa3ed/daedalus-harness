@@ -185,7 +185,7 @@ export const ThreadList = React.memo(function ThreadList({
   const byCreated = options.sidebarSort === "created"
   const navigate = useNavigate()
   const activeThreadId = useActiveChat()
-  const { actions, status, pinSet, projectNames, children, unread } = useSidebarEnv()
+  const { actions, status, pinSet, projectNames, projectLogos, children, unread } = useSidebarEnv()
   const { isMobile, setOpenMobile } = useSidebar()
 
   /* Delete stops the agent and moves the thread to Trash. Recoverable, but not
@@ -253,9 +253,14 @@ export const ThreadList = React.memo(function ThreadList({
       pinned={pinSet.has(session.id)}
       showProject={showProject ?? !grouped}
       agentIcon={sub ? options.sidebarSubAgentIcon : options.sidebarAgentIcon}
+      /* A sub thread sits under its parent, which is its project: the mark
+         would repeat the one already above it, so it is the top level's. A
+         project the catalog does not know ("Other") has none to draw. */
+      projectIcon={!sub && options.sidebarProjectIcon && projectNames.has(session.projectId)}
       showAge={sub ? options.sidebarSubAge : options.sidebarShowAge}
       projectLabel={options.sidebarShowProject}
       project={projectNames.get(session.projectId) ?? "Other"}
+      projectLogo={projectLogos.get(session.projectId)}
       handlers={handlers}
       fold={fold}
       index={slot?.index}

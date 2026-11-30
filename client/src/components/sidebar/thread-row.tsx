@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/sidebar"
 import { useIsMobile } from "@/hooks/use-device"
 import { ItemContextMenu, renderMenuItems } from "@/components/item-context-menu"
-import { AgentIcon } from "@/components/entity-icon"
+import { AgentIcon, ProjectIcon } from "@/components/entity-icon"
 import { Badge } from "@/components/ui/badge"
 import { ThreadInfoCard } from "./thread-info-card"
 import { ThreadServerProvider } from "@/lib/server-context"
@@ -67,6 +67,8 @@ export const ThreadRow = React.memo(function ThreadRow({
   showProject,
   project,
   agentIcon,
+  projectIcon,
+  projectLogo,
   showAge,
   projectLabel,
   handlers,
@@ -97,6 +99,12 @@ export const ThreadRow = React.memo(function ThreadRow({
   project: string
   /** The reader's row dress (Settings › Appearance › Sidebar). */
   agentIcon: boolean
+  /** The project's mark beside the agent's — the pair a chat tab's face wears,
+      so a row says which workspace as well as which runtime. Off for a sub
+      thread, which sits under a parent that is already its project. */
+  projectIcon: boolean
+  /** Its logo URL; "" draws the initial, like every other project mark. */
+  projectLogo?: string
   showAge: boolean
   /** Name the project on the row itself rather than only in its tooltip. */
   projectLabel: boolean
@@ -155,7 +163,17 @@ export const ThreadRow = React.memo(function ThreadRow({
   const childKind = childKindOf(session)
   const row = (
     <span className="flex min-w-0 flex-1 items-center gap-2">
-      {agentIcon && <AgentIcon agentId={session.agentId} className="size-4 shrink-0" />}
+      {/* Two marks, a pair: the runtime and the workspace, overlapped the way a
+          chat tab's face is, so the two read as one object rather than as two
+          glyphs side by side. */}
+      {(agentIcon || projectIcon) && (
+        /* Negative margin equal to the overlap, so the gap to the title is the
+           row's own whether one mark is drawn or two. */
+        <span className="inline-flex shrink-0 items-center -me-1 -space-x-1">
+          {agentIcon && <AgentIcon agentId={session.agentId} className="size-4 shrink-0" />}
+          {projectIcon && <ProjectIcon project={{ name: project, logoUrl: projectLogo }} className="size-4 shrink-0" />}
+        </span>
+      )}
       {/* A sub thread says what it is: the same marks the harness's own MCP
           rows wear (`BUILTIN_MCP_MARKS`) — people for an ask of another agent,
           the workflow glyph for a step. The words are for a screen reader. */}
