@@ -432,16 +432,24 @@ export function blocksText(blocks: unknown[]): { text: string; media: Omit<McpMe
   return { text: parts.join("\n"), media };
 }
 
-/* A tool's answer as the text the model reads. `structuredContent` is sent
-   only when the blocks say nothing: the spec asks a server to mirror it in a
-   text block, and sending both would be the same answer twice. */
-function mcpResult(result: McpToolResult, tool: string, sink: McpMedia[]): string {
+/* A tool's answer as the value the model reads.
+   A server that declares an output schema answers with `structuredContent`,
+   and the spec asks it to mirror that in a text block — so exactly one of the
+   two is taken, never both. The structured one wins: it is the typed answer,
+   and handing a model (or a code-mode script) a JSON *string* it must parse
+   again is the text block for a value that was already structured. Servers
+   without an output schema fall back to their text as before. */
+function mcpResult(result: McpToolResult, tool: string, sink: McpMedia[]): unknown {
   const { text, media } = blocksText(Array.isArray(result.content) ? result.content : []);
+  const structured = result.structuredContent;
   const out =
-    text ||
-    (result.structuredContent !== undefined ? JSON.stringify(result.structuredContent) : "") ||
-    "(empty result)";
-  if (result.isError) throw new Error(out);
+    structured !== undefined && structured !== null
+      ? structured
+      : text || "(empty result)";
+  if (result.isError) {
+    // The message is text whatever the payload was.
+    throw new Error(typeof out === "string" ? out : JSON.stringify(out));
+  }
   for (const m of media) sink.push({ tool, ...m });
   return out;
 }

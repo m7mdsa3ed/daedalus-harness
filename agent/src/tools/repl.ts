@@ -111,7 +111,7 @@ export function makeReplTool(
   const mcp = Object.keys(inner).some((n) => n.startsWith("mcp__"));
   return tool({
     description: [
-      "Run JavaScript that calls your other tools, in one step. Each tool is an async function taking the same input object you would pass it directly, and resolving to its usual text result:",
+      "Run JavaScript that calls your other tools, in one step. Each tool is an async function taking the same input object you would pass it directly, and resolving to its usual text result — except an MCP tool that answered JSON, which resolves to the parsed value so it can be read without JSON.parse:",
       `${names.join(", ")}${mcp ? `, and any MCP tool by its full name (mcp__server__tool; load its schema with ${SEARCH_TOOL} first)` : ""}. Every tool is also reachable as tools[name], for a name that is not an identifier.`,
       "Use it for any step that needs two or more tool calls — several reads or searches, edits across files, checking which of many paths exist, a few commands to run — with independent calls run together through Promise.all. Call a tool directly only for a step that is genuinely one call; when you need to see content before deciding, read it here, return the part you need, and act in the next script.",
       "The body runs inside an async function: `await` freely and end with `return <value>`; only what you return (JSON) and console.log lines come back, so return what you need, not whole files. There is no require, import, process, fetch or filesystem — only the tool functions.",
@@ -244,7 +244,7 @@ async function callInner(
     if (checked && !checked.success) throw new Error(`Invalid input for ${call.name}: ${checked.error.message}`);
     const input = checked ? checked.value : call.input;
     // ponytail: assumes a promise result; a tool whose execute streams (AsyncIterable) needs its last value taken
-    const value: unknown = await t.execute(input, { ...options, toolCallId });
+    const value = scriptValue(call.name, await t.execute(input, { ...options, toolCallId }));
     await row({
       sessionUpdate: "tool_call_update",
       toolCallId,
@@ -267,6 +267,29 @@ async function callInner(
 function display(value: unknown): string {
   const text = typeof value === "string" ? value : (JSON.stringify(value, null, 2) ?? "");
   return text.length > DISPLAY_LIMIT ? `${text.slice(0, DISPLAY_LIMIT)}\n[output truncated]` : text;
+}
+
+/* What the script is handed, which is not always what the tool returned.
+   An MCP tool answers text by contract (`mcp.ts` flattens the content blocks
+   into one string), and for the model that is right — a direct call's result is
+   read, not computed on. Inside a script it is the wrong shape: batching four
+   harness operations meant writing `JSON.parse` four times, and the parse is
+   the only thing in the script that can silently fail on an answer that is not
+   JSON at all (`harness_help`'s is, a server's prose is not).
+
+   So an MCP answer that *is* a JSON object or array is parsed for the script,
+   and everything else — build-ins, and any answer that is not JSON — passes
+   through untouched. A string is never guessed at beyond that: a server's prose
+   answer stays the prose it is, and a script that wants text gets text. */
+function scriptValue(name: string, value: unknown): unknown {
+  if (typeof value !== "string" || !name.startsWith("mcp__")) return value;
+  const text = value.trim();
+  if (!text.startsWith("{") && !text.startsWith("[")) return value;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return value;
+  }
 }
 
 /* The client reads these forms back apart — value, `The script threw:`, the

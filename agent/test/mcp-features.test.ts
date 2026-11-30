@@ -45,7 +45,10 @@ try {
   assert.equal(mcp.media[0]!.tool, "mcp__full__pic");
   mcp.media.length = 0;
 
-  assert.equal(await call("struct"), '{"answer":42}');
+  /* A structured answer arrives as the object, not a JSON string a code-mode
+     script would have to parse again. Its text block is empty, so nothing is
+     duplicated. */
+  assert.deepEqual(await call("struct"), { answer: 42 });
   assert.equal(await call("link"), "[resource: mem://a (A)]");
 
   /* Resources: the fixed list, the templates, a filled template, a binary one. */

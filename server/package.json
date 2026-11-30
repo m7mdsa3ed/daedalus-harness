@@ -88,6 +88,7 @@
     "test:decide": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-decide tsx test/decide.test.ts",
     "test:sql": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-sql tsx test/sql.test.ts",
     "test:harness": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-harness tsx test/harness.test.ts",
+    "test:harness-mcp": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-harness-mcp tsx test/harness-mcp.test.ts",
     "test:db:drop": "tsx scripts/test-db.mjs drop",
     "test:openui-trailer": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-openui-trailer DATABASE_URL=postgres://user:password@localhost:5432/daedalus_test_openui tsx test/openui-trailer.test.ts",
     "test:server-events": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-server-events tsx test/server-events.test.ts"

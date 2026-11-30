@@ -36,7 +36,7 @@ const server = new McpServer(
   { name: HARNESS_SERVER_NAME, version: "1.0.0" },
   {
     instructions:
-      "Manage this harness itself. Call harness_help to find an operation — no arguments lists them all, `search` filters by name or description, and `tool` returns one operation's exact fields — then harness_run with the operation name and every field in `args` (path, query and body together). It covers projects, profiles, agents, the library (MCP servers, skills, commands, saved prompts), rules, routines, schedules, threads and the task board, on the same routes the app calls.",
+      "Manage this harness itself. Call harness_help to find an operation — no arguments lists them all, `search` filters by name or description, and `tool` returns one operation's exact fields — then harness_run with the operation name and every field in `args` (path, query and body together). It covers projects, profiles, agents, the library (MCP servers, skills, commands, saved prompts), rules, routines, schedules, threads and the task board, on the same routes the app calls. From a repl script both are ordinary async functions, and an answer that is JSON arrives already parsed — so a batch is one script: several harness_run calls under Promise.all, each result read directly.",
   },
 );
 
@@ -54,7 +54,22 @@ async function call(path: string, init: RequestInit = {}): Promise<unknown> {
   return body;
 }
 
-const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
+/* An answer, in both of MCP's shapes. The text block is the answer as a person
+   reads it; `structuredContent` is the same answer as data. That second half is
+   what makes this server usable from code mode: a script calling `harness_run`
+   gets the route's JSON as a value it can read into, where before every answer
+   arrived as a string it had to `JSON.parse`.
+
+   An object only, because the spec reserves `structuredContent` for one — a
+   list is a schema violation the SDK rejects outright, and a bare scalar has no
+   fields to read. A list answer stays text; a script still receives it parsed
+   (`agent/src/tools/repl.ts`, `scriptValue`), so code mode loses nothing. */
+const json = (value: unknown) => ({
+  content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
+  ...(value !== null && typeof value === "object" && !Array.isArray(value)
+    ? { structuredContent: value as Record<string, unknown> }
+    : {}),
+});
 const failed = (error: unknown) => ({
   content: [{ type: "text" as const, text: `harness error: ${error instanceof Error ? error.message : String(error)}` }],
   isError: true,
@@ -86,7 +101,7 @@ server.registerTool(
   {
     title: "Find a harness operation",
     description:
-      "The operations this server can perform on the harness (projects, profiles, agents, the task board, the library, rules, routines, schedules, threads, and readouts). Call with no arguments to list them all, `search` to filter by name or description, or `tool` to get one operation's exact fields. Then run it with harness_run.",
+      "The operations this server can perform on the harness (projects, profiles, agents, the task board, the library, rules, routines, schedules, threads, and readouts). Call with no arguments to list them all, `search` to filter by name or description, or `tool` to get one operation's exact fields. Then run it with harness_run. Its answer is JSON, and from a repl script it arrives parsed — so discovery and the operations it enables can be one script.",
     inputSchema: {
       tool: z.string().optional().describe("An operation's name, for its full field list."),
       search: z.string().optional().describe("Only operations whose name or description contains this."),
@@ -116,7 +131,7 @@ server.registerTool(
   {
     title: "Run a harness operation",
     description:
-      "Run one operation named by harness_help. Put every field the operation takes directly in `args` — path parameters, query parameters and the JSON body together; the server routes each to the right place. Call harness_help with `tool` first if you are unsure of the fields.",
+      "Run one operation named by harness_help. Put every field the operation takes directly in `args` — path parameters, query parameters and the JSON body together; the server routes each to the right place. Call harness_help with `tool` first if you are unsure of the fields. The result is the route's JSON: as text directly, and as the parsed value when called from a repl script.",
     inputSchema: {
       tool: z.string().min(1).describe("An operation name from harness_help, e.g. tasks_create."),
       args: z.record(z.string(), z.unknown()).optional().describe("The operation's fields."),

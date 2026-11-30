@@ -800,7 +800,19 @@ decisions: `docs/plans/browser.md`.
   leave the server (`redact` is the routes' own), and absent on purpose are the streaming
   reads (replay/spans/watch), the file, terminal and git workspace routes, attachments and
   the OAuth callbacks. `pnpm test:harness` drives the proxy against real routes and a real
-  (temp) database.
+  (temp) database, and `pnpm test:harness-mcp` drives the stdio child over it through a real
+  MCP client, pinning the wire shape code mode reads.
+- **An answer is both of MCP's shapes, because the two readers want different ones.**
+  `harness_run` returns the route's JSON as a text block (what a direct call's reader sees)
+  and, when it is an object, as `structuredContent` (the value a repl script reads). A list
+  is text only: the spec reserves `structuredContent` for an object and the client SDK
+  rejects a list outright — and code mode loses nothing, because `agent/src/tools/repl.ts`'s
+  `scriptValue` parses a JSON *string* back for the script. The agent half is the other
+  way round: `agent/src/mcp.ts` `mcpResult` hands a model the structured value when a
+  server sent one and its text otherwise, so a code-mode script never `JSON.parse`es a
+  JSON string, while a server's prose answer stays the prose it is. Both tool descriptions
+  and the server's `instructions` say so, since that sentence is what tells the model a
+  batch of `harness_run` calls is one script.
 - **One level, like `agents`**: a child thread — a workflow step or a subagent — is never
   handed it.
 

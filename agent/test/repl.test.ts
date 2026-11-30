@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import { buildAgentApp } from "../src/app.js";
@@ -24,6 +25,8 @@ if (!replAvailable()) {
 }
 
 const freshCwd = () => mkdtempSync(join(tmpdir(), "daedalus-agent-repl-"));
+/* The fixture MCP server that answers one JSON tool and one prose tool. */
+const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "helpers", "mcp-full-server.mjs");
 const env = testEnv({ codeMode: true });
 const repl = (code: string) => toolCallScript("repl", { code, description: "test script" });
 
@@ -233,6 +236,41 @@ function replResult(updates: { update: unknown }[]): string {
     assert.ok(Date.now() - started < 10_000, "cancel did not stop the script");
   });
   console.log("repl: cancel ok");
+}
+
+// --- an MCP answer that is JSON arrives parsed; prose stays text ---
+{
+  const agent = buildAgentApp({
+    env,
+    makeModel: scriptedModel([
+      repl(`
+        const out = {};
+        const answer = await mcp__full__struct({});
+        out.parsedType = typeof answer;
+        out.answer = answer.answer;
+        out.prose = await mcp__full__prose({});
+        out.proseType = typeof out.prose;
+        return out;
+      `),
+      textScript("done "),
+    ]),
+  });
+  const { app: client, harness } = makeClient();
+  await connectPair(agent, client, async (ctx) => {
+    await initialize(ctx);
+    const { sessionId } = await ctx.request("session/new", {
+      cwd: freshCwd(),
+      mcpServers: [{ name: "full", command: process.execPath, args: [FIXTURE], env: [] }],
+    });
+    await ctx.request("session/set_mode", { sessionId, modeId: "bypassPermissions" });
+    await ctx.request("session/prompt", { sessionId, prompt: promptOf("read") });
+    const out = JSON.parse(replResult(harness.updates)) as Record<string, string>;
+    assert.equal(out.parsedType, "object", "a JSON MCP answer is parsed for the script");
+    assert.equal(out.answer, 42);
+    assert.equal(out.proseType, "string", "prose is not guessed at");
+    assert.equal(out.prose, "plain words, not JSON");
+  });
+  console.log("repl: mcp answers ok");
 }
 
 // --- offered only with the switch on, and never in plan mode ---

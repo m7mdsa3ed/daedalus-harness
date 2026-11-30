@@ -30,6 +30,7 @@ const obj = { type: "object", properties: {} };
 const tools = () => [
   { name: "pic", inputSchema: obj },
   { name: "struct", inputSchema: obj },
+  { name: "prose", inputSchema: obj },
   { name: "link", inputSchema: obj },
   { name: "ask", inputSchema: obj },
   { name: "sample", inputSchema: obj },
@@ -48,6 +49,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
       return { content: [{ type: "text", text: "a dot" }, { type: "image", data: PNG, mimeType: "image/png" }] };
     case "struct":
       return { content: [], structuredContent: { answer: 42 } };
+    case "prose":
+      return text("plain words, not JSON");
     case "link":
       return { content: [{ type: "resource_link", uri: "mem://a", name: "A" }] };
     case "ask": {
