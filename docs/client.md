@@ -560,8 +560,13 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   `thread-cards.tsx`) stays and costs nothing — it is room, not an offset — so a style added
   tomorrow that does want to bleed may use it.
   **The weight is the transcript's, never a badge's**: the wash is the `!` run's strength
-  (`bg-primary/[0.06]` — one shape for "this stretch is marked") and the ring is the app's own
-  edge tone (`ring-foreground/10`, what a card's border is). A first
+  (`bg-primary/[0.06]` — one shape for "this stretch is marked") and the edge is the app's own
+  tone (`border-foreground/10`, what a card's border is) — **as a `border`, never the card's
+  `ring-1`**: a ring is a shadow painted outside the box, and every ancestor a group is drawn
+  through clips, so it lost its top and bottom to `MessageScrollerItem` and its sides to a run's
+  fold that stays `overflow:hidden` whenever the opening animation did not run. Padding the clips
+  for it (`-mb-1 pb-1`) fixed one clip and paid for it in the layout; `kit.tsx`'s `PAGE_FRAME`
+  states the same rule for a drawn answer's frames. A first
   version reached for `bg-primary/10` and `ring-primary/25`, which put one row's frame 56 levels
   below every other edge on screen — a box shouting over its own contents, and the one thing in
   the transcript drawn that way. **A live batch takes the accent's colour on that same weight
@@ -739,8 +744,14 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   scrolled. Rows written before the column existed read 0 and are backfilled
   from the journal's own `max(at)` in `reload`, once, rather than by a migration.
   Rows are one line and title-first: the agent's own mark (when the row dress
-  asks for it — the tab's paired agent-over-project stack needs the 28px tab
-  slot, not this row's), the title, the project's name where the row names it,
+  asks for it), and beside it the project's mark when `sidebarProjectIcon` does
+  — the same overlapped agent-over-project pair a chat tab's face wears, so a
+  row names its runtime and its workspace in the slot one disc used to take,
+  and neither is drawn on a sub thread, which sits under a parent that already
+  is both. Off by default: the title is what a row is for, and a second disc
+  costs it width on a phone (`ThreadRow` reads the pair off `SidebarEnv`'s
+  `projectNames`/`projectLogos`, one catalog already cached for the list). The
+  title, the project's name where the row names it,
   and at the trailing edge how long ago the thread last spoke, which the ⋯
   floats over on hover. The rest —
   profile, model, the project's path, start time and, when it says something the
@@ -985,8 +996,16 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   taking the room from the transcript.
 - **Queued prompts share one pending-update panel** (`components/composer-queue.tsx`), at the
   very end of the flow. Rows carry the prompt, status and timestamp; "Up next" identifies the
-  first item to send after the turn, with later messages marked "Queued". Steering is a composer
-  send action only, not a second action on each queued row. Queue actions stay with each item (a checkbox picks several for "Send N selected"; "Send all" sends the lot as one prompt),
+  first item to send after the turn, with later messages marked "Queued". **A row folds**
+  (`queueCollapsed`, Settings › Appearance › Transcript › Messages › Fold queued messages, on by
+  default): folded it is its head plus one clipped line of its words and a count of what rides
+  with it ("2 images"), because a message and its picture tiles stand taller than the box they
+  wait for and the row after them has to stay in reach. The chevron at the end of the head opens
+  that one row; the header's icon folds or opens every row at once (`ChevronsDownUp`). **Both
+  overrides are keyed to the answer they were made against** — the header's to `queueCollapsed`,
+  a row's to the header's — so changing the setting re-draws the list the way it now says rather
+  than leaving a once-clicked "Open all" to follow the reader into every thread on the device.
+  Steering is a composer send action only, not a second action on each queued row. Queue actions stay with each item (a checkbox picks several for "Send N selected"; "Send all" sends the lot as one prompt),
   use `useCoarsePointer` for touch sizing and remain reachable by keyboard focus.
 - **Editing a queued message takes it back to the composer** — `queueRemove` first, then the
   composer's `fill` handle, and the fill only on success, because a message in the box *and*
