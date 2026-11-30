@@ -37,16 +37,28 @@ export interface GroupTreatment {
   frame: string
 }
 
-/* A card on the column: the app's edge tone (`ring-foreground/10`, what a
-   card's border is) over a faint ground, `px-2` so the rows inside — which
-   carry StepRow's `-mx-1 px-1` hover bleed — have the room to bleed into and
-   still clear the edge. A live group takes the accent on the same weight, so
-   "still coming back" is said by hue rather than by a heavier box. */
+/* A card on the column: the app's edge tone over a faint ground, `px-2` so the
+   rows inside — which carry StepRow's `-mx-1 px-1` hover bleed — have the room
+   to bleed into and still clear the edge. A live group takes the accent on the
+   same weight, so "still coming back" is said by hue rather than by a heavier
+   box.
+
+   **The edge is a `border`, not the card's `ring-1`.** A ring is a box-shadow
+   painted *outside* the border box, and every ancestor this group is drawn
+   through clips — the run's fold, `MessageScrollerItem`, the turn's own frame —
+   so the ring was cut at the top and bottom, and a clip that is `overflow:
+   hidden` only while its opening animation runs cut it on the sides too: a
+   group that was already open on mount rendered through a permanently clipped
+   ancestor. Padding the clips (`-mb-1 pb-1`) treated one clip as the only one
+   and paid for it in the layout; a border is painted inside its own box and
+   needs no room. `kit.tsx`'s `PAGE_FRAME` states the same rule for the drawn
+   answers' frames, for the same reason. The transition names the border colour
+   for the live flip, and the wash — an inset shadow — comes with it. */
 export function groupTreatment(live: boolean): GroupTreatment {
   return {
     frame: cn(
-      "w-full rounded-xl bg-muted/30 px-2 py-1 ring-1 ring-foreground/10 transition-[box-shadow,background-color] duration-300",
-      live && "bg-primary/[0.04] ring-primary/30"
+      "w-full rounded-xl border border-foreground/10 bg-muted/30 px-2 py-1 transition-[border-color,background-color] duration-300",
+      live && "border-primary/30 bg-primary/[0.04]"
     ),
   }
 }

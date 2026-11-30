@@ -459,14 +459,11 @@ export const ToolRun = React.memo(function ToolRun({
               if (finishedOpening(definition) && railRef.current) railRef.current.style.overflow = "visible"
             }}
             /* `-mx-2 px-2`: a nested row's hover ground bleeds 4px past its
-               box on both sides and a parallel group's wash bleeds 8px, and
-               this clip stays `hidden` whenever the opening animation did not
-               run (a run already open on mount) — so the clip carries the
-               widest bleed's room itself. At 4px a batch nested here lost the
-               ring down its left and right edges. `-mb-1 pb-1` is the same room
-               below: a framed group as the last row drew its ring past the
-               clip's bottom and lost its bottom edge. */
-            className="-mx-2 -mb-1 overflow-hidden px-2 pb-1"
+               box on both sides, so the clip carries that room rather than
+               clipping the hover. A framed group's edge is its own `border`
+               (`groupTreatment`), painted inside its box, so it needs none of
+               this and its row sits flush to the clip's bottom. */
+            className="-mx-2 overflow-hidden px-2"
           >
             {/* The rail's spacing lives inside the clip, so it collapses with it.
                 A batch keeps the rail and its indent; its wash is the frame's. */}
@@ -722,14 +719,11 @@ const WorkFoldRow = React.memo(function WorkFoldRow({
               if (finishedOpening(definition) && railRef.current) railRef.current.style.overflow = "visible"
             }}
             /* `-mx-2 px-2`: a nested row's hover ground bleeds 4px past its
-               box on both sides and a parallel group's wash bleeds 8px, and
-               this clip stays `hidden` whenever the opening animation did not
-               run (a run already open on mount) — so the clip carries the
-               widest bleed's room itself. At 4px a batch nested here lost the
-               ring down its left and right edges. `-mb-1 pb-1` is the same room
-               below: a framed group as the last row drew its ring past the
-               clip's bottom and lost its bottom edge. */
-            className="-mx-2 -mb-1 overflow-hidden px-2 pb-1"
+               box on both sides, so the clip carries that room rather than
+               clipping the hover. A framed group's edge is its own `border`
+               (`groupTreatment`), painted inside its box, so it needs none of
+               this and its row sits flush to the clip's bottom. */
+            className="-mx-2 overflow-hidden px-2"
           >
             {/* The rail's spacing lives inside the clip, so it collapses with it. */}
             <div className={RUN_RAIL_CLASS}>

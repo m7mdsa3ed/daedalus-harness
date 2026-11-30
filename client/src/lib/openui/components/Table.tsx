@@ -4,13 +4,24 @@
  * wrong far more often than it gets one array of strings wrong.
  *
  * Two shapes, one data, and three columns is the line between them: past
- * `@panel-sm` it is always the grid, and below it a row of three or more is a
- * block — the first column is the block's name and every other column is a named
- * fact under it. A five-column table squeezed into a phone panel was a sideways
+ * `@panel-sm` it is the grid, and below it a row of three or more is a block —
+ * the first column is the block's name and every other column is a named fact
+ * under it. A five-column table squeezed into a phone panel was a sideways
  * scroller that showed two columns and hid the rest; a list shows all of them at
  * the width it has. Two columns fit at any width, so they stay a table. Only one
  * shape is ever drawn (`display:none`, never merely off-screen), so a screen
  * reader hears the data once.
+ *
+ * **A value is a paragraph, not a receipt.** Both shapes used to put every value
+ * at the right edge of its line — in the grid after its chip on one wrapped run,
+ * in the block end-aligned against the label. For a one-word value ("Yes", "Any
+ * time") that is the right shape and it still is. For the prose a comparison
+ * cell actually holds it was the wrong one twice over: end-aligned text has no
+ * left edge to read down, and prose following a chip on a wrapping flex line
+ * kept the chip's width as a hanging indent, so every line broke mid-phrase.
+ * So a value that is more than a word goes *under* its label, at the label's own
+ * left edge, and a chip that has something to say sits above the words it
+ * qualifies rather than beside them.
  *
  * `tone`: `muted` greys the cells; otherwise the first column is the row's name
  * and wears it.
@@ -28,11 +39,15 @@ import { Table as UiTable, TableBody, TableCell, TableHead, TableHeader, TableRo
 import { BODY, Box, CELL_STATES, LABEL, PAD_ROW, readStateCell, readVerdict, RecordList, TITLE, ToneChip, VERDICT_STATE } from "@/lib/openui/kit"
 import { plainText, RichText } from "@/lib/openui/rich-text"
 
-/** One cell: its state as the app's chip when it opens with one, the rest as
-    written. `tones` is the table's opt-in, so an ordinary cell is one string
-    through `RichText` and nothing else. */
+/** The verdict glyphs, and the colour each one's answer is worth. */
 const GLYPH = { check: Check, x: X, minus: Minus } as const
 const GLYPH_TONE = { yes: "text-success", no: "text-destructive", partial: "text-warning", na: "text-muted-foreground" } as const
+
+/** A value up to this many characters is one line's worth beside its label;
+    past it the words are a paragraph and get their own. Read on the *words*,
+    never on the markup — `**Not applicable**` is one word of name and nine of
+    text. */
+const INLINE_MAX = 32
 
 /** The glyph form of a verdict cell, for a grid of answers rather than of
     values. */
@@ -62,21 +77,37 @@ function VerdictCell({ raw }: { raw: string | undefined }) {
   )
 }
 
+/** A cell's chip, when it has a state and the reading is the chipped one. */
+function chipOf(raw: string | undefined, tones?: boolean) {
+  const { state } = readStateCell(raw)
+  return tones && state ? CELL_STATES[state] : undefined
+}
+
+/** The grid's cell: the chip above, the words under it at the cell's own left
+    edge — never a run that a captured `flex-wrap` line has already indented by
+    the chip's width. A cell that is only a chip is that chip and nothing else. */
 function ToneCell({ raw, tones, verdicts }: { raw: string | undefined; tones?: boolean; verdicts?: boolean }) {
   if (verdicts) return <VerdictCell raw={raw} />
-  const { state, note } = readStateCell(raw)
-  const chip = tones && state ? CELL_STATES[state] : undefined
+  const { note } = readStateCell(raw)
+  const chip = chipOf(raw, tones)
   if (!chip) return <RichText text={note} />
+  if (!note) return <ToneChip text={chip.word} tone={chip.tone} />
   return (
-    <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5 align-top">
+    <span className="flex min-w-0 flex-col items-start gap-1">
       <ToneChip text={chip.word} tone={chip.tone} />
-      {note && (
-        <span className="min-w-0">
-          <RichText text={note} />
-        </span>
-      )}
+      <span className="min-w-0">
+        <RichText text={note} />
+      </span>
     </span>
   )
+}
+
+/** Whether the block shape stacks a value under its label instead of putting it
+    at the end of the label's line: a sentence of prose, or the note under a
+    verdict's glyph. A word, or a verdict with nothing after it, stays inline. */
+function isParagraph(raw: string | undefined, verdicts?: boolean) {
+  const { note } = verdicts ? readVerdict(raw) : readStateCell(raw)
+  return plainText(note).length > INLINE_MAX
 }
 
 /** A cell is a number when it reads as one — a figure, a currency, a percent,
@@ -90,17 +121,25 @@ export function numericColumns(columns: string[], rows: string[][]) {
   })
 }
 
-/** Each column's share of the width, from what it holds. Left to the browser's
-    auto layout, a short name column beside two prose columns was squeezed until
-    "Two rounds" broke across two lines; weighting by the average cell length
-    gives prose the room it needs and a name column at least its longest name
-    (up to a cap, past which it may wrap like anything else). */
+/** Each column's share of the width, as a class the grid applies as a
+    `<colgroup>`. Left to the browser's auto layout a short name column and two
+    prose columns came out roughly equal, which wrapped a three-word name over
+    four lines while the prose it was compared against broke mid-phrase. Weighting
+    by the average cell length gives prose the room it needs and a name column at
+    least its longest name, up to a cap past which it may wrap like anything else.
+
+    A prose column is also never given less than `MIN_PROSE` — the average is
+    dragged down by the short cells of a long column, and a column whose mean is
+    "No" would otherwise be sized for "No". */
+const MIN_PROSE = 22
 function columnWidths(columns: string[], rows: string[][]) {
   const weights = columns.map((column, c) => {
     const lengths = rows.map((row) => plainText((row[c] ?? "").trim()).length).filter((n) => n > 0)
     const average = lengths.length ? lengths.reduce((a, b) => a + b, 0) / lengths.length : 0
     const longest = lengths.length ? Math.max(...lengths) : 0
-    const floor = c === 0 ? Math.min(longest, 18) : Math.min(longest, 8)
+    /* The name column is capped where a phrase reads best; a value column is
+       held up to the width its prose is worth reading at. */
+    const floor = c === 0 ? Math.min(longest, 18) : Math.min(longest, MIN_PROSE)
     return Math.min(60, Math.max(average, floor, plainText(column).length, 6))
   })
   const total = weights.reduce((a, b) => a + b, 0)
@@ -149,22 +188,43 @@ export const Table = defineComponent({
                     {(row[0] ?? "").trim() ? <ToneCell raw={row[0]} tones={props.tones} verdicts={props.verdicts} /> : "–"}
                   </p>
                   {facts.length > 0 && (
-                    <dl className="min-w-0 space-y-0.5">
-                      {facts.map((fact) => (
-                        <div key={fact.index} className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3">
-                          <dt className={cn(LABEL, "min-w-0")}>{fact.column}</dt>
-                          <dd
+                    <dl className="min-w-0 space-y-1">
+                      {facts.map((fact) => {
+                        /* A word sits at the end of its label's line; a
+                           paragraph goes under the label at the label's own
+                           left edge (the doc comment's whole argument). */
+                        const block = isParagraph(fact.value, props.verdicts)
+                        return (
+                          <div
+                            key={fact.index}
                             className={cn(
-                              BODY,
-                              "ms-auto min-w-0 text-end",
-                              muted && "text-muted-foreground",
-                              numeric[fact.index] && !toned(row, fact.index) && "tabular-nums"
+                              "min-w-0",
+                              block ? "flex flex-col gap-0.5" : "flex flex-wrap items-baseline justify-between gap-x-3"
                             )}
                           >
-                            <ToneCell raw={fact.value} tones={props.tones} verdicts={props.verdicts} />
-                          </dd>
-                        </div>
-                      ))}
+                            <dt className={cn(LABEL, "min-w-0")}>{fact.column}</dt>
+                            <dd
+                              className={cn(
+                                BODY,
+                                "min-w-0",
+                                block
+                                  ? "text-start"
+                                  : cn(
+                                      "ms-auto text-end",
+                                      muted && "text-muted-foreground",
+                                      numeric[fact.index] && !toned(row, fact.index) && "tabular-nums"
+                                    )
+                              )}
+                            >
+                              {/* The cell draws its own chip and note either way:
+                                  a state stacked over its words is the same
+                                  reading here as in the grid, and a verdict keeps
+                                  its glyph rather than dropping to the note. */}
+                              <ToneCell raw={fact.value} tones={props.tones} verdicts={props.verdicts} />
+                            </dd>
+                          </div>
+                        )
+                      })}
                     </dl>
                   )}
                 </li>
@@ -176,6 +236,13 @@ export const Table = defineComponent({
             still wider than the panel scrolls inside the turn rather than widening it. */}
         <div className={cn("w-full min-w-0", stacked && "hidden @panel-sm:block")}>
           <UiTable>
+            {/* The widths are the columns' own reading of their content, which
+                auto layout does not arrive at on its own. */}
+            <colgroup>
+              {props.columns.map((_, index) => (
+                <col key={index} style={{ width: widths[index] }} />
+              ))}
+            </colgroup>
             {props.header !== false && (
               <TableHeader>
                 <TableRow className="border-rule hover:bg-transparent">
@@ -198,8 +265,12 @@ export const Table = defineComponent({
                       key={cellIndex}
                       className={cn(
                         BODY,
-                        "min-w-24 px-3 py-2.5 align-top break-words whitespace-normal @panel-sm:px-4",
-                        numeric[cellIndex] && !toned(row, cellIndex) && "min-w-0 text-end whitespace-nowrap tabular-nums",
+                        "px-3 py-2.5 align-top break-words whitespace-normal @panel-sm:px-4",
+                        /* An end-aligned figure is a word and may keep its line;
+                           prose gets `break-words` and the cell's own edge. */
+                        numeric[cellIndex] &&
+                          !toned(row, cellIndex) &&
+                          "text-end whitespace-nowrap tabular-nums",
                         muted && "text-muted-foreground",
                         cellIndex === 0 && !muted && "font-semibold"
                       )}
