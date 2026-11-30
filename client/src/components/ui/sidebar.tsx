@@ -351,8 +351,19 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
   return (
     <main
       data-slot="sidebar-inset"
+      /* The inset card's `shadow-sm` is deliberately absent: the inset layout
+         makes this element `background-color: transparent` (`index.css`, "The
+         inset layout"), which leaves a shadow painting round a box with no fill
+         under it — a bare gradient hairline down the seam where the rail meets
+         the column, top margin to foot. It does not read as depth, because there
+         is no raised surface it belongs to; it reads as a line, and it is the
+         one edge the inset arrangement never asked for. The air round the card
+         (`m-2`) is what separates it from the rail, and each group's content
+         carries its own edge. Measured, not eyeballed: at 900px the seam held a
+         full-height column of 2–3 levels of darkening that no other border
+         matched, and removing this class removed it. */
       className={cn(
-        "relative flex w-full flex-1 flex-col bg-background md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-2",
+        "relative flex w-full flex-1 flex-col bg-background md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-2",
         className
       )}
       {...props}
