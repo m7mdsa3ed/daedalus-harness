@@ -104,6 +104,21 @@ function Readings({ counts }: { counts: RailCounts }) {
   )
 }
 
+/** A project's mark at rail size, in a frame that owns its edge. The shared
+    `EntityIcon` look (a contained picture on a white disc, 1px of padding,
+    an outer 10% ring) leaves a white fringe round a logo that is already a
+    filled circle and no visible rim on a dark rail. Here the picture fills
+    and is clipped by the frame, and an inset hairline drawn over it gives
+    every mark the same crisp edge: a light logo on a light rail, a dark logo
+    on a dark one. */
+function ProjectMark({ project }: { project: RailProject["project"] }) {
+  return (
+    <span className="relative grid size-[calc(var(--rail-item,2.5rem)*0.7)] shrink-0 overflow-hidden rounded-full bg-white after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-foreground/15 after:ring-inset">
+      <ProjectIcon project={project} className="size-full rounded-none object-contain p-0 ring-0" />
+    </span>
+  )
+}
+
 function RailItem({
   label,
   hint,
@@ -296,7 +311,7 @@ export function RailBar({
                 className="harness-item-in text-[calc(var(--rail-item,2.5rem)*0.55)]"
                 style={stagger(firstBatch.current?.get(project.id) ?? 0)}
               >
-                <ProjectIcon project={project} className="size-[calc(var(--rail-item,2.5rem)*0.7)]" />
+                <ProjectMark project={project} />
               </RailItem>
             )
           })}

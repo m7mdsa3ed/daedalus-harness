@@ -1046,7 +1046,12 @@
   background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
-  animation: harness-shimmer 1.8s linear infinite;
+  /* Stepped, not linear: a background clipped to text is not composited, so
+     every frame of the sweep is a main-thread paint of each shimmering line.
+     30 steps per cycle (~16fps at 1.8s) still reads as a sweep and measured
+     ~70% less paint+raster than repainting at the display's rate, which is
+     what made a busy page lag while turns ran. */
+  animation: harness-shimmer 1.8s steps(30) infinite;
 }
 
 /* A button whose click is running (`actionClass`): an arc travels its border.

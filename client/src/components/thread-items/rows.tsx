@@ -463,8 +463,10 @@ export const ToolRun = React.memo(function ToolRun({
                this clip stays `hidden` whenever the opening animation did not
                run (a run already open on mount) — so the clip carries the
                widest bleed's room itself. At 4px a batch nested here lost the
-               ring down its left and right edges. */
-            className="-mx-2 overflow-hidden px-2"
+               ring down its left and right edges. `-mb-1 pb-1` is the same room
+               below: a framed group as the last row drew its ring past the
+               clip's bottom and lost its bottom edge. */
+            className="-mx-2 -mb-1 overflow-hidden px-2 pb-1"
           >
             {/* The rail's spacing lives inside the clip, so it collapses with it.
                 A batch keeps the rail and its indent; its wash is the frame's. */}
@@ -724,8 +726,10 @@ const WorkFoldRow = React.memo(function WorkFoldRow({
                this clip stays `hidden` whenever the opening animation did not
                run (a run already open on mount) — so the clip carries the
                widest bleed's room itself. At 4px a batch nested here lost the
-               ring down its left and right edges. */
-            className="-mx-2 overflow-hidden px-2"
+               ring down its left and right edges. `-mb-1 pb-1` is the same room
+               below: a framed group as the last row drew its ring past the
+               clip's bottom and lost its bottom edge. */
+            className="-mx-2 -mb-1 overflow-hidden px-2 pb-1"
           >
             {/* The rail's spacing lives inside the clip, so it collapses with it. */}
             <div className={RUN_RAIL_CLASS}>
