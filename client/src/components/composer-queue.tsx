@@ -6,6 +6,9 @@ import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type D
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
 import {
+  ChevronRightIcon,
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
   CornerDownRightIcon,
   GripVerticalIcon,
   ImageIcon,
@@ -78,6 +81,21 @@ export function ComposerQueue({
       return next
     })
   const [busy, setBusy] = React.useState(false)
+  /* ── One fold for the whole list ──
+     Each row folds on its own (its chevron), and this is the reader's "open
+     them all" over that: a counter, not a boolean, so a row remembers the
+     answer it was given until the next one. Keyed off `queueCollapsed`, so a
+     reader who keeps their queue open is not re-collapsed by a list that
+     merely re-rendered — the mode is the option's, the temporary answer is
+     this counter's. */
+  const { queueCollapsed } = useLayoutOptionsContext()
+  const [override, setAll] = React.useState<{ option: boolean; open: boolean } | null>(null)
+  /* The override belongs to the setting it was made under: turn the option on
+     and every row folds again, because the reader just said how they want the
+     list drawn. Without this the "Open all" they clicked once would follow
+     them into every later thread of this device. */
+  const expanded = override && override.option === queueCollapsed ? override.open : !queueCollapsed
+  const foldAll = (open: boolean) => setAll({ option: queueCollapsed, open })
   if (count === 0) return null
 
   /* A failed connection can act on nothing; an archived thread has no process
@@ -113,6 +131,23 @@ export function ComposerQueue({
           Up next
         </h3>
         <div className="flex items-center gap-2">
+          {/* Open or fold every row at once — the glyph alone, because this
+              header already carries a count and "Send all" and stands over a
+              composer that is often half a panel wide. Not drawn for a single
+              row: there is nothing to do it to. */}
+          {count > 1 && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="text-muted-foreground"
+              aria-expanded={expanded}
+              aria-label={expanded ? "Fold every queued message" : "Open every queued message"}
+              title={expanded ? "Fold every queued message" : "Open every queued message"}
+              onClick={() => foldAll(!expanded)}
+            >
+              {expanded ? <ChevronsDownUpIcon /> : <ChevronsUpDownIcon />}
+            </Button>
+          )}
           {editable.length > 1 && (
             <Button
               variant="ghost"
@@ -150,6 +185,7 @@ export function ComposerQueue({
                 selected={picked.has(item.id)}
                 onToggle={editable.length > 1 && !steers.includes(item) ? () => toggle(item.id) : undefined}
                 sortable={sortable && !steers.includes(item)}
+                opened={expanded}
               />
             ))}
           </ol>
@@ -171,6 +207,7 @@ function QueuedMessageRow({
   selected,
   onToggle,
   sortable,
+  opened,
 }: {
   item: QueuedMessage
   /** The first row the turn's end will send — the first that is not a steer. */
@@ -186,6 +223,10 @@ function QueuedMessageRow({
   onToggle?: () => void
   /** Draws the grip. A steer never has one: it is already on the wire. */
   sortable: boolean
+  /** The list's answer for this row's fold, from "Open all"/"Fold all".
+      A row opens and closes on its own chevron too; this is what the header
+      sets, and a new one overrides whatever the row was last left at. */
+  opened: boolean
 }) {
   /* Which action is running, so its own button wears the ring and spinner. */
   const [action, setBusy] = React.useState<"steer" | "send" | "edit" | "remove" | false>(false)
@@ -194,6 +235,18 @@ function QueuedMessageRow({
     id: item.id,
     disabled: !sortable,
   })
+
+  /* ── This row's fold ──
+     The row's own chevron is the door, and the list's "Open all" is the other:
+     `opened` is the option plus the header's override, so a row follows it
+     until the reader clicks its own chevron, which is what `mine` holds. Held
+     per row, not per list, because opening one message is the common case —
+     you read the one you are about to change and leave the rest folded. */
+  const [mine, setMine] = React.useState<{ list: boolean; open: boolean } | null>(null)
+  /* The row's own answer belongs to the list answer it was made against: a
+     new "Open all" or "Fold all", or the option changing, overrules whatever
+     this row was left at. */
+  const open = mine && mine.list === opened ? mine.open : opened
 
   const run = (which: "steer" | "send" | "remove", op: Promise<unknown>) => {
     setBusy(which)
@@ -220,6 +273,7 @@ function QueuedMessageRow({
       ref={setNodeRef}
       style={{ transform: CSS.Transform.toString(transform), transition }}
       aria-busy={busy || undefined}
+      data-open={open ? "" : undefined}
       className={cn(
         /* Every row is waiting on the agent — a steer for the next step
            boundary, a queued one for the turn's end — so each wears the busy
@@ -274,6 +328,22 @@ function QueuedMessageRow({
           {item.steer && <SentSteerWarning />}
           <span aria-hidden className="size-0.5 shrink-0 rounded-full bg-muted-foreground/40" />
           <Timestamp at={item.createdAt} className="shrink-0 text-xs text-muted-foreground" />
+          {/* The fold. In the head, at the end of the words it opens, so the
+              row reads "1:02 PM · Queued … ▸" — the message is the sentence,
+              and this is what asks for the rest of it. */}
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-label={open ? "Fold this message" : "Open this message"}
+            title={open ? "Fold this message" : "Open this message"}
+            className="-me-1 flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-background/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+            onClick={(event) => {
+              event.stopPropagation()
+              setMine({ list: opened, open: !open })
+            }}
+          >
+            <ChevronRightIcon aria-hidden className={cn("size-3.5 transition-transform duration-200", open && "rotate-90")} />
+          </button>
         </div>
         {!item.steer && (
           <div className="ms-auto flex flex-wrap items-center justify-end gap-1">
@@ -332,25 +402,53 @@ function QueuedMessageRow({
           </div>
         )}
       </div>
-      <div dir={dominantTextDir(item.text)} className="min-w-0 break-words px-1 text-sm text-muted-foreground">
-        {item.attachments && item.attachments.length > 0 && (
-          <QueuedAttachments
-            attachments={item.attachments}
-            removable={canEdit && !busy}
-            onRemove={(id) =>
-              run(
-                "remove",
-                actions.queueUpdate(
-                  sessionId,
-                  item.id,
-                  item.text,
-                  (item.attachments ?? []).filter((ref) => ref.id !== id).map((ref) => ref.id)
-                )
-              )
-            }
-          />
+      {/* ── The message ──
+          Folded, this is one clipped line of the words and the attachments are
+          a count, because the row exists to tell you which message is waiting
+          and the one after it has to stay in reach. Open, it is the whole
+          thing, pictures included.
+
+          The attachments come second: a message that is only pictures (no
+          words) still has a line to clip, and `UserMessageText` on an empty
+          string draws nothing — so the collapsed line would have been blank
+          with the tiles hidden above it. A row with no text at all says how
+          many pictures it is instead of clipping nothing. */}
+      <div
+        dir={dominantTextDir(item.text)}
+        className={cn("min-w-0 break-words px-1 text-sm text-muted-foreground", !open && "truncate")}
+      >
+        {open ? (
+          <>
+            {item.text.trim() === "" && item.attachments && item.attachments.length > 0 && (
+              <p className="mb-1 truncate">{attachmentLine(item)}</p>
+            )}
+            {item.attachments && item.attachments.length > 0 && (
+              <QueuedAttachments
+                attachments={item.attachments}
+                removable={canEdit && !busy}
+                onRemove={(id) =>
+                  run(
+                    "remove",
+                    actions.queueUpdate(
+                      sessionId,
+                      item.id,
+                      item.text,
+                      (item.attachments ?? []).filter((ref) => ref.id !== id).map((ref) => ref.id)
+                    )
+                  )
+                }
+              />
+            )}
+            <UserMessageText text={item.text} />
+          </>
+        ) : (
+          <>
+            <span className="block truncate">{item.text.trim() ? <UserMessageText text={item.text} /> : attachmentLine(item)}</span>
+            {item.attachments && item.attachments.length > 0 && item.text.trim() && (
+              <span className="sr-only">{attachmentLine(item)}</span>
+            )}
+          </>
         )}
-        <UserMessageText text={item.text} />
       </div>
     </li>
   )
@@ -411,6 +509,21 @@ function QueuedTaskNotification({ task }: { task: TaskNotification }) {
     A picture is drawn as a thumbnail, the way the composer's chip and the sent
     bubble draw it — a queued screenshot named only "shot.png" is not what the
     reader is checking. Everything else stays a named badge. */
+/** What a folded row says about what rides with it: "2 images", "1 file",
+    "2 images and 1 file". The words of the message are the line; this is the
+    count that would otherwise be three 56px tiles the fold has to hide. */
+function attachmentLine(item: QueuedMessage) {
+  const all = item.attachments ?? []
+  const images = all.filter((ref) => ref.mimeType.startsWith("image/")).length
+  const files = all.length - images
+  const part = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+  const said = [
+    images > 0 && part(images, "image", "images"),
+    files > 0 && part(files, "file", "files"),
+  ].filter(Boolean)
+  return said.length === 0 ? "" : said.join(" and ")
+}
+
 function QueuedAttachments({
   attachments,
   removable,

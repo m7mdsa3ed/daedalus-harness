@@ -70,6 +70,7 @@ import {
   History,
   Info,
   ListFilter,
+  ListTodoIcon,
   Pin,
   ArrowUpDown,
   UserRound,
@@ -279,6 +280,17 @@ const TRANSCRIPT_GROUPS: Omit<Category, "scope">[] = [
         title: "Token usage",
         description:
           "What each finished turn cost, under it — and the same figure on every workflow step and subagent. Only what the agent reports: a runtime that does not meter tokens shows none.",
+      },
+      {
+        /* A queue row is a message and its pictures, and up to a handful of
+           them stand over the composer while a turn runs — taller than the box
+           they wait for. Folded, each is its head and one line; the row's own
+           chevron opens it, and the queue's header does all of them. */
+        key: "queueCollapsed",
+        icon: ListTodoIcon,
+        title: "Fold queued messages",
+        description:
+          "Draw each message waiting above the composer as its head and one line of its words, with a chevron that opens it. Off, every queued message shows in full. The queue's own Open all / Fold all does the same for the whole list either way.",
       },
       {
         key: "showConfigNotices",
@@ -801,6 +813,17 @@ const INTERFACE_GROUPS: Category[] = [
         icon: UserRound,
         title: "Agent mark",
         description: "The agent's mark at the start of each row.",
+      },
+      {
+        /* Beside the agent's, not instead of it: a row is one (profile, agent)
+           pair in one project, and the two marks are the pair a chat tab's
+           face already wears. Off by default — the title is what the row is
+           for, and a second disc costs it width on a phone. */
+        key: "sidebarProjectIcon",
+        icon: FolderOpen,
+        title: "Project mark",
+        description:
+          "The project's mark beside the agent's, on each thread's row — the same pair a chat tab wears. A project with no logo draws its initial.",
       },
       {
         key: "sidebarShowAge",

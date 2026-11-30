@@ -278,6 +278,11 @@ export interface LayoutOptions {
    *  still takes the whole report, which is why this can be off by default
    *  without losing the words. */
   showStatusDetail: boolean
+  /** Queue rows sit above the composer, and each one is a message with its
+      attachments — taller than the list they wait in. Collapsed, a message is
+      its head row and one line of its words; the row's own chevron opens it,
+      and the queue's header opens every row at once. */
+  queueCollapsed: boolean
   /** What each turn, workflow step and subagent spent, in tokens. */
   showTokens: boolean
   /** Drop the row entrance animation and the running-turn shimmer. */
@@ -417,6 +422,7 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   showConfigNotices: true,
   showStatusDetail: false,
   showTokens: false,
+  queueCollapsed: true,
   calmMotion: false,
   steerRingGradient: false,
   answersOnly: false,
