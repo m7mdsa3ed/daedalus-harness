@@ -1,15 +1,4 @@
-// Self-check for the replay windowing in src/session-journal.ts — the math
-// index.ts warns is version-sensitive, pinned as behavior:
-//   - the window and every page are counted in steps (turns), and a cut is only
-//     ever made at a journaled `turn_started` seq — never mid-turn
-//   - `windowStart` applies two budgets, steps first then bytes, whichever
-//     binds first; one enormous turn is sent whole rather than the cut breaking
-//     the turn-boundary rule
-//   - the revive case: a log refilled by `session/load` does NOT begin with a
-//     `turn_started`, and the window is applied only when a turn is genuinely
-//     withheld — otherwise the whole log (that head included) replays from 0
-//   - `earlierPage` pages whole turns backwards, and the page that reaches the
-//     oldest turn extends to seq 0 so the revive head is never stranded
+// Self-check for the replay reader in src/session-journal.ts, pinned as behavior:
 //   - `replayFrames` cuts frames on count or bytes, respects the `to` bound the
 //     `attached` event names, and degrades to one event per message for a
 //     client that did not opt into bulk
@@ -23,7 +12,7 @@ rmSync(process.env.DAEDALUS_DATA_DIR!, { recursive: true, force: true });
 const { db, schema } = await import("../src/db/index.js");
 const { SessionJournal } = await import("../src/session-journal.js");
 type JournalOwner = import("../src/session-journal.js").JournalOwner;
-const { EARLIER_PAGE_STEPS, REPLAY_CHUNK_BYTES, REPLAY_CHUNK_SIZE } = await import(
+const { REPLAY_CHUNK_BYTES, REPLAY_CHUNK_SIZE } = await import(
   "../src/protocol.js"
 );
 type ThreadEvent = import("../src/protocol.js").ThreadEvent;
@@ -107,15 +96,6 @@ function turn(session: JournalOwner, n: number, chunks = 1, size = 10): void {
   journal.append(session, { ev: "turn_ended", turnId: `t${n}`, stopReason: "end_turn" } as unknown as ThreadEvent);
 }
 
-/** The stored byte size of everything from `from` on — `length(payload)` over
-    the same rows the window function reads, computed independently. */
-async function tailBytes(sessionId: string, from: number): Promise<number> {
-  return (await journal.eventsFrom(sessionId, from)).reduce(
-    (sum, event) => sum + JSON.stringify(event).length,
-    0,
-  );
-}
-
 console.log("session-journal");
 
 await test("append stamps a monotonic seq and reads flush the buffer first", async () => {
@@ -131,146 +111,10 @@ await test("append stamps a monotonic seq and reads flush the buffer first", asy
   assert.deepEqual((await events).map((e) => e.seq), [0, 1]);
 });
 
-await test("turn arithmetic: turnCount / turnStartAt / countTurnsBefore agree", async () => {
-  const s = await owner();
-  for (let n = 0; n < 4; n += 1) turn(s, n, 2);
-  assert.equal(await journal.turnCount(s.id), 4);
-  // Each turn is 4 events (started, 2 chunks, ended).
-  assert.equal(await journal.turnStartAt(s.id, 0), 0);
-  assert.equal(await journal.turnStartAt(s.id, 2), 8);
-  assert.equal(await journal.turnStartAt(s.id, 4), null, "past the end is null, not a guess");
-  assert.equal(await journal.countTurnsBefore(s.id, 0), 0);
-  assert.equal(await journal.countTurnsBefore(s.id, 8), 2);
-  assert.equal(await journal.countTurnsBefore(s.id), 4, "omitted is every turn, not a sentinel");
-});
-
-await test("the step budget cuts at a turn_started, and only when a turn is withheld", async () => {
-  const s = await owner();
-  for (let n = 0; n < 10; n += 1) turn(s, n);
-  const cut = await journal.windowStart(s.id, 3, Number.MAX_SAFE_INTEGER);
-  assert.equal(cut, await journal.turnStartAt(s.id, 7), "the newest 3 turns, from a turn boundary");
-  assert.equal(await journal.countTurnsBefore(s.id, cut), 7, "what `earlier` will report");
-  // A window at least as wide as the log withholds nothing and says 0.
-  assert.equal(await journal.windowStart(s.id, 10, Number.MAX_SAFE_INTEGER), 0);
-  assert.equal(await journal.windowStart(s.id, 60, Number.MAX_SAFE_INTEGER), 0);
-});
-
-await test("the byte budget binds when the steps do not", async () => {
-  const s = await owner();
-  turn(s, 0, 1, 60_000); // one fat turn — a build log
-  for (let n = 1; n < 5; n += 1) turn(s, n, 1, 10); // four ordinary ones
-  const cut = await journal.windowStart(s.id, 60, 30_000);
-  assert.equal(cut, await journal.turnStartAt(s.id, 1), "the fat turn is what gets withheld");
-  assert.ok((await tailBytes(s.id, cut)) <= 30_000, "what is sent fits the budget");
-  assert.ok((await tailBytes(s.id, 0)) > 30_000, "what was cut did not");
-  assert.equal(await journal.countTurnsBefore(s.id, cut), 1);
-});
-
-await test("steps are applied first, so the byte pass never widens past the step floor", async () => {
-  const s = await owner();
-  turn(s, 0, 1, 60_000);
-  for (let n = 1; n < 5; n += 1) turn(s, n, 1, 10);
-  // Steps allow only the newest 2; bytes would have allowed turns 1-4. The
-  // narrower answer wins — whichever budget binds first.
-  const cut = await journal.windowStart(s.id, 2, 30_000);
-  assert.equal(cut, await journal.turnStartAt(s.id, 3));
-});
-
-await test("one enormous turn is sent whole rather than the cut breaking the turn rule", async () => {
-  const s = await owner();
-  for (let n = 0; n < 3; n += 1) turn(s, n, 1, 10);
-  turn(s, 3, 4, 50_000); // the newest turn alone busts the budget
-  const cut = await journal.windowStart(s.id, 60, 20_000);
-  // Not a blank transcript, and not a cut inside the turn: the newest
-  // turn_started, budget missed rather than rule broken.
-  assert.equal(cut, await journal.turnStartAt(s.id, 3));
-  assert.ok((await tailBytes(s.id, cut)) > 20_000);
-});
-
-await test("revive: a log that is all head (no turn_started) replays whole from 0", async () => {
-  // What `session/load` refills the journal with: the prior conversation as
-  // updates, with no turn boundaries in it at all.
-  const s = await owner();
-  for (let i = 0; i < 20; i += 1) journal.append(s, update(`loaded ${i}`));
-  assert.equal(await journal.windowStart(s.id, 5, Number.MAX_SAFE_INTEGER), 0);
-  assert.equal(await journal.countTurnsBefore(s.id), 0, "`earlier` says 0 too");
-});
-
-await test("revive: a head plus one turn inside the window replays whole — the regression", async () => {
-  // The exact bug the comment in windowStart names: jumping unconditionally to
-  // "the first turn of the window" replayed from the turn's seq and dropped
-  // everything the load had put back, while `earlier` said 0 so nothing
-  // offered it back either.
-  const s = await owner();
-  for (let i = 0; i < 20; i += 1) journal.append(s, update(`loaded ${i}`));
-  turn(s, 0);
-  assert.equal(await journal.turnStartAt(s.id, 0), 20, "the one turn starts past the head");
-  assert.equal(await journal.windowStart(s.id, 60, Number.MAX_SAFE_INTEGER), 0, "nothing is withheld, so no cut");
-});
-
-await test("revive: when the window does cut, the head belongs to the oldest page", async () => {
-  const s = await owner();
-  for (let i = 0; i < 20; i += 1) journal.append(s, update(`loaded ${i}`));
-  for (let n = 0; n < 6; n += 1) turn(s, n);
-  const cut = await journal.windowStart(s.id, 2, Number.MAX_SAFE_INTEGER);
-  assert.equal(cut, await journal.turnStartAt(s.id, 4), "a real cut: two turns shown, four withheld");
-  assert.equal(await journal.countTurnsBefore(s.id, cut), 4);
-  // Paging back from the cut reaches the oldest turn, and that page extends to
-  // seq 0: the head is not a turn, so it can never be a page of its own.
-  const page = await journal.earlierPage(s.id, cut);
-  assert.equal(page.earlier, 0, "no whole turns behind this page");
-  assert.equal(page.from, 0, "the head came along");
-  const stored = (await journal.eventsFrom(s.id, 0, cut)).map(chunkText).join("");
-  assert.equal(
-    page.events.map(chunkText).join(""),
-    stored,
-    "every character below the cut, exactly once — merged, not dropped",
-  );
-  assert.equal(page.events.at(-1)!.seq, cut - 1, "and it runs right up to the cut");
-});
-
-await test("earlierPage pages whole turns and counts what is still behind", async () => {
-  const s = await owner();
-  const total = EARLIER_PAGE_STEPS + 5;
-  for (let n = 0; n < total; n += 1) turn(s, n);
-  const before = (await journal.turnStartAt(s.id, total - 1))!;
-  const page = await journal.earlierPage(s.id, before);
-  // A full page of whole turns, newest-first capped then re-ordered.
-  assert.equal(page.earlier, total - 1 - EARLIER_PAGE_STEPS);
-  assert.equal(page.from, await journal.turnStartAt(s.id, total - 1 - EARLIER_PAGE_STEPS));
-  assert.equal(page.events[0].seq, page.from, "a turn_started is never merged, so it keeps its seq");
-  assert.equal(page.events[0].ev, "turn_started", "a page begins at a turn's opening event");
-  assert.equal((await page).events.at(-1)!.seq, before - 1, "and runs right up to `before`");
-  // The next page back is the last one and takes the head (seq 0) along.
-  const last = await journal.earlierPage(s.id, page.from);
-  assert.equal(last.earlier, 0);
-  assert.equal(last.from, 0);
-});
-
-await test("earlierPage takes the page size it is asked for", async () => {
-  const s = await owner();
-  for (let n = 0; n < 6; n += 1) turn(s, n);
-  const before = (await journal.turnStartAt(s.id, 5))!;
-  const page = await journal.earlierPage(s.id, before, 2);
-  assert.equal(page.from, await journal.turnStartAt(s.id, 3), "two whole turns, not the default page");
-  assert.equal(page.earlier, 3, "and the turns behind them are still counted");
-  // A page is never empty: a size below one clamps rather than withholding a
-  // turn the client would then be told about and never offered.
-  const one = await journal.earlierPage(s.id, before, 0);
-  assert.equal(one.from, await journal.turnStartAt(s.id, 4), "zero clamps to one turn");
-});
-
-await test("earlierPage at the head of the log is empty, not an error", async () => {
-  const s = await owner();
-  turn(s, 0);
-  assert.deepEqual(await journal.earlierPage(s.id, 0), { events: [], from: 0, earlier: 0 });
-  assert.deepEqual(await journal.earlierPage(s.id, -1), { events: [], from: 0, earlier: 0 });
-});
-
 await test("replayFrames respects the `to` bound the attached event names", async () => {
   const s = await owner();
   for (let n = 0; n < 3; n += 1) turn(s, n);
-  const to = (await journal.turnStartAt(s.id, 2))!;
+  const to = 6; // three rows a turn, so turn 2 opens at seq 6
   const frames = await collect(journal.replayFrames(s.id, 0, true, to));
   const events = frames.flatMap((f) => (JSON.parse(f) as { events: { seq: number }[] }).events);
   assert.equal(events.length, to, "everything before the bound");
@@ -443,24 +287,6 @@ await test("a run never crosses a turn boundary", async () => {
   );
 });
 
-await test("the byte budget measures what the wire carries, not the envelope", async () => {
-  /* The regression this is pinned against: 81,686 thought chunks holding
-     0.33MB of text inside 15.1MB of envelope. Counted as stored, a turn like
-     this busts every budget and is withheld; counted as sent, it is a page of
-     prose. */
-  const s = await owner();
-  turn(s, 0, 1, 10);
-  journal.append(s, { ev: "turn_started", turnId: "t1" } as unknown as ThreadEvent);
-  for (let i = 0; i < 2_000; i += 1) journal.append(s, update("wor")); // 6KB of text, ~200KB of rows
-  journal.append(s, { ev: "turn_ended", turnId: "t1", stopReason: "end_turn" } as unknown as ThreadEvent);
-  assert.ok((await tailBytes(s.id, 0)) > 100_000, "as stored, far past the budget");
-  assert.equal(
-    await journal.windowStart(s.id, 60, 100_000),
-    0,
-    "as sent it is 6KB, so nothing is withheld",
-  );
-});
-
 /* ---- seq is a position, not a count: a log may have gaps ---- */
 
 /** Delete rows by seq, the way compacting a closed turn will: what survives
@@ -493,16 +319,6 @@ await test("paging across gaps never sends a row twice", async () => {
   assert.deepEqual(seqs, expected, "every surviving row once, in order");
   const bounded = (await replayed(s.id, 0, REPLAY_CHUNK_SIZE + 7)).map((e) => e.seq);
   assert.deepEqual(bounded, expected.filter((i) => i < REPLAY_CHUNK_SIZE + 7), "and a bound past the first page holds");
-});
-
-await test("earlierPage reads whole turns across a gap", async () => {
-  const s = await owner();
-  for (let n = 0; n < 3; n += 1) turn(s, n, 4, 10); // 6 rows a turn
-  await punch(s.id, [7, 8, 9]); // three of turn 1's four chunks
-  const page = await journal.earlierPage(s.id, 12, 1);
-  assert.equal(page.from, 6);
-  assert.deepEqual(page.events.map((e) => e.ev), ["turn_started", "update", "turn_ended"]);
-  assert.deepEqual(page.events.map((e) => e.seq), [6, 10, 11], "the surviving chunk at its own seq");
 });
 
 /* ---- compaction: a closed turn's runs are written as the events they draw ---- */

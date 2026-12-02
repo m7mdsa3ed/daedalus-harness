@@ -73,8 +73,8 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   `bridge.answer` with no origin peer — the socket's own door, so a lost race is a 409.
 - **State is handed over on `caught_up`; only history is replayed.** The queue, the hold and
   a staged change are not journaled — and **the context reading is journaled and still not
-  the replay's to decide**: a window may hold no `usage_update` and a `load_earlier` page
-  holds older ones. The newest is the row's (`sessions.context`), said after the replay.
+  the replay's to decide**: a resume's delta may hold no `usage_update`. The newest is the
+  row's (`sessions.context`), said after the replay.
 - **A thread is opened over HTTP, and a socket is opened by an outgoing message and by
   nothing else.** Replay and the socket are one code path through the same `handle` switch —
   one parser, one set of callbacks. `ready()` is the one door to a live socket. **A dropped
@@ -99,9 +99,9 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   would send, at the run's **last** seq, and the rest of the run's rows go. **Seq gets gaps
   and is never renumbered**, so every reader moves by seq, never by row count. A resume whose
   cursor lands inside a compacted run (`compactedFrom < cursor`) is answered as a fresh
-  window. A replay holds `holdRead` for its length, and compaction never runs under one.
-  Downstream, what spans the log is counted in seqs and never in events: `EarlierPage.from`,
-  and the replay's progress. → `docs/plans/journal-compaction.md`.
+  replay from 0. A replay holds `holdRead` for its length, and compaction never runs under
+  one. Downstream, what spans the log is counted in seqs and never in events: the replay's
+  progress. → `docs/plans/journal-compaction.md`.
 - **A restart keeps the journal and drops the load's narration, not the other way round**
   (`restart.kept`): the clear is what made a setting change cost every peer a rebuild, and it
   took the turn boundaries `rewindPoint`, the turn rail and every window are read from with
@@ -115,11 +115,10 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   the client's `@daedalus/acp`. Import `acp` from there, never from the package. The version
   is pinned exactly in all three manifests.
 - **`session_config` is absolute — never make it a delta.** Replay start is *stated* on
-  `attached`, never inferred. **Windows and `load_earlier` pages are counted in steps
-  (turns), never events** — and a window opens at a turn boundary, so the gap above it comes
-  too, along with **every `!` command**: a shell row belongs to no turn, and one the reader ran
-  can never be something the replay withholds. Thread-scoped callbacks go through `send`, never
-  `dispatch`.
+  `attached`, never inferred. **A fresh attach replays the whole journal and a resume the
+  delta after the device's cursor — nothing is withheld and nothing is paged back**: the
+  windowed replay and `load_earlier` are removed. Thread-scoped callbacks go through `send`,
+  never `dispatch`.
 - **ACP schema is the source for modes, config options and usage** — render generically,
   never hardcode per-agent knowledge in the client.
 - **The client mints session ids and threads start as drafts**: no row and no agent until the

@@ -14,7 +14,6 @@ import {
   ReadingBubble,
   ReadingFace,
   Ring,
-  READING_LIST,
   ReadingPopoverContent,
 } from "@/components/composer/indicator"
 import { extractTodos, toolViewOf } from "@/lib/tools"
@@ -110,15 +109,14 @@ export function TodoIndicator({ thread }: { thread: ThreadState }) {
       <ReadingPopoverContent
         heading="Checklist"
         meta={`${completed}/${total}`}
+        className="max-h-[min(28rem,var(--available-height))] w-[min(26rem,calc(100vw-1.5rem))]"
       >
-        {/* The fixed popover owns the scroll; long checklists never take room
-            from the transcript, and the same row design appears in plan details.
-            The rows carry their own inset, so the list reaches the card's edge
-            and the marks stand under the heading. The popover is "where is it
-            now", so it is always the whole list, never a revision's changes. */}
-        <div className={cn("-mx-2", READING_LIST)}>
-          <TodoChecklist items={todos} />
-        </div>
+        {/* The popover shell is the one scroller: it is already capped and
+            overflow-y-auto, so a capped list inside it scrolled twice. The rows
+            carry their own inset, so the list reaches the card's edge and the
+            marks stand under the heading. The popover is "where is it now", so
+            it is always the whole list, never a revision's changes. */}
+        <TodoChecklist items={todos} className="-mx-2" />
       </ReadingPopoverContent>
     </Panel>
   )

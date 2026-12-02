@@ -101,8 +101,8 @@ export function personaSwitchBlock(persona: { name: string; prompt: string } | n
  *
  * A thread-level toggle rather than a persona: "offer me next prompts" is
  * orthogonal to "how to work". When on, the spawn's instruction text gains a
- * trailer asking the model to close each answer with 2–3 follow-up prompts in
- * one fenced block. The fence name is deliberately distinctive so the
+ * trailer asking the model to close each answer with a few follow-up prompts
+ * (`Title | message`, up to 6) in one fenced block. The fence name is deliberately distinctive so the
  * client's parser never mistakes a real code block for suggestions — and the
  * client strips the block from the painted transcript, so the trailer must
  * say the block carries no prose, only the prompts.
@@ -116,14 +116,14 @@ export function personaSwitchBlock(persona: { name: string; prompt: string } | n
 export const SUGGEST_FOLLOWUPS_FENCE = "suggest-prompts";
 
 /** Trailer appended to the spawn instructions while a thread wants suggestions. */
-export const SUGGEST_FOLLOWUPS_INSTRUCTIONS = `After your final answer, suggest 2-3 follow-up prompts the user might want to send next. Emit them as one fenced block named \`${SUGGEST_FOLLOWUPS_FENCE}\`, one prompt per line, with no other text inside the fence:
+export const SUGGEST_FOLLOWUPS_INSTRUCTIONS = `After your final answer, suggest follow-up prompts the user might want to send next — usually 2-4, up to 6 when the answer genuinely opens that many distinct directions. Emit them as one fenced block named \`${SUGGEST_FOLLOWUPS_FENCE}\`, one prompt per line, each line a short title, then " | ", then the full message, with no other text inside the fence:
 
 \`\`\`${SUGGEST_FOLLOWUPS_FENCE}
-<first follow-up prompt>
-<second follow-up prompt>
+<short title> | <the full message the user would send>
+<short title> | <the full message the user would send>
 \`\`\`
 
-Every prompt is a message the USER would type next, written so it can be sent as-is — a command or a question the user asks of you ("Show me the diff", "Merge the two servers via backup import", "What happens if two servers' projects conflict?"). Write them in the user's voice, never in yours. In particular, do not put your own questions to the user in the block: if you need their input to proceed, ask it in your answer's prose. Omit the block when no follow-up makes sense — for example when your answer has already asked the user what it needs to know, or nothing natural remains to suggest. Never put anything but follow-up prompts in it.`;
+The title is 2-6 words naming the direction ("Add regression tests", "Compare both approaches"). The message is what gets sent: one to three sentences that carry the specifics — which files, which behaviour, what to check or produce — so it stands on its own as a request, never a vague one-liner. Keep each line under 600 characters and never put a line break inside one. Every message is what the USER would type next, written so it can be sent as-is — a command or a question the user asks of you ("Merge the two servers via backup import, keeping the newer copy of any project both have", "What happens if two servers' projects conflict? Walk through the import path and name where it breaks."). Write them in the user's voice, never in yours. In particular, do not put your own questions to the user in the block: if you need their input to proceed, ask it in your answer's prose. Omit the block when no follow-up makes sense — for example when your answer has already asked the user what it needs to know, or nothing natural remains to suggest. Never put anything but follow-up prompts in it.`;
 
 /* ── Quick replies ──
  *

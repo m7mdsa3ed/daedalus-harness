@@ -21,6 +21,8 @@
 import * as React from "react"
 import {
   AlertTriangleIcon,
+  ArrowUpIcon,
+  HourglassIcon,
   InfoIcon,
   KeyboardIcon,
   LockIcon,
@@ -40,6 +42,7 @@ import {
   ResponsiveDialogTitle,
 } from "@/components/ui/responsive-dialog"
 import { Switch } from "@/components/ui/switch"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useConfirm } from "@/components/confirm-dialog"
 import {
   chordWarnings,
@@ -48,6 +51,7 @@ import {
   resetShortcut,
   setShortcutChords,
   setShortcutOverride,
+  useChords,
   useKeybindings,
   type ChordWarning,
 } from "@/lib/keybindings"
@@ -64,9 +68,11 @@ import { cn } from "@/lib/utils"
 import { Input } from "@/components/ui/input"
 import { Notice } from "@/components/notice"
 import { QUICK_ENTRY_DEFAULT, useQuickEntry } from "@/lib/desktop"
+import { CONFIG_STEER_CHOICES, setComposerPrefs, STEER_GRACE_CHOICES, useComposerPrefs } from "@/lib/composer-prefs"
+import { useFeature } from "@/lib/queries/surfaces"
 import { DataTable, TitleCell, type DataTableSort, type TableAction } from "@/components/ui/data-table"
 import type { ColumnDef } from "@/lib/table"
-import { Group, INSET, PageHeader, ROW_CONTROL, Row, Section, StatusBadge } from "./primitives"
+import { Group, INSET, PageHeader, ROW_CONTROL, Row, Section, Segmented, StatusBadge } from "./primitives"
 import { sectionMeta } from "./sections"
 
 /** The desktop shell is the one place a browser-reserved chord is free: the
@@ -451,6 +457,95 @@ function QuickEntryGroup() {
   )
 }
 
+const graceLabel = (ms: number) => (ms === 0 ? "None — steer at once" : `${ms / 1000} seconds`)
+const configSteerLabel = (ms: number | null) => (ms === null ? "Off — only Steer now" : graceLabel(ms))
+
+/** What a send does while a turn is running, and how long a steer can still be
+    taken back. Device-local composer preferences (lib/composer-prefs), here
+    because they decide what the Send and Steer keys listed below mean. */
+function SendingGroup() {
+  const prefs = useComposerPrefs()
+  const steerChord = formatChord(useChords("steer")[0] ?? "mod+enter")
+  /* An older server ignores the window and always waits its own five seconds. */
+  const graceLive = useFeature("steerDelay")
+  const configSteerLive = useFeature("stagedSteer")
+  return (
+    <Group label="Sending while the agent works" hint="Stored on this device">
+      <Row
+        icon={ArrowUpIcon}
+        title="Send button and Enter"
+        subtitle={
+          prefs.busySend === "steer"
+            ? `Steer: the message joins the running turn at its next step. ${steerChord} queues it instead.`
+            : `Queue: the message waits for the running turn to finish. ${steerChord} steers it instead.`
+        }
+      >
+        <Segmented
+          label="Send while the agent works"
+          value={prefs.busySend}
+          onChange={(busySend) => setComposerPrefs({ busySend })}
+          options={[
+            { value: "queue", label: "Queue" },
+            { value: "steer", label: "Steer" },
+          ]}
+        />
+      </Row>
+      <Row
+        icon={HourglassIcon}
+        title="Steer grace window"
+        subtitle={
+          graceLive
+            ? "How long a steer waits as an editable queue row — edit it, remove it or press Escape to take it back — before it reaches the agent."
+            : "This server always waits 5 seconds; update it to choose."
+        }
+      >
+        <Select
+          value={String(prefs.steerGraceMs)}
+          disabled={!graceLive}
+          onValueChange={(value) => setComposerPrefs({ steerGraceMs: Number(value) })}
+        >
+          <SelectTrigger className={ROW_CONTROL} aria-label="Steer grace window">
+            <SelectValue>{graceLabel(prefs.steerGraceMs)}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {STEER_GRACE_CHOICES.map((ms) => (
+              <SelectItem key={ms} value={String(ms)}>
+                {graceLabel(ms)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Row>
+      <Row
+        icon={HourglassIcon}
+        title="Settings change grace window"
+        subtitle={
+          configSteerLive
+            ? "How long a setting picked while the agent works waits on its card — Cancel it or Steer now — before what the running turn can take is steered in. The rest waits for your next send."
+            : "This server never steers a settings change by itself; update it to choose."
+        }
+      >
+        <Select
+          value={String(prefs.configSteerMs)}
+          disabled={!configSteerLive}
+          onValueChange={(value) => setComposerPrefs({ configSteerMs: value === "null" ? null : Number(value) })}
+        >
+          <SelectTrigger className={ROW_CONTROL} aria-label="Settings change grace window">
+            <SelectValue>{configSteerLabel(prefs.configSteerMs)}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {CONFIG_STEER_CHOICES.map((ms) => (
+              <SelectItem key={String(ms)} value={String(ms)}>
+                {configSteerLabel(ms)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Row>
+    </Group>
+  )
+}
+
 export function KeyboardPage() {
   const meta = sectionMeta("keyboard")
   const bindings = useKeybindings()
@@ -602,6 +697,7 @@ export function KeyboardPage() {
           </Button>
         }
       />
+      <SendingGroup />
       {window.desktop?.setQuickEntry && <QuickEntryGroup />}
       <Section>
         <Notice size="md" icon={<KeyboardIcon />}>

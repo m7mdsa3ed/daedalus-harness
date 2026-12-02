@@ -636,7 +636,7 @@ function nativeWorkflowRun(task: AsyncTaskItem, transcriptDir?: string): Workflo
  * Either key alone is enough; together the run lands in the right place from
  * the first beat rather than jumping there when it finishes.
  *
- * A run whose launch row is not on screen (the transcript was windowed past it)
+ * A run whose launch row is not on screen
  * falls back to where its item sits, so a run is never silently dropped.
  */
 function placeNativeWorkflows(rows: Row[], items: ThreadItem[]): Row[] {

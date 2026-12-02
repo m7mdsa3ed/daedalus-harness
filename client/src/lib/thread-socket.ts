@@ -3,7 +3,6 @@ import type {
   AttachmentRef,
   CancelReply,
   CompactReply,
-  EarlierPage,
   GoalAction,
   HistoryLost,
   JournaledEvent,
@@ -27,28 +26,11 @@ import type {
   RequestFrom,
 } from "@daedalus/protocol"
 import { api, wsUrl, type ServerSettings } from "./settings"
-import { earlierPageSteps, replayWindowSteps } from "./layout-options"
 
 /** The hold, as both the `paused` event and `caught_up` state it — the
     protocol's own shape, re-exported so readers of this module need not know
     where it is spelled. */
 export type { ThreadHold, ThreadRetry }
-
-/**
- * How much of a thread's tail to ask for on a fresh attach, in **steps** (turns),
- * is the reader's pick — Settings › Appearance › Transcript › History, read
- * through `replayWindowSteps` (`lib/layout-options`). It used to be a constant
- * here, and a long archive was the wrong size for everybody at once.
- *
- * The window is the *minimum* of two budgets, whichever binds first: the picked
- * number of turns, or `REPLAY_WINDOW_BYTES` payload bytes — the half the
- * *server* keeps, because a step is a turn and a turn is not a size (one is a
- * sentence, the next is a build log). Below the window the transcript arrives
- * whole and `earlier` is 0, so nothing about short threads changes — no button,
- * no paging, no retained raw events. Long threads open with only their tail, and
- * the rest is paged back on demand (`load_earlier`), `earlierPageSteps` turns at
- * a time.
- */
 
 /**
  * How often a connected socket asks the server whether it is still there.
@@ -175,7 +157,7 @@ export interface ThreadCallbacks {
   /** A config change is waiting for the running turn to end, or no longer is
       (`null`). Absolute and from every peer's point of view identical — this
       device's own staging comes back through here like anyone else's. */
-  onStagedConfig: (config: StagedConfig | null) => void
+  onStagedConfig: (config: StagedConfig | null, steerAt: number | null) => void
   /**
    * The agent process is being replaced under this thread.
    *
@@ -242,33 +224,29 @@ export interface ThreadCallbacks {
 
       `resumed` says whether it continues the transcript already on screen (this
       device's own cursor) or replaces it. It is the server's word rather than
-      an inference from `from > 0`, because `from` now has two sources: this
-      device's cursor, and a window the server chose for a thread too long to
-      send whole.
+      an inference from `from > 0`: a resume whose cursor lands inside a
+      compacted run is answered from 0.
 
-      `earlier` is how many **steps** (turns) sit *before* the replay and were
-      not sent — 0 for everything but a windowed attach. `archived` means there
+      `archived` means there
       is no agent process behind the thread and what follows is the journal
       alone. `historyLost` is set when the agent refused to reload this thread's
       conversation: the replay that follows is an empty transcript, and the only
       difference between that and a brand new thread is this field. `turns` is
       the thread's whole table of contents from the journal — one entry per
-      turn, oldest first, including the ones still withheld behind `earlier`.
-      Absent on a resume (the client already holds the thread) and from a
+      turn, oldest first. Absent on a resume (the client already holds the thread) and from a
       server that predates it. */
   onAttached: (
     info: {
       from: number
       to: number
       resumed: boolean
-      earlier: number
       archived: boolean
       turns?: TurnTick[]
     },
     historyLost?: HistoryLost
   ) => void
   /** A `replay` frame landed and its events have been folded. `done`/`total`
-      are events, counted against the window the server named in `attached`, and
+      are events, counted against the range the server named in `attached`, and
       exist so a long replay can say how long it is rather than apologising for
       taking a while — the same bargain the service worker's precache bar makes.
       Not raised at all when the server did not state a total (one that predates
@@ -276,15 +254,9 @@ export interface ThreadCallbacks {
       is not a small number, it is the absence of one, and a bar drawn against
       it is a lie that jumps. */
   onReplayProgress: (done: number, total: number) => void
-  /** A `load_earlier` page arrived and the transcript is about to be re-folded
-      from the start of the widened window. Brackets the re-fold with
-      `onRewound` exactly as `attached`/`caught_up` bracket a replay — same
-      buffer, same one commit, same suppressed notifications. */
-  onRewind: () => void
-  onRewound: (earlier: number) => void
   /** The replay is over; everything after this is live. `promptActive` is read
       server-side in the same tick as the log it follows, so it cannot pair a
-      stale turn state with a fresh replay window. */
+      stale turn state with a fresh replay. */
   onCaughtUp: (
     cursor: number,
     promptActive: boolean,
@@ -295,9 +267,8 @@ export interface ThreadCallbacks {
     staged: StagedConfig | null,
     /** How full the agent says its context window is, from the server's own
         row. Null means this runtime has never reported one. The replay carries
-        `usage_update`s too, but only some of them: a window may hold none and
-        a `load_earlier` page holds older ones, so this — which arrives last —
-        is the reading to keep. */
+        `usage_update`s too, but a resume's delta may hold none, so this — which
+        arrives last — is the reading to keep. */
     context: acp.UsageUpdate | null,
     /** A retry the turn is waiting out, for the same reason the hold is here:
         it is state, it is never journaled, and a backoff is exactly the window
@@ -317,7 +288,10 @@ export interface ThreadCallbacks {
     /** The goal actions the live process offers — the last word over any
         replayed `session_config`. Empty when there is no live process (a
         retired thread) or it offers none. */
-    goalActions?: GoalAction[]
+    goalActions?: GoalAction[],
+    /** When `staged` steers itself into the running turn, as
+        `staged_config.steerAt`. Null: it does not. */
+    stagedSteerAt?: number | null
   ) => void
   /** The turn is held at a step boundary, or released. Absolute, live-only,
       to every peer — the one that asked included. Carries *why*: `"user"` is
@@ -365,23 +339,10 @@ export class ThreadSocket {
   private inflight = new Map<number, Deferred>()
   private clientInitiatedClose = false
   private closeInfo: ThreadCloseInfo = { clientInitiated: false }
-  /** True between `attached` and `caught_up`: everything in that window is
+  /** True between `attached` and `caught_up`: everything in that range is
       history, and history must not raise notifications for turns that finished
-      hours ago. Also true across a re-fold, for the same reason. */
+      hours ago. */
   private catchingUp = false
-  /**
-   * The journaled events this socket has folded, kept so a `load_earlier` page
-   * can be folded in *front* of them.
-   *
-   * Only retained when the server said history was hidden (`earlier > 0`), and
-   * that condition is the whole design: the reducer builds the transcript by
-   * appending, so an older event cannot be inserted into it — the only way to
-   * place one correctly is to fold the whole widened window again from the
-   * start. Doing that needs the events, and keeping them costs roughly a second
-   * copy of the transcript. A thread that arrived whole can never page back, so
-   * it pays none of it.
-   */
-  private raw: JournaledEvent[] | null = null
   /**
    * The journal position this device has folded up to: one past the highest
    * seq it has seen. What a reconnect resumes from.
@@ -396,15 +357,9 @@ export class ThreadSocket {
    * hour arrived twice: every message, every tool call, every turn, folded a
    * second time onto the end of the conversation it duplicated.
    *
-   * Advanced in `handle` rather than in `fold`, which is exactly the split that
-   * already exists there: a `load_earlier` re-fold runs the held events through
-   * `fold` again, and those are events this cursor is long past.
+   * Advanced in `handle`, alongside every journaled event it folds.
    */
   private cursor = 0
-  /** The seq of the `turn_started` that opens the earliest step this socket
-      holds, and how many steps (turns) are behind it on the server. */
-  private windowFrom = 0
-  private earlier = 0
   /** Events replayed so far in this attach, and how many the server said were
       coming. Reset by every `attached`; 0/0 outside a replay. */
   private replayed = 0
@@ -412,22 +367,6 @@ export class ThreadSocket {
   /** The seq the replay started at — the origin the progress bar counts from
       (`replayTotal` is a span of the log, so `done` has to be one too). */
   private replayFrom = 0
-  /** The `loadEarlier` in flight, if any — see the re-entrancy note there. */
-  private earlierInFlight: Promise<void> | null = null
-  /**
-   * A page of history fetched before anybody asked for it, and the
-   * `windowFrom` it was fetched against.
-   *
-   * Paging back is two costs with very different shapes: a round trip to the
-   * server, which on a phone behind a tunnel is most of the wait, and the
-   * re-fold, which is CPU here and cannot start until the events arrive. Only
-   * the first can be paid in advance — so it is, when the reader gets near the
-   * top of the transcript, and the click that follows pays the fold alone. The
-   * stash is keyed by the position it was fetched for, because a page that
-   * arrived and was then folded describes a window that no longer exists.
-   */
-  private earlierPrefetch: { before: number; page: EarlierPage } | null = null
-  private prefetchInFlight: Promise<void> | null = null
   /** When this socket last heard ANY frame from the server, and the timer that
       checks it. Started at `caught_up` rather than at `connect()`: a replay is
       a socket that is provably talking, and a watchdog over it could only ever
@@ -444,9 +383,8 @@ export class ThreadSocket {
    * whether it was served with no agent behind it.
    *
    * A socket is not opened by a read at all any more — `archived` merely says
-   * one can never be, since the thread has no process behind it. Either way the
-   * journal is reachable over HTTP for what a reader does (paging back), and a
-   * socket is opened lazily by the first thing that genuinely needs one: a
+   * one can never be, since the thread has no process behind it. A socket is
+   * opened lazily by the first thing that genuinely needs one: a
    * command (see `ensureSocket`), or a prompt, which goes through
    * `ThreadConnection.ready()`.
    */
@@ -461,12 +399,6 @@ export class ThreadSocket {
 
   get connected(): boolean {
     return this.ws !== null
-  }
-
-  /** How many journaled events are still on the server, ahead of the oldest one
-      this socket holds. 0 means the transcript on screen is the whole thread. */
-  get earlierAvailable(): number {
-    return this.earlier
   }
 
   /** True once `load()` has folded a snapshot, so a caller can tell "nothing on
@@ -502,8 +434,8 @@ export class ThreadSocket {
    * The socket that follows is then a *resume* from `caught_up.cursor` — a
    * delta, and usually an empty one — rather than the thing the wait was made
    * of. And when the thread came back archived there is no socket at all:
-   * nothing is going to be said on it, and `loadEarlier` and the queue edits
-   * both have an HTTP answer of their own.
+   * nothing is going to be said on it, and the queue edits open a socket of
+   * their own when they need one.
    *
    * Status is left alone here beyond "connecting": what "connected" means is
    * still the socket, and `startThread` says it for the archived case where
@@ -513,10 +445,6 @@ export class ThreadSocket {
     this.callbacks.onStatus("connecting")
     const cursor = opts.cursor ?? 0
     const params = new URLSearchParams({ cursor: String(cursor) })
-    /* Same rule as `connect`: a resume asks for a delta whose size it already
-       knows, and windowing that would hide events this device is missing. */
-    const steps = cursor === 0 ? replayWindowSteps() : 0
-    if (steps > 0) params.set("window", String(steps))
     const doc = await api<ReplayDocument>(
       this.settings,
       `/api/sessions/${this.serverSessionId}/replay?${params}`
@@ -535,13 +463,7 @@ export class ThreadSocket {
     this.clientInitiatedClose = false
     this.closeInfo = { clientInitiated: false }
     const cursor = opts.cursor ?? 0
-    /* A resume asks for a delta it already knows the size of, so windowing it
-       would hide events this device is actually missing. The server refuses to
-       window a resume for the same reason; sending 0 keeps the two ends saying
-       the same thing rather than relying on one of them to correct the other. */
-    const ws = new WebSocket(
-      wsUrl(this.settings, this.serverSessionId, cursor, cursor > 0 ? 0 : replayWindowSteps())
-    )
+    const ws = new WebSocket(wsUrl(this.settings, this.serverSessionId, cursor))
     this.ws = ws
 
     return new Promise<void>((resolve, reject) => {
@@ -623,45 +545,22 @@ export class ThreadSocket {
     switch (event.ev) {
       case "attached": {
         this.catchingUp = true
-        /* An older server does not send these three. `from > 0` was the only
-           signal it had, and for such a server it still means exactly what it
-           used to — it never windows, so a non-zero `from` can only be this
-           device's own cursor. */
+        /* An older server does not send `resumed`; for it a non-zero `from`
+           can only be this device's own cursor. */
         const resumed = event.resumed ?? event.from > 0
-        /* A resume reports `earlier: 0` and a `from` that is this device's own
-           cursor — both true statements about the delta, and both wrong about
-           the window. This socket now routinely follows an HTTP read of the
-           same thread (`load`), so the window it holds was established by that
-           document and the resume must not overwrite it: doing so moved
-           `windowFrom` to the end of the log and zeroed `earlier`, which took
-           the "Load earlier steps" button off a windowed thread the moment it
-           finished opening. Kept only when this object is the one that read it;
-           a socket attaching with nothing behind it still learns both here. */
-        const earlier = event.earlier ?? 0
-        if (!(resumed && this.loaded)) {
-          this.windowFrom = event.from
-          this.earlier = earlier
-        }
         /* The replay starts here, so this is what has been folded before any of
-           it arrives — a resume's own cursor, or the start of the window the
-           server chose. */
+           it arrives — a resume's own cursor, or 0. */
         this.cursor = event.from
         // How much replay is coming, in events. Zero when the server said
         // nothing (an older one, which never had the field) — see onReplayProgress.
         this.replayTotal = Math.max(0, (event.to ?? 0) - event.from)
         this.replayFrom = event.from
         this.replayed = 0
-        // Only worth carrying the events when there is something to fold them
-        // in front of; see `raw`.
-        if (!resumed) this.raw = earlier > 0 ? [] : null
-        // Fetched against a window this attach has just redrawn.
-        this.earlierPrefetch = null
         this.callbacks.onAttached(
           {
             from: event.from,
             to: event.to ?? event.from,
             resumed,
-            earlier: this.earlier,
             archived: event.archived ?? false,
             /* An absent list leaves the store's own alone — resumes and older
                servers carry none, and neither may clear what a full attach set. */
@@ -690,7 +589,8 @@ export class ThreadSocket {
           event.tps ?? null,
           event.background === true,
           event.goal ?? null,
-          event.goalActions ?? []
+          event.goalActions ?? [],
+          event.stagedSteerAt ?? null
         )
         return
       case "paused": {
@@ -746,7 +646,6 @@ export class ThreadSocket {
         // a position this device has already read past.
         this.cursor = Math.max(this.cursor, event.seq + 1)
         this.callbacks.onCursor(this.cursor)
-        this.raw?.push(event)
         this.fold(event)
         return
       case "session_title":
@@ -776,7 +675,7 @@ export class ThreadSocket {
         )
         return
       case "staged_config":
-        this.callbacks.onStagedConfig(event.config)
+        this.callbacks.onStagedConfig(event.config, event.steerAt ?? null)
         return
       case "restart":
         this.callbacks.onRestart(event.state, event.kept === true, event.error)
@@ -890,13 +789,14 @@ export class ThreadSocket {
    */
   async prompt(
     text: string,
-    opts: { steer?: boolean; attachmentIds?: string[]; forceLink?: boolean } = {}
+    opts: { steer?: boolean; steerDelayMs?: number; attachmentIds?: string[]; forceLink?: boolean } = {}
   ): Promise<PromptReply> {
     return (await this.request((id) => ({
       id,
       cmd: "prompt",
       text,
       ...(opts.steer ? { steer: true } : {}),
+      ...(opts.steer && opts.steerDelayMs !== undefined ? { steerDelayMs: opts.steerDelayMs } : {}),
       ...(opts.attachmentIds?.length ? { attachmentIds: opts.attachmentIds } : {}),
       ...(opts.forceLink ? { forceLink: true } : {}),
     }))) as PromptReply
@@ -999,128 +899,6 @@ export class ThreadSocket {
   async queueSteer(itemId: string): Promise<string> {
     const result = await this.request((id) => ({ id, cmd: "queue_steer", itemId }))
     return (result as { turnId: string }).turnId
-  }
-
-  /**
-   * Fetch the page of history before the oldest step on screen and re-fold the
-   * transcript around it. Pages are whole steps (turns): the server cuts only
-   * at `turn_started` boundaries, so what lands in front never begins mid-turn.
-   *
-   * The re-fold is the whole subtlety. The reducer builds the transcript by
-   * appending — a tool call updates the item it already made, a compaction
-   * upserts by id — so an older event cannot simply be prepended to the result;
-   * it has to be folded in its own place, which means folding everything after
-   * it again too. So this brackets the work the same way a replay is bracketed:
-   * `onRewind` clears the items and opens the buffer, every held event goes
-   * through the same callbacks in order, `onRewound` commits it as one render.
-   * `catchingUp` stays true throughout, so re-folding a turn that failed hours
-   * ago does not re-notify anybody about it.
-   *
-   * Answered by the journal, not by the agent, so it works on an archived
-   * thread — which is where paging back mostly happens.
-   */
-  loadEarlier(): Promise<void> {
-    /* Not re-entrant: two overlapping pages would both splice `raw` and move
-       `windowFrom`, folding the same turns in twice. A second caller shares
-       the page already on its way instead. */
-    if (this.earlierInFlight) return this.earlierInFlight
-    if (this.earlier <= 0 || !this.raw) return Promise.resolve()
-    const inFlight = this.fetchEarlier().finally(() => {
-      if (this.earlierInFlight === inFlight) this.earlierInFlight = null
-    })
-    this.earlierInFlight = inFlight
-    return inFlight
-  }
-
-  /**
-   * Fetch the next page of history without folding it, so the wait is over
-   * before the reader asks.
-   *
-   * Fire-and-forget by design: nothing on screen changes, a failure is not
-   * worth reporting (the button is still there and will ask again for real),
-   * and it must never contend with a `loadEarlier` that is genuinely in
-   * flight. Called when the top of the transcript comes near the viewport.
-   */
-  prefetchEarlier(): void {
-    if (this.earlier <= 0 || !this.raw) return
-    if (this.earlierInFlight || this.prefetchInFlight) return
-    if (this.earlierPrefetch?.before === this.windowFrom) return
-    const before = this.windowFrom
-    this.prefetchInFlight = this.requestEarlier(before)
-      .then((page) => {
-        // The window moved while this was out — a real page landed first, and
-        // this one is about a boundary that no longer exists.
-        if (this.windowFrom === before) this.earlierPrefetch = { before, page }
-      })
-      .catch(() => {})
-      .finally(() => {
-        this.prefetchInFlight = null
-      })
-  }
-
-  /** A page of history, from whichever transport is already there. Paging back
-      is a read of the journal — the socket answers it without a bridge, and
-      HTTP answers it without a socket, which is the case an archived thread is
-      in for the whole of its life. */
-  private async requestEarlier(before: number): Promise<EarlierPage> {
-    /* Asked for at the click, not at attach: the page size is the reader's pick
-       and a change to it should land on the next page, not the next thread. */
-    const steps = earlierPageSteps()
-    if (!this.ws) {
-      return await api<EarlierPage>(
-        this.settings,
-        `/api/sessions/${this.serverSessionId}/earlier?before=${before}&steps=${steps}`
-      )
-    }
-    return (await this.request((id) => ({ id, cmd: "load_earlier", before, steps }))) as EarlierPage
-  }
-
-  private async fetchEarlier(): Promise<void> {
-    const before = this.windowFrom
-    /* A prefetch that is still out is the page this call wants: wait for it
-       rather than asking for the same range twice. */
-    if (this.prefetchInFlight) await this.prefetchInFlight
-    const stashed = this.earlierPrefetch?.before === before ? this.earlierPrefetch.page : null
-    this.earlierPrefetch = null
-    const page = stashed ?? (await this.requestEarlier(before))
-    if (!this.raw) return // reattached under us; that replay is the authority
-    const held = this.raw
-    this.raw = [...page.events, ...held]
-    /* Where the page starts is the server's to say, not this side's to count:
-       a page whose chunk runs came back merged holds fewer events than the
-       seqs it covers, and subtracting its length would leave the window inside
-       what was just folded — so the next page would ask for turns already on
-       screen and fold them in a second time. `before` is the fallback for a
-       server too old to state it, where one journaled event was one event. */
-    this.windowFrom = page.from ?? before - page.events.length
-    this.earlier = page.earlier
-    this.callbacks.onRewind()
-    this.catchingUp = true
-    try {
-      for (const event of this.raw) this.fold(event)
-    } finally {
-      this.catchingUp = false
-      this.callbacks.onRewound(this.earlier)
-    }
-  }
-
-  /**
-   * Page history back until `windowFrom` reaches `targetSeq` — the start (or
-   * earlier) of a `turn_started` the caller wants folded — then re-fold like
-   * `loadEarlier`. This is the rail's jump-to-unloaded path: a tick whose
-   * messages are still withheld names its `turn_started` seq, and folding
-   * until that seq is in the window is what makes the jump land instead of
-   * falling off the top of the transcript. One guard, same as `loadEarlier`:
-   * concurrent callers share the page already on its way.
-   */
-  async loadUntil(targetSeq: number): Promise<void> {
-    if (this.earlierInFlight) {
-      await this.earlierInFlight
-      if (this.windowFrom <= targetSeq || this.earlier <= 0 || !this.raw) return
-    }
-    while (this.windowFrom > targetSeq && this.earlier > 0 && this.raw) {
-      await this.loadEarlier()
-    }
   }
 
   async setMode(modeId: string): Promise<void> {

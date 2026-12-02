@@ -48,6 +48,7 @@ import { useAgents, useCommands, useMcpServers, usePersonas, useProfiles, useSki
 import { combineCosts, configCost, isCostly, type ConfigCost, type ConfigSetting } from "@/lib/config-cost"
 import { reportError } from "@/lib/errors"
 import { useSessionMeta, type ThreadState } from "@/lib/store"
+import { useNow } from "@/components/composer/agents-indicator"
 
 /** The ids a tool patch names, resolved against the catalog that lists them.
     `undefined` is a field the patch did not touch; `[]` is a set emptied. */
@@ -140,6 +141,9 @@ export function PendingSettings({
      So the wait is this component's own, and it reads as the same in-flight
      state a pick draws. */
   const [applyingNow, setApplyingNow] = useState(false)
+  /* The server's auto-steer, counted down like a steer's undo window: Cancel or
+     Steer now inside it, and the timer finds nothing to do. */
+  const nowMs = useNow(thread.stagedSteerAt !== null)
   /* One card per thread, so a pick that has not landed yet supersedes the
      staged change it is about to become rather than stacking beside it. */
   const patch = pending ?? held
@@ -159,6 +163,10 @@ export function PendingSettings({
   const now = steering ? changes.filter((change) => steerable(change.kind, takesLive)) : changes
   const later = steering ? [...changes.filter((change) => !steerable(change.kind, takesLive)).map((c) => c.label), ...tools] : []
   const action = steering ? "Steer now" : "Apply now"
+  const steerIn =
+    steering && !applying && thread.stagedSteerAt !== null && now.length > 0
+      ? Math.max(0, Math.ceil((thread.stagedSteerAt - nowMs) / 1000))
+      : null
   const canAct = !steering || now.length > 0
   /* What taking it costs, said here and not in the settings menu: the pick is
      made mid-turn, and the card is where the reader sees what it did. Only what
@@ -187,7 +195,7 @@ export function PendingSettings({
           <ClockIcon className="size-3 text-warning" />
         )}
         <h3 className="text-xs font-medium text-muted-foreground">
-          {applying ? "Applying settings" : "Settings on next send"}
+          {applying ? "Applying settings" : steerIn !== null ? `Steering in ${steerIn}s` : "Settings on next send"}
         </h3>
       </header>
       <div
@@ -215,7 +223,7 @@ export function PendingSettings({
               ? steering
                 ? now.length === 0
                   ? "Nothing here can be taken mid-turn. It applies on your next send."
-                  : `${action} takes ${now.map((c) => c.label).join(", ")} on the running agent.${later.length > 0 ? ` ${later.join(", ")} wait${later.length === 1 ? "s" : ""} for your next send.` : ""}`
+                  : `${steerIn !== null ? `Steering ${now.map((c) => c.label).join(", ")} in ${steerIn}s.` : `${action} takes ${now.map((c) => c.label).join(", ")} on the running agent.`}${later.length > 0 ? ` ${later.join(", ")} wait${later.length === 1 ? "s" : ""} for your next send.` : ""}`
                 : `Applies when the held turn continues. ${action} takes it now.`
               : `Applies on the next send. ${action} takes it now.`}
         </p>

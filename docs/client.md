@@ -1162,9 +1162,6 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   catalog's), and because a thread opened to read holds **no socket** (`phase.ts`), `runShell`
   draws the running row up front and settles it from the answer — the same idempotent upsert the
   fan-out performs, so a live thread and a read-only one agree and neither shows it twice.
-  **A `!` row is never windowed away**: `windowStart` opens the replay at the thread's oldest
-  shell command (`firstShell`), because a row that belongs to no turn would otherwise be cut off
-  by a turn boundary for good, where an old message is merely behind `load earlier`.
 - **What an answer closes with is a set of kinds, one registry entry each** (`lib/suggestions`
   `SUGGEST_KINDS`, twinned by `personas.ts` `SUGGEST_REGISTRY`): follow-up prompts, project
   commands, quick replies, files, other agents to ask. A kind is a fence name, a caption and
@@ -1376,10 +1373,17 @@ landed. Every rule here is gated on `useIsMobile()` (the device), never a panel'
   document (dockview makes and unmakes strips, and a nested group has its own), a 10px
   axis lock that lets a mostly-vertical touch go for good, a 56px commit, and
   `touch-action: pan-y` on the narrow strip so the browser hands over the horizontal half.
+  A **downward** drag on the same strip is the tab overview (`workspace/tab-overview.tsx`,
+  state in `lib/workspace/tab-overview.ts`): it follows the finger as a clip-path morph from
+  the strip to the whole screen and is decided on release (35% of 220px, or a flick). The
+  tab-count button plays the same morph; a phone never gets the switcher as a dialog.
 - **Pull-to-refresh is the app's own and reloads nothing.** The browser's is off
   (`overscroll-behavior: none` on html/body — Android reloaded the app under a running
   turn). `hooks/use-pull-to-refresh.ts` is the gesture, iOS-shaped (UIScrollView's rubber
-  band, the refresh firing mid-drag at 88px, a 60px rest while it runs);
+  band; one state machine, idle → tracking → pulling → refreshing; 88px *arms* it with a
+  haptic tick and the refresh fires on release, so a pull can be taken back and never fires
+  twice; a 60px rest while it runs, shown for at least 500ms; `touchcancel` is never a
+  release, and the phone's tab strip is excluded because its drag-down is the tab overview);
   `components/pull-to-refresh.tsx` is its face, generic over `onRefresh`, `scope`, finger
   count and `indicator` (the logo drawing itself by default, `ActivityIndicator`, or any
   image through `imageIndicator`). Two mounts: the shell's one-finger pull anywhere whose

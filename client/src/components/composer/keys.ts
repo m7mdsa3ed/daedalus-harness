@@ -25,6 +25,7 @@ export function composerKeyDown({
   history,
   isMobile,
   enterSends,
+  steerByDefault,
   steerChords,
   send,
 }: {
@@ -38,6 +39,9 @@ export function composerKeyDown({
   /** The panel's width, not the device's pointer. */
   isMobile: boolean
   enterSends: boolean
+  /** A plain send steers a running turn (`ComposerPrefs.busySend`), so the
+      steer chord is the one that queues. */
+  steerByDefault: boolean
   steerChords: string[]
   send: (opts?: { steer?: boolean }) => void | Promise<void>
 }) {
@@ -59,10 +63,11 @@ export function composerKeyDown({
        Cmd/Ctrl+Enter now — with no turn running `send({steer})` is an
        ordinary send, so the chord never has to be told apart from the
        plain one by the person pressing it. It is also the send key
-       when Enter has been set to break the line. */
+       when Enter has been set to break the line. With steering the default
+       for a plain send, the chord is the way to queue instead. */
     if (steerChords.some((chord) => matchesChord(e, chord))) {
       e.preventDefault()
-      void send({ steer: true })
+      void send({ steer: !steerByDefault })
       return
     }
     /* Bare Enter sends on desktop and inserts a newline on touch, where

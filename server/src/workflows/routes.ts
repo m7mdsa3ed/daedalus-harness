@@ -303,28 +303,24 @@ export function workflowRoutes(app: Hono, deps: { engine: WorkflowEngine; sessio
      OWN pair (a subagent, drawn as a plain subagent); naming them makes it an
      ask of that pair. One route because it is one tool — the shape is decided by
      the arguments, never by which door was knocked on. */
+  const step = (parent: Session, data: z.infer<typeof StepBody>): Promise<RunView> =>
+    data.agent || data.profile
+      ? engine.ask(parent, data)
+      : engine.subagent(parent, {
+          prompt: data.prompt,
+          ...(data.description ? { description: data.description } : {}),
+          ...(data.model ? { model: data.model } : {}),
+          ...(data.role ? { role: data.role } : {}),
+          ...(data.effort ? { effort: data.effort } : {}),
+          ...(data.timeoutSec ? { timeoutSec: data.timeoutSec } : {}),
+          ...(data.projectId ? { projectId: data.projectId } : {}),
+        });
   app.post(`${base}/steps`, async (c) => {
     const parent = caller(c);
     if (!parent) return c.json({ error: "not found" }, 404);
     const body = await parse(c, StepBody);
     if (!body.ok) return body.res;
-    const { agent, profile } = body.data;
-    return guarded(c, async () =>
-      started(
-        c,
-        agent || profile
-          ? await engine.ask(parent, body.data)
-          : await engine.subagent(parent, {
-              prompt: body.data.prompt,
-              ...(body.data.description ? { description: body.data.description } : {}),
-              ...(body.data.model ? { model: body.data.model } : {}),
-              ...(body.data.role ? { role: body.data.role } : {}),
-              ...(body.data.effort ? { effort: body.data.effort } : {}),
-              ...(body.data.timeoutSec ? { timeoutSec: body.data.timeoutSec } : {}),
-              ...(body.data.projectId ? { projectId: body.data.projectId } : {}),
-            }),
-      ),
-    );
+    return guarded(c, async () => started(c, await step(parent, body.data)));
   });
 
   /* The `agents` server's original door, kept for a server and a client build
@@ -377,6 +373,22 @@ export function workflowRoutes(app: Hono, deps: { engine: WorkflowEngine; sessio
     if (engine.cancelChild(session.id, childId)) return c.json({ cancelled: true });
     if (await session.bridge?.cancelChild(childId)) return c.json({ cancelled: true });
     return c.json({ error: "no running child with that id on this thread" }, 404);
+  });
+
+  /* The person's own `agent` call (feature `directAsk`): the same one-step run
+     the tool makes, launched from a click — a suggested ask's "Ask now" — so
+     nobody waits for the thread's agent to read the line and decide to call
+     it. The same body and the same engine path as the loopback's `/steps`, so
+     the thread's `askProfiles` still outrank the pair the body names, the
+     child is drawn under this thread, and its answer comes back to the
+     thread's agent as a <task-notification>. Answered at launch: the run is
+     followed through its row, never by holding this request. */
+  app.post(`/api/sessions/:id/steps`, async (c) => {
+    const session = thread(c);
+    if (!session) return c.json({ error: "not found" }, 404);
+    const body = await parse(c, StepBody);
+    if (!body.ok) return body.res;
+    return guarded(c, async () => c.json(await step(session, body.data), 201));
   });
 
   /* Runs of a thread, newest first (header only; asks included, flagged `ask`). */

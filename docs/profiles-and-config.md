@@ -164,6 +164,19 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   draws them through `stagedPicks` (the layering `configView` does for the row) and the
   config reading's popover carries **Apply now** / **Steer now** beside Cancel.
 
+- **A steerable pick steers itself in after a grace window, the way a composer steer does.**
+  Confirming every mid-turn pick by hand meant a model or mode change sat on its card until the
+  turn ended unless the reader came back to press Steer now. A pick now carries the reader's
+  window (`steerDelayMs` on `POST …/config`, from `ComposerPrefs.configSteerMs`, 5 s by
+  default, absent = off), and `autoSteerStaged` arms a timer **only** while a turn is running
+  and not held and only when the patch holds something that turn can take (`canSteerStaged`:
+  a mode or option, or a profile/model/effort that actually moves on a `liveConfig` runtime).
+  Each pick re-arms the full window; Steer now (`approveStaged`), Cancel (the patch going to
+  null) and `turn_ended` disarm it. When it fires it calls `steerStaged` and nothing else — so
+  it never respawns and is not a third way to flush: what needs a spawn stays staged for the
+  next send. The deadline rides `staged_config.steerAt` and `caught_up.stagedSteerAt` (in
+  memory, like the patch), and `PendingSettings` counts it down ("Steering in 4s").
+
 - **A change that costs the process is staged when it is picked; the next spawn takes it.**
   This is the third answer `POST /api/sessions/:id/config` can give — `{live:false, staged}`
   — and it is now the *ordinary* one rather than a mid-turn exception. The reasoning that
@@ -291,8 +304,11 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   is what `drop-user-message` takes back). Steering is the explicit composer send chord
   (`prompt {steer:true}`), which joins the active turn — after an **undo window**: into a
   running (not held) turn, `SessionQueue.steerSoon` writes it as an ordinary row, decorates it
-  with `steerAt` (an in-memory deadline, `STEER_UNDO_MS`) and sends it through `queue.steer`
-  when the timer fires. Until then it is the reader's — Edit, Remove, **Steer now**, and
+  with `steerAt` (an in-memory deadline, `STEER_UNDO_MS` or the sender's `steerDelayMs` —
+  Settings › Keyboard, clamped to `STEER_GRACE_MAX_MS`) and sends it through `queue.steer`
+  when the timer fires. A window of 0 skips the row and steers at once. Which of queue and
+  steer a plain send means is the reader's too (`ComposerPrefs.busySend`); the chord is the
+  other one. Until then it is the reader's — Edit, Remove, **Steer now**, and
   Escape's reclaim all work on it, and the timer finds the row gone. A turn that ended inside
   the window leaves it queued for the drain. On the wire, a runtime that advertises
   `InitializeResponse._meta.steering.supported` (claude-agent-acp, codex-acp) is sent
@@ -328,7 +344,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   positions `enqueue` reads): it interrupts nothing — the next drain takes whichever row is
   first — and a row the order does not name keeps its place after the named ones. The edits
   (`queue_update/remove/reorder/clear`) are answered with no
-  bridge, like `load_earlier`: a parked queue on an archived thread is the user's words, and
+  bridge: a parked queue on an archived thread is the user's words, and
   taking one back must not cost a spawn. The scheduler gets the rule for free: a scheduled
   prompt that lands mid-turn waits its turn. The row is `components/composer-queue.tsx` on the
   strip (summary id `queue`).

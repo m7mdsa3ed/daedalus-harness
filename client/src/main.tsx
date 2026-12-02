@@ -15,6 +15,7 @@ import { startKeyboardInset } from './lib/keyboard-inset.ts'
 import { startSafeAreaInset } from './lib/safe-area-inset.ts'
 import { startCaretKeeper } from './lib/keyboard-caret.ts'
 import { installWindowControlsOverlay } from './hooks/use-windows-controls-overlay.ts'
+import { installShimmerSync } from './lib/shimmer-sync.ts'
 
 // The floor under everything else: a promise nobody caught, or a listener that
 // threw outside React's tree, would otherwise vanish into the console. The
@@ -59,6 +60,8 @@ startCaretKeeper()
 // Windows) the OS title bar is gone and the app's top strip is draggable; the
 // attribute flips on the first read, so the drag regions are live before paint.
 installWindowControlsOverlay()
+// Every running-label shimmer on one clock, so their stepped repaints coincide.
+installShimmerSync()
 // `beforeinstallprompt` fires within moments of load and only once, so the
 // listener has to be up before anything renders — a component that mounts later
 // has already missed it, and the app then has no way to offer an install at all.

@@ -22,7 +22,23 @@
    not a `--version` flag parsed per CLI, so every runtime reads the same. */
 import * as React from "react"
 import { Navigate, useNavigate, useParams } from "react-router"
-import { CopyIcon, Cpu, DownloadIcon, EraserIcon, LogInIcon, PencilIcon, RefreshCwIcon, RotateCcwIcon } from "lucide-react"
+import {
+  CheckIcon,
+  CopyIcon,
+  Cpu,
+  DownloadIcon,
+  EraserIcon,
+  ExternalLinkIcon,
+  LogInIcon,
+  PencilIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+  SearchIcon,
+  StoreIcon,
+  Trash2Icon,
+} from "lucide-react"
+import { Badge } from "@/components/ui/badge"
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { AgentSetupRow } from "@/components/agent-setup-row"
 import { useAgentSetup } from "@/lib/agent-setup"
 import { Empty } from "@/components/empty"
@@ -39,12 +55,21 @@ import { useConfirm } from "@/components/confirm-dialog"
 import { ErrorNote } from "@/components/error-note"
 import { useAsyncAction } from "@/hooks/use-async-action"
 import { clearAgentOptions, dropAgentOptionsFor } from "@/lib/agent-options"
-import { inlineFromQuery, reportError } from "@/lib/errors"
-import { api, profileSupports, type AgentAuthReading, type AgentDef, type AgentStatus } from "@/lib/settings"
+import { captureError, inlineFromQuery, reportError, type InlineError } from "@/lib/errors"
+import {
+  api,
+  profileSupports,
+  type AcpRegistryEntry,
+  type AcpRegistryPage,
+  type AgentAuthReading,
+  type AgentDef,
+  type AgentStatus,
+} from "@/lib/settings"
 import { useFeature } from "@/lib/queries/surfaces"
 import { useAgentsStatus, useInvalidateProfileCatalog, useAgents, useProfiles } from "@/lib/queries/catalog"
 import { toast } from "@/lib/toast"
 import { writeClipboard } from "@/lib/clipboard"
+import { cn } from "@/lib/utils"
 import { settingsFormPath, settingsPath } from "@/lib/router"
 import {
   Field,
@@ -72,6 +97,9 @@ export function AgentsPage() {
   const { status, loading, error, refresh } = useAgentsStatus()
   const navigate = useNavigate()
   const setup = useAgentSetup()
+  const confirm = useConfirm()
+  const invalidateProfile = useInvalidateProfileCatalog()
+  const canBrowse = useFeature("acpRegistry")
   const [checking, setChecking] = React.useState(false)
   const [installing, setInstalling] = React.useState<ReadonlySet<string>>(() => new Set())
   const byAgent = React.useMemo(
@@ -127,11 +155,34 @@ export function AgentsPage() {
     }
   }
 
+  /* Only a row somebody added; a built-in is reset, never removed. The
+     server deletes a binary install's files with it. */
+  const remove = async (agent: AgentDef) => {
+    const uses = usesByAgent.get(agent.id) ?? 0
+    const ok = await confirm({
+      title: `Remove ${agent.name}?`,
+      description: `The agent row and any files its install unpacked are deleted. Threads on it can no longer be revived${
+        uses ? `, and ${uses} ${uses === 1 ? "profile names" : "profiles name"} it` : ""
+      }. The binary an npm or uv install put on the machine stays.`,
+      confirmLabel: "Remove",
+      destructive: true,
+    })
+    if (!ok) return
+    try {
+      await api(settings, `/api/agents/${encodeURIComponent(agent.id)}`, { method: "DELETE" })
+      dropAgentOptionsFor(agent.id)
+      await invalidateProfile()
+      toast.success(`${agent.name} removed`)
+    } catch (err) {
+      reportError(err, `Couldn't remove ${agent.name}`)
+    }
+  }
+
   /* The handlers read the latest of the page through one ref, so the table's
      memoised actions are rebuilt only when a reading changes. */
-  const live = React.useRef({ install, navigate, setup })
+  const live = React.useRef({ install, navigate, setup, remove })
   React.useLayoutEffect(() => {
-    live.current = { install, navigate, setup }
+    live.current = { install, navigate, setup, remove }
   })
 
   const f = useTableFilter(agents, {
@@ -250,6 +301,14 @@ export function AgentsPage() {
         },
       },
       { id: "edit", label: "Edit", icon: <PencilIcon />, onClick: (a) => void live.current.navigate(settingsFormPath("agents", a.id)) },
+      {
+        id: "remove",
+        label: "Remove",
+        icon: <Trash2Icon />,
+        tone: "danger",
+        hidden: (a) => a.builtIn !== false,
+        onClick: (a) => void live.current.remove(a),
+      },
     ],
     [byAgent],
   )
@@ -328,6 +387,12 @@ export function AgentsPage() {
               <RefreshCwIcon data-icon="inline-start" />
               Check again
             </Button>
+            {canBrowse && (
+              <Button onClick={() => void navigate(settingsFormPath("agents", "browse"))}>
+                <StoreIcon data-icon="inline-start" />
+                Browse
+              </Button>
+            )}
           </>
         }
       />
@@ -574,6 +639,279 @@ function AgentDetail({
         {!status && <span className="text-muted-foreground">No reading yet.</span>}
       </div>
     </div>
+  )
+}
+
+/* ── Settings › Agents › Browse ──
+   The ACP Agent Registry, through the server's proxy (`acp-registry.ts`). A
+   row says what this server would install — a binary for its own OS and arch,
+   an npm package or a uv one — and Add sends only the entry's id: the server
+   re-reads the entry and builds the command and install line itself, then
+   runs the install. A row already registered under the same id says so. */
+export function AgentBrowsePage() {
+  const { settings } = useSettingsPage()
+  const navigate = useNavigate()
+  const meta = sectionMeta("agents")
+  const agents = useAgents()
+  const { refresh } = useAgentsStatus()
+  const invalidateProfile = useInvalidateProfileCatalog()
+  const [page, setPage] = React.useState<AcpRegistryPage | null>(null)
+  const [error, setError] = React.useState<InlineError | null>(null)
+  const [query, setQuery] = React.useState("")
+  const [adding, setAdding] = React.useState<ReadonlySet<string>>(() => new Set())
+
+  React.useEffect(() => {
+    const abort = new AbortController()
+    api<AcpRegistryPage>(settings, "/api/acp-registry", { signal: abort.signal })
+      .then(setPage)
+      .catch((err) => {
+        if (abort.signal.aborted) return
+        setError(captureError(err, "Couldn't read the ACP registry"))
+        setPage({ version: "", platform: null, entries: [] })
+      })
+    return () => abort.abort()
+  }, [settings])
+
+  const have = React.useMemo(() => new Set(agents.map((a) => a.id)), [agents])
+
+  const add = React.useCallback(
+    async (entry: AcpRegistryEntry) => {
+      setAdding((s) => new Set(s).add(entry.id))
+      try {
+        const result = await api<{ agent: AgentDef; install: { ok: boolean; output: string } | null }>(
+          settings,
+          "/api/agents",
+          { method: "POST", body: JSON.stringify({ registryId: entry.id, install: true }) },
+        )
+        await invalidateProfile()
+        await refresh().catch(() => undefined)
+        if (result.install && !result.install.ok) {
+          toast.error(`${entry.name} added, but the install failed`, {
+            description: result.install.output.slice(-400) || "Use Install on its row to try again.",
+          })
+        } else {
+          toast.success(`${entry.name} added`, {
+            description: entry.needs.length
+              ? `Set ${entry.needs.join(", ")} in its environment before using it.`
+              : "Add it to a profile to start threads on it.",
+          })
+        }
+      } catch (err) {
+        reportError(err, `Couldn't add ${entry.name}`)
+      } finally {
+        setAdding((s) => {
+          const next = new Set(s)
+          next.delete(entry.id)
+          return next
+        })
+      }
+    },
+    [settings, invalidateProfile, refresh],
+  )
+
+  const rows = React.useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const all = page?.entries ?? []
+    return q ? all.filter((e) => `${e.name} ${e.id} ${e.description}`.toLowerCase().includes(q)) : all
+  }, [page, query])
+  const f = useTableFilter(rows, {
+    text: (e) => `${e.name} ${e.id}`,
+    fields: [
+      { id: "via", label: "Installs as", of: (e) => e.via ?? "unavailable" },
+      { id: "added", label: "Status", of: (e) => (have.has(e.id) ? "Added" : "Not added") },
+    ],
+  })
+
+  const live = React.useRef({ add })
+  React.useLayoutEffect(() => {
+    live.current = { add }
+  })
+
+  const actionFor = React.useCallback(
+    (entry: AcpRegistryEntry, wide: boolean) =>
+      have.has(entry.id) ? (
+        <Badge variant="secondary">
+          <CheckIcon data-icon="inline-start" /> Added
+        </Badge>
+      ) : entry.via ? (
+        <Button
+          type="button"
+          variant="outline"
+          size={wide ? "sm" : "default"}
+          className={wide ? "pointer-coarse:h-11" : "grow pointer-coarse:h-11"}
+          loading={adding.has(entry.id)}
+          aria-label={`Add ${entry.name}`}
+          onClick={() => void live.current.add(entry)}
+        >
+          <DownloadIcon data-icon="inline-start" /> Add
+        </Button>
+      ) : (
+        <span className="text-xs text-muted-foreground" title={entry.unsupported ?? undefined}>
+          Not available here
+        </span>
+      ),
+    [have, adding],
+  )
+
+  const columns = React.useMemo<ColumnDef<AcpRegistryEntry, unknown>[]>(
+    () => [
+      {
+        id: "agent",
+        header: "Agent",
+        meta: { title: true, className: "min-w-48" },
+        cell: ({ row }) => (
+          <TitleCell
+            title={row.original.name}
+            subtitle={<span className="font-mono text-xs">{row.original.id}</span>}
+          />
+        ),
+      },
+      {
+        id: "about",
+        header: "About",
+        meta: { className: "hidden @panel-md:table-cell max-w-80 min-w-48" },
+        cell: ({ row }) => (
+          <span className="line-clamp-2 text-sm whitespace-normal text-muted-foreground">{row.original.description}</span>
+        ),
+      },
+      {
+        id: "via",
+        header: "Installs as",
+        cell: ({ row }) => <RegistryVia entry={row.original} />,
+      },
+      {
+        id: "add",
+        header: "",
+        meta: { align: "end" },
+        cell: ({ row }) => (
+          <span className="flex items-center justify-end gap-2">
+            <SourceLink entry={row.original} />
+            {actionFor(row.original, true)}
+          </span>
+        ),
+      },
+    ],
+    [actionFor],
+  )
+
+  const renderRow = React.useCallback(
+    (entry: AcpRegistryEntry) => (
+      <div className="min-w-0 flex-1 space-y-2">
+        <div className="flex min-w-0 items-center gap-3">
+          <RegistryAgentMark entry={entry} className="size-10" />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm font-medium">{entry.name}</div>
+            <div className="truncate font-mono text-xs text-muted-foreground">{entry.id}</div>
+          </div>
+        </div>
+        <p className="line-clamp-3 text-sm text-muted-foreground">{entry.description}</p>
+        <RegistryVia entry={entry} />
+        <div className="flex items-center gap-2">
+          {actionFor(entry, false)}
+          <SourceLink entry={entry} />
+        </div>
+      </div>
+    ),
+    [actionFor],
+  )
+
+  return (
+    <>
+      <FormPageHeader
+        title="Browse ACP agents"
+        description={`Agents listed in the ACP Agent Registry. Adding one registers it and installs it on the server${
+          page?.platform ? ` (${page.platform})` : ""
+        }; log in or add it to a profile afterwards.`}
+        onBack={() => void navigate(settingsPath(meta.id))}
+      />
+      <PageForm onSubmit={(e) => e.preventDefault()}>
+        <FormSection id="search" label="Search" hint="Binaries unpack under the server's data directory; npm and uv packages install globally.">
+          <InputGroup className="h-9 pointer-coarse:h-11">
+            <InputGroupAddon>
+              <SearchIcon />
+            </InputGroupAddon>
+            <InputGroupInput
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="gemini, goose, cursor…"
+              aria-label="Search the ACP registry"
+              autoFocus
+            />
+          </InputGroup>
+          <ErrorNote error={error} />
+        </FormSection>
+        <Section label="Agents" hint={page ? `${f.rows.length} of ${page.entries.length}` : undefined}>
+          <DataTable
+            columns={columns}
+            data={f.rows}
+            getRowId={(e) => e.id}
+            isLoading={page === null}
+            skeletonRows={6}
+            mark={(e) => <RegistryAgentMark entry={e} className="size-5" />}
+            mobile={{ renderRow }}
+            pageSize={50}
+            emptyIcon={<Cpu />}
+            emptyMessage={query || f.narrowed ? undefined : "The registry answered with no agents."}
+            filtering={{ ...f.filtering, search: undefined }}
+          />
+        </Section>
+      </PageForm>
+    </>
+  )
+}
+
+function RegistryVia({ entry }: { entry: AcpRegistryEntry }) {
+  if (!entry.via) {
+    return (
+      <span className="text-sm text-muted-foreground" title={entry.unsupported ?? undefined}>
+        {entry.unsupported ?? "Unavailable"}
+      </span>
+    )
+  }
+  return (
+    <span className="flex flex-wrap items-center gap-1.5">
+      <Badge variant="outline" className="font-normal">
+        {entry.via}
+      </Badge>
+      <span className="text-sm text-muted-foreground">{entry.version}</span>
+      {entry.needs.length > 0 && (
+        <span className="font-mono text-xs text-muted-foreground" title="Environment the entry leaves for you to fill in">
+          needs {entry.needs.join(", ")}
+        </span>
+      )}
+    </span>
+  )
+}
+
+function SourceLink({ entry }: { entry: AcpRegistryEntry }) {
+  const href = entry.repositoryUrl ?? entry.websiteUrl
+  if (!href) return null
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      title="Open the source"
+      aria-label={`Open ${entry.name} source`}
+      className="text-muted-foreground hover:text-foreground"
+    >
+      <ExternalLinkIcon className="size-4" />
+    </a>
+  )
+}
+
+/** The registry's icons are monochrome `currentColor` SVGs, which an <img>
+    paints black; a mask paints them in the text colour instead, so they read
+    on a dark theme as the spec intends. */
+function RegistryAgentMark({ entry, className }: { entry: AcpRegistryEntry; className?: string }) {
+  if (!entry.icon) return <Cpu aria-hidden="true" className={cn("shrink-0 text-muted-foreground", className)} />
+  const mask = `url("${entry.icon.replace(/"/g, "%22")}") center / contain no-repeat`
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("inline-block shrink-0 bg-foreground", className)}
+      style={{ mask, WebkitMask: mask }}
+    />
   )
 }
 

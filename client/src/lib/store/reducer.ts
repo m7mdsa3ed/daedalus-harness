@@ -111,11 +111,19 @@ export type Action =
   | { type: "pending-config"; id: string; patch: StagedConfig | null }
   /** The server's staged change, absolute — from `staged_config` or the
       `staged` field of `caught_up`. */
-  | { type: "staged-config"; id: string; config: StagedConfig | null }
-  /** The thread's context occupancy as the *server* holds it — from `caught_up`
-      and from the end of a re-fold. Absolute, and deliberately the last word
-      over the `usage_update`s the replay folds: the window may carry none, and
-      a `load_earlier` page carries older ones. Null = never reported. */
+  | {
+      type: "staged-config"
+      id: string
+      config: StagedConfig | null
+      /** The auto-steer deadline, absolute where the server said it (the event,
+          `caught_up`, a config reply) and null for none. Absent is an answer
+          that does not know (the links route): the deadline stands unless the
+          patch is gone. */
+      steerAt?: number | null
+    }
+  /** The thread's context occupancy as the *server* holds it — from `caught_up`.
+      Absolute, and deliberately the last word over the `usage_update`s the
+      replay folds: a resume's delta may carry none. Null = never reported. */
   | { type: "thread-context"; id: string; context: acp.UsageUpdate | null }
   | { type: "thread-tps"; id: string; tps: TpsStats | null }
   | { type: "thread-reset"; id: string; thread: ThreadState }
@@ -131,8 +139,7 @@ export type Action =
   /** The session's goal, or none (`goal: null`). Absolute, from the `goal`
       event and the `goal` field of `caught_up`. */
   | { type: "goal"; id: string; goal: ThreadGoal | null }
-  /** The goal actions the live process offers. Absolute, from `caught_up`
-      (and a `load_earlier` re-fold putting back what stood) — where
+  /** The goal actions the live process offers. Absolute, from `caught_up` — where
       `session_config.goalActions` is the replay's word, this is the server's. */
   | { type: "goal-actions"; id: string; goalActions: GoalAction[] }
   /** The thread's agent is on this tab of its project's browser
@@ -144,14 +151,11 @@ export type Action =
       failure's headline, or null for a turn that ended cleanly or was
       cancelled — both of which clear whatever the turn before left. */
   | { type: "turn-verdict"; id: string; error: string | null }
-  /** Windowing/archive bookkeeping, all of it absolute — set from `attached`
-      and from the end of a re-fold, never accumulated. */
+  /** Archive bookkeeping, absolute — set from `attached`, never accumulated. */
   | {
       type: "thread-window"
       id: string
       archived?: boolean
-      earlier?: number
-      loadingEarlier?: boolean
     }
   /** The journal's whole turn list, from `attached` — see `ThreadState.turns`.
       Absolute, never accumulated: a fresh attach replaces, a resume sends
@@ -509,7 +513,14 @@ export function reducer(state: State, action: Action): State {
           : null,
       })
     case "staged-config":
-      return withThread(state, action.id, { stagedConfig: action.config })
+      return withThread(state, action.id, {
+        stagedConfig: action.config,
+        stagedSteerAt: !action.config
+          ? null
+          : action.steerAt !== undefined
+            ? action.steerAt
+            : thread(state, action.id).stagedSteerAt,
+      })
     case "thread-context":
       return withThread(state, action.id, { context: action.context })
     case "thread-tps":
@@ -537,8 +548,6 @@ export function reducer(state: State, action: Action): State {
     case "thread-window":
       return withThread(state, action.id, {
         ...(action.archived !== undefined ? { archived: action.archived } : {}),
-        ...(action.earlier !== undefined ? { earlier: action.earlier } : {}),
-        ...(action.loadingEarlier !== undefined ? { loadingEarlier: action.loadingEarlier } : {}),
       })
     case "thread-turns":
       return withThread(state, action.id, { turns: action.turns })

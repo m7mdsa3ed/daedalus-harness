@@ -247,6 +247,9 @@ function QueuedMessageRow({
      new "Open all" or "Fold all", or the option changing, overrules whatever
      this row was left at. */
   const open = mine && mine.list === opened ? mine.open : opened
+  /* A run reporting back is harness XML, not words anybody typed: drawn as the
+     transcript's card would draw it, never as the raw block. */
+  const task = React.useMemo(() => parseTaskNotification(item.text), [item.text])
 
   const run = (which: "steer" | "send" | "remove", op: Promise<unknown>) => {
     setBusy(which)
@@ -415,9 +418,11 @@ function QueuedMessageRow({
           many pictures it is instead of clipping nothing. */}
       <div
         dir={dominantTextDir(item.text)}
-        className={cn("min-w-0 break-words px-1 text-sm text-muted-foreground", !open && "truncate")}
+        className={cn("min-w-0 break-words px-1 text-sm text-muted-foreground", !open && !task && "truncate")}
       >
-        {open ? (
+        {task ? (
+          <QueuedTaskNotification task={task} open={open} />
+        ) : open ? (
           <>
             {item.text.trim() === "" && item.attachments && item.attachments.length > 0 && (
               <p className="mb-1 truncate">{attachmentLine(item)}</p>
@@ -480,8 +485,9 @@ function SentSteerWarning() {
 }
 
 /** A queued `<task-notification>`: its status and summary on one line, with
-    the counts under it. The full result is the transcript card's to show. */
-function QueuedTaskNotification({ task }: { task: TaskNotification }) {
+    the counts under it. Unfolded, each failed step says why on a line of its
+    own. The full result is the transcript card's to show. */
+function QueuedTaskNotification({ task, open }: { task: TaskNotification; open: boolean }) {
   const failed = task.failures.length > 0 || task.status === "failed"
   const stats = [
     task.agentCount !== undefined && `${task.agentCount} agents`,
@@ -496,10 +502,20 @@ function QueuedTaskNotification({ task }: { task: TaskNotification }) {
         <ListTodoIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
       )}
       <div className="min-w-0">
-        <p className={cn("line-clamp-2 font-medium", failed ? "text-destructive" : "text-foreground")}>
+        <p className={cn("font-medium", !open && "line-clamp-2", failed ? "text-destructive" : "text-foreground")}>
           {task.summary ?? "Background task finished"}
         </p>
         {stats.length > 0 && <p className="text-xs tabular-nums">{stats.join(" · ")}</p>}
+        {open && task.failures.length > 0 && (
+          <ul className="mt-1 space-y-1 text-xs">
+            {task.failures.map((failure, index) => (
+              <li key={index} className="min-w-0">
+                <span className="font-mono text-destructive">{failure.label}</span>{" "}
+                <span className="wrap-anywhere">{failure.message}</span>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   )

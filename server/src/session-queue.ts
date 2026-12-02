@@ -38,6 +38,16 @@ export interface QueueHost {
     row — editable, removable, Escape's to take back — before it goes out. */
 export const STEER_UNDO_MS = 5_000;
 
+/** The longest undo window a sender may ask for: past this a steer stops being
+    a steer and is just a queue row with a timer on it. */
+export const STEER_GRACE_MAX_MS = 60_000;
+
+/** The sender's window, or the default — a number the wire cannot be trusted with. */
+export function steerGraceMs(asked: number | undefined): number {
+  if (typeof asked !== "number" || !Number.isFinite(asked)) return STEER_UNDO_MS;
+  return Math.min(STEER_GRACE_MAX_MS, Math.max(0, Math.round(asked)));
+}
+
 /** Rows in their undo window: id -> when it goes out (epoch ms). In memory on
     purpose — a restart drops the window, and the row is then simply queued.
     An entry whose row was edited away is harmless: only listed rows read it. */
@@ -190,19 +200,26 @@ export class SessionQueue {
   }
 
   /**
-   * A steer into a running turn, held for `STEER_UNDO_MS` as a queue row and
-   * then sent through `steer`. Everything a queued row can do works on it
+   * A steer into a running turn, held for `STEER_UNDO_MS` (or the sender's own
+   * window, `steerGraceMs`) as a queue row and then sent through `steer`.
+   * A window of 0 never reaches here: `prompt` steers that one at once. Everything a queued row can do works on it
    * meanwhile — Edit takes it back, Steer sends it now, Escape reclaims it —
    * and whichever of those happened, the timer finds the row gone and stops.
    * A turn that ended inside the window leaves the row where it is: the drain
    * sends it in its place in line, as the next turn.
    */
-  async steerSoon(session: Session, text: string, attachments: AttachmentRef[] = []): Promise<PromptReply> {
+  async steerSoon(
+    session: Session,
+    text: string,
+    attachments: AttachmentRef[] = [],
+    delayMs?: number,
+  ): Promise<PromptReply> {
+    const grace = steerGraceMs(delayMs);
     const deadlines = steerDeadlines.get(session) ?? new Map<string, number>();
     steerDeadlines.set(session, deadlines);
     const item = await this.chain(session, async () => {
       const row = await enqueue(session.id, text, attachments);
-      deadlines.set(row.id, Date.now() + STEER_UNDO_MS);
+      deadlines.set(row.id, Date.now() + grace);
       await this.emitQueue(session);
       return row;
     });
@@ -219,7 +236,7 @@ export class SessionQueue {
         }
         void this.emitQueue(session);
       });
-    }, STEER_UNDO_MS).unref();
+    }, grace).unref();
     return { queued: true, itemId: item.id };
   }
 

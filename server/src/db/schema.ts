@@ -1138,10 +1138,8 @@ export const sessions = pgTable(
 
         Persisted for the reason `last_turn_error` above it is, and then one
         more. It is **current state, not history**: a client that folded it out
-        of the replay lost it the moment the window slid past the turn that
-        carried the reading, and paging older history back in (`load_earlier`)
-        re-folded an *older* reading over the current one — the ring walked
-        backwards for scrolling up. So the last reading is the row's, handed to
+        of the replay lost it whenever the replay it was sent did not hold the
+        turn that carried the reading. So the last reading is the row's, handed to
         every attaching peer on `caught_up` after the replay, and the copies in
         the journal are drawn only while they are the newest thing said.
 
@@ -1747,11 +1745,9 @@ export const sessionEvents = pgTable(
      *
      * Every structural read of this table asks the same question — where do
      * this session's turns begin — and none of them cares about anything else
-     * in it: `turnCount`, `turnStartAt`, `countTurnsBefore`, `turnStartsBefore`
-     * and the byte pass in `windowStart`. On the (session_id, seq) index that
-     * is a scan of every row of the session to find the sixty that are turns,
-     * and a single attach asks it four times (three inside `windowStart`, once
-     * more for `earlier`), as does every `load_earlier` page. A long thread is
+     * in it: the turn ticks and turn lookups in the journal, the project stats,
+     * search's turn pairing. On the (session_id, seq) index that is a scan of
+     * every row of the session to find the sixty that are turns. A long thread is
      * hundreds of thousands of rows, and the rows are the large ones — a scan
      * reads the terminal output and the diffs it is skipping past.
      *

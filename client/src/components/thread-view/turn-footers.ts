@@ -16,7 +16,7 @@ import type { TurnGeneration } from "@daedalus/protocol"
 import { couldTouchFiles } from "@/lib/tools"
 import { extractEdits, type EditInputDiff } from "@/lib/tools/edits"
 import { splitTurns, turnSources, type TurnSources } from "@/lib/sources"
-import { turnSuggestions, type SuggestCtx, type SuggestGroup } from "@/lib/suggestions"
+import { turnSuggestions, type SuggestCtx, type TurnSuggestions } from "@/lib/suggestions"
 import type { ThreadItem } from "@/lib/store"
 import { callsByStep, type ThreadCall } from "@/lib/trace"
 import type { TurnChanges } from "@/lib/workspace/git-api"
@@ -322,8 +322,8 @@ export function withTurnSuggestions(
   turnActive: boolean,
   enabled: readonly string[],
   ctx: SuggestCtx
-): Map<string, { itemId: string; groups: SuggestGroup[] }> {
-  const after = new Map<string, { itemId: string; groups: SuggestGroup[] }>()
+): Map<string, TurnSuggestions> {
+  const after = new Map<string, TurnSuggestions>()
   if (enabled.length === 0) return after
   const kinds = enabled.join(",")
   for (const { turn } of finishedTurns(items, turnActive)) {

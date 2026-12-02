@@ -35,7 +35,7 @@ const ASK_REMEMBER_FIELD = "askAgentRemember"
 const ASK = "__ask__"
 const DEFAULT = "__default__"
 
-interface AskAgent {
+export interface AskAgent {
   id: string
   name: string
   profiles: Profile[]
@@ -43,7 +43,7 @@ interface AskAgent {
 
 /** The agents an ask can reach: installed, each with the shown profiles that
     can run it — the list the server validates a pick against. */
-function useAskAgents(): AskAgent[] {
+export function useAskAgents(): AskAgent[] {
   const agents = useAgents()
   const profiles = useProfiles()
   const status = useAgentsStatus().status

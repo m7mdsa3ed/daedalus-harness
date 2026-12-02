@@ -393,7 +393,7 @@ export const Composer = React.memo(function Composer({
        waits, delivered on Continue or Resume. The steer chord still means
        what it always did; this only changes what the plain send does, and
        only while the turn is held. */
-    const steering = opts.steer ?? hold.paused
+    const steering = opts.steer ?? (hold.paused || prefs.busySend === "steer")
     const value = text.trim()
     /* The one place the empty-prompt rule lives, and it has learned about
        attachments: an image with no sentence is a real prompt. An upload still
@@ -548,7 +548,13 @@ export const Composer = React.memo(function Composer({
        about it. */
     onSend?.()
     void actions
-      .send(sessionId, outgoing, { ...opts, steer: steering, attachments, onUnsent })
+      .send(sessionId, outgoing, {
+        ...opts,
+        steer: steering,
+        steerDelayMs: prefs.steerGraceMs,
+        attachments,
+        onUnsent,
+      })
       .then(() => {
         if (!value) return
         recordHistory.mutate({ text: value, sessionId, threadTitle: meta?.title ?? null })
@@ -953,7 +959,9 @@ export const Composer = React.memo(function Composer({
     : hold.paused
       ? hold.sendHintDetail
       : thread.turnActive
-        ? `Queue (${steerChord} steers the running turn instead)`
+        ? prefs.busySend === "steer"
+          ? `Steer the running turn (${steerChord} queues instead)`
+          : `Queue (${steerChord} steers the running turn instead)`
         : "Send"
 
   /* The "+" menu, at the head of the toolbar row. */
@@ -1242,6 +1250,7 @@ export const Composer = React.memo(function Composer({
             history,
             isMobile,
             enterSends: prefs.enterSends,
+            steerByDefault: prefs.busySend === "steer",
             steerChords,
             send,
           })}

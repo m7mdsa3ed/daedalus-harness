@@ -208,7 +208,7 @@ export const ThreadRow = React.memo(function ThreadRow({
              the letters while a turn runs. */
           !trash && state === "waiting" && "text-warning",
           !trash && state === "failed" && "text-destructive",
-          !trash && state === "running" && "harness-shimmer [animation-duration:3.2s]!"
+          !trash && state === "running" && "harness-shimmer"
         )}
       >
         {session.title}

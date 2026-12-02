@@ -1,9 +1,9 @@
 import type { ThreadItem } from "../store"
 
 /**
- * Rows the journal cannot produce, and that a re-fold must therefore keep.
+ * Rows the journal cannot produce, and that a rebuild must therefore keep.
  *
- * A non-resumed attach replaces the transcript — it has to, or a windowed
+ * A non-resumed attach replaces the transcript — it has to, or a full
  * replay would be appended onto a stale one and every event in the overlap
  * would draw twice. But two kinds of row are *this device's* and exist nowhere
  * on the server, so replacing the transcript deleted them outright:

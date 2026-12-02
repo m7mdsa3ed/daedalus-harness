@@ -50,11 +50,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   design rather than a gap — `caughtUp.cursor` is the `to` the document was bounded at,
   and the socket `startThread` opens next **resumes from exactly there**, so the gap
   arrives as the delta it is, on the connection that can also carry what comes after it.
-  Two consequences. The socket that follows a send is a resume, which reports `earlier: 0` and a
-  `from` that is this device's own cursor — both true about a delta and both wrong about
-  the window — so `handle`'s `attached` case keeps the window it already folded when
-  `resumed && this.loaded`, or finishing an open took the "Load earlier steps" button off
-  every windowed thread. And **no open of any kind attaches a socket** — the archived
+  And **no open of any kind attaches a socket** — the archived
   thread's rule generalized: a peer that never sends is a connection held open for the
   duration of somebody's *reading*, on every thread the dock has mounted, against a server
   that counts peers to decide what to retire and whether to push. `ConnectOpts.revive`
@@ -102,10 +98,8 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   with a Revive button rather than climbing.) A rung that succeeds clears the ladder even
   when no socket came up, since the `read` outcome never raises `connected`. `revive()` —
   the button, and `ready`'s `parked`/`reconnecting` cases — is unchanged: it clears the
-  counters and asks for the process. The two things a reader does to a socketless thread are still
-  answered without it — paging back over `GET /api/sessions/:id/earlier`
-  (`requestEarlier` picks the transport it already has), and editing a queue parked on it
-  through a socket `ensureSocket` opens lazily at that moment. `openNow`'s short-circuit reads
+  counters and asks for the process. Editing a queue parked on a socketless thread
+  goes through a socket `ensureSocket` opens lazily at that moment. `openNow`'s short-circuit reads
   `isArchived` **and the `read` phase** beside `connected`, so navigating back to the
   route — or a row flipping to `exited` under it — does not re-fetch a transcript the
   store already holds. A failed read
@@ -121,65 +115,23 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   load-bearing: without it a reload re-fires a desktop — and, with nobody watching, a push —
   notification for every turn in the thread. `session_config` carries **absolute** state,
   which is what makes it safe to journal and broadcast at once; never make it a delta.
-  **Where the replay starts has three sources and only one meaning per attach**, which is
+  **Where the replay starts has two sources and only one meaning per attach**, which is
   why `attached` states it rather than leaving it to be inferred from `from > 0`: a fresh
-  attach starts at 0; a *resume* starts at this device's own cursor (`journalCursors` /
-  `resumeCursor` in `actions.ts`, so a dropped socket costs a delta and not the thread) —
-  **which has to move with every journaled event, not be written once at `caught_up`**, the
-  bug being that a cursor frozen at attach time described a transcript an hour out of date,
-  so the resume asked for a delta the device already had and the whole hour was folded onto
-  the end of itself a second time (`ThreadSocket.cursor`, raised in `handle` and not in
-  `fold`, since a `load_earlier` re-fold runs events this cursor is long past); and
-  a *windowed* attach starts wherever the server chose, because the thread was longer than
-  the window the client asked for — the reader's pick (Settings › Appearance › Transcript ›
-  History; ten turns by default, and "All" sends no `window` parameter at all) — **or
-  heavier than `REPLAY_WINDOW_BYTES`** — two budgets, whichever
-  binds first (`SessionJournal.windowStart`), because a step is a turn and a turn is not a
-    size: one is a sentence, the next is a build log streamed through
-    `_meta.terminal_output_delta`, so a handful of them is a screenful on one thread and megabytes
-    on the next, and it was the second that left someone watching a spinner. Bytes is the
-  budget `REPLAY_CHUNK_BYTES` already runs the *frame* cut on, for the same reason and on
-  the same payloads; the window simply never had one. Steps are applied first, so the byte
-  pass never measures more than the step window would have sent anyway, and it reads
-  `length(payload)` rather than the payloads — the replay is sized without being
-  materialized. **The window and every `load_earlier` page are counted in steps
-  (turns), never events**: the server cuts only at journaled `turn_started` seqs
-  (`SessionManager.turnStartAt`/`earlierPage`), so `attached.from` is always a turn's
-  opening event and a page is whole turns — an event-counted cut landed mid-turn and the
-  re-fold opened a half turn the reducer had never seen begin. `earlier` counts withheld
-  turns, and a page holds as many of them as the reader asked for: `steps` on the
-  `load_earlier` command and on `GET …/earlier`, taken from their `earlierPage` pick, read at
-  the click, and clamped by `earlierPageSteps` — absent, the 20 the server used when the
-  page size was its own alone, so an older client is answered exactly as before.
-  **The turn rail never pages for its ticks**: `attached` also carries `turns`, the
-  journal's whole turn list (one `turn_started` + excerpt per turn, oldest first, including
-  the turns withheld behind `earlier` — `SessionJournal.turnTicks`), so the rail draws
-  every tick up front and a jump to a withheld turn pages back to its seq first. Omitted
-  on a resume, where the client already holds the thread. **A log does not have to begin with a `turn_started`, and that is the case the
-  cut has to be written around**: a revive clears the journal and refills it from the
-  `session/load` replay, which is the entire prior conversation with no turn boundaries in
-  it, so the first `turn_started` is the turn taken *after* the revive. So the window is
-  applied **only when a turn is actually being withheld** (`countTurnsBefore(cut) > 0` in
-  `windowStart`) — jumping to "the first turn of the window" unconditionally looks
-  equivalent and is not: a revived thread of one turn, far inside any window, replayed from
-  that turn's seq and dropped everything the load had put back, while `earlier` said 0
-  (there are no whole *turns* behind it) so nothing offered it back either. A server crash
-  and the revive after it lost the conversation on screen with every event of it still in
-  the table. For the same reason that head is not stranded at the other end: it is not a
-  turn and so can never be a page of its own, so the `earlierPage` that reaches the oldest
-  turn extends to seq 0 and takes it along. The first two replace the transcript, the third also replaces it — but
-  `from` is large in the second and third alike, so `resumed` is a field and not a
-  comparison. `earlier` says how much was withheld, and `load_earlier` fetches it a page at
-  a time — **fetched before it is asked for**, when the top of the transcript comes within a
-  screenful of the viewport (`prefetchEarlier`, an IntersectionObserver on the "Load earlier
-  steps" row): paging back is a round trip plus a re-fold, only the round trip can be paid
-  in advance, and it stays a button rather than becoming an infinite scroll because a
-  re-fold moves the scroll position under the reader. Folding one of those pages is the
-  awkward part: the reducer only appends, so an
-  older event cannot be inserted into a built transcript — `ThreadSocket.loadEarlier`
-  re-folds the whole widened window through the same callbacks inside the same buffer, which
-  is why the socket keeps its raw journaled events, and why it only keeps them when
-  `earlier > 0` (a thread that arrived whole can never page back and pays nothing).
+  attach starts at 0 and sends the **whole journal**; a *resume* starts at this device's own
+  cursor (`journalCursors` / `resumeCursor` in `actions.ts`, so a dropped socket costs a delta
+  and not the thread) — **which has to move with every journaled event, not be written once
+  at `caught_up`**, the bug being that a cursor frozen at attach time described a transcript
+  an hour out of date, so the resume asked for a delta the device already had and the whole
+  hour was folded onto the end of itself a second time (`ThreadSocket.cursor`, raised in
+  `handle`). A resume whose cursor lands inside a compacted run is answered from 0, which is
+  the case `resumed` exists to say. **Nothing is withheld and nothing is paged back**: the
+  windowed attach (a step and byte budget, `windowStart`), the "Load earlier steps" button
+  and `load_earlier` / `GET …/earlier` were removed, because re-folding a widened window
+  and putting the scroll position back by hand cost more than the bytes it saved once runs
+  are merged and the read is compressed. `attached` also carries `turns`, the journal's
+  whole turn list (one `turn_started` + excerpt per turn, oldest first —
+  `SessionJournal.turnTicks`), which the turn rail draws its ticks from; omitted on a resume,
+  where the client already holds the thread.
   The replay travels in **bulk** — one `replay` frame per `REPLAY_CHUNK_SIZE` events *or*
   `REPLAY_CHUNK_BYTES`, whichever runs out first — because the browser woke, parsed and
   re-rendered once per frame, and that, not the range scan, was what made a long thread
@@ -191,7 +143,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   one turn on this install's largest thread is 81,686 `agent_thought_chunk`s holding 0.33MB
   of text inside 15.1MB of envelope — an average of 4.1 characters each — and the client
   folds every one of them straight back into the single item they came from (`appendText`).
-  Merged, that windowed replay is 545 events and 1.35MB in place of 82,978 and 17.9MB, and
+  Merged, that replay is 545 events and 1.35MB in place of 82,978 and 17.9MB, and
   the transcript is identical. **An open turn's merge is a read, never a write.** A journal
   that merged on the way in would have to answer a socket resuming *inside* a live run, where
   a merged row is one row for many seqs, and every way of answering that either loses the
@@ -219,22 +171,17 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   thought says "Thought for 12s" instead of having no end to subtract its start from. A run of
   one row is left exactly as the log wrote it: nothing merged it, so there is no second end to
   state and a replay stays the log.
-  Two things downstream are therefore counted and not lengths: `EarlierPage.from` states
-  where a page begins (subtracting the page's length from the window left it short, and the
-  next page would fold turns already on screen a second time), and the replay progress bar
-  reads the last event's seq rather than adding up frame lengths. What is *not* merged still
+  So the replay progress bar reads the last event's seq rather than adding up frame lengths. What is *not* merged still
   comes off the payload column **as text** and goes straight on the socket: it is already the
   JSON the browser needs, so parsing it to re-serialize it once per peer is work with no
   reader — the `::text` cast sits inside the `case` that selects it, so a replay pays it for
-  the few hundred rows it sends rather than for every row it reads. `windowStart`'s byte
-  budget counts the same way (a chunk costs its text, not its envelope), because counting a
-  cost nothing pays withheld turns that would have fitted many times over. And the scan is
+  the few hundred rows it sends rather than for every row it reads. And the scan is
   paged, so a replay costs a page of
   memory rather than the whole transcript, in **bytes as well as rows**: the DB page is
   sized from the last one's average event, since five hundred rows of terminal output is
   25MB fetched to emit five frames of five, which is the peak the paging exists to bound.
   **The frames are also paced against the socket** (`SessionSocket.sendFrame` awaits each
-  write): pushing the whole window at a slow peer held it in this process's memory until it
+  write): pushing the whole replay at a slow peer held it in this process's memory until it
   drained, and running the loop to completion meant one attach to a heavy thread got every
   tick before any other thread's turn did. Pacing it means it **yields**, which is a second
   rule and not a detail — a turn can now be journaled between two frames. So the replay is
@@ -253,10 +200,10 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   streamed `update`s: a frame is self-similar JSON that deflates five to ten times over, so
   this buys window back rather than trimming it, while a few hundred bytes of streamed text
   arriving thousands of times a turn would pay more for zlib than it saves. **The HTTP
-  document is compressed too** (`hono/compress`, on `/replay` and `/earlier` and
+  document is compressed too** (`hono/compress`, on `/replay` and
   nowhere else): the read moved off the socket and left the socket's compression behind, on
   the most compressible bytes this server sends — 1.35MB of frames go out as 302KB, and on a
-  phone that is the whole of the wait. Scoped to those two because everything else under
+  phone that is the whole of the wait. Scoped to that one because everything else under
   `/api` is a small JSON object, and because a codec must not sit between a line and the
   reader on the streaming routes.
   It is a container, not a sixth journaled kind: `attached`/`caught_up` still bracket it and
@@ -295,16 +242,14 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   the hold and a staged config change ride there because they are not journaled at all. The
   **context reading** rides there for a harder reason: it *is* journaled — every
   `usage_update` the agent sends is an ordinary `update` event — and folding those was still
-  wrong, because a replay is a *window* onto the log and the reading is a fact about now. A
-  tail of short turns can contain no `usage_update` at all, and the ring drew "—" for a
-  thread the agent had just said was 80% full; a `load_earlier` page contains *older*
-  readings, so scrolling up walked the ring backwards. So the newest reading is kept on the
+  wrong, because a resume's delta can contain no `usage_update` at all and the reading is a
+  fact about now — the ring drew "—" for a thread the agent had just said was 80% full. So
+  the newest reading is kept on the
   session and written to its row (`sessions.context`, set in `SessionManager.emit` at the one
   place every event passes, persisted by the turn-boundary `persist` that already writes
   `last_activity_at`), and `caught_up` states it after the replay, where it is the last word.
   A subagent's reading is its own step's and never the thread's — the same line the reducer
-  draws. The one place with no `caught_up` behind it is a `load_earlier` re-fold, so
-  `onRewound` puts the carried value back the way it puts `turnActive` back.
+  draws.
 
 - **A replay that *replaces* a transcript commits once, not per frame** (`ConnectOpts.seamless`).
   The frame-by-frame paint above is right for an open, where there is nothing on screen and
@@ -443,7 +388,7 @@ feature `serverEvents` in `server/src/compat.ts`). Design and history: `docs/pla
 browser and events traffic into one multiplexed socket was considered and refused:
 
 - **Head-of-line blocking.** A WebSocket is one TCP stream with no per-stream flow control
-  (it is not HTTP/2). A replay page, a `load_earlier` page or a screencast frame would sit in
+  (it is not HTTP/2). A replay page or a screencast frame would sit in
   front of a keystroke or a status frame; today each blocks only itself.
 - **Backpressure is per socket.** The browser viewer paces frames by acks and the socket's own
   buffer; on a shared socket a slow canvas throttles every thread on the page.
@@ -1105,13 +1050,12 @@ browser and events traffic into one multiplexed socket was considered and refuse
   update said nothing about a goal. The update journals as any update
   does; the goal is said as the **absolute, live-only `goal` event**, deduped by
   `SessionManager.emit` (`sameGoal`) and kept on `Session.goal`.
-- **The newest is the row's, said on `caught_up`**, never the replay's to decide: a window
-  may hold no snapshot and an earlier page an older one. So is the offer:
+- **The newest is the row's, said on `caught_up`**, never the replay's to decide: a resume's
+  delta may hold no snapshot. So is the offer:
   `caught_up.goalActions` is the *live* bridge's (`AcpBridge.goalActions`), absent with no
   process, and the client folds it after the replay's `session_config`s, absent as `[]` — a
   retired thread's journal ends on the old process's `set`, with nothing left to set a goal
-  on. A `load_earlier` re-fold has no `caught_up` after it, so `foldRewound` puts the goal
-  and the offer back as it does `turnActive` and the context reading. During `session/load` a snapshot is
+  on. During `session/load` a snapshot is
   only recorded; when the handshake ends the bridge says **this process's** goal or `null` —
   a goal from the process before is not carried over (Claude's lives in the CLI's memory
   and does not survive one). So **a runtime that restores a goal must re-publish it before

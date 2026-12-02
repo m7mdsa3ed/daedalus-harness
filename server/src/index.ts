@@ -319,7 +319,7 @@ app.use("/api/*", async (c, next) => {
 });
 
 /**
- * The two journal reads, compressed.
+ * The journal read, compressed.
  *
  * A transcript is opened over HTTP now (`GET /api/sessions/:id/replay`), and
  * that document is the most compressible thing this server sends: the same
@@ -329,13 +329,12 @@ app.use("/api/*", async (c, next) => {
  * compression behind. Measured on this install's largest thread the body goes
  * from 17.9MB to 788KB, and on a phone that is the whole of the wait.
  *
- * Scoped to these two paths rather than `/api/*`: everything else here is a
+ * Scoped to this path rather than `/api/*`: everything else here is a
  * small JSON object where a compression pass is a cost with nothing to show
  * for it, and the streaming routes (the terminal, the watch streams) must not
  * have a codec sitting between a line and the reader.
  */
 app.use("/api/sessions/:id/replay", compress());
-app.use("/api/sessions/:id/earlier", compress());
 
 /* The routes, by domain (src/routes/). Registered after the middleware so
    everything under /api is behind the token; /api/health exempts itself above,
@@ -385,8 +384,7 @@ const server = serve({ fetch: app.fetch, hostname: config.host, port: config.por
  *
  * A replay frame is up to `REPLAY_CHUNK_BYTES` of ACP JSON: the same envelope
  * keys over and over, terminal output, both sides of a diff. It compresses
- * five to ten times over, and it is exactly the traffic `REPLAY_WINDOW_BYTES`
- * exists to cap — so this buys window back rather than trimming it, which
+ * five to ten times over, and a long thread's replay is all of it — so this
  * matters most on the one connection that feels it, a phone behind
  * `pnpm dev:tunnel`. A live `update`, on the other hand, is a few hundred bytes
  * of streamed text arriving thousands of times a turn, where a deflate call per
@@ -510,11 +508,7 @@ server.on("upgrade", (req, socket, head) => {
     // know — and with it the `caught_up` inside, so the thread would hang
     // half-connected forever rather than merely render slowly.
     const batch = url.searchParams.get("batch") === "1";
-    // Also opt-in, and for a sharper reason than `batch`: a windowed replay is
-    // a transcript that begins in the middle, and a client that cannot ask for
-    // the rest (`load_earlier`) must never be handed one.
-    const window = Number(url.searchParams.get("window") ?? 0) || 0;
-    void sessions.attach(sessionId, ws, cursor, batch, { window }).then(
+    void sessions.attach(sessionId, ws, cursor, batch).then(
       (refused) => {
         if (refused) ws.close(4004, refused);
       },

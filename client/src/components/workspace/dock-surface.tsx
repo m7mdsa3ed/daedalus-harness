@@ -29,7 +29,14 @@ import { PanelTab } from "@/components/workspace/panel-tab"
 import { PagePanel } from "@/components/workspace/page-panel"
 import { WebPanel } from "@/components/workspace/web-panel"
 import { UnsupportedPanel } from "@/components/workspace/unsupported-panel"
-import { TAB_GRID_EVENT, TabActions } from "@/components/workspace/tab-actions"
+import { TabActions } from "@/components/workspace/tab-actions"
+import {
+  OVERVIEW_DRAG_PX,
+  dragTabOverview,
+  originOf,
+  releaseTabOverview,
+  type OverviewOrigin,
+} from "@/lib/workspace/tab-overview"
 import { TabGroupChip } from "@/components/workspace/tab-group-chip"
 import { onTabGroupChipMenu, TabGroupMenuHost } from "@/components/workspace/tab-group-menu"
 import type { Actions } from "@/lib/actions"
@@ -183,7 +190,9 @@ function useTabSwipe(
       x: number
       y: number
       axis: "x" | "y" | null
-      grid?: boolean
+      /* A downward drag drives the tab overview (`tab-overview.tsx`) with
+         the finger: the group it opens for and the strip it grows from. */
+      grid?: { group: string; origin: OverviewOrigin | null }
       /* The pager, as the composer's swipe drives it (`chat-panel.tsx`): the
          thread in front follows the finger and the neighbour is dragged in
          beside it. Absent when either is not a thread — the swipe then
@@ -193,9 +202,12 @@ function useTabSwipe(
       me?: Peek
       nb?: Peek
       px: number
+      /* The last vertical sample, for the overview's release velocity. */
+      py?: number
       pt: number
       v: number
     } | null = null
+    let strip: Element | null = null
     let timer: ReturnType<typeof setTimeout> | undefined
     let release: (() => void) | undefined
     /* Hands the overlays back to dockview once they have settled. */
@@ -222,6 +234,7 @@ function useTabSwipe(
       if (!target?.closest(".dv-tabs-and-actions-container") || target.closest(".dock-nested")) return
       release?.()
       start = { id: e.pointerId, x: e.clientX, y: e.clientY, axis: null, dir: 0, w: 0, px: e.clientX, pt: e.timeStamp, v: 0 }
+      strip = target.closest(".dv-tabs-and-actions-container")
     }
     const move = (e: PointerEvent) => {
       if (!start || e.pointerId !== start.id) return
@@ -231,6 +244,13 @@ function useTabSwipe(
       if (!start.axis) {
         if (Math.max(dx, dy) < SWIPE_LOCK_PX) return
         start.axis = dx > dy * 1.5 ? "x" : "y"
+        if (start.axis === "y") {
+          const group = apiRef.current()?.activeGroup
+          /* Only downwards: an upward drag on the strip is nothing. */
+          if (group && e.clientY > start.y) start.grid = { group: group.id, origin: originOf(strip) }
+          start.py = e.clientY
+          start.pt = e.timeStamp
+        }
         if (start.axis === "x") {
           start.dir = dxs < 0 ? 1 : -1
           const group = apiRef.current()?.activeGroup
@@ -249,11 +269,18 @@ function useTabSwipe(
           }
         }
       }
-      /* Dragging the tab down opens the card grid, as on Chrome. Marked here,
-         opened when the finger lifts (or the browser cancels the touch, which
-         it may do to a vertical drag): opening under a live touch starts the
-         morph while the strip is still taking pointer events. */
-      if (start.axis === "y" && e.clientY - start.y >= SWIPE_COMMIT_PX / 2) start.grid = true
+      /* Dragging the tab down grows the overview out of the strip, as on
+         Chrome: it follows the finger and is decided on release. */
+      if (start.grid) {
+        const dt = e.timeStamp - start.pt
+        if (dt >= 32) {
+          start.v = (e.clientY - (start.py ?? start.y)) / dt
+          start.py = e.clientY
+          start.pt = e.timeStamp
+        }
+        const travel = Math.max(0, e.clientY - start.y - SWIPE_LOCK_PX)
+        dragTabOverview(start.grid.group, travel / OVERVIEW_DRAG_PX, start.grid.origin)
+      }
       if (start.axis === "x" && start.me && start.nb) {
         const dt = e.timeStamp - start.pt
         if (dt >= 50) {
@@ -273,7 +300,7 @@ function useTabSwipe(
       const dx = e.clientX - s.x
       const horizontal = s.axis === "x"
       start = null
-      if (s.grid) window.dispatchEvent(new Event(TAB_GRID_EVENT))
+      if (s.grid) return void releaseTabOverview(s.v)
       const flick = Math.abs(dx) >= 24 && Math.abs(s.v) > 0.5 && s.v * dx > 0
       const commit = horizontal && dx * s.dir < 0 && (Math.abs(dx) >= SWIPE_COMMIT_PX || flick)
       if (!commit) return horizontal ? home(s) : undefined
@@ -290,7 +317,8 @@ function useTabSwipe(
     const cancel = () => {
       const s = start
       start = null
-      if (s?.grid) window.dispatchEvent(new Event(TAB_GRID_EVENT))
+      /* The system took the touch: a half-pulled overview goes back. */
+      if (s?.grid) releaseTabOverview(-Infinity)
       if (s?.axis === "x") home(s)
     }
     document.addEventListener("pointerdown", down, true)

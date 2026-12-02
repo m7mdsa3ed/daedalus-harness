@@ -26,8 +26,27 @@ function tokenize(text: string): string[] {
   const out: string[] = []
   let current = ""
   let quote: string | null = null
+  /* A `$(...)` substitution is one word whatever it holds: `U=$(echo $X | sed ..)`
+     split on its spaces left `$X` looking like the program the line runs. */
+  let depth = 0
+  let innerQuote: string | null = null
   for (let i = 0; i < text.length; i++) {
     const char = text[i]
+    if (depth > 0) {
+      current += char
+      if (innerQuote) {
+        if (char === innerQuote) innerQuote = null
+      } else if (char === "'" || char === '"') innerQuote = char
+      else if (char === "(") depth++
+      else if (char === ")") depth--
+      continue
+    }
+    if (!quote && char === "$" && text[i + 1] === "(") {
+      current += "$("
+      depth = 1
+      i++
+      continue
+    }
     if (quote) {
       if (char === quote) quote = null
       else current += char
@@ -144,6 +163,9 @@ const isFlag = (word: string): boolean => word.startsWith("-")
 const VALUE_OPTS: Record<string, Set<string>> = {
   git: new Set(["C", "c"]),
   docker: new Set(["H", "l"]),
+  "docker exec": new Set(["e", "u", "w"]),
+  curl: new Set(["o", "X", "H", "d", "m", "u", "A", "e", "b", "c", "w", "T", "F", "x", "K", "E", "r", "Y", "y", "z"]),
+  wget: new Set(["O", "o", "a", "P", "U", "T", "t", "e"]),
   kubectl: new Set(["n", "s"]),
   gh: new Set(["R", "H"]),
 }
@@ -153,6 +175,14 @@ const VALUE_OPTS: Record<string, Set<string>> = {
 const LONG_VALUE: Record<string, Set<string>> = {
   git: new Set(["git-dir", "work-tree"]),
   docker: new Set(["host"]),
+  "docker exec": new Set(["env", "env-file", "user", "workdir", "detach-keys"]),
+  curl: new Set([
+    "output", "request", "header", "data", "data-raw", "data-binary", "data-urlencode", "max-time",
+    "connect-timeout", "retry", "retry-delay", "retry-max-time", "user", "user-agent", "referer",
+    "cookie", "cookie-jar", "write-out", "upload-file", "form", "proxy", "config", "cert", "range",
+    "resolve", "url", "cacert", "key", "limit-rate", "unix-socket",
+  ]),
+  wget: new Set(["output-document", "output-file", "user-agent", "header", "timeout", "tries", "directory-prefix", "post-data"]),
   kubectl: new Set(["namespace", "server", "context", "kubeconfig"]),
   gh: new Set(["repo", "hostname"]),
 }
@@ -233,11 +263,18 @@ function shortPathArg(value: string | undefined, max = 30): string | null {
 }
 
 /** The host of a URL: an address is too long for a row and its path is
-    rarely the point. */
+    rarely the point. curl takes an address without its scheme too
+    (`localhost:3100/health`, `ifconfig.me`), which is read as one only when
+    it looks like a host — a dot, a port, or localhost — so a bare word stays
+    a word. */
 function hostOf(value: string | undefined): string | null {
   if (!value) return null
   const match = /^https?:\/\/([^/?#]+)/i.exec(value)
-  return match ? match[1] : null
+  if (match) return match[1]
+  const bare = /^([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::\d+)?)(?:[/?#]|$)/.exec(value)
+  if (!bare) return null
+  const host = bare[1]
+  return host.includes(".") || host.includes(":") || host === "localhost" ? host : null
 }
 
 /** A path argument reads better as its basename: the row has one line, and the
@@ -405,9 +442,22 @@ function phraseFor(name: string, args: string[]): string | null {
 
     // The network and the machine.
     case "curl": case "wget": case "http": {
-      const url = args.find((arg) => /^https?:/i.test(arg))
-      return withTarget("fetch", hostOf(url) ?? shortArg(url ?? first, 40))
+      /* The address is the first argument that is not an option's value —
+         `curl -s --max-time 5 ifconfig.me` fetches ifconfig.me, not "5". */
+      const at = firstArgIndex(name, args)
+      const url = args.find((arg) => /^https?:/i.test(arg)) ?? (at === -1 ? undefined : args[at])
+      return withTarget("fetch", hostOf(url) ?? shortArg(url, 40))
     }
+    case "getent": {
+      /* `getent hosts x` is a DNS lookup; the other databases are a read. */
+      const db = first
+      const key = db ? objectOf(name, args, args.indexOf(db)) : undefined
+      return db === "hosts" || db === "ahosts" ? withTarget("resolve", key ?? null) : "read a system database"
+    }
+    case "dig": case "nslookup": case "host":
+      return withTarget("resolve", args.find((arg) => !isFlag(arg) && !arg.startsWith("@")) ?? null)
+    case "docker": case "podman":
+      return dockerPhrase(name, args)
     case "ps": case "pgrep": case "top":
       return "check running processes"
     case "kill": case "pkill":
@@ -438,6 +488,56 @@ function phraseFor(name: string, args: string[]): string | null {
       return "lint the project"
     default:
       return null
+  }
+}
+
+/** docker's verb is its subcommand, and `exec` is a wrapper around a command
+    run somewhere else: `docker exec db psql -c ..` is the query, said with the
+    container it ran in when the inner program is not one this table reads. */
+function dockerPhrase(name: string, args: string[]): string | null {
+  const at = firstArgIndex(name, args)
+  if (at === -1) return null
+  const sub = args[at]
+  const rest = args.slice(at + 1)
+  switch (sub) {
+    case "exec": {
+      const c = firstArgIndex("docker exec", rest)
+      if (c === -1) return null
+      const container = rest[c]
+      const inner = rest.slice(c + 1)
+      if (!inner.length) return null
+      const program = inner[0].split("/").pop()!.toLowerCase()
+      return phraseFor(program, inner.slice(1)) ?? `run ${program} in ${container}`
+    }
+    case "ps":
+      return "check running containers"
+    case "logs":
+      return withTarget("read logs of", rest.find((arg) => !isFlag(arg)) ?? null)
+    case "images":
+      return "list images"
+    case "build":
+      return "build an image"
+    case "pull":
+      return "pull an image"
+    case "run":
+      return "run a container"
+    case "start": case "restart":
+      return "start a container"
+    case "stop": case "kill": case "rm":
+      return "stop a container"
+    case "inspect":
+      return "inspect a container"
+    case "compose": {
+      const verb = firstArg(rest)
+      if (verb === "up" || verb === "start" || verb === "restart") return "start the services"
+      if (verb === "down" || verb === "stop") return "stop the services"
+      if (verb === "logs") return "read the service logs"
+      if (verb === "ps") return "check running containers"
+      if (verb === "build") return "build the services"
+      return verb ? `run docker compose ${verb}` : null
+    }
+    default:
+      return `run ${name} ${sub}`
   }
 }
 
@@ -478,6 +578,31 @@ export function describeCommand(command: string): string | null {
      `git status && ./deploy.sh --prod` names the smaller half of the work. */
   if (skipped && phrases.length < 2) return null
 
-  const shown = phrases.slice(0, MAX_PHRASES).join(" and ")
+  const shown = mergeVerbs(phrases).slice(0, MAX_PHRASES).join(" and ")
   return shown.charAt(0).toUpperCase() + shown.slice(1)
+}
+
+/** Most targets a merged phrase lists before counting the rest. */
+const MAX_TARGETS = 2
+
+/** Phrases that repeat a verb are one phrase: four curls are "fetch a, b +2",
+    not "fetch a and fetch b" with the other two dropped by the phrase cap.
+    Only a phrase with a target merges — "fetch" alone has nothing to list. */
+function mergeVerbs(phrases: string[]): string[] {
+  const groups: { verb: string; targets: string[] }[] = []
+  for (const phrase of phrases) {
+    /* A verb ending in a preposition ("search for", "copy to") keeps it, or
+       the merge would read "search for a, for b". */
+    const match = /^(\S+(?: (?:for|into|to|from|of))?)(?: (.+))?$/.exec(phrase)
+    const verb = match?.[1] ?? phrase
+    const target = match?.[2] ?? null
+    const group = target ? groups.find((g) => g.verb === verb && g.targets.length) : undefined
+    if (group && target) group.targets.push(target)
+    else groups.push({ verb, targets: target ? [target] : [] })
+  }
+  return groups.map(({ verb, targets }) => {
+    if (!targets.length) return verb
+    if (targets.length <= MAX_TARGETS) return `${verb} ${targets.join(", ")}`
+    return `${verb} ${targets.slice(0, MAX_TARGETS).join(", ")} +${targets.length - MAX_TARGETS}`
+  })
 }

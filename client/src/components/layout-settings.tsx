@@ -21,10 +21,9 @@
    lists drawn one after the other, which is why a layout's variant trailed a
    group of switches it had nothing to do with. Grouping is the whole layout
    argument: choices that answer different questions should not compete in
-   one long list. Nine sections, each answering one:
+   one long list. Eight sections, each answering one:
 
      Layout          — how much of the thread is on screen at once
-     History         — how much of a long thread is loaded at a time
      Messages        — what stands beside the answers
      Thinking        — how the agent's reasoning is drawn
      Tool steps      — what a step row shows, and how it is laid out
@@ -67,7 +66,6 @@ import {
   FolderOpen,
   Globe,
   Gauge,
-  History,
   Info,
   ListFilter,
   ListTodoIcon,
@@ -98,8 +96,6 @@ import { Switch } from "@/components/ui/switch"
 import { ChoiceTiles, Group, Row, Segmented, Toolbar } from "@/components/settings/primitives"
 import { cn } from "@/lib/utils"
 import {
-  EARLIER_PAGES,
-  HISTORY_WINDOWS,
   SUBAGENT_PEEKS,
   TOOL_LAYOUTS,
   resetLayoutOptions,
@@ -227,31 +223,6 @@ const TRANSCRIPT_GROUPS: Omit<Category, "scope">[] = [
         title: "Turn rail",
         description:
           "Tick marks along the composer's edge above Send, one per turn. Hover to preview, click to jump — or press and slide to scrub them.",
-      },
-    ],
-  },
-  {
-    id: "history",
-    label: "History",
-    hint: "How much of a long thread is loaded at a time.",
-    items: [
-      {
-        key: "historyWindow",
-        icon: History,
-        title: "Open with",
-        description: (options) =>
-          options.historyWindow === "all"
-            ? "The whole thread is read when it opens. A long archive takes as long as it takes — nothing stays behind a button."
-            : `The newest ${options.historyWindow} turns arrive when a thread opens, and anything older waits behind "Load earlier steps". A thread shorter than that arrives whole. Takes effect the next time a thread opens.`,
-        options: HISTORY_WINDOWS.map((value) => ({ value, label: value === "all" ? "All" : value })),
-      },
-      {
-        key: "earlierPage",
-        icon: Layers,
-        title: "Load earlier steps",
-        description: (options) =>
-          `${options.earlierPage} turns come back per click. Smaller pages land sooner; larger ones need fewer clicks, and cost more to fold in.`,
-        options: EARLIER_PAGES.map((value) => ({ value, label: value })),
       },
     ],
   },

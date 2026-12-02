@@ -13,8 +13,6 @@ import {
   foldCaughtUp,
   foldCursor,
   foldReplayProgress,
-  foldRewind,
-  foldRewound,
 } from "./replay"
 import type { CallbackHost, FoldContext } from "./fold-context"
 import { threadNotifies } from "../settings"
@@ -242,7 +240,7 @@ export function makeThreadCallbacks(
       send({ type: "spawn-config", id, profileId, model, effort, suggestKinds, helperModels, uiGroups, personaId })
       send({ type: "pending-config", id, patch: null })
     },
-    onStagedConfig: (config) => send({ type: "staged-config", id, config }),
+    onStagedConfig: (config, steerAt) => send({ type: "staged-config", id, config, steerAt }),
     /* The process is being replaced under this thread. See `restarting` for
        why the gate goes up here rather than on the reattach: between these
        two events the server clears the journal and a `session/load` narrates
@@ -433,8 +431,6 @@ export function makeThreadCallbacks(
       send({ type: "browser-activity", id, projectId, tabId })
     },
     onCaughtUp: (...args) => foldCaughtUp(ctx, ...args),
-    onRewind: (...args) => foldRewind(ctx, ...args),
-    onRewound: (...args) => foldRewound(ctx, ...args),
     // A background task's journal grew server-side. Into the module store, not
     // the reducer: the events are keyed by transcript dir, not by thread, and
     // the panel reading them subscribes there (lib/task-events).

@@ -21,7 +21,7 @@
    so the list is the way back to a panel you cannot see, and it says what each
    one is doing (`panel-status`) rather than only what it is called. It also
    carries the group's own **Close all** at its foot, so tidying a strip is not a
-   hunt through one tab's ⋮ menu — and the phone's grid carries the same row. */
+   hunt through one tab's ⋮ menu — and the phone's overview carries the same row. */
 import * as React from "react"
 import type { IDockviewHeaderActionsProps, IDockviewPanel } from "dockview-react"
 import { ChevronDownIcon, HistoryIcon, LayoutGrid, PinIcon, PlusIcon, XIcon } from "lucide-react"
@@ -36,7 +36,6 @@ import {
   ResponsiveDialogHeader,
   ResponsiveDialogTitle,
 } from "@/components/ui/responsive-dialog"
-import { useLiveSessions } from "@/lib/thread/statuses"
 import { useChord } from "@/lib/keybindings"
 import { formatChord } from "@/lib/shortcuts"
 import { useIsMobile } from "@/hooks/use-device"
@@ -48,8 +47,9 @@ import { PanelStatusDot } from "@/components/workspace/panel-status-dot"
 import type { PresetId } from "@/components/workspace/dock-context"
 import { LAYOUT_PRESETS } from "@/components/workspace/panel-items"
 import { descriptorOf, useDock, useDockOpeners } from "@/components/workspace/dock-context"
-import { useOpenThreads } from "@/lib/workspace/open-threads"
-import { activityAt, isListed, relativeAge } from "@/lib/settings"
+import { activityAt, relativeAge } from "@/lib/settings"
+import { TabOverview, useRecentThreads } from "@/components/workspace/tab-overview"
+import { openTabOverview, originOf } from "@/lib/workspace/tab-overview"
 import { usePanelPinned } from "@/lib/workspace/panel-pins"
 import { usePanelStatus } from "@/lib/workspace/panel-status"
 import { PANEL_SPECS, isPanelKind } from "@/lib/workspace/panels"
@@ -61,26 +61,25 @@ import { cn } from "@/lib/utils"
     only place that one is by name — which is what makes it the switcher. */
 const LIST_FROM = 3
 
-/** Fired by a downward drag on the phone strip (`dock-surface.tsx`). */
-export const TAB_GRID_EVENT = "daedalus:tab-grid"
-
 /* The strip's own two controls are the sidebar toggle, exactly: the same
    ghost `Button` at `icon-sm`, the same `HEADER_CHIP` (round, `ring-edge` +
    `shadow-glass`, the composer's ground on a phone), the same foreground glyph
    at 16px. One recipe, so the toggle, the + and the switcher cannot drift. */
 const STRIP_CONTROL = HEADER_CHIP
 
-/* The switcher, on every width: a `ResponsiveDialog`, so it is a bottom sheet on
-   a phone (Chrome Android's: the strip's button is the tab count) and a centred
-   dialog beside the chevron on a desktop. One list of rows for both - the
-   dropdown this replaced drew its own copy of them. */
+/* The switcher. On a phone it is the tab overview (`tab-overview.tsx`), which
+   grows out of the strip — the button's tap and the strip's drag-down
+   (`dock-surface.tsx`) draw the same morph. On a desktop it is a centred
+   dialog beside the chevron. */
 function TabGrid({
+  group,
   panels,
   onClose,
   onCloseAll,
   onNew,
   onOpenThread,
 }: {
+  group: string
   panels: IDockviewPanel[]
   onClose: (id: string) => void
   onCloseAll: () => void
@@ -88,25 +87,8 @@ function TabGrid({
   onOpenThread: (id: string) => void
 }) {
   const [open, setOpen] = React.useState(false)
-  /* Recents, as the sidebar draws them: listed threads with no tab open, newest
-     activity first. Only read while the grid is open. */
-  const sessions = useLiveSessions()
-  const openIds = useOpenThreads()
-  const recent = React.useMemo(() => {
-    if (!open) return []
-    const taken = new Set(openIds)
-    return sessions
-      .filter((s) => isListed(s) && !s.deletedAt && !taken.has(s.id))
-      .sort((a, b) => activityAt(b) - activityAt(a))
-      .slice(0, 6)
-  }, [open, sessions, openIds])
-  /* The strip's drag-down (`dock-surface.tsx`) opens the same grid. */
-  React.useEffect(() => {
-    const show = () => setOpen(true)
-    window.addEventListener(TAB_GRID_EVENT, show)
-    return () => window.removeEventListener(TAB_GRID_EVENT, show)
-  }, [])
   const isMobile = useIsMobile()
+  const recent = useRecentThreads(open && !isMobile)
   return (
     <>
       <Button
@@ -115,7 +97,10 @@ function TabGrid({
         title={`Switch tabs (${panels.length})`}
         aria-label={`Switch tabs, ${panels.length} open`}
         className={STRIP_CONTROL}
-        onClick={() => setOpen(true)}
+        onClick={(e) => {
+          if (!isMobile) return setOpen(true)
+          openTabOverview(group, originOf(e.currentTarget.closest(".dv-tabs-and-actions-container")))
+        }}
       >
         {/* On a phone the count is the glyph: bare, like the toggle's icon. */}
         {isMobile ? (
@@ -124,76 +109,87 @@ function TabGrid({
           <ChevronDownIcon className="size-4" />
         )}
       </Button>
-      <ResponsiveDialog open={open} onOpenChange={setOpen}>
-        <ResponsiveDialogContent bodyClassName="gap-1 p-2" className="sm:max-w-md">
-          <ResponsiveDialogHeader className="flex-row items-center gap-2">
-            <ResponsiveDialogTitle>Tabs</ResponsiveDialogTitle>
-            <Count>{panels.length}</Count>
-            {/* The group's own tidy-up. Closing the panel first keeps it from
+      {isMobile ? (
+        <TabOverview
+          group={group}
+          panels={panels}
+          onClose={onClose}
+          onCloseAll={onCloseAll}
+          onNew={onNew}
+          onOpenThread={onOpenThread}
+        />
+      ) : (
+        <ResponsiveDialog open={open} onOpenChange={setOpen}>
+          <ResponsiveDialogContent bodyClassName="gap-1 p-2" className="sm:max-w-md">
+            <ResponsiveDialogHeader className="flex-row items-center gap-2">
+              <ResponsiveDialogTitle>Tabs</ResponsiveDialogTitle>
+              <Count>{panels.length}</Count>
+              {/* The group's own tidy-up. Closing the panel first keeps it from
                 standing over a dock that is now empty. */}
-            {panels.length > 1 && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setOpen(false)
-                  onCloseAll()
-                }}
-                className="ml-auto text-muted-foreground"
-              >
-                Close all
-              </Button>
-            )}
-          </ResponsiveDialogHeader>
-          {panels.map((panel) => (
-            <TabCard key={panel.id} panel={panel} onPick={() => setOpen(false)} onClose={() => onClose(panel.id)} />
-          ))}
-          {recent.length > 0 && (
-            <>
-              <div className="mt-3 flex h-8 items-center gap-2.5 px-3 text-xs font-medium text-muted-foreground">
-                <HistoryIcon className="size-4" />
-                Recent
-              </div>
-              {recent.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
+              {panels.length > 1 && (
+                <Button
+                  variant="ghost"
+                  size="sm"
                   onClick={() => {
                     setOpen(false)
-                    onOpenThread(s.id)
+                    onCloseAll()
                   }}
-                  className="flex min-h-12 items-center gap-2.5 rounded-3xl px-3 text-left hover:bg-muted"
+                  className="ml-auto text-muted-foreground"
                 >
-                  {/* The tab rows' leading column: the thread's own mark. */}
-                  <span className="flex size-4 shrink-0 items-center justify-center">
-                    <AgentIcon agentId={s.agentId} className="size-4" />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-sm">{s.title || "Untitled thread"}</span>
-                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                    {relativeAge(activityAt(s))}
-                  </span>
-                </button>
-              ))}
-            </>
-          )}
-          {onNew && (
-            <ResponsiveDialogFooter className="flex-col justify-stretch px-2 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-              <Button
-                variant="secondary"
-                size="lg"
-                onClick={() => {
-                  setOpen(false)
-                  onNew()
-                }}
-                className="w-full"
-              >
-                <PlusIcon />
-                New tab
-              </Button>
-            </ResponsiveDialogFooter>
-          )}
-        </ResponsiveDialogContent>
-      </ResponsiveDialog>
+                  Close all
+                </Button>
+              )}
+            </ResponsiveDialogHeader>
+            {panels.map((panel) => (
+              <TabCard key={panel.id} panel={panel} onPick={() => setOpen(false)} onClose={() => onClose(panel.id)} />
+            ))}
+            {recent.length > 0 && (
+              <>
+                <div className="mt-3 flex h-8 items-center gap-2.5 px-3 text-xs font-medium text-muted-foreground">
+                  <HistoryIcon className="size-4" />
+                  Recent
+                </div>
+                {recent.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => {
+                      setOpen(false)
+                      onOpenThread(s.id)
+                    }}
+                    className="flex min-h-12 items-center gap-2.5 rounded-3xl px-3 text-left hover:bg-muted"
+                  >
+                    {/* The tab rows' leading column: the thread's own mark. */}
+                    <span className="flex size-4 shrink-0 items-center justify-center">
+                      <AgentIcon agentId={s.agentId} className="size-4" />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-sm">{s.title || "Untitled thread"}</span>
+                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                      {relativeAge(activityAt(s))}
+                    </span>
+                  </button>
+                ))}
+              </>
+            )}
+            {onNew && (
+              <ResponsiveDialogFooter className="flex-col justify-stretch px-2 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+                <Button
+                  variant="secondary"
+                  size="lg"
+                  onClick={() => {
+                    setOpen(false)
+                    onNew()
+                  }}
+                  className="w-full"
+                >
+                  <PlusIcon />
+                  New tab
+                </Button>
+              </ResponsiveDialogFooter>
+            )}
+          </ResponsiveDialogContent>
+        </ResponsiveDialog>
+      )}
     </>
   )
 }
@@ -215,7 +211,7 @@ function TabCard({ panel, onPick, onClose }: { panel: IDockviewPanel; onPick: ()
       className={cn(
         // 48px row, 36px trailing control at 6px all round: 18 + 6 ≈ rounded-3xl.
         "flex min-h-12 items-center rounded-3xl transition-colors",
-        active ? "bg-muted" : "hover:bg-muted"
+        active ? "bg-muted" : "hover:bg-muted",
       )}
     >
       <button
@@ -228,7 +224,11 @@ function TabCard({ panel, onPick, onClose }: { panel: IDockviewPanel; onPick: ()
         className="flex min-h-12 min-w-0 flex-1 items-center gap-2.5 pr-1 pl-3 text-left"
       >
         <span className="flex size-4 shrink-0 items-center justify-center">
-          {descriptor ? <PanelIcon panel={descriptor} className="size-4" /> : Icon && <Icon className="size-4 text-muted-foreground" />}
+          {descriptor ? (
+            <PanelIcon panel={descriptor} className="size-4" />
+          ) : (
+            Icon && <Icon className="size-4 text-muted-foreground" />
+          )}
         </span>
         <span className={cn("min-w-0 flex-1 truncate text-sm", status?.tone === "running" && "harness-shimmer")}>
           {title}
@@ -321,6 +321,7 @@ export function TabActions({ panels, group }: IDockviewHeaderActionsProps) {
           is the whole reason this row no longer returns null. */}
       {(isMobile || panels.length >= LIST_FROM) && (
         <TabGrid
+          group={group.id}
           panels={panels}
           onClose={(id) => void dock.closePanel(id)}
           onCloseAll={() => panels[0] && void dock.closeGroup(panels[0].id)}

@@ -116,6 +116,21 @@ export const FEATURES = [
   "serverEvents",
   /** `_session/goal`: `session_config.goalActions`, the `goal` command and event, `caught_up.goal`. */
   "sessionGoal",
+  /** `prompt.steerDelayMs`: a steer's undo window is the sender's (0..60s,
+      0 steers at once) instead of always `STEER_UNDO_MS`. */
+  "steerDelay",
+  /** `GET /api/acp-registry`, `POST /api/agents {registryId, install?}` and
+      `DELETE /api/agents/:id`: browsing the ACP Agent Registry and adding or
+      removing a runtime it lists (`acp-registry.ts`). */
+  "acpRegistry",
+  /** `POST /api/sessions/:id/steps`: the person launches the `agent` tool's
+      one-step run from a click (a suggested ask's "Ask now"), with the
+      loopback's `/steps` body and the thread's `askProfiles` applied. */
+  "directAsk",
+  /** `steerDelayMs` on `POST /api/sessions/:id/config`: a staged change a
+      running turn can take steers itself in after that window, said as
+      `staged_config.steerAt` / `caught_up.stagedSteerAt`. */
+  "stagedSteer",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

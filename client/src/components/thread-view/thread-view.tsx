@@ -1,5 +1,5 @@
 /* ── The transcript surface ── the scroller and its autoscroll pin, the
-   windowing behind `load_earlier`, the turn rail, the row footers, the
+   turn rail, the row footers, the
    approval / question / held-turn cards, the docked composer and the rewind
    dialog. The parts that are not the surface live beside it and are imported
    one way, from here: `turn-footers.ts` (the per-turn derivations),
@@ -11,8 +11,7 @@ import type { RequestFrom, TurnGeneration } from "@daedalus/protocol"
 import { ScrollToEnd } from "@/components/thread-view/scroll-to-end"
 import * as React from "react"
 import type * as acp from "@daedalus/acp"
-import { ArrowUpRightIcon, ChevronUp } from "lucide-react"
-import { Button } from "@/components/ui/busy-button"
+import { ArrowUpRightIcon } from "lucide-react"
 import { ComposerQueue } from "@/components/composer-queue"
 import { useAttachmentDelivery, wentInline } from "@/components/composer-attachments"
 import {
@@ -32,7 +31,8 @@ import { useDispatch, useSessionMeta, useThread, threadIsEmpty, workLive, type P
 import { FilePreviewContext, type FilePreviewValue } from "@/lib/file-preview"
 import { DockContext, useIsFrontPanel } from "@/components/workspace/dock-context"
 import { useProfiles, useAllProjects } from "@/lib/queries/catalog"
-import { useProjectScripts } from "@/lib/queries"
+import { useFeature, useProjectScripts } from "@/lib/queries"
+import type { AskLaunch } from "@/components/suggestion-ask"
 import { DEFAULT_SUGGEST_KINDS, type SuggestGroup } from "@/lib/suggestions"
 import { HOME_PROJECT_ID } from "@/lib/workspace/panels"
 import { Link, useLocation } from "react-router"
@@ -81,7 +81,6 @@ import { useServer } from "@/lib/server-context"
 import { useVoiceCallLifetime } from "@/lib/voice-call"
 
 import { sessionChanges } from "@/lib/workspace/git-api"
-import { useEarlierAnchor } from "@/components/thread-view/earlier-anchor"
 import { useThreadKeys } from "@/components/thread-view/thread-keys"
 import { useWaitShown } from "@/components/thread-view/starting-line"
 import { ThreadSkeleton } from "@/components/thread-view/skeleton"
@@ -114,7 +113,7 @@ const INSPECTOR_TRANSCRIPT_MIN = 480
 const DORMANT_MIN_ROWS = 120
 const DORMANT_KEEP_TURNS = 2
 /* One empty list, so a thread with no scripts does not hand `definedCommands`
-   — and the suggestion cache keyed on it — a new set every render. */
+   — and the suggestion cache keyed on it — a new map every render. */
 const NO_SCRIPTS: readonly never[] = []
 /* The same, for the rows a closed turn is still writing: none. Kept at one
    identity so the memo below does not hand every row a new set per render. */
@@ -293,39 +292,6 @@ export function ThreadView({
      answer given under the old value — even once the option is flipped back. */
   const openSettings = `${options.showToolDetails}:${options.expandEdits}:${options.showThinking}`
   React.useEffect(() => clearSettled(rowMemory), [openSettings, rowMemory])
-  /* Paging back costs a round trip and then a re-fold of the whole widened
-     window. Only the round trip can be paid before it is asked for, so it is:
-     when the top of the transcript comes within a screenful of the viewport,
-     the next page is fetched and held, and the button — which stays a button,
-     because a re-fold that moves the scroll position under a reader is not
-     something to do on their behalf — pays only the fold. */
-  const earlierRef = React.useRef<HTMLDivElement>(null)
-  const hasEarlier = thread.earlier > 0
-  React.useEffect(() => {
-    const node = earlierRef.current
-    const root = follow.viewport
-    if (!hasEarlier || !node || !root) return
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) actions.prefetchEarlier(sessionId)
-      },
-      // A screenful of warning. The observer fires once on connect too, which
-      // is right: a thread short enough to show its own top has already
-      // arrived at the boundary.
-      { root, rootMargin: "800px 0px 0px 0px" },
-    )
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [actions, follow.viewport, hasEarlier, thread.earlier, sessionId])
-  /* The click that pages history back is the one thing on this surface that
-     moves the scroll position under the reader: the re-fold replaces every row
-     and the position has to be put back by hand. See the helper. */
-  /* A thread short enough to be pinned at its tail would otherwise be carried
-     to the end by the growth the page adds above it: release the pin first. */
-  const loadEarlier = useEarlierAnchor(follow.viewport, thread.loadingEarlier, () => {
-    follow.release()
-    void actions.loadEarlier(sessionId)
-  })
   /* Memoised separately: `.filter` would hand `rows` a fresh array every render
      even when nothing changed, and `rows`' memo depends on it. Two stable layers
      (items → visible → rows) is what lets a streaming update — which mutates one
@@ -490,10 +456,9 @@ export function ThreadView({
     return 0
   }, [rows])
   /* Which rows are news: those after the last row of the previous commit. A
-     row that mounts anywhere else is not arriving — a `load_earlier` re-fold
-     or a replaced transcript mints new keys for rows the reader has already
-     seen (the old last row is gone, so nothing counts), and a page prepended
-     above lands before it — and rising in would be a replay of history. */
+     row that mounts anywhere else is not arriving — a replaced transcript
+     mints new keys for rows the reader has already seen (the old last row is
+     gone, so nothing counts) — and rising in would be a replay of history. */
   const prevLast = React.useRef<string | undefined>(undefined)
   const freshFrom = React.useMemo(() => {
     if (prevLast.current === undefined) return 0
@@ -727,11 +692,13 @@ export function ThreadView({
   const suggestionProject = useAllProjects().find((candidate) => candidate.id === meta?.projectId)
   const suggestionScripts =
     useProjectScripts(meta?.projectId ?? "", Boolean(meta?.projectId)).data ?? NO_SCRIPTS
+  /* Command line -> the name a person knows it by, which titles the row.
+     Helpers go last so a person's own name for a line wins over a script's. */
   const definedCommands = React.useMemo(
     () =>
-      new Set([
-        ...(suggestionProject?.helpers ?? []).map((helper) => helper.command.trim()),
-        ...suggestionScripts.map((script) => script.command.trim()),
+      new Map<string, string>([
+        ...suggestionScripts.map((script) => [script.command.trim(), script.name] as const),
+        ...(suggestionProject?.helpers ?? []).map((helper) => [helper.command.trim(), helper.name] as const),
       ]),
     [suggestionProject?.helpers, suggestionScripts]
   )
@@ -747,6 +714,28 @@ export function ThreadView({
   )
   const suggestionsFor = (row: Row): SuggestGroup[] | undefined =>
     suggestionsAfter.get(rowTailId(row))?.groups
+  const forkTurnFor = (row: Row): string | undefined => suggestionsAfter.get(rowTailId(row))?.turnId
+  /* A suggestion's Fork & send: branch at the answer's turn, open the branch
+     and send the words as its first message — this thread stays as it is. The
+     same door the user row's "Fork from here" is, so it is offered only where
+     that one is (`canRewindConversation`). Failures are recorded by the
+     actions into whichever thread they happened in. */
+  const forkSendLive = React.useRef({ actions, sessionId })
+  forkSendLive.current = { actions, sessionId }
+  const forkAndSend = React.useCallback(async (turnId: string, text: string) => {
+    const { actions, sessionId } = forkSendLive.current
+    const id = await actions.forkThread(sessionId, turnId)
+    navigateTo(threadPath(id))
+    await actions.send(id, text)
+  }, [])
+  /* A suggested ask's Ask now: the `agent` tool's run launched by the person
+     (`directAsk`). Not offered on a child thread, which the engine refuses an
+     ask from (one level, never a tree). */
+  const directAsk = useFeature("directAsk")
+  const askNow = React.useCallback(
+    (launch: AskLaunch) => forkSendLive.current.actions.askAgent(forkSendLive.current.sessionId, launch),
+    []
+  )
 
   const rootRef = React.useRef<HTMLDivElement>(null)
   /* The aside open over this thread, if any — one at a time. */
@@ -812,9 +801,14 @@ export function ThreadView({
   )
   /* The rail's ticks are turn boundaries, which a streamed token never moves. */
   const railItems = React.useDeferredValue(visible)
-  const ensureTurn = React.useCallback(
-    (turnId: string, seq: number) => actions.loadUntilTurn(sessionId, turnId, seq),
-    [actions, sessionId]
+  /* The user bubble that opened a turn, for a jump that names the turn rather
+     than a row. Read through a ref so the callback stays stable. */
+  const itemsRef = React.useRef(thread.items)
+  itemsRef.current = thread.items
+  const turnRow = React.useCallback(
+    (turnId: string) =>
+      itemsRef.current.find((entry) => entry.kind === "user" && entry.turnId === turnId)?.id,
+    []
   )
   /* The docked composer is an overlay of unknown height — shelf rows, the
      queue, attachments and textarea growth all move it — so its pixel height
@@ -868,7 +862,7 @@ export function ThreadView({
     <JumpPrepProvider value={jumpPrep}>
     <FilePreviewContext.Provider value={filePreview}>
     <InspectorContext.Provider value={docked ? dockOpen : meta ? openInspector : null}>
-    {docked && <PublishJump locate={locate} sessionId={sessionId} actions={actions} />}
+    {docked && <PublishJump locate={locate} turnRow={turnRow} />}
     <div
       ref={rootRef}
       data-empty={centred || undefined}
@@ -977,28 +971,6 @@ export function ThreadView({
               {skeletonShown && (
                 <MessageScrollerItem messageId="skeleton">
                   <ThreadSkeleton />
-                </MessageScrollerItem>
-              )}
-              {/* The transcript begins in the middle: this thread was long
-                  enough that the server sent only its tail. The rest is still
-                  there and comes back a page at a time. */}
-              {thread.earlier > 0 && (
-                <MessageScrollerItem messageId="earlier">
-                  <div
-                    ref={earlierRef}
-                    className="mb-2 flex items-center justify-center gap-2 text-muted-foreground"
-                  >
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      loading={thread.loadingEarlier}
-                      onClick={loadEarlier}
-                    >
-                      <ChevronUp data-icon="inline-start" />
-                      Load earlier steps
-                    </Button>
-                    <span className="text-xs">{thread.earlier} earlier step{thread.earlier === 1 ? "" : "s"}</span>
-                  </div>
                 </MessageScrollerItem>
               )}
               {rows.map((row, i) => {
@@ -1111,7 +1083,11 @@ export function ThreadView({
                     generation={generationFor(row)}
                     calls={callsFor(row)}
                     suggestions={suggestionsFor(row)}
+                    forkTurnId={forkTurnFor(row)}
                     onPick={pickSuggestion}
+                    onForkSend={canRewindConversation ? forkAndSend : undefined}
+                    onAsk={directAsk && !meta?.parentSessionId ? askNow : undefined}
+                    askProfiles={meta?.askProfiles}
                   />
                   </Dormant>
                 </MessageScrollerItem>
@@ -1275,11 +1251,7 @@ export function ThreadView({
               reader's Turn rail toggle, and the rail draws nothing under two
               turns, so a short thread pays for it only in a hook call. */}
           {options.turnRail && railItems.length > 0 && (
-            <ThreadRail
-              items={railItems}
-              turns={thread.turns}
-              onEnsureTurn={ensureTurn}
-            />
+            <ThreadRail items={railItems} turns={thread.turns} />
           )}
         </MessageScroller>
       {/* min-w-0, and it is load-bearing: a grid item's automatic minimum is
@@ -1420,12 +1392,10 @@ export function ThreadView({
     itself renders. */
 function PublishJump({
   locate,
-  sessionId,
-  actions,
+  turnRow,
 }: {
   locate: (id: string) => string | undefined
-  sessionId: string
-  actions: Actions
+  turnRow: (turnId: string) => string | undefined
 }) {
   const target = React.useContext(ThreadJumpContext)
   const scrollToMessage = useTranscriptJump()
@@ -1436,18 +1406,13 @@ function PublishJump({
         const row = locate(targetId)
         if (row) scrollToMessage(row, { align: "start", behavior: "smooth" })
       }
-      if (turn) {
-        void actions.jumpToTurn(sessionId, turn.turnId, turn.seq).then((loadedId) => {
-          if (!loadedId) return
-          requestAnimationFrame(() => requestAnimationFrame(() => jump(loadedId)))
-        })
-        return
-      }
-      if (id) jump(id)
+      const turnId = turn ? turnRow(turn.turnId) : undefined
+      if (turnId) jump(turnId)
+      else if (id) jump(id)
     }
     return () => {
       target.current = null
     }
-  }, [target, locate, scrollToMessage, actions, sessionId])
+  }, [target, locate, turnRow, scrollToMessage])
   return null
 }

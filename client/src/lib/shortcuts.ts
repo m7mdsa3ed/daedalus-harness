@@ -617,7 +617,7 @@ export const SHORTCUTS: ShortcutDef[] = [
     scope: "Composer",
     label: "Send",
     chords: ["enter"],
-    note: "While the agent is working this queues the message for when it finishes. Shift+Enter inserts a newline. The send menu beside the button can swap the two (Enter breaks the line, the steer chord sends). On touch it is always the other way round — Return is a newline and the send button sends.",
+    note: "While the agent is working this queues the message for when it finishes, or steers it into the running turn if Settings › Keyboard says so. Shift+Enter inserts a newline. The send menu beside the button can swap the two (Enter breaks the line, the steer chord sends). On touch it is always the other way round — Return is a newline and the send button sends.",
   },
   {
     id: "steer",
@@ -625,7 +625,7 @@ export const SHORTCUTS: ShortcutDef[] = [
     label: "Steer the running turn",
     chords: [...KEYS.steer],
     rebindable: true,
-    note: "Sends into the turn already running instead of queueing behind it. With nothing running it is an ordinary send.",
+    note: "Sends into the turn already running instead of queueing behind it — or queues, when a plain send is set to steer. With nothing running it is an ordinary send.",
   },
   {
     id: "historyPrev",

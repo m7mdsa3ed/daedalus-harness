@@ -979,6 +979,10 @@ export type ThreadCommand =
       cmd: "prompt";
       text: string;
       steer?: boolean;
+      /** A steer's undo window in ms, the reader's own (feature `steerDelay`).
+          Absent is `STEER_UNDO_MS`; clamped to 0..`STEER_GRACE_MAX_MS`, and 0
+          steers at once. Ignored unless `steer` joins a running turn. */
+      steerDelayMs?: number;
       /** Uploaded attachments this prompt carries (`POST /api/attachments`).
           Ids, never bytes — see `AttachmentRef`. Unknown or foreign ids are
           dropped rather than refused: a stale draft id must not fail a send
@@ -1032,18 +1036,9 @@ export type ThreadCommand =
   | { id: number; cmd: "set_config_option"; configId: string; value: string | boolean }
   | { cmd: "answer_permission"; requestId: string; response: acp.RequestPermissionResponse }
   | { cmd: "answer_elicitation"; requestId: string; response: acp.CreateElicitationResponse }
-  /** Fetch the page of journaled steps immediately before `before` (the seq of
-      the step's `turn_started` — see `attached.from`). Answered with
-      `EarlierPage`. Only useful to a client that asked for a windowed attach —
-      see `attached.earlier`.
-
-      `steps` is how many turns the page should hold — the reader's pick
-      (`earlierPageSteps`, clamped server-side). Absent, the page is
-      `EARLIER_PAGE_STEPS`, which is what a client that predates the setting
-      still gets. */
-  | { id: number; cmd: "load_earlier"; before: number; steps?: number }
   /** Liveness only — answered `{}` by any server that understands it, with no
-      agent process required (see `load_earlier` for why that matters). The
+      agent process required: a thread whose process is gone must still say its
+      socket is there. The
       server pings at the frame level, which a browser answers on its own and
       never surfaces to JS; this is the other direction, and the one the client
       can actually observe: a reply proves the socket is still a path to a
@@ -1092,58 +1087,6 @@ export const REPLAY_CHUNK_SIZE = 500;
  */
 export const REPLAY_CHUNK_BYTES = 256 * 1024;
 
-/**
- * The most payload bytes an unresumed attach replays before it starts
- * withholding whole turns.
- *
- * The step budget the client names (`REPLAY_WINDOW_STEPS`) bounds the replay in
- * *turns*, which is the unit the transcript is cut in but not the unit the wait
- * is paid in: a turn is anything from one sentence to a build log, so ten of
- * them is unbounded in size and one thread's window is another's whole archive.
- * This is the same budget `REPLAY_CHUNK_BYTES` applies to a single frame, one
- * level up — that one decides how the payload is sliced, and only this one
- * decides how much of it there is.
- *
- * The window is whichever of the two binds first — ten turns, or this many
- * bytes — so an ordinary thread's tail arrives whole while a build-log turn is
- * withheld rather than streamed. What is withheld is not lost — `earlier`
- * counts it and `load_earlier` pages it back exactly as it does for a
- * step-capped window.
- */
-export const REPLAY_WINDOW_BYTES = 50 * 1024;
-
-/**
- * The step window a resume is answered with when it cannot be a delta — its
- * cursor lands inside a run a closed turn's compaction rewrote. A resume asks
- * for no window (it knows the size of the delta it wants), so without this the
- * fallback replayed the whole thread. Ten is the client's default
- * `historyWindow`; `earlier` offers the rest back as for any window.
- */
-export const RESUME_FALLBACK_STEPS = 10;
-
-/** How many journaled steps one `load_earlier` page returns when the caller
-    does not say. A **step** is a turn — the log is cut only at `turn_started`
-    boundaries, so a page is always a whole number of turns and the client never
-    re-folds one that begins mid-way (the old event-counted page landed wherever
-    the count ran out). The count is the reader's pick now (`earlierPageSteps`
-    below); this is the default an older client still gets. */
-export const EARLIER_PAGE_STEPS = 20;
-
-/** The most turns one page may be asked for. A page is read, merged and parsed
-    before it is sent, so an unbounded count would let one click pull a whole
-    archive through the server's heap — the client's own picker stops well below
-    this; the cap is for a caller that does not. */
-export const MAX_EARLIER_PAGE_STEPS = 500;
-
-/** The page size a `load_earlier` (or `GET …/earlier?steps=`) asked for,
-    clamped. Absent means `EARLIER_PAGE_STEPS`: the size used to be the server's
-    alone, so a client that predates the setting asks for nothing and must keep
-    getting the page it always got. */
-export function earlierPageSteps(steps: number | undefined): number {
-  if (typeof steps !== "number" || !Number.isFinite(steps)) return EARLIER_PAGE_STEPS;
-  return Math.min(MAX_EARLIER_PAGE_STEPS, Math.max(1, Math.floor(steps)));
-}
-
 /** Preview-card excerpts on `TurnTick`: the prompt that opened the turn, and
     the start of the answer it drew. Truncation, not content — the full
     messages still come only from the replay. */
@@ -1152,8 +1095,7 @@ export const TURN_TICK_REPLY = 240;
 
 /** One entry of the thread's table of contents: every turn the journal holds,
     oldest first. The attach bracket carries the whole list (see `attached`),
-    so the turn rail can draw every tick — including turns whose messages are
-    still on the server behind `earlier` — without paging history in first.
+    so the turn rail draws its ticks without reading the transcript for them.
     `text` is the prompt that opened the turn and `reply` the start of what it
     drew back, both truncated for the preview card; the full messages still
     come only from the replay. */
@@ -1164,27 +1106,6 @@ export interface TurnTick {
   seq: number
   text: string
   reply: string
-}
-
-/** The answer to `load_earlier`: a page of history older than what the client
-    has, plus how many older steps are still behind it. */
-export interface EarlierPage {
-  events: JournaledEvent[];
-  /**
-   * The seq this page begins at — where the client's window now starts, and
-   * what the next page back is asked for.
-   *
-   * Stated rather than counted. The client used to subtract the page's length
-   * from the window it held, which was exact only while one journaled event was
-   * one event on the wire; a page whose chunk runs are merged (`coalescedPage`)
-   * carries fewer events than the seqs it spans, and subtracting its length
-   * left the window short — the next page would then be asked for from inside
-   * the one already folded and fold those turns in twice.
-   */
-  from: number;
-  /** Steps (turns) before `from` that were not sent. 0 = this is the head of
-      the log and there is nothing left to ask for. */
-  earlier: number;
 }
 
 export const JOURNALED_EVENTS: readonly ThreadEventKind[] = [
@@ -1204,9 +1125,8 @@ export type ThreadEvent =
      finished hours ago. */
   | {
       ev: "attached";
-      /** The seq the replay starts at. For a windowed attach this is the
-          `turn_started` of the first step in the tail — whole turns only,
-          never a cut inside one. */
+      /** The seq the replay starts at: 0 for a fresh attach (the whole log),
+          or the client's own cursor for a resume. */
       from: number;
       /** The seq the replay ends at — the log's length at attach time, the same
           number `caught_up` carries as `cursor`. Said here, before the events,
@@ -1217,19 +1137,10 @@ export type ThreadEvent =
           learns its own total at the moment it stops needing one. */
       to: number;
       /** Whether `from` is the client's OWN cursor — i.e. the replay continues
-          the transcript already on screen rather than replacing it.
-
-          This used to be read off `from > 0`, which held only while every
-          non-zero `from` came from the client. A windowed attach breaks that:
-          the server picks a `from` in the middle of the log for a client that
-          has nothing, and the two cases want opposite handling — one appends,
-          the other resets. So the server states which it is instead of leaving
-          the client to infer it from a number that now has two sources. */
+          the transcript already on screen rather than replacing it. Stated
+          rather than left to `from > 0`: a resume whose cursor lands inside a
+          compacted run is answered from 0, and the client must hear that. */
       resumed: boolean;
-      /** Steps (turns) before `from` that were NOT sent and are still on the
-          server, fetchable with `load_earlier`. 0 for an ordinary attach (the
-          replay is the whole log) and for a resume (the client has them). */
-      earlier: number;
       /** No agent process behind this thread: the transcript is being served
           from the journal alone. Commands will be refused until it is revived,
           which is what the composer says instead of pretending otherwise. */
@@ -1239,10 +1150,9 @@ export type ThreadEvent =
           conversation could not be loaded. Absent is the normal case. */
       historyLost?: HistoryLost;
       /** The thread's whole table of contents — one entry per journaled turn,
-          oldest first, including the turns withheld behind `earlier`. The rail
-          draws every tick from this without paging history in; a resume omits
-          it (absent, not empty — the client already holds the thread through
-          its own window and an absent list must not clear that). */
+          oldest first. The rail draws every tick from this; a resume omits
+          it (absent, not empty — the client already holds the thread and an
+          absent list must not clear that). */
       turns?: TurnTick[];
     }
   /** `queue` rides here because the queue is not journaled (see the `queue`
@@ -1268,6 +1178,8 @@ export type ThreadEvent =
           the queue, so an attaching peer is told rather than left to find the
           menus moved when the turn ends. Absent means nothing staged. */
       staged?: StagedConfig;
+      /** The staged change's auto-steer deadline, as `staged_config.steerAt`. */
+      stagedSteerAt?: number;
       /** Background work is still running, in the shape the `background` event
           carries it. One of these hand-overs, and the one a replay can never be
           right about: the run's `async_task_*` beats *are* journaled
@@ -1278,20 +1190,20 @@ export type ThreadEvent =
       background?: true;
       /** The session's goal, in the shape the `goal` event carries it — the
           newest snapshot the runtime reported (`Session.goal`), said after the
-          replay for the same reason `context` is: a windowed replay may hold
-          none, and an older page holds an older one. Absent means no goal. */
+          replay for the same reason `context` is: a resume's delta may hold
+          none of the updates that reported it. Absent means no goal. */
       goal?: ThreadGoal;
       /** The goal actions the *live* process offers (\`AcpBridge.goalActions\`),
-          the last word over any replayed \`session_config.goalActions\`: a window
+          the last word over any replayed \`session_config.goalActions\`: a delta
           may not hold the handshake's config, and a retired thread has no
           process to drive a goal on. Absent means none offered right now. */
       goalActions?: GoalAction[];
       /** How full the agent says its context window is, from the newest
           `usage_update` this thread has ever produced (`Session.context`).
           Rides here for the same reason the three above do — it is state, not
-          history — and it lands *after* the replay on purpose: a windowed
-          replay may carry no reading at all, and a `load_earlier` page carries
-          an older one, so the last word has to be the server's. Absent means
+          history — and it lands *after* the replay on purpose: a resume's
+          delta may carry no reading at all, so the last word has to be the
+          server's. Absent means
           this runtime has never reported one. */
       context?: acp.UsageUpdate;
       /** Extrema and weighted-average inputs for measured turns. */
@@ -1480,7 +1392,15 @@ export type ThreadEvent =
       never redraw a change that has long since landed. To every peer including
       the one that asked — a change staged from a phone has to be visible on the
       laptop, or the turn ends and the model moves with no account of why. */
-  | { ev: "staged_config"; config: StagedConfig | null }
+  | {
+      ev: "staged_config";
+      config: StagedConfig | null;
+      /** When the staged change steers itself into the running turn (epoch ms,
+          feature `stagedSteer`) — the reader's grace window, armed by
+          `steerDelayMs` on the config route. Absent: nothing will take it but
+          Steer now, the next send or the next spawn. */
+      steerAt?: number;
+    }
   /**
    * The agent process is being replaced under this thread, and then: it is up,
    * or it failed.

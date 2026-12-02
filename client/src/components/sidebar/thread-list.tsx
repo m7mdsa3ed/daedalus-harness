@@ -115,7 +115,7 @@ function RunGroup({
             "min-w-0 flex-1 truncate",
             waiting && "text-warning",
             !waiting && failed && "text-destructive",
-            !waiting && running && "harness-shimmer [animation-duration:3.2s]!"
+            !waiting && running && "harness-shimmer"
           )}
         >
           {run.name}

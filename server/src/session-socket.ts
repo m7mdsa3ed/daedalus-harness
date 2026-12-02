@@ -1,11 +1,11 @@
 import { WebSocket } from "ws";
 import type * as acp from "./acp.js";
-import type { CancelReply, EarlierPage, GoalAction, PromptReply, StagedConfig, ThreadCommand, ThreadEvent, ThreadGoal, ThreadHold, ThreadRetry, TpsStats, WireError } from "./protocol.js";
+import type { CancelReply, GoalAction, PromptReply, StagedConfig, ThreadCommand, ThreadEvent, ThreadGoal, ThreadHold, ThreadRetry, TpsStats, WireError } from "./protocol.js";
 import { toWireError } from "./acp-bridge.js";
 import { queueItems } from "./session-queue.js";
 import type { SessionJournal } from "./session-journal.js";
 import type { Peer, Session } from "./sessions.js";
-import { childRequest, REPLAY_WINDOW_BYTES, RESUME_FALLBACK_STEPS } from "./protocol.js";
+import { childRequest } from "./protocol.js";
 
 /* The hold, in the one shape the `paused` event carries it (`AcpBridge.hold`),
    so an attaching peer and a live one can never disagree about why a turn is
@@ -28,13 +28,17 @@ function retryFields(session: Session): { retry?: ThreadRetry } {
    `staged_config` event carries it — same bargain as the hold above: it is
    current state, not history, so an attaching peer is handed it rather than
    finding the menus move when the turn ends. */
-function stagedFields(session: Session): { staged?: StagedConfig } {
-  return session.stagedConfig ? { staged: session.stagedConfig } : {};
+function stagedFields(session: Session): { staged?: StagedConfig; stagedSteerAt?: number } {
+  if (!session.stagedConfig) return {};
+  return {
+    staged: session.stagedConfig,
+    ...(session.stagedSteer ? { stagedSteerAt: session.stagedSteer.at } : {}),
+  };
 }
 
 /* And how full the agent says its context window is — same bargain again, and
    one more reason: the journal *does* carry readings, so a client folding them
-   drew the newest one inside its window rather than the newest one there is.
+   drew the newest one inside what it was sent rather than the newest one there is.
    Said last, after the replay, so it wins. */
 function contextFields(session: Session): { context?: acp.UsageUpdate } {
   return session.context ? { context: session.context } : {};
@@ -45,11 +49,11 @@ function tpsFields(session: Session): { tps?: TpsStats } {
 }
 
 /* And the goal, for the reason the context reading is handed over: the
-   snapshots ride journaled `session_info_update`s, so a window may hold none
-   and an older page an older one. The session's newest wins, said last. */
+   snapshots ride journaled `session_info_update`s, so a resume's delta may hold
+   none. The session's newest wins, said last. */
 function goalFields(session: Session): { goal?: ThreadGoal; goalActions?: GoalAction[] } {
   /* What the live process offers, which is the last word over a replayed
-     `session_config`: a windowed attach may hold none, and a retired thread's
+     `session_config`: a resume's delta may hold none, and a retired thread's
      journal holds the offer of a process that is gone. No process, no field. */
   const actions = session.bridge?.goalActions ?? [];
   return {
@@ -95,7 +99,7 @@ export interface SocketHost {
     id: string,
     text: string,
     peer?: Peer,
-    opts?: { steer?: boolean; attachmentIds?: string[]; forceLink?: boolean },
+    opts?: { steer?: boolean; steerDelayMs?: number; attachmentIds?: string[]; forceLink?: boolean },
   ): Promise<PromptReply>;
   queueAdd(id: string, text: string, attachmentIds?: string[]): Promise<PromptReply>;
   queueSendNow(id: string, itemIds?: string[]): Promise<{ turnId: string }>;
@@ -138,8 +142,8 @@ export class SessionSocket {
    * This is the whole of the backpressure. `ws.send`'s callback fires when the
    * frame has been flushed to the underlying socket, so awaiting it paces the
    * replay at the speed the client can actually take it — where the loop that
-   * did not await handed a slow peer (a phone on cellular, the case windowing
-   * exists for) the entire window at once and held it in this process's memory
+   * did not await handed a slow peer (a phone on cellular) the entire replay
+   * at once and held it in this process's memory
    * until it drained. It also yields the event loop between frames, which is
    * the half that costs everyone else: one attach to a heavy thread used to
    * run to completion before any other thread's turn got a tick.
@@ -163,7 +167,6 @@ export class SessionSocket {
     ws: WebSocket,
     cursor = 0,
     batch = false,
-    opts: { window?: number } = {},
   ): Promise<string | null> {
     const session = this.host.getSession(id);
     if (!session) return "no such thread on this server";
@@ -207,7 +210,7 @@ export class SessionSocket {
     ws.on("close", () => {
       session.peers.delete(peer);
       // Nothing is ever going to flush this now; a peer that died mid-replay
-      // must not keep its share of the window alive in the heap.
+      // must not keep its share of the replay alive in the heap.
       peer.pending = null;
       if (session.peers.size === 0) session.detachedAt = Date.now();
     });
@@ -224,7 +227,7 @@ export class SessionSocket {
        are made against is the log that is sent (`SessionJournal.holdRead`). */
     const release = await this.host.journal.holdRead(session.id);
     try {
-      return await this.attachReplay(session, peer, ws, cursor, to, batch, opts);
+      return await this.attachReplay(session, peer, ws, cursor, to, batch);
     } finally {
       release();
     }
@@ -237,40 +240,19 @@ export class SessionSocket {
     cursor: number,
     to: number,
     batch: boolean,
-    opts: { window?: number },
   ): Promise<string | null> {
     /* And a cursor inside a run that a closed turn's compaction has since
        rewritten as one row: the client holds the run's head and the row holds
        all of it, so a delta would draw the head twice. Answered as a fresh
-       window, which is what `attached.from` tells the client to rebuild from. */
-    let window = opts.window && opts.window > 0 ? opts.window : 0;
-    if (cursor > 0 && (await this.host.journal.cutsCompactedRun(session.id, cursor))) {
-      cursor = 0;
-      /* The client asked for a delta, so it named no window; without one this
-         rebuild would be the whole thread. */
-      window ||= RESUME_FALLBACK_STEPS;
-    }
+       replay of the whole log, which is what `attached.from` tells the client
+       to rebuild from. */
+    if (cursor > 0 && (await this.host.journal.cutsCompactedRun(session.id, cursor))) cursor = 0;
     const resumed = cursor > 0;
 
-    /* A client that named a window wants the tail, not the thread: an archive
-       hundreds of turns long is opened to read the end of it, and paying for
-       all of it to look at the last screen is the cost windowing removes. The
-       rest stays on the server and is fetched backwards with `load_earlier`.
-       The window is counted in **steps** (turns), and the replay starts at the
-       `turn_started` of the first step it includes — a transcript that begins
-       in the middle of a turn would re-fold into a half turn the reducer has
-       never seen opened. `earlier` says how many whole steps were withheld.
-       Never applied to a resume — the client is asking for a delta it already
-       knows the size of, and windowing that would hide events it is missing.
-
-       Steps are not the whole budget, because a step is not a size: `windowStart`
-       cuts on `REPLAY_WINDOW_BYTES` too, whichever binds first. Everything else
-       about the cut — that it lands on a turn boundary, that it is made only
-       when a turn is genuinely withheld, and that the window reaching the oldest
-       turn takes the log's headless start along with it — is that method's, and
-       the reasoning is written there. */
+    /* A fresh attach replays the whole log; a resume replays the delta after
+       this device's own cursor. Nothing is withheld either way. */
     const journal = this.host.journal;
-    const from = resumed ? cursor : await journal.windowStart(session.id, window, REPLAY_WINDOW_BYTES);
+    const from = cursor;
 
     this.send(peer, {
       ev: "attached",
@@ -281,14 +263,12 @@ export class SessionSocket {
       // cannot be outrun by a turn streaming while it connects.
       to,
       resumed,
-      earlier: resumed ? 0 : await journal.countTurnsBefore(session.id, from),
       archived: session.exited || !session.bridge,
       acpSessionId: session.liveAcpSessionId ?? session.acpSessionId ?? null,
       ...(session.historyLost ? { historyLost: session.historyLost } : {}),
-      /* The rail's whole table of contents, up front: turns whose messages are
-         still behind `earlier` need ticks too, and nothing but the journal can
-         name them. Omitted on a resume — the client already holds the thread
-         and an absent list must not clear it. */
+      /* The rail's whole table of contents, up front, read from the journal.
+         Omitted on a resume — the client already holds the thread and an
+         absent list must not clear it. */
       ...(!resumed ? { turns: await journal.turnTicks(session.id) } : {}),
     });
     /* Same events, same order, still inside the bracket — `batch` only decides
@@ -300,7 +280,7 @@ export class SessionSocket {
     for await (const frame of journal.replayFrames(session.id, from, batch, to, true)) {
       /* The peer went away mid-replay. Without this the generator keeps paging
          SQLite and serializing frames for a socket nobody is on the other end
-         of — the whole window, for nothing. */
+         of — the whole log, for nothing. */
       if (ws.readyState !== WebSocket.OPEN) return null;
       try {
         await this.sendFrame(ws, frame);
@@ -344,7 +324,7 @@ export class SessionSocket {
   /**
    * The same attach bracket, as one HTTP document.
    *
-   * The bracket, the window, the frames and the `caught_up` line are the
+   * The bracket, the frames and the `caught_up` line are the
    * socket's — this reuses every one of them, so there is still exactly one
    * replay and one parser. What it does not have is a peer: nothing is
    * registered on the session, nothing is buffered, and a turn journaled while
@@ -371,7 +351,6 @@ export class SessionSocket {
   snapshot(
     id: string,
     cursor = 0,
-    opts: { window?: number } = {},
   ): { refused: string } | { body: AsyncGenerator<string> } {
     const session = this.host.getSession(id);
     // The three refusals the socket makes, verbatim — the client reads them
@@ -381,13 +360,12 @@ export class SessionSocket {
     if (session.exited && session.eventCount === 0) {
       return { refused: "this thread has no running agent — revive it first" };
     }
-    return { body: this.snapshotBody(session, cursor, opts) };
+    return { body: this.snapshotBody(session, cursor) };
   }
 
   private async *snapshotBody(
     session: Session,
     cursor: number,
-    opts: { window?: number },
   ): AsyncGenerator<string> {
     await this.host.whenAdopted(session.id);
     const to = session.eventCount;
@@ -398,7 +376,7 @@ export class SessionSocket {
     // Held across the decision and the replay, as `attach` does — see there.
     const release = await journal.holdRead(session.id);
     try {
-      yield* this.snapshotReplay(session, cursor, to, opts);
+      yield* this.snapshotReplay(session, cursor, to);
     } finally {
       release();
     }
@@ -408,24 +386,18 @@ export class SessionSocket {
     session: Session,
     cursor: number,
     to: number,
-    opts: { window?: number },
   ): AsyncGenerator<string> {
     const journal = this.host.journal;
-    // And the same compacted-run check and fallback window as `attach` — see there.
-    let window = opts.window && opts.window > 0 ? opts.window : 0;
-    if (cursor > 0 && (await journal.cutsCompactedRun(session.id, cursor))) {
-      cursor = 0;
-      window ||= RESUME_FALLBACK_STEPS;
-    }
+    // And the same compacted-run check as `attach` — see there.
+    if (cursor > 0 && (await journal.cutsCompactedRun(session.id, cursor))) cursor = 0;
     const resumed = cursor > 0;
-    const from = resumed ? cursor : await journal.windowStart(session.id, window, REPLAY_WINDOW_BYTES);
+    const from = cursor;
 
     const attached: ThreadEvent = {
       ev: "attached",
       from,
       to,
       resumed,
-      earlier: resumed ? 0 : await journal.countTurnsBefore(session.id, from),
       archived: session.exited || !session.bridge,
       acpSessionId: session.liveAcpSessionId ?? session.acpSessionId ?? null,
       ...(session.historyLost ? { historyLost: session.historyLost } : {}),
@@ -454,15 +426,6 @@ export class SessionSocket {
     yield `],"caughtUp":${JSON.stringify(caughtUp)}}`;
   }
 
-  /** One page of history, answered without a socket — the HTTP half of
-      `load_earlier`, so a thread being read from its archive can page back
-      without opening (or reviving) anything. */
-  async earlierPage(id: string, before: number, steps?: number): Promise<EarlierPage | null> {
-    const session = this.host.getSession(id);
-    if (!session || session.deletedAt !== null) return null;
-    return await this.host.journal.earlierPage(session.id, before, steps);
-  }
-
   private onCommand(session: Session, peer: Peer, line: string): void {
     let command: ThreadCommand;
     try {
@@ -470,12 +433,7 @@ export class SessionSocket {
     } catch {
       return; // not JSON — nothing to answer
     }
-    /* Answered before the bridge check, and it is the only command that is:
-       paging back through history is a read of the journal, and an archived
-       thread — one with no process at all — is exactly where someone is doing
-       it. Requiring an agent for it would mean spawning one to scroll. */
-    /* Liveness, answered before everything for the same reason `load_earlier`
-       is answered before the bridge check and then some: the question is about
+    /* Liveness, answered before the bridge check: the question is about
        the socket, not the agent, so a thread whose process is gone must still
        say it is there — the client reads silence as a dead path and reconnects,
        which for an archived thread would mean spawning an agent to prove a
@@ -491,13 +449,7 @@ export class SessionSocket {
       this.send(peer, { ev: "reply", id: command.id, result: {} });
       return;
     }
-    if (command.cmd === "load_earlier") {
-      this.run(session, peer, command.id, () =>
-        this.host.journal.earlierPage(session.id, command.before, command.steps),
-      );
-      return;
-    }
-    /* The queue edits, for the same reason: a queue parked on a thread whose
+    /* The queue edits, answered without a bridge too: a queue parked on a thread whose
        process is gone is still the user's words, and taking one back should
        not cost a spawn.
 
@@ -572,6 +524,7 @@ export class SessionSocket {
         this.run(session, peer, command.id, () =>
           this.host.prompt(session.id, command.text, peer, {
             steer: command.steer,
+            steerDelayMs: command.steerDelayMs,
             attachmentIds: command.attachmentIds,
             forceLink: command.forceLink,
           }),

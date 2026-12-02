@@ -56,7 +56,7 @@ import { makeBridgeHost, makeCallThread } from "./bridge-host.js";
 import { chooseDoor, fileCall, recordCall, usageFallback, type ChosenDoor } from "./model-calls/index.js";
 import { enrichError, pushStderr, resetStderr, spliceStderr } from "./stderr-ring.js";
 import { checkInstalled } from "./agent-status.js";
-import { SessionQueue } from "./session-queue.js";
+import { STEER_GRACE_MAX_MS, SessionQueue, steerGraceMs } from "./session-queue.js";
 import type { AutonomyPolicy } from "./autonomy.js";
 import { AGENTS_SERVER_NAME, HARNESS_SERVER_NAME } from "./workflows/types.js";
 import { BROWSER_SERVER_NAME } from "./browser-mcp-tools.js";
@@ -156,7 +156,7 @@ export interface Peer {
    *
    * So a peer mid-replay is a peer whose live events are queued, in order, and
    * flushed the moment its `caught_up` has gone out. The buffer is bounded by
-   * the replay, which is bounded by the window.
+   * the replay, which is bounded by `to`.
    */
   pending: string[] | null;
   /**
@@ -295,8 +295,8 @@ export interface Session {
   /** The newest `usage_update` this thread's own session reported — how full
       the agent says its context window is. Kept here rather than left to the
       client's fold of the journal, because it is current state and the journal
-      is history: a windowed replay may not contain a reading at all, and a
-      `load_earlier` page contains an older one. Handed to every attaching peer
+      is history: a resume's delta may not contain a reading at all. Handed to
+      every attaching peer
       on `caught_up`, and written to the row at the turn boundary. Null for a
       runtime that reports no usage, which the ring draws as "—". */
   context: acp.UsageUpdate | null;
@@ -383,6 +383,11 @@ export interface Session {
       flush, by a cancel, and by any respawn (which has just applied something
       newer than it). */
   stagedConfig: StagedConfig | null;
+  /** The staged change's auto-steer, armed while a turn runs and the patch
+      holds something that turn can take (`autoSteerStaged`): when it fires,
+      and the timer that fires it. In memory like the patch; null = the reader's
+      own Steer now is the only way in. */
+  stagedSteer: { at: number; timer: NodeJS.Timeout } | null;
   /** Tail of this thread's in-flight "send now" chain — cancel the turn, wait
       for it to settle, send. While it is set the auto-drain stands down, so
       the items it is about to send cannot also be drained by the turn it just
@@ -951,6 +956,7 @@ export class SessionManager {
         journalClean: false,
         unwire: null,
         stagedConfig: null,
+        stagedSteer: null,
         queueChain: null,
         /* Autonomy is not a column and never revives with a thread: a run a
            person opens by hand tomorrow is a thread with a human in front of
@@ -1431,9 +1437,8 @@ export class SessionManager {
     }
     /* How full the agent says its context window is. Kept on the session
        because it is current state rather than history — see `Session.context`:
-       the replay a client folds may carry no reading (a short window) or an
-       older one (a `load_earlier` page), and both used to be what the ring
-       drew. A child's reading is the child's step's, never the thread's, which
+       the replay a client folds may carry no reading (a resume's delta), and
+       that used to be what the ring drew. A child's reading is the child's step's, never the thread's, which
        is the same line the reducer draws. Not persisted here: the turn
        boundary below already writes this row, and until it does the live
        session answers `caught_up` from memory. */
@@ -1477,6 +1482,12 @@ export class SessionManager {
         });
       }
       this.persist(session);
+      /* An auto-steer has no turn left to steer into: the patch waits for the
+         next send, and every peer stops counting down. */
+      if (event.ev === "turn_ended" && session.stagedSteer) {
+        this.disarmStagedSteer(session);
+        if (session.stagedConfig) this.setStaged(session, session.stagedConfig);
+      }
       /* A staged change used to be flushed here, at `turn_ended`. It is not any
          more: the change is taken by the next *spawn* (`respawnNow` folds it)
          and by the next *turn* (`prompt` flushes it), never by the end of the
@@ -2161,6 +2172,7 @@ export class SessionManager {
       journalClean: false,
       unwire: null,
       stagedConfig: null,
+      stagedSteer: null,
       queueChain: null,
       parentSessionId: opts.parentSessionId ?? null,
       childKind: opts.childKind ?? null,
@@ -2835,7 +2847,71 @@ export class SessionManager {
 
   private setStaged(session: Session, staged: StagedConfig | null): void {
     session.stagedConfig = staged;
-    this.emit(session, { ev: "staged_config", config: staged });
+    // Nothing left to steer is nothing left to count down to.
+    if (!staged) this.disarmStagedSteer(session);
+    this.emit(session, {
+      ev: "staged_config",
+      config: staged,
+      ...(staged && session.stagedSteer ? { steerAt: session.stagedSteer.at } : {}),
+    });
+  }
+
+  /**
+   * Steer the staged change into the running turn by itself, once the reader's
+   * grace window (`steerDelayMs` on the config route) has passed — the same
+   * bargain a composer steer makes: Cancel or Steer now inside the window, and
+   * the timer finds nothing to do. Armed only while a turn is running and not
+   * held, and only when the patch carries something a running turn can take
+   * (`canSteerStaged`); a patch that is all spawn text keeps waiting for the
+   * next send. Each pick re-arms the full window, so it counts from the last one.
+   * Absent `delayMs` (an older client, or the reader turned it off) leaves the
+   * timer as it is.
+   */
+  async autoSteerStaged(id: string, delayMs: unknown): Promise<void> {
+    if (typeof delayMs !== "number" || !Number.isFinite(delayMs)) return;
+    const session = this.requireSession(id);
+    const staged = session.stagedConfig;
+    const bridge = session.bridge && !session.exited ? session.bridge : null;
+    if (!staged || !bridge?.promptActive || bridge.paused) return;
+    if (!(await this.canSteerStaged(session, staged))) return;
+    if (session.stagedConfig !== staged) return; // moved while we asked
+    const grace = Math.min(STEER_GRACE_MAX_MS, Math.max(0, Math.round(delayMs)));
+    this.disarmStagedSteer(session);
+    const timer = setTimeout(() => void this.fireStagedSteer(session), grace);
+    timer.unref();
+    session.stagedSteer = { at: Date.now() + grace, timer };
+    this.setStaged(session, staged);
+  }
+
+  /** The window closed: steer what is still staged, if the turn is still there
+      to take it. A turn that ended or is held leaves the patch staged for the
+      next send or the resume, as before. Never throws (`steerStaged` doesn't). */
+  private async fireStagedSteer(session: Session): Promise<void> {
+    session.stagedSteer = null;
+    await session.respawnChain?.catch(() => {});
+    const bridge = session.bridge && !session.exited ? session.bridge : null;
+    if (session.stagedConfig && bridge?.promptActive && !bridge.paused) await this.steerStaged(session);
+    // Said once more either way: the countdown is over on every peer.
+    if (session.stagedConfig) this.setStaged(session, session.stagedConfig);
+  }
+
+  /** Stop a pending auto-steer without saying so — callers emit. */
+  private disarmStagedSteer(session: Session): void {
+    if (!session.stagedSteer) return;
+    clearTimeout(session.stagedSteer.timer);
+    session.stagedSteer = null;
+  }
+
+  /** Whether a running turn could take any of this patch — the server's half of
+      the client's `steerable`: the agent's own selectors always, a profile,
+      model or effort that actually moves only where the runtime takes them live. */
+  private async canSteerStaged(session: Session, staged: StagedConfig): Promise<boolean> {
+    if (staged.modeId !== undefined || staged.options) return true;
+    const moves =
+      (staged.profileId !== undefined && staged.profileId !== session.profileId) ||
+      (staged.model !== undefined && staged.model !== session.model) ||
+      (staged.effort !== undefined && staged.effort !== session.effort);
+    return moves && !!(await getAgent(session.agentId))?.liveConfig;
   }
 
   private stageConfig(
@@ -2942,6 +3018,11 @@ export class SessionManager {
       what the turn boundary flushes: the patch as a config request. */
   stagedRequest(id: string): StagedConfig | null {
     return this.sessions.get(id)?.stagedConfig ?? null;
+  }
+
+  /** When the staged change steers itself in (`autoSteerStaged`), or null. */
+  stagedSteerAt(id: string): number | null {
+    return this.sessions.get(id)?.stagedSteer?.at ?? null;
   }
 
   /**
@@ -3089,6 +3170,8 @@ export class SessionManager {
   async approveStaged(id: string): Promise<StagedConfig | null> {
     const session = this.requireSession(id);
     if (!session.stagedConfig) return null;
+    // The reader got there first: the window is spent.
+    this.disarmStagedSteer(session);
     await session.respawnChain?.catch(() => {});
     const bridge = session.bridge && !session.exited ? await this.whenSpawnable(session) : null;
     if (!bridge || !bridge.promptActive || bridge.paused) await this.flushStagedNow(session);
@@ -3918,8 +4001,8 @@ export class SessionManager {
    * Dispatch a logical prompt from any source (socket or scheduler).
    *
    * While a turn is running the words are QUEUED, not sent — unless `steer`
-   * is set, which joins the running turn (after `STEER_UNDO_MS` as an editable
-   * row; at once into a held turn). The server decides, not the browser: its `turnActive` is a hint, and
+   * is set, which joins the running turn (after `STEER_UNDO_MS`, or the
+   * sender's `steerDelayMs`, as an editable row; at once into a held turn). The server decides, not the browser: its `turnActive` is a hint, and
    * only `bridge.promptActive` knows whether the turn is still open. The
    * scheduler gets the same rule for free — a scheduled message that lands
    * mid-turn waits its turn instead of steering it.
@@ -3928,7 +4011,7 @@ export class SessionManager {
     id: string,
     text: string,
     peer?: Peer,
-    opts: { steer?: boolean; attachmentIds?: string[]; forceLink?: boolean } = {},
+    opts: { steer?: boolean; steerDelayMs?: number; attachmentIds?: string[]; forceLink?: boolean } = {},
   ): Promise<PromptReply> {
     const session = this.sessions.get(id);
     if (!session) throw new Error("this thread has no running agent");
@@ -3951,8 +4034,11 @@ export class SessionManager {
        the undo window, where it can still be edited or taken back — and then
        goes out through `queue.steer`. A held turn is not reading anything, so
        a steer there is parked at once, as before, and keeps the staged flush
-       below. */
-    if (bridge.promptActive && !bridge.paused) return await this.queue.steerSoon(session, text, attachments);
+       below. So is a steer whose sender asked for no window at all
+       (`steerDelayMs: 0`): it joins the running turn straight away. */
+    if (bridge.promptActive && !bridge.paused && steerGraceMs(opts.steerDelayMs) > 0) {
+      return await this.queue.steerSoon(session, text, attachments, opts.steerDelayMs);
+    }
     /* A change picked since the last message is taken here, before the turn it
        was picked for. This is the one door every turn comes through — the
        socket's send, the scheduler, routines, autonomy — so nothing runs on
@@ -4651,21 +4737,15 @@ export class SessionManager {
     ws: WebSocket,
     cursor = 0,
     batch = false,
-    opts: { window?: number } = {},
   ): Promise<string | null> {
     await this.ready;
-    return await this.socket.attach(id, ws, cursor, batch, opts);
+    return await this.socket.attach(id, ws, cursor, batch);
   }
 
   /** The attach bracket as an HTTP document — what a thread is opened with
       now, before (and sometimes instead of) a socket. See `SessionSocket.snapshot`. */
-  snapshot(id: string, cursor = 0, opts: { window?: number } = {}) {
-    return this.socket.snapshot(id, cursor, opts);
-  }
-
-  /** One page of history, without a socket. See `SessionSocket.earlierPage`. */
-  earlierPage(id: string, before: number, steps?: number) {
-    return this.socket.earlierPage(id, before, steps);
+  snapshot(id: string, cursor = 0) {
+    return this.socket.snapshot(id, cursor);
   }
 }
 

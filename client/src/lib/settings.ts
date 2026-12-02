@@ -358,8 +358,7 @@ export async function api<T>(
 export function wsUrl(
   settings: ServerSettings,
   sessionId: string,
-  cursor: number,
-  window: number
+  cursor: number
 ): string {
   const url = new URL("/ws", settings.url)
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
@@ -369,11 +368,6 @@ export function wsUrl(
   // Ask for the replay in bulk. Older servers ignore the parameter and stream
   // it one event at a time, which this client still handles.
   url.searchParams.set("batch", "1")
-  /* Ask for only the tail of a very long thread, and page the rest back on
-     demand (`load_earlier`). The window is in **steps** (turns), so the
-     replay is always whole turns. Also ignored by an older server, which
-     sends the whole log — the same transcript, just paid for up front. */
-  if (window > 0) url.searchParams.set("window", String(window))
   return url.toString()
 }
 
@@ -680,6 +674,32 @@ export interface RegistryPage {
   entries: RegistryEntry[]
   nextCursor: string | null
   sources: RegistrySource[]
+}
+
+/** One agent in the ACP Agent Registry (`GET /api/acp-registry`). `via` is the
+    distribution this server would install, or null with `unsupported` saying
+    why; adding one names its `id` and the server builds the row itself. */
+export interface AcpRegistryEntry {
+  id: string
+  name: string
+  version: string
+  description: string
+  repositoryUrl: string | null
+  websiteUrl: string | null
+  license: string | null
+  authors: string[]
+  icon: string | null
+  distributions: ("binary" | "npx" | "uvx")[]
+  via: "binary" | "npx" | "uvx" | null
+  unsupported: string | null
+  /** Env keys the entry leaves empty, for the person to fill in. */
+  needs: string[]
+}
+
+export interface AcpRegistryPage {
+  version: string
+  platform: string | null
+  entries: AcpRegistryEntry[]
 }
 
 /** One of the harness's own servers, in the library as a row that holds

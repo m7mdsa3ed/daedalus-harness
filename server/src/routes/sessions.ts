@@ -553,11 +553,18 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
        until a turn starts or `applyStaged` approves it. */
     if (body.pick && typeof body.pick === "object") {
       const { modeId, options } = body.pick;
-      const staged = sessions.stagePick(session.id, {
+      sessions.stagePick(session.id, {
         modeId: typeof modeId === "string" ? modeId : undefined,
         options: options && typeof options === "object" ? options : undefined,
       });
-      return c.json({ ok: true, live: false, staged });
+      // The reader's grace window: a running turn takes the pick by itself after it.
+      await sessions.autoSteerStaged(session.id, body.steerDelayMs);
+      return c.json({
+        ok: true,
+        live: false,
+        staged: sessions.stagedRequest(session.id),
+        steerAt: sessions.stagedSteerAt(session.id),
+      });
     }
     /* "Apply now": the reader's approval of what is staged. A running turn is
        steered with what the process can take; the rest stays staged. */
@@ -619,13 +626,14 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
         follow: body.follow === true,
       },
     );
+    if (result.staged) await sessions.autoSteerStaged(session.id, body.steerDelayMs);
     return c.json({
       ok: true,
       live: result.live,
       /* Held for the running turn's boundary rather than taken — the caller
          draws it as the value it is about to be on, and nothing has restarted.
          `staged_config` says the same thing to every other peer. */
-      ...(result.staged ? { staged: result.staged } : {}),
+      ...(result.staged ? { staged: sessions.stagedRequest(session.id) ?? result.staged, steerAt: sessions.stagedSteerAt(session.id) } : {}),
       /* The process is being replaced *now*, and this answer did not wait for
          it: what happens next arrives as the `restart` event. */
       ...(result.restarting ? { restarting: true } : {}),
@@ -713,10 +721,7 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
      chunk, which is what lets it still be a status code. */
   app.get("/api/sessions/:id/replay", (c) => {
     const cursor = Number(c.req.query("cursor") ?? 0);
-    const window = Number(c.req.query("window") ?? 0);
-    const result = sessions.snapshot(c.req.param("id"), Number.isFinite(cursor) ? cursor : 0, {
-      window: Number.isFinite(window) ? window : 0,
-    });
+    const result = sessions.snapshot(c.req.param("id"), Number.isFinite(cursor) ? cursor : 0);
     if ("refused" in result) {
       // "no such thread" is the only one of the three that is a missing row;
       // the other two are a thread that exists and cannot be read this way.
@@ -736,21 +741,6 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
       },
     });
     return c.body(stream, 200, { "content-type": "application/json; charset=utf-8" });
-  });
-
-  /* One page of history before `before`, the HTTP half of the socket's
-     `load_earlier`. Paging back is a read of the journal — an archived thread
-     is where it mostly happens — so it must not cost a socket any more than it
-     costs a spawn. */
-  app.get("/api/sessions/:id/earlier", async (c) => {
-    const before = Number(c.req.query("before") ?? 0);
-    if (!Number.isFinite(before)) return c.json({ error: "before must be a number" }, 400);
-    /* How many turns the page holds — the reader's pick, clamped by the journal
-       (`earlierPageSteps`). Absent keeps the old fixed page size, which is what
-       a client that predates the setting sends. */
-    const steps = Number(c.req.query("steps"));
-    const page = await sessions.earlierPage(c.req.param("id"), before, Number.isFinite(steps) ? steps : undefined);
-    return page ? c.json(page) : c.json({ error: "not found" }, 404);
   });
 
   // What the agent process has been printing. The client shows this when a thread

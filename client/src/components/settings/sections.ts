@@ -230,11 +230,14 @@ export const SETTINGS_SECTIONS = [
   {
     id: "agents",
     page: lazyPage(() => import("./agents"), "AgentsPage"),
-    sub: [{ path: ":entryId", page: lazyPage(() => import("./agents"), "AgentFormPage") }],
+    sub: [
+      { path: "browse", page: lazyPage(() => import("./agents"), "AgentBrowsePage") },
+      { path: ":entryId", page: lazyPage(() => import("./agents"), "AgentFormPage") },
+    ],
     label: "Agents",
     icon: Cpu,
     title: "Agents",
-    description: "ACP runtimes registered on the server (data/agents.json).",
+    description: "ACP runtimes registered on the server, including any added from the ACP Agent Registry.",
   },
   {
     id: "usage",

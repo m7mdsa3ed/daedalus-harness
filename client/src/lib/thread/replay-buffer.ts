@@ -31,8 +31,7 @@ export interface ReplaySink {
       the display can actually show instead of one render per token. */
   sendStream: (action: Action) => void
   /** Open a buffer: from here nothing reaches the reducer until a `commit` or
-      the closing `flush`. Raised by the two things that bracket a fold —
-      `attached` and the `load_earlier` re-fold. */
+      the closing `flush`. Raised by `attached`, which brackets a fold. */
   open: () => void
   /** Commit what has been folded so far and close the buffer. */
   flush: () => void

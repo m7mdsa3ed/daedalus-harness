@@ -90,6 +90,43 @@ export function turnSources(items: ThreadItem[]): TurnSources {
   return { sources, searches, fetches }
 }
 
+/** The pages of one site, as the Sources card draws them under its host. */
+export interface SourceSite {
+  host: string
+  sources: Source[]
+  /** Any page of the site was read, not only cited. */
+  fetched: boolean
+}
+
+/** A turn's sources grouped by host (`www.` dropped), in the order the sites
+    first appear — so a read site stays ahead of one only cited, because
+    `turnSources` already puts read pages first. */
+export function groupSourcesBySite(sources: Source[]): SourceSite[] {
+  const sites = new Map<string, SourceSite>()
+  for (const source of sources) {
+    const host = hostOf(source.url) || source.url
+    const site = sites.get(host)
+    if (site) {
+      site.sources.push(source)
+      site.fetched ||= source.via === "fetched"
+    } else sites.set(host, { host, sources: [source], fetched: source.via === "fetched" })
+  }
+  return [...sites.values()]
+}
+
+/** What a page is called under its site's host: its title, else its path and
+    query, else `/` for the site's front page. */
+export function sourceLabel(source: Source): string {
+  if (source.title?.trim()) return source.title.trim()
+  try {
+    const parsed = new URL(source.url)
+    const path = `${parsed.pathname.replace(/\/+$/, "")}${parsed.search}`
+    return path ? decodeURI(path) : "/"
+  } catch {
+    return source.url
+  }
+}
+
 /** Split a transcript into turns: each user message starts one, and whatever
     precedes the first user message (a replayed notice, say) is its own. */
 export function splitTurns(items: ThreadItem[]): ThreadItem[][] {

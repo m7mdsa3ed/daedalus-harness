@@ -26,11 +26,7 @@
    grid root for exactly that.
 
    The tick list is the journal's, not the transcript's: `attached` carries
-   every turn (including the ones still withheld behind `earlier`), so all
-   ticks draw without paging history in. Loaded turns resolve to their row ids
-   through `turnId`; jumping to a tick whose messages are still on the server
-   pages back to its `turn_started` first (`onEnsureTurn`) and then jumps.
-   Live turns newer than the attach — and untagged bubbles a load replay left
+   every turn, and each resolves to its row id through `turnId`. Live turns newer than the attach — and untagged bubbles a load replay left
    behind — are on screen but in no server list, so they ride at the end.
 
    Ported from https://github.com/lcthe/dsh-timeline-rail (MIT), but only the
@@ -79,11 +75,9 @@ function restWidth(text: string): number {
 }
 
 interface Tick {
-  /** Row id of the loaded user bubble — null until its messages are paged in. */
+  /** Row id of the user bubble — null until it has been folded. */
   id: string | null
   turnId: string | null
-  /** The turn's `turn_started` seq, for paging back to it. -1 when unknown. */
-  seq: number
   /** 1-based, as the preview card labels it. */
   n: number
   text: string
@@ -107,7 +101,6 @@ function buildTicks(server: TurnTick[], items: ThreadItem[]): Tick[] {
         ticks.push({
           id: item.id,
           turnId: item.turnId ?? null,
-          seq: -1,
           n: ticks.length + 1,
           text: item.text,
           reply: "",
@@ -149,20 +142,18 @@ function buildTicks(server: TurnTick[], items: ThreadItem[]): Tick[] {
       return {
         id: row.id,
         turnId: t.turnId,
-        seq: t.seq,
         n: i + 1,
         text: row.text,
         reply: replyBetween(row.index) || t.reply,
       }
     }
-    return { id: null, turnId: t.turnId, seq: t.seq, n: i + 1, text: t.text, reply: t.reply }
+    return { id: null, turnId: t.turnId, n: i + 1, text: t.text, reply: t.reply }
   })
   for (const [turnId, row] of loadedByTurn) {
     if (seen.has(turnId)) continue
     ticks.push({
       id: row.id,
       turnId,
-      seq: -1,
       n: ticks.length + 1,
       text: row.text,
       reply: replyBetween(row.index),
@@ -172,7 +163,6 @@ function buildTicks(server: TurnTick[], items: ThreadItem[]): Tick[] {
     ticks.push({
       id: row.id,
       turnId: null,
-      seq: -1,
       n: ticks.length + 1,
       text: row.text,
       reply: replyBetween(row.index),
@@ -182,18 +172,14 @@ function buildTicks(server: TurnTick[], items: ThreadItem[]): Tick[] {
 }
 
 /* Memoized: the transcript re-renders per streamed token and none of these
-   props move with one (`items` is deferred, `onEnsureTurn` a stable callback). */
+   props move with one (`items` is deferred). */
 export const ThreadRail = React.memo(function ThreadRail({
   items,
   turns,
-  onEnsureTurn,
 }: {
   items: ThreadItem[]
   /** The journal's whole turn list, oldest first — see `ThreadState.turns`. */
   turns?: TurnTick[]
-  /** Page history back until `turnId` is folded; resolves to its row id, or
-      null when the turn never made it on screen. */
-  onEnsureTurn?: (turnId: string, seq: number) => Promise<string | null>
 }) {
   const ticks = React.useMemo(() => buildTicks(turns ?? [], items), [turns, items])
   const coarse = useCoarsePointer()
@@ -286,28 +272,13 @@ export const ThreadRail = React.memo(function ThreadRail({
     return () => cancelAnimationFrame(raf)
   }, [scrubPointer, scrub?.haptics, selectAt])
 
-  /* A tick whose row is on screen jumps straight there; one still withheld
-     pages history back to its `turn_started` first, then jumps. The fold
-     commits before this resolves, but the rows mount a frame or two later —
-     so the jump waits for them, or it would land on an anchor that does not
-     exist yet and go nowhere. */
+  /* A tick whose row is on screen jumps straight there. One with no row yet
+     (its bubble has not been folded) has nowhere to go. */
   const jump = React.useCallback(
     (tick: Tick) => {
-      if (tick.id) {
-        scrollToMessage(tick.id, { align: "start", behavior: "smooth" })
-        return
-      }
-      if (!tick.turnId || !onEnsureTurn) return
-      void onEnsureTurn(tick.turnId, tick.seq).then((id) => {
-        if (!id) return
-        requestAnimationFrame(() =>
-          requestAnimationFrame(() =>
-            scrollToMessage(id, { align: "start", behavior: "smooth" })
-          )
-        )
-      })
+      if (tick.id) scrollToMessage(tick.id, { align: "start", behavior: "smooth" })
     },
-    [onEnsureTurn, scrollToMessage]
+    [scrollToMessage]
   )
 
   // One tick is not a timeline, it is a dot. Two is the first thread you could

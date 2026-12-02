@@ -88,8 +88,8 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   `bridge.answer` with no origin peer — the socket's own door, so a lost race is a 409.
 - **State is handed over on `caught_up`; only history is replayed.** The queue, the hold and
   a staged change are not journaled — and **the context reading is journaled and still not
-  the replay's to decide**: a window may hold no `usage_update` and a `load_earlier` page
-  holds older ones. The newest is the row's (`sessions.context`), said after the replay.
+  the replay's to decide**: a resume's delta may hold no `usage_update`. The newest is the
+  row's (`sessions.context`), said after the replay.
 - **A thread is opened over HTTP, and a socket is opened by an outgoing message and by
   nothing else.** Replay and the socket are one code path through the same `handle` switch —
   one parser, one set of callbacks. `ready()` is the one door to a live socket. **A dropped
@@ -114,9 +114,9 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   would send, at the run's **last** seq, and the rest of the run's rows go. **Seq gets gaps
   and is never renumbered**, so every reader moves by seq, never by row count. A resume whose
   cursor lands inside a compacted run (`compactedFrom < cursor`) is answered as a fresh
-  window. A replay holds `holdRead` for its length, and compaction never runs under one.
-  Downstream, what spans the log is counted in seqs and never in events: `EarlierPage.from`,
-  and the replay's progress. → `docs/plans/journal-compaction.md`.
+  replay from 0. A replay holds `holdRead` for its length, and compaction never runs under
+  one. Downstream, what spans the log is counted in seqs and never in events: the replay's
+  progress. → `docs/plans/journal-compaction.md`.
 - **A restart keeps the journal and drops the load's narration, not the other way round**
   (`restart.kept`): the clear is what made a setting change cost every peer a rebuild, and it
   took the turn boundaries `rewindPoint`, the turn rail and every window are read from with
@@ -147,11 +147,10 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   naming the id is `isSessionNotFound` → `historyLost.reason: "not_found"`, and a transport
   failure or the clock firing takes no load-or-fresh fallback. → `docs/protocol.md` "The SDK seam".
 - **`session_config` is absolute — never make it a delta.** Replay start is *stated* on
-  `attached`, never inferred. **Windows and `load_earlier` pages are counted in steps
-  (turns), never events** — and a window opens at a turn boundary, so the gap above it comes
-  too, along with **every `!` command**: a shell row belongs to no turn, and one the reader ran
-  can never be something the replay withholds. Thread-scoped callbacks go through `send`, never
-  `dispatch`.
+  `attached`, never inferred. **A fresh attach replays the whole journal and a resume the
+  delta after the device's cursor — nothing is withheld and nothing is paged back**: the
+  windowed replay and `load_earlier` are removed. Thread-scoped callbacks go through `send`,
+  never `dispatch`.
 - **ACP schema is the source for modes, config options and usage** — render generically,
   never hardcode per-agent knowledge in the client.
 - **The client mints session ids and threads start as drafts**: no row and no agent until the
@@ -325,7 +324,13 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   `approveStaged`): a running turn is **steered** with only what the process can take as it
   is (`steerStaged`: picks + a live model/effort move; never a respawn, never throws) and the
   rest stays staged; an idle thread takes the whole patch. A queue drain steers too, and
-  still never restarts. → `docs/profiles-and-config.md` "What a change costs".
+  still never restarts. **The approval can be the reader's grace window running out**
+  (`steerDelayMs` on the pick, `ComposerPrefs.configSteerMs`, feature `stagedSteer`):
+  `autoSteerStaged` arms a timer only while a turn runs unheld and the patch holds something
+  it can take (`canSteerStaged`), each pick re-arms it, Steer now / Cancel / `turn_ended`
+  disarm it, and when it fires it is `steerStaged` — never a respawn, so it is not a third
+  flush. The deadline is `staged_config.steerAt` / `caught_up.stagedSteerAt`, in memory.
+  → `docs/profiles-and-config.md` "What a change costs".
 - **A change that costs the process is staged when it is picked, and the next spawn takes
   it** — held in `session.stagedConfig`, fanned as the absolute live-only `staged_config`.
   **Two mechanisms, no third and no timer**: `respawnNow` *folds* the patch into any spawn
@@ -368,9 +373,11 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   and the reason an idle-retired thread no longer comes back on the agent's defaults. Model
   and effort keep their own columns; a value written twice can disagree with itself.
 - **A message typed into a running turn is queued, not steered — and the queue is the
-  server's.** Steering is a composer send action only (`prompt {steer:true}`, ⌘Enter); queued
-  rows wait for the turn to finish unless the user chooses Send now. **A steer into a running
-  turn is a queued row for its undo window first** (`STEER_UNDO_MS`, `steerAt` on the row,
+  server's.** Steering is a composer send action only (`prompt {steer:true}`, ⌘Enter, or a
+  plain send when the reader set `ComposerPrefs.busySend` to `steer` — the chord then queues);
+  queued rows wait for the turn to finish unless the user chooses Send now. **A steer into a
+  running turn is a queued row for its undo window first** (`STEER_UNDO_MS`, or the sender's
+  `steerDelayMs` clamped by `steerGraceMs`, 0 = at once; `steerAt` on the row,
   in memory only — a restart leaves it plainly queued), editable like any row, then goes out
   through `queue.steer`; into a held turn it goes at once. **A runtime that advertises
   `InitializeResponse._meta.steering.supported` is steered through `_session/steering`**, never

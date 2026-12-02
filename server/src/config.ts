@@ -88,6 +88,9 @@ export interface ServerConfig {
    * browse page an internal catalog rather than the public one.
    */
   mcpRegistryUrl?: string;
+  /** The ACP Agent Registry's `registry.json` that Settings › Agents › Browse
+      reads (`acp-registry.ts`). Unset means the public one. */
+  acpRegistryUrl?: string;
   /** `false` turns first-message persona classification off on every project
       (`classify/persona.ts`); unset is on, and each project can still turn it
       off for itself (`projects.default_classify_persona`). */
@@ -174,6 +177,7 @@ export function loadConfig(): ServerConfig {
     agentOptionsTtlHours: existing.agentOptionsTtlHours ?? 24,
     ...(existing.mcpOauthRedirectBase ? { mcpOauthRedirectBase: existing.mcpOauthRedirectBase } : {}),
     ...(existing.mcpRegistryUrl ? { mcpRegistryUrl: existing.mcpRegistryUrl } : {}),
+    ...(existing.acpRegistryUrl ? { acpRegistryUrl: existing.acpRegistryUrl } : {}),
     ...(existing.classifyPersona === false ? { classifyPersona: false } : {}),
     ...(existing.classifyModel === false ? { classifyModel: false } : {}),
     ...(existing.classifyProject === false ? { classifyProject: false } : {}),

@@ -2,12 +2,10 @@ import { and, asc, desc, eq, gte, inArray, lt, or, sql, type SQL } from "drizzle
 import { db as defaultDb, scrubJson, sessionEvents as eventsTable } from "./db/index.js";
 import { deleteSearchIndex, indexEventRow } from "./search.js";
 import {
-  earlierPageSteps,
   REPLAY_CHUNK_BYTES,
   REPLAY_CHUNK_SIZE,
   TURN_TICK_REPLY,
   TURN_TICK_TEXT,
-  type EarlierPage,
   type JournaledEvent,
   type ThreadEvent,
   type TurnTick,
@@ -437,7 +435,7 @@ export class SessionJournal {
       bytes = 0;
     };
     for (;;) {
-      /* `to` bounds the replay to the window the `attached` event named, so the
+      /* `to` bounds the replay to the range the `attached` event named, so the
          events a turn journals *while* the archive is going out are left to
          reach the peer as the live events they are (see `Peer.pending`) instead
          of being sent twice — once by this trailing page and once by the
@@ -477,47 +475,6 @@ export class SessionJournal {
       if (page.rows < limit) break;
     }
     yield* cut();
-  }
-
-  /* ---- step-paging ---- */
-
-  /** A **step** is a turn, and a turn begins at its journaled `turn_started` —
-      the one structural event the server interprets without parsing an update
-      payload. `from`/`before` are therefore always the seq of a `turn_started`,
-      so a replay or a page is whole turns, never a cut inside one. */
-
-  /** The `turn_started` seqs strictly before `before`, newest first, capped at
-      `limit`. `before` omitted means the newest ones, unbounded — and that is
-      why it is an omission rather than a sentinel: `seq` is a 32-bit column,
-      so a `MAX_SAFE_INTEGER` upper bound is out of range for the type and the
-      query is rejected before it can match anything. */
-  private async turnStartsBefore(
-    sessionId: string,
-    before: number | undefined,
-    limit: number,
-  ): Promise<number[]> {
-    await this.flush();
-    const rows = await this.db
-      .select({ seq: eventsTable.seq })
-      .from(eventsTable)
-      .where(and(
-        eq(eventsTable.sessionId, sessionId),
-        eq(eventsTable.kind, "turn_started"),
-        ...(before === undefined ? [] : [lt(eventsTable.seq, before)]),
-      ))
-      .orderBy(desc(eventsTable.seq))
-      .limit(limit);
-    return rows.map((row) => row.seq);
-  }
-
-  /** How many turns the log holds. */
-  async turnCount(sessionId: string): Promise<number> {
-    await this.flush();
-    const [row] = await this.db
-      .select({ count: sql<number>`count(*)` })
-      .from(eventsTable)
-      .where(and(eq(eventsTable.sessionId, sessionId), eq(eventsTable.kind, "turn_started")));
-    return Number(row?.count ?? 0);
   }
 
   /**
@@ -706,200 +663,6 @@ export class SessionJournal {
     return { turnSeq, messageId: lastMessageId ?? null };
   }
 
-  /** How many turns lie before `before` — every one of them when it is
-      omitted. The omission is the "all" spelling and not a sentinel, for the
-      reason `turnStartsBefore` gives: `seq` is a 32-bit column, so a
-      `MAX_SAFE_INTEGER` upper bound is out of range for the type and the query
-      is rejected before it can count anything. */
-  async countTurnsBefore(sessionId: string, before?: number): Promise<number> {
-    await this.flush();
-    const [row] = await this.db
-      .select({ count: sql<number>`count(*)` })
-      .from(eventsTable)
-      .where(and(
-        eq(eventsTable.sessionId, sessionId),
-        eq(eventsTable.kind, "turn_started"),
-        ...(before === undefined ? [] : [lt(eventsTable.seq, before)]),
-      ));
-    return Number(row?.count ?? 0);
-  }
-
-  /** The seq of the `index`-th `turn_started` (0-based, oldest first), or null
-      when the log has fewer than `index + 1` turns. */
-  async turnStartAt(sessionId: string, index: number): Promise<number | null> {
-    await this.flush();
-    const [row] = await this.db
-      .select({ seq: eventsTable.seq })
-      .from(eventsTable)
-      .where(and(eq(eventsTable.sessionId, sessionId), eq(eventsTable.kind, "turn_started")))
-      .orderBy(asc(eventsTable.seq))
-      .offset(index)
-      .limit(1);
-    return row?.seq ?? null;
-  }
-
-  /**
-   * Where an unresumed attach should start: the oldest turn boundary that fits
-   * **both** budgets, or 0 when the whole log fits and nothing is withheld.
-   *
-   * The step budget alone was the older rule and it measured the wrong thing.
-   * A step is a turn, and a turn is anything from one sentence to a build log
-   * streamed through `_meta.terminal_output_delta` — so sixty of them is a
-   * screenful on one thread and several megabytes on the next, and it is the
-   * second one that leaves someone watching a spinner. Bytes is the budget the
-   * frame cut in `replayFrames` already runs on, for the same reason and on the
-   * same payloads; the window simply never had one.
-   *
-   * The steps are applied first, so the byte pass never scans more than the
-   * step window would have sent anyway, and it reads `seq`/`kind`/the payload's
-   * *size* rather than the payloads themselves — the size of the replay is measured
-   * without materializing it. The window function accumulates each row's tail
-   * (descending order, default frame), and the answer is the *oldest*
-   * `turn_started` whose tail still fits.
-   *
-   * The floor is a whole turn even when that turn alone busts the budget: the
-   * cut is only ever made at a `turn_started` (a transcript that begins mid-turn
-   * re-folds into a half turn the reducer never saw opened), so one enormous
-   * turn is sent whole and the budget is missed rather than the rule broken.
-   */
-  async windowStart(sessionId: string, steps: number, maxBytes: number): Promise<number> {
-    if (steps <= 0) return 0;
-    await this.flush();
-    const skip = (await this.turnCount(sessionId)) - steps;
-    const stepFloor = skip > 0 ? (await this.turnStartAt(sessionId, skip)) ?? 0 : 0;
-    /* The bytes the replay will actually put on the socket, which since
-       `coalescedPage` is no longer the bytes the row holds: a run of chunk
-       deltas is sent as its text with one envelope in front of the whole run,
-       so counting each delta's envelope here measured a cost nothing pays and
-       withheld turns that would have fitted many times over. Everything else is
-       still `octet_length(payload::text)` — it is sent verbatim. The derived
-       table is named because Postgres requires it to be. */
-    const result = await this.db.execute<{ seq: number }>(sql`
-        select seq from (
-          select seq, kind,
-                 sum(case when ${SessionJournal.RUN_CHUNK}
-                          then coalesce(octet_length(payload->'update'->'content'->>'text'), 0)
-                          else octet_length(payload::text) end)
-                   over (order by seq desc) as tail
-            from session_events
-           where session_id = ${sessionId} and seq >= ${stepFloor}
-        ) tails
-        where kind = 'turn_started' and tail <= ${maxBytes}
-        order by seq asc
-        limit 1
-      `);
-    const row = result.rows.at(0);
-    /* Not one whole turn fits: send the newest on its own. A window of no turns
-       at all would be a blank transcript for a thread that has one, and there
-       is nothing below the floor to fall back to. */
-    const cut = row
-      ? Math.max(stepFloor, row.seq)
-      : (await this.turnStartsBefore(sessionId, undefined, 1)).at(0) ?? stepFloor;
-    /* The cut is made only when a turn is genuinely being withheld. Jumping to
-       the first turn of the window unconditionally looks equivalent and is not:
-       a log need not begin with a `turn_started`, because a revive clears it and
-       refills it from the `session/load` replay — the whole prior conversation,
-       with no turn boundaries in it. Starting at the oldest turn there would
-       drop everything the load put back while `earlier` said 0 (no whole turns
-       lie behind it), so nothing would offer it back either. Same rule as
-       `earlierPage`: the window that reaches the oldest turn takes the head
-       along, which is the only way that head is ever read. */
-    if ((await this.countTurnsBefore(sessionId, cut)) === 0) return 0;
-    /* The cut is a `turn_started`, and everything between the previous turn's
-       end and it belongs to no turn at all — a `!` command, a config notice.
-       Starting the window *at* the turn would strand those rows above it: the
-       reader made them, nothing the window counts owns them, and the only way
-       back would be to page a whole turn down. The gap is bounded by the two
-       turns around it (a turn's own updates all live between its `turn_started`
-       and its `turn_ended`), so it is taken whole. */
-    const prevEnd = await this.turnEndBefore(sessionId, cut);
-    const gapStart = prevEnd === null ? cut : Math.max(prevEnd + 1, 1);
-    /* A `!` command is the one row the reader put in the transcript themselves,
-       and it belongs to no turn — so a window cut on a turn boundary would drop
-       it for good, where a message inside a turn the window refuses is merely
-       older and `earlierPage` offers it back. It is never withheld: the window
-       opens at the thread's oldest one, whatever that costs. The cost is real,
-       but it is bounded by the thread's own size and most of it never reaches
-       the wire — a run of streamed chunks goes as the one event it draws (see
-       `coalescedPage`). The range has to stay contiguous, so the events between
-       that command and the cut come along; they are the thread's own history,
-       which is what a replay is for. */
-    const firstShell = await this.firstShell(sessionId);
-    return firstShell === null ? gapStart : Math.min(gapStart, firstShell);
-  }
-
-  /** The seq of the `turn_ended` immediately before `before`, or null when no
-      turn has ended above it — the wall between the gap and the turn before. */
-  private async turnEndBefore(sessionId: string, before: number): Promise<number | null> {
-    await this.flush();
-    const [row] = await this.db
-      .select({ seq: eventsTable.seq })
-      .from(eventsTable)
-      .where(
-        and(
-          eq(eventsTable.sessionId, sessionId),
-          eq(eventsTable.kind, "turn_ended"),
-          lt(eventsTable.seq, before),
-        ),
-      )
-      .orderBy(desc(eventsTable.seq))
-      .limit(1);
-    return row?.seq ?? null;
-  }
-
-  /** The seq of a thread's oldest `!` command, or null when it has none — the
-      one row a window may never cut away. */
-  private async firstShell(sessionId: string): Promise<number | null> {
-    await this.flush();
-    const [row] = await this.db
-      .select({ seq: eventsTable.seq })
-      .from(eventsTable)
-      .where(
-        and(
-          eq(eventsTable.sessionId, sessionId),
-          eq(eventsTable.kind, "update"),
-          sql`${eventsTable.payload}->'update'->>'sessionUpdate' = '_daedalus/shell'`,
-        ),
-      )
-      .orderBy(asc(eventsTable.seq))
-      .limit(1);
-    return row?.seq ?? null;
-  }
-
-  /** The page of whole turns immediately before `before`, plus how many turns
-      are still behind it. Empty when `before` is already the head of the log.
-      `steps` is how many turns the page should hold — the reader's pick, read
-      at the click and clamped by `earlierPageSteps`; absent is
-      `EARLIER_PAGE_STEPS`, the size it was when it was the server's alone.
-   *
-   * A log need not begin with a `turn_started`: a revive clears the journal and
-   * refills it from the `session/load` replay, which is the prior conversation
-   * with no turn boundaries in it. That head is not a turn and so can never be
-   * a page of its own — the page that reaches the oldest turn takes it, which
-   * is also the only way it is ever reachable. `earlier` is turns, so it is 0
-   * either way and the client stops asking at the same point. */
-  async earlierPage(sessionId: string, before: number, steps?: number): Promise<EarlierPage> {
-    if (before <= 0) return { events: [], from: 0, earlier: 0 };
-    const starts = (await this.turnStartsBefore(sessionId, before, earlierPageSteps(steps))).reverse();
-    const earlier = starts.length === 0 ? 0 : await this.countTurnsBefore(sessionId, starts[0]);
-    // No turns left behind this page: whatever precedes it is that head, and
-    // it belongs to the oldest turn shown rather than being stranded below it.
-    const first = starts.length === 0 || earlier === 0 ? 0 : starts[0];
-    if (first >= before) return { events: [], from: before, earlier: 0 };
-    /* Through the replay's own reader, unbatched — a page of history is the
-       same events a replay of that range would send, chunk runs merged and all,
-       and the button that asks for it is paging back through turns of exactly
-       the kind windowing withheld. Parsed here because `EarlierPage` is a JSON
-       body rather than a stream of pre-serialized frames; after the merge that
-       is a few hundred objects rather than the tens of thousands
-       `eventsFrom` used to hand back. */
-    const events: JournaledEvent[] = [];
-    for await (const line of this.replayFrames(sessionId, first, false, before)) {
-      events.push(JSON.parse(line) as JournaledEvent);
-    }
-    return { events, from: first, earlier };
-  }
-
   /** Wipe one session's log — its buffered rows included — and zero its
       counter. The revive path (`respawnNow`) is the caller that matters. */
   async clear(session: JournalOwner): Promise<void> {
@@ -1028,7 +791,7 @@ export class SessionJournal {
    * Whether a resume from `cursor` would land inside a compacted run: the
    * first row at or after it stands for seqs before it. Such a cursor cannot
    * be answered as a delta — the client holds the run's head and the row holds
-   * the whole run — so the attach answers it as a fresh window instead.
+   * the whole run — so the attach answers it as a fresh replay instead.
    * A compacted row whose run begins at or after the cursor is all news, so
    * the test is `compactedFrom < cursor`, not the field's presence.
    */

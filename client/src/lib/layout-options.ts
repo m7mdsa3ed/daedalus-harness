@@ -143,25 +143,6 @@ export const WITHIN_MS: Record<Exclude<SidebarWithin, "any">, number> = {
   month: 30 * 864e5,
 }
 
-/* ── How much of a long thread is loaded ──
-   A thread opens with its tail and pages the rest back one page at a time
-   (`load_earlier`). Both sizes were constants — ten turns at attach, twenty
-   per page — and both are reading preferences: an archive being skimmed wants
-   a long window and big pages, a phone on a slow line wants neither. They are
-   options of the *reader*, not of a thread, so they live here beside density
-   and streaming speed and follow the device.
-
-   Values are strings because a stored choice is validated against `CHOICES`;
-   `replayWindowSteps` and `earlierPageSteps` turn them back into the counts the
-   socket sends. `all` is the absence of a window rather than a very large
-   number — the server is asked for no window at all, which is how a log comes
-   back whole. */
-export const HISTORY_WINDOWS = ["5", "10", "20", "50", "all"] as const
-export type HistoryWindow = (typeof HISTORY_WINDOWS)[number]
-
-export const EARLIER_PAGES = ["10", "20", "50", "100"] as const
-export type EarlierPageSize = (typeof EARLIER_PAGES)[number]
-
 export interface LayoutOptions {
   /** Wall-clock time beside each message and step. */
   showTimestamps: boolean
@@ -306,14 +287,6 @@ export interface LayoutOptions {
    *  dropped: open the line and the whole transcript is there, every fold it
    *  already had intact. */
   answersOnly: boolean
-  /** Turns that arrive when a thread opens; anything older waits behind the
-   *  "Load earlier steps" button. `all` reads the whole log at once. Read at
-   *  attach through `replayWindowSteps`, so a change lands on the next thread
-   *  or reload rather than rebuilding what is open. */
-  historyWindow: HistoryWindow
-  /** Turns one press of that button brings (`earlierPageSteps`). Read at the
-   *  click, so a change lands on the next page. */
-  earlierPage: EarlierPageSize
 
   /** Which frame arranges the shell (`SHELL_LAYOUTS`, lib/shell-layouts.ts).
       The dock is one instance above every frame, so a change keeps its tabs. */
@@ -426,8 +399,6 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   calmMotion: false,
   steerRingGradient: false,
   answersOnly: false,
-  historyWindow: "10",
-  earlierPage: "20",
   streamSpeed: "natural",
   shellLayout: "classic",
   classicPeek: true,
@@ -487,8 +458,6 @@ const CHOICES: Partial<Record<keyof LayoutOptions, readonly string[]>> = {
   sidebarWithin: SIDEBAR_WITHIN,
   sidebarSubThreads: SIDEBAR_SUBS,
   tabNavigation: TAB_NAVIGATIONS,
-  historyWindow: HISTORY_WINDOWS,
-  earlierPage: EARLIER_PAGES,
 }
 
 /** Keep only known fields *of the right shape*: the stored blob is
@@ -606,25 +575,11 @@ export function useLayoutOptions(): LayoutOptions {
   return useSyncExternalStore(store.subscribe, resolvedNow, resolvedNow)
 }
 
-/** The resolved options outside React. A `ThreadSocket` is opened by an action
-    rather than a render — on create, on revive, on an attach — so the window it
-    asks for and the page size it pages with are read through this instead of
-    being threaded down as props. It is the same memoised snapshot the hook
-    returns, so a pick and the socket can never disagree about what was picked. */
+/** The resolved options outside React, for code that runs from an action
+    rather than a render. It is the same memoised snapshot the hook returns, so
+    a pick and its reader can never disagree about what was picked. */
 export function layoutOptionsNow(): LayoutOptions {
   return resolvedNow()
-}
-
-/** The replay window a fresh attach asks for, in turns. `0` is "no window":
-    the socket sends no `window` parameter and the whole log comes back, which
-    is also how a server too old to window reads it. */
-export function replayWindowSteps(options: LayoutOptions = layoutOptionsNow()): number {
-  return options.historyWindow === "all" ? 0 : Number(options.historyWindow)
-}
-
-/** How many turns one "Load earlier steps" page asks the server for. */
-export function earlierPageSteps(options: LayoutOptions = layoutOptionsNow()): number {
-  return Number(options.earlierPage)
 }
 
 /* ── Sidebar picks made before they lived here ──

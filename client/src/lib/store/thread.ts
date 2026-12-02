@@ -175,16 +175,9 @@ export interface ThreadState {
       server's journal. The transcript is real and complete, but nothing can be
       sent until the thread is revived — which `actions.send` does on its own. */
   archived: boolean
-  /** Steps (turns) older than the transcript, still on the server. > 0 only
-      for a thread long enough to have been windowed; `actions.loadEarlier`
-      fetches the next page of whole turns and re-folds. */
-  earlier: number
-  /** A `load_earlier` is in flight — the button says so and does not stack. */
-  loadingEarlier: boolean
   /** The thread's whole table of contents from the journal — one entry per
-      turn, oldest first, including the ones still withheld behind `earlier`.
-      Set from `attached` (see `thread-turns`), so the turn rail draws every
-      tick without paging history in. A resume carries none and leaves this
+      turn, oldest first. Set from `attached` (see `thread-turns`), so the turn
+      rail draws every tick from the server's list. A resume carries none and leaves this
       alone; the reset on a fresh attach takes it back to empty first. */
   turns: TurnTick[]
   /**
@@ -209,6 +202,10 @@ export interface ThreadState {
       anyone else's. Drawn as a value the thread is about to be on, never as one
       it is on. */
   stagedConfig: StagedConfig | null
+  /** When the server steers `stagedConfig` into the running turn by itself
+      (epoch ms, `staged_config.steerAt`); null = it waits for Steer now or the
+      next send. */
+  stagedSteerAt: number | null
 }
 
 export type ServerStatus = "loading" | "online" | "offline"
@@ -301,11 +298,10 @@ export const emptyThread: ThreadState = {
   turnChanges: {},
   quota: null,
   archived: false,
-  earlier: 0,
-  loadingEarlier: false,
   turns: [],
   pendingConfig: null,
   stagedConfig: null,
+  stagedSteerAt: null,
 }
 
 /**

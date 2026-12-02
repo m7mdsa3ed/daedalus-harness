@@ -13,6 +13,14 @@ import type { ThreadState } from "../store"
 import type { ActionsCore } from "./core"
 import { DEFAULT_SUGGEST_KINDS, SUGGEST_KINDS } from "../suggestions"
 import { DEFAULT_UI_GROUPS, UI_GROUPS } from "../openui/groups"
+import { getComposerPrefs } from "../composer-prefs"
+
+/** The reader's auto-steer window for a pick, as the config route reads it
+    (`steerDelayMs`): absent when they turned it off, so only Steer now takes it. */
+function steerDelayField(): { steerDelayMs?: number } {
+  const ms = getComposerPrefs().configSteerMs
+  return ms === null ? {} : { steerDelayMs: ms }
+}
 
 /* ── Thread settings: what one pick is, and how several become one request ──
    The menu writes into a per-thread buffer instead of POSTing; the buffer is
@@ -58,6 +66,9 @@ export type ConfigPatch = {
 interface ConfigReply {
   live: boolean
   staged?: ConfigPatch
+  /** When the staged change steers itself in; null = it does not. Absent on a
+      server without `stagedSteer`. */
+  steerAt?: number | null
   restarting?: boolean
 }
 
@@ -293,7 +304,7 @@ export function configActions(core: ActionsCore) {
           /* "Now, and never mind the running turn" — the only thing that
              stops the server holding a process-costing change for the turn's
              own boundary. Sent by the menu's Apply now and by nothing else. */
-          ...(opts.defer === false ? { defer: false } : {}),
+          ...(opts.defer === false ? { defer: false } : steerDelayField()),
           /* Whether this device is in a position to hear the `restart` events
              and rebuild off them. A client with no attached socket is not, so
              it asks the server to finish the restart before answering and
@@ -316,7 +327,7 @@ export function configActions(core: ActionsCore) {
          one, but only over a socket — so it is applied from the answer as
          well, and the overlay that was standing in for it goes at the same
          time. */
-      dispatch({ type: "staged-config", id: meta.id, config: reply.staged })
+      dispatch({ type: "staged-config", id: meta.id, config: reply.staged, steerAt: reply.steerAt })
       dispatch({ type: "pending-config", id: meta.id, patch: null })
       return "staged"
     }
@@ -476,11 +487,12 @@ export function configActions(core: ActionsCore) {
     context: string
   ): Promise<void> => {
     try {
-      const reply = await api<{ staged: ConfigPatch }>(serverOf(sessionId), `/api/sessions/${sessionId}/config`, {
-        method: "POST",
-        body: JSON.stringify({ pick }),
-      })
-      dispatch({ type: "staged-config", id: sessionId, config: reply.staged })
+      const reply = await api<{ staged: ConfigPatch; steerAt?: number | null }>(
+        serverOf(sessionId),
+        `/api/sessions/${sessionId}/config`,
+        { method: "POST", body: JSON.stringify({ pick, ...steerDelayField() }) }
+      )
+      dispatch({ type: "staged-config", id: sessionId, config: reply.staged, steerAt: reply.steerAt })
     } catch (error) {
       recordError(sessionId, error, context)
       throw error
@@ -614,7 +626,8 @@ export function configActions(core: ActionsCore) {
           method: "POST",
           body: JSON.stringify({ applyStaged: true }),
         })
-        dispatch({ type: "staged-config", id: sessionId, config: reply.staged ?? null })
+        // Steer now spends the window, whatever is left staged after it.
+        dispatch({ type: "staged-config", id: sessionId, config: reply.staged ?? null, steerAt: null })
         await refreshSessions(server)
       } catch (error) {
         recordError(sessionId, error, "Couldn't apply that settings change")

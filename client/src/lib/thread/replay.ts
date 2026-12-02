@@ -5,10 +5,9 @@ import { recordThreadError } from "./record-error"
 import type { FoldContext } from "./fold-context"
 
 /**
- * The replay bracket: `attached` … frames … `caught_up`, and the
- * `load_earlier` re-fold that reuses it.
+ * The replay bracket: `attached` … frames … `caught_up`.
  *
- * These are the bodies of six of the callbacks in `makeThreadCallbacks` and
+ * These are the bodies of the bracket's callbacks in `makeThreadCallbacks` and
  * nothing else — the object itself is still built in one place, from one
  * literal, and handed whole to one socket. Replay and the live socket remain
  * one code path through the same `handle` switch on the other side of it:
@@ -25,13 +24,10 @@ type Fold<K extends keyof ThreadCallbacks> = (
 
 /* The replay is about to start. `resumed` decides what happens to what is
    already on screen: a resume is a delta this device asked for and the
-   transcript is kept and extended, anything else replaces it. That used to
-   be read off `from > 0`, which stopped being enough once the server could
-   pick a `from` of its own for a windowed attach — a case where `from` is
-   large and the transcript must still be replaced. */
+   transcript is kept and extended, anything else replaces it. */
 export const foldAttached: Fold<"onAttached"> = (
   ctx,
-  { from, to, resumed, earlier, archived, turns },
+  { from, to, resumed, archived, turns },
   historyLost
 ) => {
   const { host, sink } = ctx
@@ -73,8 +69,7 @@ export const foldAttached: Fold<"onAttached"> = (
         phase: host.phaseNow(),
         turnChanges: host.getState().threads[id]?.turnChanges ?? {},
         /* The journal's turn list survives the reset like `turnChanges`:
-           it is the server's own measurement and the replay that follows
-           only rebuilds what the window sent. Replaced below by this
+           it is the server's own measurement. Replaced below by this
            attach's own list when the server sent one. */
         turns: host.getState().threads[id]?.turns ?? [],
         /* And this device's own un-answered config change, for the same
@@ -91,7 +86,7 @@ export const foldAttached: Fold<"onAttached"> = (
        — and on no path but this one. */
     if (turns !== undefined) send({ type: "thread-turns", id, turns })
   }
-  send({ type: "thread-window", id, archived, earlier })
+  send({ type: "thread-window", id, archived })
   /* The agent would not reload this conversation, so the replay about to
      arrive is empty. Said here rather than left to look like a quiet
      thread — and through `send`, so it lands inside the same fold as the
@@ -142,7 +137,8 @@ export const foldCaughtUp: Fold<"onCaughtUp"> = (
   tps,
   background,
   goal,
-  goalActions
+  goalActions,
+  stagedSteerAt
 ) => {
   const { host, sink } = ctx
   const id = host.id
@@ -183,13 +179,11 @@ export const foldCaughtUp: Fold<"onCaughtUp"> = (
      hold are: it is state the running turn is carrying, not history, so a
      replay never mentions it and an attaching peer would otherwise draw
      the menus as though nothing were waiting behind them. */
-  send({ type: "staged-config", id, config: staged })
+  send({ type: "staged-config", id, config: staged, steerAt: stagedSteerAt ?? null })
   /* And the context reading, which is the one of these four the replay
-     *does* mention — and mentions wrongly. A window may hold no
-     `usage_update` at all (a thread reopened at a tail of short turns
-     drew "—" for a conversation the agent said was nearly full), and a
-     `load_earlier` page holds older ones. The server keeps the newest on
-     the row; it lands here, after the fold, so it is the last word. */
+     *does* mention — and may mention wrongly: a resume's delta may hold no
+     `usage_update` at all. The server keeps the newest on the row; it lands
+     here, after the fold, so it is the last word. */
   send({ type: "thread-context", id, context })
   send({ type: "thread-tps", id, tps })
   /* And whether the agent still has background work going. Handed over rather
@@ -198,7 +192,7 @@ export const foldCaughtUp: Fold<"onCaughtUp"> = (
      saying when it died — `running`, forever. */
   send({ type: "background", id, active: !!background })
   /* And the goal, for the reason the context reading is here: the server keeps
-     the newest on the row, and a windowed replay may hold none of the updates
+     the newest on the row, and a resume's delta may hold none of the updates
      that reported it. Absent is no goal, so this also clears one. */
   send({ type: "goal", id, goal: goal ?? null })
   /* And what the live process offers to do with it — after the replay's
@@ -206,49 +200,5 @@ export const foldCaughtUp: Fold<"onCaughtUp"> = (
      wrote them: a retired thread's journal ends on one that still names
      `set`, with no process left to set a goal on. Absent is none. */
   send({ type: "goal-actions", id, goalActions: goalActions ?? [] })
-  flush()
-}
-
-/* A page of older history arrived and the socket is about to fold the
-   widened window from the start. Everything but the items is carried over
-   rather than reset to `emptyThread`: the agent may be mid-turn or holding
-   a question open while someone scrolls back, and a question that vanished
-   because the transcript above it grew would be a real loss. Per-step
-   usage goes with the items: it is derived from where an update landed in
-   the transcript being rebuilt, so carrying the cursor over would have the
-   fold's first reading measured against a position from the last one. */
-export const foldRewind: Fold<"onRewind"> = (ctx) => {
-  const id = ctx.host.id
-  ctx.sink.open()
-  const current = ctx.host.getState().threads[id] ?? emptyThread
-  ctx.sink.send({
-    type: "thread-reset",
-    id,
-    thread: { ...current, items: [], stepUsage: {}, stepAt: {}, usageMark: null },
-  })
-}
-
-/* The re-fold is committed as one render. `turnActive` is put back
-   afterwards because the fold derives it from the events it saw, and a
-   turn this device started itself has no `turn_started` in the log to
-   re-derive it from — the prompter is the one peer that never gets one. */
-export const foldRewound: Fold<"onRewound"> = (ctx, earlier) => {
-  const id = ctx.host.id
-  const { send, flush } = ctx.sink
-  const before = ctx.host.getState().threads[id]
-  const active = before?.turnActive ?? false
-  send({ type: "thread-window", id, earlier, loadingEarlier: false })
-  if (active) send({ type: "turn-active", id, active: true })
-  /* Put back for the same reason: the fold derives the reading from the
-     `usage_update`s in the widened window, and the ones it just paged in
-     are older than the one on screen. There is no `caught_up` behind a
-     re-fold to state it again, so the value carried across the reset is
-     what stands. */
-  send({ type: "thread-context", id, context: before?.context ?? null })
-  /* And the goal with what may be done to it, on the same terms: the
-     widened window's `session_config`s and snapshots are older than what
-     `caught_up` stated, and nothing states it again. */
-  send({ type: "goal", id, goal: before?.goal ?? null })
-  send({ type: "goal-actions", id, goalActions: before?.goalActions ?? [] })
   flush()
 }

@@ -3,23 +3,29 @@
    touches, moves the box being pulled and decides when to refresh. Kept apart
    so a surface with its own idea of an indicator can take the gesture alone.
 
-   Modelled on iOS's `UIRefreshControl`, because that is the one people's
-   thumbs already know: the box is pulled down on UIScrollView's rubber band,
-   the refresh starts the moment the pull crosses the line — not on release —
-   and the box rests open by the control's height until the refresh lands.
+   One state machine per mount, in the effect's closure (a touchmove handler
+   reads the newest value, not the one its render closed over):
 
-   Two shapes, one engine:
-   - **One finger** is the stock gesture. It engages only when the touch began
-     in a box whose every scrolling ancestor is already at its top, so it is
-     never a scroll the reader meant.
+     idle ──touchstart──▶ tracking ──moved down──▶ pulling ──lift, armed──▶ refreshing ──done──▶ idle
+                             │                        │
+                             └─sideways / up─▶ idle   └─lift unarmed, cancel, scroll─▶ idle
+
+   - **Release to refresh.** Crossing `PULL_TRIGGER` *arms* the pull (one
+     haptic tick); the refresh starts when the finger lifts. Pulling back under
+     the line disarms it, so a pull can be taken back — and one gesture can
+     never refresh twice, which firing mid-drag allowed.
+   - **One finger** engages only when the touch began in a box whose every
+     scrolling ancestor is already at its top, so it is never a scroll the
+     reader meant. Its moves stay passive (the browser has usually begun an
+     overscroll by then, and cancelling it is not ours), so if the box starts
+     scrolling under the finger the pull is abandoned rather than drawn on top.
    - **Two fingers** is for a box too long to scroll to the top of — a long
-     transcript. It needs no top: two fingers dragged down together anywhere in
-     the scope refresh it. Spreading or pinching them hands the gesture back to
-     the browser's zoom, and so does a move the browser has already claimed
-     (`cancelable` false): it only ever takes a drag nothing else wanted.
-
-   Passive except where it must not be: a two-finger pull cancels the moves it
-   has claimed, or the box would scroll under it. */
+     transcript. Spreading or pinching hands the gesture back to the browser's
+     zoom, and so does a move the browser has already claimed (`cancelable`
+     false): it only ever takes a drag nothing else wanted.
+   - A `touchcancel` is the system taking the touch away, never a release.
+   - A refresh is shown for at least `MIN_REFRESH_MS`, so a cached answer does
+     not flash the indicator for one frame. */
 import * as React from "react"
 import { useCoarsePointer } from "@/hooks/use-device"
 import { safeAreaState } from "@/lib/safe-area-inset"
@@ -33,20 +39,22 @@ const PINCH = 24
 /** UIScrollView's rubber-band constant: the overscroll drawn for a finger
     travel `x` over a box `d` tall is `(1 - 1 / (x * C / d + 1)) * d`. */
 const RUBBER_BAND = 0.55
-/** Drawn distance at which the refresh starts, mid-drag. */
+/** Drawn distance at which the pull is armed. */
 export const PULL_TRIGGER = 88
-/** How far the box stays pulled open while refreshing — the control's own
-    height on iOS. */
+/** How far the box stays pulled open while refreshing. */
 export const PULL_REST = 60
-/** The settle back to rest or to closed: UIKit's default spring, close
-    enough as a curve. */
+/** The settle back to rest or to closed. */
 export const PULL_SETTLE_MS = 350
+/** The shortest a refresh is drawn for. */
+const MIN_REFRESH_MS = 500
 const SETTLE = `transform ${PULL_SETTLE_MS}ms cubic-bezier(0.25, 1, 0.5, 1)`
 
 /* Surfaces that own a drag of their own, or are not the page: a menu, a field
-   being typed in, and the canvases that pan (a terminal, an editor, a graph,
-   a map). `data-no-pull-refresh` is the opt-out for anything else. Dialogs
-   are `OVERLAY`, below. */
+   being typed in, the canvases that pan (a terminal, an editor, a graph, a
+   map), and the phone's tab strip, whose downward drag opens the tab overview
+   (`workspace/tab-overview.tsx`) — the two used to fire together.
+   `data-no-pull-refresh` is the opt-out for anything else. Dialogs are
+   `OVERLAY`, below. */
 const EXCLUDED = [
   "[data-no-pull-refresh]",
   "[role=menu]",
@@ -59,6 +67,7 @@ const EXCLUDED = [
   ".monaco-editor",
   ".react-flow",
   "canvas",
+  ".dv-tabs-and-actions-container",
 ].join(",")
 
 /* An overlay is not the page and its drag is usually its own dismissal — with
@@ -76,7 +85,7 @@ export type PullFrame = { top: number; left: number; width: number }
 export type PullView = {
   /** Drawn distance the box is pulled, px. */
   offset: number
-  /** 0..1 towards the trigger; 1 while refreshing. */
+  /** 0..1 towards the trigger; 1 while armed or refreshing. */
   progress: number
   refreshing: boolean
   /** The offset is easing (a release), not following a finger. */
@@ -157,7 +166,14 @@ const spread = (touches: TouchList) =>
     ? 0
     : Math.hypot(touches[0]!.clientX - touches[1]!.clientX, touches[0]!.clientY - touches[1]!.clientY)
 
+const delay = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
+
 const IDLE: PullView = { offset: 0, progress: 0, refreshing: false, settling: false, frame: null }
+
+type Phase = "idle" | "tracking" | "pulling" | "refreshing"
+
+/** The box a gesture moves, and its own inline styles to hand back. */
+type Moved = { node: HTMLElement; transform: string; transition: string }
 
 export function usePullToRefresh({ onRefresh, onError, scope, fingers = 1, enabled = true }: PullOptions): PullView {
   const coarse = useCoarsePointer()
@@ -170,20 +186,20 @@ export function usePullToRefresh({ onRefresh, onError, scope, fingers = 1, enabl
 
   React.useEffect(() => {
     if (!active || !root) return
-    /* The gesture's state lives in the closure, because a touchmove handler
-       reads the newest value, not the one its render closed over. */
+    let phase: Phase = "idle"
+    let disposed = false
     let start: Point | null = null
     let startSpread = 0
-    let pulling = false
-    let fingerDown = false
-    let refreshing = false
+    let armed = false
     let drawn = 0
     let frame: PullFrame | null = null
-    /** The box being moved, and its own inline styles to hand back. */
-    let moved: { node: HTMLElement; transform: string; transition: string } | null = null
-    let restoreTimer = 0
+    let moved: Moved | null = null
+    /** A settled box whose styles are still to be handed back. */
+    let restoring: { moved: Moved; timer: number } | null = null
 
-    const publish = (settling: boolean) =>
+    const publish = (settling: boolean) => {
+      if (disposed) return
+      const refreshing = phase === "refreshing"
       setView({
         offset: drawn,
         progress: refreshing ? 1 : Math.min(1, drawn / PULL_TRIGGER),
@@ -191,6 +207,7 @@ export function usePullToRefresh({ onRefresh, onError, scope, fingers = 1, enabl
         settling,
         frame,
       })
+    }
 
     const paint = (next: number, animate: boolean) => {
       drawn = next
@@ -200,60 +217,74 @@ export function usePullToRefresh({ onRefresh, onError, scope, fingers = 1, enabl
       moved.node.style.transform = next > 0 ? `translateY(${next}px)` : moved.transform
     }
 
-    /* Hand the box its own styles back once the settle to closed has run, so
-       nothing of the gesture outlives it — a transform left on a scroller is a
-       containing block for every fixed child inside it. */
-    const release = () => {
+    const restore = (m: Moved) => {
+      m.node.style.transform = m.transform
+      m.node.style.transition = m.transition
+    }
+    /* Run a pending hand-back now rather than dropping it: a new pull that
+       cancelled it used to capture the old settle's `transition` as the box's
+       "own" style and leave it there for good. */
+    const flushRestore = () => {
+      if (!restoring) return
+      window.clearTimeout(restoring.timer)
+      restore(restoring.moved)
+      restoring = null
+    }
+
+    /* Settle to closed and hand the box its own styles back once the settle
+       has run, so nothing of the gesture outlives it — a transform left on a
+       scroller is a containing block for every fixed child inside it. */
+    const close = () => {
+      phase = "idle"
+      armed = false
+      start = null
+      paint(0, true)
       const was = moved
       moved = null
       if (!was) return
-      restoreTimer = window.setTimeout(() => {
-        was.node.style.transform = was.transform
-        was.node.style.transition = was.transition
-      }, PULL_SETTLE_MS + 50)
+      flushRestore()
+      restoring = {
+        moved: was,
+        timer: window.setTimeout(() => {
+          restoring = null
+          restore(was)
+        }, PULL_SETTLE_MS + 50),
+      }
     }
 
-    const close = () => {
-      paint(0, true)
-      release()
-    }
-
-    const fire = () => {
-      refreshing = true
-      publish(false)
-      navigator.vibrate?.(10)
-      void callbacks.current
-        .onRefresh()
-        .catch((error: unknown) => callbacks.current.onError?.(error))
-        .finally(() => {
-          refreshing = false
-          // Fingers still down keep the box where it is; lifting closes it.
-          if (fingerDown) publish(false)
-          else close()
-        })
-    }
-
-    const abandon = () => {
+    /** Back to idle without having moved anything. */
+    const forget = () => {
+      phase = "idle"
       start = null
-      pulling = false
-      if (!refreshing) moved = null
+      moved = null
+    }
+
+    const refresh = () => {
+      phase = "refreshing"
+      armed = false
+      start = null
+      paint(PULL_REST, true)
+      const run = callbacks.current.onRefresh().then(
+        () => null,
+        (error: unknown) => ({ error })
+      )
+      void Promise.all([run, delay(MIN_REFRESH_MS)]).then(([failure]) => {
+        if (disposed) return
+        if (failure) callbacks.current.onError?.(failure.error)
+        close()
+      })
     }
 
     const onStart = (event: TouchEvent) => {
-      /* A second finger landing on a one-finger pull is not that pull any
-         more; a first finger is never a two-finger one yet. */
+      if (phase === "refreshing") return
+      /* A finger count that is not this pull's ends whatever it was: a second
+         finger landing on a one-finger pull, or the first of a two-finger one. */
       if (event.touches.length !== fingers) {
-        /* Forgotten even before a pull is claimed: otherwise the finger left
-           behind when one of two lifts would carry a stale start point. */
-        start = null
-        if (pulling && !refreshing) {
-          fingerDown = false
-          pulling = false
-          close()
-        }
+        if (phase === "pulling") close()
+        else forget()
         return
       }
-      if (refreshing || pulling) return
+      if (phase !== "idle") return
       if (!(event.target instanceof Element) || excluded(event.target)) return
       let node: HTMLElement | null
       if (fingers === 2) {
@@ -263,23 +294,23 @@ export function usePullToRefresh({ onRefresh, onError, scope, fingers = 1, enabl
         if (scroller === undefined) return
         node = scope ?? scroller
       }
+      flushRestore()
+      phase = "tracking"
       start = centroid(event.touches)
       startSpread = spread(event.touches)
-      fingerDown = true
       frame = frameFor(node)
-      window.clearTimeout(restoreTimer)
       moved = node ? { node, transform: node.style.transform, transition: node.style.transition } : null
     }
 
     const onMove = (event: TouchEvent) => {
-      if (!start) return
+      if (!start || (phase !== "tracking" && phase !== "pulling")) return
       if (event.touches.length !== fingers) return
       const at = centroid(event.touches)
       const dy = at.y - start.y
       const dx = at.x - start.x
-      if (!pulling) {
+      if (phase === "tracking") {
         if (fingers === 2) {
-          if (Math.abs(spread(event.touches) - startSpread) > PINCH) return abandon()
+          if (Math.abs(spread(event.touches) - startSpread) > PINCH) return forget()
           /* Held from the first frame while it still looks like a pull down:
              a move let through inside the slop is the one the browser starts
              panning on, and every move after it arrives non-cancelable. */
@@ -288,31 +319,33 @@ export function usePullToRefresh({ onRefresh, onError, scope, fingers = 1, enabl
         if (Math.abs(dx) < SLOP && Math.abs(dy) < SLOP) return
         /* Direction is decided once, on the first real movement: sideways is
            a swipeable row or a tab strip, upwards is a scroll. Either way the
-           gesture is not ours, and stays not ours until the fingers lift. A
-           two-finger move the browser has already started panning is not
-           cancelable any more, and taking it would fight the scroll. */
-        if (dy <= 0 || Math.abs(dx) > dy) return abandon()
-        if (fingers === 2 && !event.cancelable) return abandon()
-        pulling = true
+           gesture is not ours until the fingers lift. */
+        if (dy <= 0 || Math.abs(dx) > dy) return forget()
+        if (fingers === 2 && !event.cancelable) return forget()
+        phase = "pulling"
       }
       if (fingers === 2 && event.cancelable) event.preventDefault()
-      paint(Math.max(refreshing ? PULL_REST : 0, rubberBand(Math.max(0, dy - SLOP), window.innerHeight)), false)
-      if (!refreshing && drawn >= PULL_TRIGGER) fire()
+      /* The box began scrolling under a one-finger pull (the finger turned
+         back up past where it started): the scroll wins, nothing refreshes. */
+      if (fingers === 1 && moved && moved.node.scrollTop > 0) return close()
+      paint(rubberBand(Math.max(0, dy - SLOP), window.innerHeight), false)
+      const nowArmed = drawn >= PULL_TRIGGER
+      if (nowArmed && !armed) navigator.vibrate?.(10)
+      armed = nowArmed
     }
 
     const onEnd = (event: TouchEvent) => {
       // One of two fingers lifting ends a two-finger pull; it is a release.
       if (event.touches.length >= fingers) return
-      fingerDown = false
-      const wasPulling = pulling
-      start = null
-      pulling = false
-      if (!wasPulling) {
-        if (!refreshing) moved = null
-        return
-      }
-      if (refreshing) paint(PULL_REST, true)
-      else close()
+      if (phase === "pulling") {
+        if (armed) refresh()
+        else close()
+      } else if (phase === "tracking") forget()
+    }
+
+    const onCancel = () => {
+      if (phase === "pulling") close()
+      else if (phase === "tracking") forget()
     }
 
     const passive = { passive: true, capture: true } as const
@@ -321,17 +354,15 @@ export function usePullToRefresh({ onRefresh, onError, scope, fingers = 1, enabl
     target.addEventListener("touchstart", onStart as EventListener, passive)
     target.addEventListener("touchmove", onMove as EventListener, claiming)
     target.addEventListener("touchend", onEnd as EventListener, passive)
-    target.addEventListener("touchcancel", onEnd as EventListener, passive)
+    target.addEventListener("touchcancel", onCancel, passive)
     return () => {
+      disposed = true
       target.removeEventListener("touchstart", onStart as EventListener, passive)
       target.removeEventListener("touchmove", onMove as EventListener, claiming)
       target.removeEventListener("touchend", onEnd as EventListener, passive)
-      target.removeEventListener("touchcancel", onEnd as EventListener, passive)
-      window.clearTimeout(restoreTimer)
-      if (moved) {
-        moved.node.style.transform = moved.transform
-        moved.node.style.transition = moved.transition
-      }
+      target.removeEventListener("touchcancel", onCancel, passive)
+      flushRestore()
+      if (moved) restore(moved)
       setView(IDLE)
     }
   }, [active, root, scope, fingers])

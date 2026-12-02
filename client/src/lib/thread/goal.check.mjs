@@ -3,7 +3,7 @@
    and the reducer folds them as absolute state — a `caught_up` without a goal
    clears one, a `session_config` without `goalActions` takes the controls away,
    and `caught_up`'s word on the controls is the last one: after the replay's
-   `session_config`s, and put back with the goal across a `load_earlier` re-fold.
+   `session_config`s.
 
      pnpm exec tsx --tsconfig tsconfig.app.json src/lib/thread/goal.check.mjs
 */
@@ -13,7 +13,7 @@ import { reducer } from "../store/reducer.ts"
 import { initialState } from "../store/provider.tsx"
 import { emptyThread } from "../store/thread.ts"
 import { ThreadSocket } from "../thread-socket.ts"
-import { foldCaughtUp, foldRewound } from "./replay.ts"
+import { foldCaughtUp } from "./replay.ts"
 
 let passed = 0
 const test = (name, fn) => {
@@ -86,8 +86,8 @@ test("caught_up hands over the goal, background and goalActions; absent is none"
   socket.handle({ ev: "caught_up", cursor: 4, promptActive: false, goal, background: true, goalActions: ["set", "clear"] })
   socket.handle({ ev: "caught_up", cursor: 4, promptActive: false })
   const [first, second] = named(calls, "onCaughtUp")
-  assert.deepStrictEqual(first.slice(-3), [true, goal, ["set", "clear"]])
-  assert.deepStrictEqual(second.slice(-3), [false, null, []])
+  assert.deepStrictEqual(first.slice(-4), [true, goal, ["set", "clear"], null])
+  assert.deepStrictEqual(second.slice(-4), [false, null, [], null])
 })
 
 test("session_config passes goalActions through, absent as undefined", () => {
@@ -146,22 +146,11 @@ test("a retired thread's replayed offer is taken back by caught_up", () => {
   assert.deepStrictEqual(threadOf(now()).goalActions, [], "no process to set a goal on")
 })
 
-test("a live process's offer stands over a window that held no session_config", () => {
+test("a live process's offer stands over a replay that held no session_config", () => {
   const { ctx, now } = foldCtx(seeded)
   caughtUp(ctx, { goal, goalActions: ["set", "pause", "resume", "clear"] })
   assert.deepStrictEqual(threadOf(now()).goalActions, ["set", "pause", "resume", "clear"])
   assert.deepStrictEqual(threadOf(now()).goal, goal)
-})
-
-test("a load_earlier re-fold puts back the goal and the offer caught_up stated", () => {
-  const { ctx, now } = foldCtx(seeded)
-  caughtUp(ctx, { goal, goalActions: ["set", "clear"] })
-  // The widened window replays an older snapshot and an older process's offer.
-  ctx.sink.send({ type: "goal", id, goal: { objective: "an older goal", status: "paused" } })
-  ctx.sink.send({ type: "session-config", id, modes: null })
-  foldRewound(ctx, 3)
-  assert.deepStrictEqual(threadOf(now()).goal, goal)
-  assert.deepStrictEqual(threadOf(now()).goalActions, ["set", "clear"])
 })
 
 console.log(`\n${passed} passed`)

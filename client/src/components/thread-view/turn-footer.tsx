@@ -5,10 +5,12 @@ import * as React from "react"
 import type * as acp from "@daedalus/acp"
 import type { TurnGeneration } from "@daedalus/protocol"
 
+import type { AskLaunch } from "@/components/suggestion-ask"
 import { SuggestionGroup } from "@/components/suggestion-group"
 import { SourcesStrip } from "@/components/thread-cards"
 import { TokenSummary, TurnTime } from "@/components/token-usage"
 import type { TurnSources } from "@/lib/sources"
+import type { AskProfiles } from "@/lib/settings"
 import type { SuggestGroup } from "@/lib/suggestions"
 import type { ThreadCall } from "@/lib/trace"
 import { stagger } from "@/lib/utils"
@@ -22,7 +24,11 @@ export const TurnFooter = React.memo(function TurnFooter({
   generation,
   calls,
   suggestions,
+  forkTurnId,
   onPick,
+  onForkSend,
+  onAsk,
+  askProfiles,
 }: {
   sources?: TurnSources
   usage?: acp.Usage
@@ -34,9 +40,20 @@ export const TurnFooter = React.memo(function TurnFooter({
   /** One group per kind the answer carried, already filtered to rows that name
       something real (`SuggestKindDef.keep`). */
   suggestions?: SuggestGroup[]
+  /** The turn a suggestion's Fork & send branches at. */
+  forkTurnId?: string
   /** Fill the composer with a picked row's words. */
   onPick: (text: string) => void
+  /** Branch at `turnId` and send `text` there. Absent = the runtime cannot fork. */
+  onForkSend?: (turnId: string, text: string) => Promise<unknown>
+  /** Launch a suggested ask from its row. Absent = the server has no door. */
+  onAsk?: (launch: AskLaunch) => Promise<unknown>
+  askProfiles?: AskProfiles
 }) {
+  const onFork = React.useMemo(
+    () => (onForkSend && forkTurnId ? (text: string) => onForkSend(forkTurnId, text) : undefined),
+    [onForkSend, forkTurnId]
+  )
   if (!sources && !usage && durationMs === undefined && !suggestions?.length) return null
 
   return (
@@ -65,7 +82,7 @@ export const TurnFooter = React.memo(function TurnFooter({
       )}
       {suggestions?.map((group, index) => (
         <div key={group.kind.id} className="harness-item-in mt-1" style={stagger(3 + index)}>
-          <SuggestionGroup group={group} onPick={onPick} />
+          <SuggestionGroup group={group} onPick={onPick} onFork={onFork} onAsk={onAsk} askProfiles={askProfiles} />
         </div>
       ))}
     </div>

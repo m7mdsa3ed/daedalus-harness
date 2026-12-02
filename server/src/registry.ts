@@ -1628,6 +1628,39 @@ export async function resetAgent(id: string): Promise<AgentDef | undefined> {
   return await getAgent(id);
 }
 
+/**
+ * Add a runtime this release does not ship — today, one picked from the ACP
+ * Agent Registry (`acp-registry.ts`). Only the user's half is written: every
+ * declarative column stays null, which is the honest reading of an agent the
+ * harness knows nothing about (a persona is offered through ACP's own
+ * `systemPrompt`, the one door any runtime may advertise). `seededVersion` 0
+ * keeps the row out of `seedAgents`' "how far has this install been seeded"
+ * reading. An id that already exists is refused rather than overwritten.
+ */
+export async function createAgent(id: string, input: AgentInput): Promise<AgentDef | undefined> {
+  if (await getAgent(id)) return undefined;
+  const { behaviorValues: _ignored, ...rest } = input;
+  await db.insert(agentsTable).values({
+    id,
+    ...rest,
+    install: input.install ?? null,
+    icon: input.icon ?? null,
+    personaVia: "acp-system-prompt",
+    seededVersion: 0,
+  });
+  return await getAgent(id);
+}
+
+/** Remove a row somebody added. A built-in is refused: `seedAgents` respects a
+    deleted built-in by design, and there is no page that brings one back. */
+export async function deleteAgent(id: string): Promise<boolean> {
+  if (isBuiltInAgent(id)) return false;
+  const removed = await db.delete(agentsTable).where(eq(agentsTable.id, id)).returning({ id: agentsTable.id });
+  if (removed.length === 0) return false;
+  await evictProbeCache(id);
+  return true;
+}
+
 /** Whether this id is one this release ships a default for — what tells the UI
     a Reset is on offer. */
 export function isBuiltInAgent(id: string): boolean {

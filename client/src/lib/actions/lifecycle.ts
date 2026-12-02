@@ -247,6 +247,26 @@ export function lifecycleActions(core: ActionsCore) {
       }
     },
 
+    /** The person's own `agent` call: launch a one-step run on this thread
+        without the thread's agent deciding to (feature `directAsk`). Naming
+        `agent` and `profile` makes it an ask of that pair — the thread's "Ask
+        agents" choice for the agent still wins — and naming neither runs it as
+        a subagent on the thread's own pair. The child is drawn under the
+        thread like any ask, and its answer reaches the thread's agent as a
+        <task-notification>. A refusal is recorded into the thread and
+        rethrown, so the caller only clears its busy state. */
+    async askAgent(
+      sessionId: string,
+      body: { prompt: string; agent?: string; profile?: string; description?: string }
+    ): Promise<void> {
+      try {
+        await postJson(serverOf(sessionId), `/api/sessions/${sessionId}/steps`, body)
+      } catch (error) {
+        recordError(sessionId, error, body.agent ? `Couldn't ask ${body.agent}` : "Couldn't start the subagent")
+        throw error
+      }
+    },
+
     /** Branch the thread at a turn. The server cuts the conversation at that
         turn's own last message, loads the fork into a brand-new thread and
         leaves the parent exactly as it is — same process, same journal, same

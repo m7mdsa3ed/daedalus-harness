@@ -19,6 +19,7 @@ import {
   SquareTerminalIcon,
   TriangleAlertIcon,
   UserRoundXIcon,
+  XCircleIcon,
 } from "lucide-react"
 import { useNavigate } from "react-router"
 import { Badge } from "@/components/ui/badge"
@@ -39,8 +40,9 @@ import {
   ProseWithOpenui,
   ShellPane,
   SmartBlock,
-  SourceChip,
+  Favicon,
   Timestamp,
+  useSourceOpener,
 } from "@/components/tool-parts"
 import { Prose } from "@/components/prose"
 import { TodoList, checklistEntries, usePreviousChecklist } from "@/components/tool-views"
@@ -52,7 +54,7 @@ import { useStreamedText } from "@/hooks/use-streamed-text"
 import type { StreamEffect } from "@/lib/stream-words"
 import { resolveStreamEffect, useLayoutOptionsContext } from "@/lib/layout-options"
 import { shortPath, toolHeading, type TaskNotification } from "@/lib/tools"
-import type { TurnSources } from "@/lib/sources"
+import { groupSourcesBySite, sourceLabel, type SourceSite, type TurnSources } from "@/lib/sources"
 import { stripPromptSuggestions } from "@/lib/suggestions"
 import { dominantTextDir } from "@/lib/text-direction"
 import { cn } from "@/lib/utils"
@@ -289,8 +291,9 @@ const compactTokens = (n: number): string =>
    — `AlertCard` (here): something the app reports, read and moved past. An
      error, or a task reporting back. The stock `Notice` in the told card's
      geometry (`my-2 rounded-xl p-3`, `CARD`'s), a tone, a leading glyph and a
-     stack of lines; `ErrorRow` and `TaskNotificationCard`
-     are the two members, and the shell is what stops them drifting apart.
+     stack of lines; `TaskNotificationCard` wears it. `ErrorRow` does not any
+     more: a failure is drawn in the foot status line's shape
+     (`harness-status`), so the two failure surfaces read alike.
    — `AgentRequestCard` (`agent-request.tsx`): something *waiting on the
      reader* — an approval, a question, a held turn. A roomy, borderless tinted
      stack, because it is the one place the app asks rather than tells.
@@ -489,103 +492,112 @@ export const ErrorRow = React.memo(function ErrorRow({
         <CopyButton text={full} size="icon-xs" className="text-muted-foreground hover:text-foreground" />
       </div>
     )
+  /* Drawn as the foot's status line is (`thread-status.tsx`): a tone rule
+     down the left, the glyph in the step rows' mark column, the headline on
+     one 24px line, and everything under it — the reason, the fold, the
+     actions — indented to the text. A boxed card here sat beside that line
+     saying the same kind of thing in a different voice. The agent's own
+     reports come softer (`ErrorItem.severity`): a warning in amber, an info
+     note muted. */
+  const tone = severity === "warning" ? "warn" : severity === "info" ? "neutral" : "error"
   return (
     <ItemContextMenu
       items={menuItems}
       className="select-text"
       onContextMenu={yieldToTextSelection}
     >
-      {/* The agent's own reports come softer too (`ErrorItem.severity`): a
-          warning in the Notice's amber, an info note on the muted ground. */}
-      <AlertCard
-        tone={severity === "warning" ? "warn" : severity === "info" ? "neutral" : "error"}
-        icon={
-          severity === "info" ? (
-            <InfoIcon className="text-muted-foreground" />
-          ) : (
-            <TriangleAlertIcon
-              className={severity === "warning" ? "text-warning" : "text-destructive"}
-            />
-          )
-        }
-      >
-        <p
+      <div className="harness-status my-1" data-tone={tone}>
+        <div
           className={cn(
-            "font-medium",
-            severity === "warning"
-              ? "text-warning"
-              : severity === "info"
-                ? "text-foreground"
-                : "text-destructive"
+            "flex min-w-0 items-start gap-2 text-sm leading-6",
+            tone === "warn" ? "text-warning" : tone === "neutral" ? "text-muted-foreground" : "text-destructive"
           )}
         >
-          {item.title}
-        </p>
-        {item.reason && <p className="text-muted-foreground">{item.reason}</p>}
-        {missing?.install && (
-          <code className="block w-fit max-w-full rounded-md bg-muted px-2 py-1 font-mono text-xs break-all text-foreground select-text">
-            {missing.install}
-          </code>
-        )}
-        {item.detail && (
-          <Disclosure open={open} onToggle={() => setOpen((v) => !v)}>
-            {open ? "Hide details" : "Show details"}
-          </Disclosure>
-        )}
-        {open && item.detail && (
-          <pre className="max-h-56 overflow-auto rounded-lg bg-muted px-3 py-2 font-mono text-xs whitespace-pre-wrap text-foreground">
-            {item.detail}
-          </pre>
-        )}
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          {missing && (
-            <ActionPill
-              onClick={() => void navigate("/settings/agents")}
-            >
-              <SettingsIcon />
-              Open Agents settings
-            </ActionPill>
-          )}
-          {onContinue && (
-            <ActionPill
-              onClick={onContinue}
-              title="Start the agent again and ask it to pick up where it stopped"
-            >
-              <PlayIcon />
-              Continue
-            </ActionPill>
-          )}
-          {onRetry && (
-            <ActionPill
-              onClick={onRetry}
-              title={
-                carried
-                  ? "Send that message again — the attachments do not travel with it"
-                  : "Send that message again"
-              }
-            >
-              <RotateCwIcon />
-              {retryLabel}
-            </ActionPill>
-          )}
-          {onRetryAsPaths && (
-            <ActionPill
-              onClick={onRetryAsPaths}
-              title="Send it again with the files written into the workspace and named by path, rather than inlined"
-            >
-              <PaperclipIcon />
-              Retry as file paths
-            </ActionPill>
-          )}
-          <CopyButton text={full} label="Copy" size="xs" />
-          {onDismiss && (
-            <ActionPill variant="ghost" className="text-muted-foreground" onClick={onDismiss}>
-              Dismiss
-            </ActionPill>
-          )}
+          <span className="flex h-6 w-5 shrink-0 items-center justify-center">
+            {tone === "neutral" ? (
+              <InfoIcon aria-hidden className="size-4" />
+            ) : tone === "warn" ? (
+              <TriangleAlertIcon aria-hidden className="size-4" />
+            ) : (
+              <XCircleIcon aria-hidden className="size-4" />
+            )}
+          </span>
+          <p className="min-w-0 flex-1 font-medium text-pretty">{item.title}</p>
           {showTimestamp && <Timestamp at={item.at} />}
         </div>
-      </AlertCard>
+        <div className="min-w-0 space-y-1 pl-7 text-sm">
+          {item.reason && (
+            <p className="max-w-prose leading-relaxed text-muted-foreground">{item.reason}</p>
+          )}
+          {missing?.install && (
+            <code className="block w-fit max-w-full rounded-md bg-muted px-2 py-1 font-mono text-xs break-all text-foreground select-text">
+              {missing.install}
+            </code>
+          )}
+          {open && item.detail && (
+            <pre className="max-h-56 overflow-auto rounded-lg bg-muted px-3 py-2 font-mono text-xs whitespace-pre-wrap text-foreground">
+              {item.detail}
+            </pre>
+          )}
+          {/* One row for everything the line offers, the fold leading it —
+              the status line's order, so the two read alike. */}
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {item.detail && (
+              <Disclosure open={open} onToggle={() => setOpen((v) => !v)} className="me-1">
+                {open ? "Hide details" : "Show details"}
+              </Disclosure>
+            )}
+            {missing && (
+              <ActionPill onClick={() => void navigate("/settings/agents")}>
+                <SettingsIcon />
+                Open Agents settings
+              </ActionPill>
+            )}
+            {onContinue && (
+              <ActionPill
+                onClick={onContinue}
+                title="Start the agent again and ask it to pick up where it stopped"
+              >
+                <PlayIcon />
+                Continue
+              </ActionPill>
+            )}
+            {onRetry && (
+              <ActionPill
+                onClick={onRetry}
+                title={
+                  carried
+                    ? "Send that message again — the attachments do not travel with it"
+                    : "Send that message again"
+                }
+              >
+                <RotateCwIcon />
+                {retryLabel}
+              </ActionPill>
+            )}
+            {onRetryAsPaths && (
+              <ActionPill
+                onClick={onRetryAsPaths}
+                title="Send it again with the files written into the workspace and named by path, rather than inlined"
+              >
+                <PaperclipIcon />
+                Retry as file paths
+              </ActionPill>
+            )}
+            <CopyButton
+              text={full}
+              label="Copy"
+              size="xs"
+              className="text-muted-foreground hover:text-foreground"
+            />
+            {onDismiss && (
+              <ActionPill variant="ghost" className="text-muted-foreground" onClick={onDismiss}>
+                Dismiss
+              </ActionPill>
+            )}
+          </div>
+        </div>
+      </div>
     </ItemContextMenu>
   )
 })
@@ -896,32 +908,109 @@ export const ShellRun = React.memo(function ShellRun({
 })
 ShellRun.displayName = "ShellRun"
 
+/** How many site icons the folded Sources header stacks before a +N. */
+const SOURCE_FACES = 5
+
 /**
  * The pages a turn's answer rests on, under the answer: what the agent read
- * and what it cited, as chips (see lib/sources for what counts). A search row
- * above lists everything the agent *saw*; this is the short list of what it
- * used, which is the one a reader wants to follow. Drawn only once the turn
- * has ended — mid-turn the list would grow under the reader's cursor.
+ * and what it cited, grouped by site (see lib/sources for what counts). A
+ * search row above lists everything the agent *saw*; this is the short list of
+ * what it used, which is the one a reader wants to follow. The header is the
+ * glance — a face per site and the counts — and opening it lists each site
+ * with its pages under it. Drawn only once the turn has ended — mid-turn the
+ * list would grow under the reader's cursor.
  */
 export const SourcesStrip = React.memo(function SourcesStrip({ turn }: { turn: TurnSources }) {
-  if (turn.sources.length === 0) return null
+  const sites = React.useMemo(() => groupSourcesBySite(turn.sources), [turn.sources])
+  const [open, setOpen] = useRowState(turn.sources[0] && `sources:${turn.sources[0].url}`, false)
+  if (sites.length === 0) return null
+  const pages = turn.sources.length
   const consulted = [
     turn.searches > 0 && `${turn.searches} ${turn.searches === 1 ? "search" : "searches"}`,
     turn.fetches > 0 && `${turn.fetches} ${turn.fetches === 1 ? "page read" : "pages read"}`,
   ].filter(Boolean)
+  const faces = sites.slice(0, SOURCE_FACES)
+  const hidden = sites.length - faces.length
   return (
-    <div className="mt-1 mb-2 flex min-w-0 flex-wrap items-center gap-2">
-      <span className={LABEL}>Sources</span>
-      {turn.sources.map((source) => (
-        <SourceChip key={source.url} url={source.url} title={source.title} />
-      ))}
-      {consulted.length > 0 && (
-        <span className="ml-auto text-xs text-muted-foreground">{consulted.join(" · ")}</span>
+    <div className="mt-1 mb-2 min-w-0 overflow-hidden rounded-xl border bg-card/40">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-start transition-colors duration-150 hover:bg-muted/60"
+      >
+        <span className={LABEL}>Sources</span>
+        <span aria-hidden className="flex shrink-0 items-center -space-x-1">
+          {faces.map((site) => (
+            <span key={site.host} className="grid size-5 place-items-center rounded-full bg-background ring-2 ring-background">
+              <Favicon url={site.sources[0].url} className="size-3.5 rounded-full" />
+            </span>
+          ))}
+          {hidden > 0 && (
+            <span className="grid size-5 place-items-center rounded-full bg-muted text-3xs text-muted-foreground ring-2 ring-background">
+              +{hidden}
+            </span>
+          )}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+          {sites.length} {sites.length === 1 ? "site" : "sites"}
+          {pages > sites.length && ` · ${pages} pages`}
+        </span>
+        {consulted.length > 0 && (
+          <span className="hidden shrink-0 text-xs text-muted-foreground/80 @panel-sm:inline">
+            {consulted.join(" · ")}
+          </span>
+        )}
+        <ChevronRightIcon
+          aria-hidden
+          className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform duration-200", open && "rotate-90")}
+        />
+      </button>
+      {open && (
+        <ul className="divide-y border-t">
+          {sites.map((site) => (
+            <SourceSiteGroup key={site.host} site={site} />
+          ))}
+        </ul>
       )}
     </div>
   )
 })
 SourcesStrip.displayName = "SourcesStrip"
+
+/** One site in the Sources card: its face and host, whether the agent read it,
+    and each page it used from there as a link under the host. */
+function SourceSiteGroup({ site }: { site: SourceSite }) {
+  const openSource = useSourceOpener()
+  return (
+    <li className="min-w-0 px-3 py-2">
+      <div className="flex min-w-0 items-center gap-2">
+        <Favicon url={site.sources[0].url} className="size-4" />
+        <span className="min-w-0 truncate text-sm font-medium text-foreground">{site.host}</span>
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {site.fetched ? "read" : "cited"}
+          {site.sources.length > 1 && ` · ${site.sources.length} pages`}
+        </span>
+      </div>
+      <ul className="mt-1 ml-[7px] space-y-0.5 border-l pl-4">
+        {site.sources.map((source) => (
+          <li key={source.url} className="min-w-0">
+            <a
+              href={source.url}
+              target="_blank"
+              rel="noreferrer noopener"
+              onClick={(event) => openSource(event, source.url)}
+              title={source.title ? `${source.title}\n${source.url}` : source.url}
+              className="block truncate text-xs leading-5 text-muted-foreground transition-colors hover:text-foreground hover:underline"
+            >
+              {sourceLabel(source)}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </li>
+  )
+}
 
 /** ACP's plan as a checklist, drawn as what it changed since the last one. */
 function PlanChecklist({ item }: { item: PlanItem }) {

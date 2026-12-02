@@ -170,7 +170,7 @@ export interface SearchResult {
 /**
  * Search live (non-trashed) transcript prose, optionally scoped to one thread,
  * newest hits first. Each event is paired with its containing turn so a client
- * can jump into a windowed transcript. Title and project are resolved here —
+ * can jump to the turn that holds it. Title and project are resolved here —
  * the client's session list may not hold a thread whose journal still does.
  */
 export async function searchEvents(

@@ -115,8 +115,7 @@ export class ThreadConnection {
   /** The socket, once one exists. Null before anything has needed one — which
       is every open that is only a read — and after a close. Note that an
       archived (and now a `read`) thread still holds a `ThreadSocket` object
-      with no WebSocket under it: that is what answers `load_earlier` and the
-      queue edits over HTTP. */
+      with no WebSocket under it, which opens one lazily for the queue edits. */
   private socket: ThreadSocket | null = null
   /**
    * The journal cursor, the restart gate, the seamless flag and the last
@@ -262,6 +261,12 @@ export class ThreadConnection {
 
   get isParked(): boolean {
     return this.ladder.parked
+  }
+
+  /** The foot is already saying this thread failed and offering Revive —
+      so a send that died on the same failure need not say it again. */
+  get awaitsRevive(): boolean {
+    return this.phase.kind === "failed" && this.phase.recover === "revive"
   }
 
   /** Whether a reconnect is booked or waiting — what `retryNow` acts on. */

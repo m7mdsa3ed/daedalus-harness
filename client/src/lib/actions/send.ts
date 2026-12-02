@@ -13,7 +13,7 @@
    Split out of the one 1500-line `useActions` memo; see `lib/actions.ts`. */
 
 import type { AttachmentRef, GoalAction } from "@daedalus/protocol"
-import { describeError, errorText } from "../errors"
+import { describeError, errorText, markReported } from "../errors"
 import { ApiError } from "../settings"
 import { toast } from "../toast"
 import { uuid } from "../uuid"
@@ -55,6 +55,9 @@ export function sendActions(
       text: string,
       opts: {
         steer?: boolean
+        /** A steer's undo window, in ms (`ComposerPrefs.steerGraceMs`); absent
+            is the server's default. Ignored unless this send steers. */
+        steerDelayMs?: number
         /** What this message carries. The refs are already uploaded — the
             composer refuses to send while one is in flight — so this is a
             list of ids plus the names the optimistic bubble draws before the
@@ -95,6 +98,15 @@ export function sendActions(
               attachments,
             })
           }
+          return
+        }
+        /* A revive that failed under this send is already said at the foot of
+           the transcript, with its Revive (`connection.open` puts the thread in
+           `failed`). A row here would tell the same 500 a second time. Only
+           when the words went back to the composer — otherwise this row is the
+           only place they survive. */
+        if (reclaimed && known(sessionId)?.awaitsRevive) {
+          markReported(error)
           return
         }
         recordError(
@@ -280,6 +292,7 @@ export function sendActions(
            `turn_ended`, and awaiting it here would report a failure twice. */
         const reply = await thread.prompt(text, {
           steer: opts.steer,
+          steerDelayMs: steering ? opts.steerDelayMs : undefined,
           attachmentIds,
           forceLink: opts.forceLink,
         })

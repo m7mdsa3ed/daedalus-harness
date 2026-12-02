@@ -26,9 +26,35 @@ export interface ComposerPrefs extends ScreenRecordPrefs {
       default: it is the one that ends with words in the box, and the one that
       needs nothing set up. */
   voiceMode: "note" | "call" | "screen"
+  /** What a plain send does while a turn is running: wait in the queue for the
+      turn to end, or steer into it. The steer chord always does the other one. */
+  busySend: "queue" | "steer"
+  /** How long a steer waits as an editable queue row before it reaches the
+      running turn (the undo window). 0 steers at once. Sent with the steer; the
+      server clamps it to `STEER_GRACE_MAX_MS`. */
+  steerGraceMs: number
+  /** How long a settings change picked mid-turn waits on its card before the
+      server steers it into the running turn by itself — only the part that
+      turn can take (the agent's own selectors, a live model/effort move); the
+      rest still waits for the next send. null = never by itself, only Steer now.
+      Sent with every pick as `steerDelayMs` (feature `stagedSteer`). */
+  configSteerMs: number | null
 }
 
-export const COMPOSER_DEFAULTS: ComposerPrefs = { enterSends: true, voiceMode: "note", ...SCREEN_RECORD_DEFAULTS }
+/** The grace windows offered in settings, in ms. 5s is the server's own default. */
+export const STEER_GRACE_CHOICES = [0, 2_000, 5_000, 10_000, 15_000, 30_000] as const
+
+/** The auto-steer windows offered for a settings change; null is off. */
+export const CONFIG_STEER_CHOICES = [null, 0, 2_000, 5_000, 10_000, 15_000, 30_000] as const
+
+export const COMPOSER_DEFAULTS: ComposerPrefs = {
+  enterSends: true,
+  voiceMode: "note",
+  busySend: "queue",
+  steerGraceMs: 5_000,
+  configSteerMs: 5_000,
+  ...SCREEN_RECORD_DEFAULTS,
+}
 
 const store = createLocalStore<ComposerPrefs>(
   "ui.composerPrefs",
@@ -37,6 +63,13 @@ const store = createLocalStore<ComposerPrefs>(
     return {
       enterSends: typeof obj.enterSends === "boolean" ? obj.enterSends : COMPOSER_DEFAULTS.enterSends,
       voiceMode: obj.voiceMode === "call" || obj.voiceMode === "screen" ? obj.voiceMode : "note",
+      busySend: obj.busySend === "steer" ? "steer" : "queue",
+      steerGraceMs: STEER_GRACE_CHOICES.includes(obj.steerGraceMs as (typeof STEER_GRACE_CHOICES)[number])
+        ? (obj.steerGraceMs as number)
+        : COMPOSER_DEFAULTS.steerGraceMs,
+      configSteerMs: CONFIG_STEER_CHOICES.includes(obj.configSteerMs as (typeof CONFIG_STEER_CHOICES)[number])
+        ? (obj.configSteerMs as number | null)
+        : COMPOSER_DEFAULTS.configSteerMs,
       screenQuality: SCREEN_QUALITIES.some((q) => q.id === obj.screenQuality)
         ? (obj.screenQuality as ScreenQuality)
         : COMPOSER_DEFAULTS.screenQuality,
@@ -48,6 +81,9 @@ const store = createLocalStore<ComposerPrefs>(
 )
 
 export const useComposerPrefs = store.use
+
+/** The prefs outside React — what an action reads at the moment it sends. */
+export const getComposerPrefs = store.get
 
 export function setComposerPrefs(patch: Partial<ComposerPrefs>): void {
   store.set({ ...store.get(), ...patch })

@@ -17,7 +17,9 @@ import {
   updateProfile,
   type Profile,
 } from "../profiles.js";
-import { AgentInputSchema, getAgent, isBuiltInAgent, listAgents, resetAgent, updateAgent } from "../registry.js";
+import { AgentInputSchema, createAgent, deleteAgent, getAgent, isBuiltInAgent, listAgents, resetAgent, updateAgent } from "../registry.js";
+import { agentInstallDir, listAcpRegistry, registryAgentRow } from "../acp-registry.js";
+import { rm } from "node:fs/promises";
 import { evictAgentStatus, getAgentsStatus, installAgent } from "../agent-status.js";
 import { beginAgentLogin, startTerminalLogin } from "../agent-login.js";
 import { getProject } from "../projects.js";
@@ -106,6 +108,36 @@ export function profileRoutes(app: Hono, deps: { sessions: SessionManager }): vo
       return await updateAgent(id, data);
     }),
   );
+  /* The ACP Agent Registry (acp-registry.ts): a proxy, cached ten minutes, and
+     each entry already says which distribution this server would use. */
+  app.get("/api/acp-registry", async (c) => c.json(await listAcpRegistry(c.req.query("refresh") === "1")));
+  /* Add a registry agent. The body names an id and nothing else of the row:
+     the server re-reads the entry and builds the command and install line
+     itself, so no client-sent string reaches a shell. `install: true` runs
+     the install line straight after; a failed install keeps the row (its
+     Install button is the retry) and says why. */
+  const AddAgentSchema = z.object({ registryId: z.string().min(1), install: z.boolean().optional() });
+  app.post("/api/agents", async (c) => {
+    const body = AddAgentSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: "registryId is required" }, 400);
+    const { row } = await registryAgentRow(body.data.registryId);
+    const agent = await createAgent(body.data.registryId, row);
+    if (!agent) return c.json({ error: `An agent with the id "${body.data.registryId}" already exists` }, 409);
+    if (!body.data.install) return c.json({ agent, install: null });
+    return c.json({ agent, install: await installAgent(agent) });
+  });
+  /* Only a row somebody added; a built-in answers 409 (seedAgents would not
+     bring it back). A binary agent's unpacked directory goes with it — a path
+     derived from the id, never read off the row. Profiles that named it keep
+     the link, which the profile page shows as an unknown agent. */
+  app.delete("/api/agents/:id", async (c) => {
+    const id = c.req.param("id");
+    if (isBuiltInAgent(id)) return c.json({ error: "A built-in agent can be reset, not removed" }, 409);
+    if (!(await deleteAgent(id))) return c.json({ error: "not found" }, 404);
+    evictAgentStatus(id);
+    if (/^[a-z][a-z0-9-]*$/.test(id)) await rm(agentInstallDir(id), { recursive: true, force: true });
+    return c.json({ ok: true });
+  });
   app.post("/api/agents/:id/reset", async (c) => {
     const restored = await resetAgent(c.req.param("id"));
     if (restored) evictAgentStatus(restored.id);
