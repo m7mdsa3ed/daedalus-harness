@@ -83,6 +83,23 @@ contextBridge.exposeInMainWorld("desktop", {
       return () => ipcRenderer.off("ssh:status", listener)
     },
   },
+  /** The native Browser panel (main browser-host.cjs): WebContentsViews laid
+      over the panel, claimed on the server so agents drive them. */
+  browser: {
+    open: (projectId, serverUrl, token) => ipcRenderer.invoke("browser:open", { projectId, serverUrl, token }),
+    close: (projectId) => ipcRenderer.invoke("browser:close", { projectId }),
+    bounds: (projectId, rect) => ipcRenderer.send("browser:bounds", { projectId, rect }),
+    occlude: (projectId, on) => ipcRenderer.send("browser:occlude", { projectId, on }),
+    navigate: (projectId, action, url) => ipcRenderer.invoke("browser:navigate", { projectId, action, url }),
+    tab: (projectId, action, tabId, url) => ipcRenderer.invoke("browser:tab", { projectId, action, tabId, url }),
+    devtools: (projectId) => ipcRenderer.invoke("browser:devtools", { projectId }),
+    reclaim: (projectId) => ipcRenderer.invoke("browser:reclaim", { projectId }),
+    onState: (handler) => {
+      const listener = (_event, state) => handler(state)
+      ipcRenderer.on("browser:state", listener)
+      return () => ipcRenderer.off("browser:state", listener)
+    },
+  },
   /** A ShortcutId the native menu, the tray or the quick-entry hotkey asked
       the renderer to run. Returns an unsubscribe. */
   onShortcut: (handler) => {

@@ -36,6 +36,8 @@ import { stopWatching } from "./workspace-watch.js";
 import { attachTerminal, killProjectTerminals } from "./terminals.js";
 import { attachBrowserViewer, killProjectBrowsers } from "./browsers.js";
 import { BROWSER_CLOSE, BROWSER_SOCKET_PATH } from "./browser-protocol.js";
+import { attachCdpRelay, parseCdpRelayPath } from "./browser-cdp.js";
+import { BROWSER_HOST_CLOSE, BROWSER_HOST_PATH, attachBrowserHost, closeBrowserHosts } from "./browser-hosts.js";
 import { serverEvents } from "./server-events.js";
 import { getProject } from "./projects.js";
 import { configureGatewayShim } from "./gateway-shim.js";
@@ -230,6 +232,7 @@ mark("turn-changes recovery");
    agent that outlived the server must be adopted first, so
    `resumeRecovered()` runs after `adoptAgents` below. */
 workflows = new WorkflowEngine(sessions, { port: config.port });
+const workflowEngine = workflows;
 sessions.setWorkflowRunner(workflows);
 await workflows.recoverAtBoot({ resume: false });
 mark("workflow recovery");
@@ -338,7 +341,7 @@ app.use("/api/sessions/:id/replay", compress());
 
 /* The routes, by domain (src/routes/). Registered after the middleware so
    everything under /api is behind the token; /api/health exempts itself above,
-   and /gw/* + /mx/* + /wf/* + /hm/* + /bm/* + /rt/* are outside /api with the key-in-path
+   and /gw/* + /mx/* + /wf/* + /hm/* + /cdp/* + /rt/* are outside /api with the key-in-path
    rule — as is /oauth/mcp/callback, which is unauthenticated by necessity
    (an authorization server redirects a browser there and no bearer survives
    that hop; its `state` is the credential instead, see routes/library.ts)
@@ -366,10 +369,7 @@ workflowRoutes(app, { engine: workflows, sessions });
 harnessRoutes(app, { runner: workflows });
 sqlRoutes(app);
 routineRoutes(app, { engine: routines });
-browserRoutes(app, {
-  runner: workflows,
-  announce: (sessionId, projectId, tabId) => sessions.browserActivity(sessionId, projectId, tabId),
-});
+browserRoutes(app, { runner: workflows });
 
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
   console.log(`daedalus server on http://${info.address}:${info.port}`);
@@ -409,6 +409,10 @@ const wss = new WebSocketServer({
     clientNoContextTakeover: true,
   },
 });
+
+/** The `/cdp` relay's sockets: loopback only, frames passed through verbatim,
+    so no deflate (a trace or screenshot frame would cost CPU for nothing). */
+const cdpWss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 256 * 1024 * 1024 });
 
 /**
  * Liveness, because nothing else pings — `ws` does not do it on its own, and a
@@ -450,11 +454,34 @@ const heartbeat = setInterval(() => {
 heartbeat.unref();
 server.on("upgrade", (req, socket, head) => {
   const url = new URL(req.url ?? "/", "http://localhost");
+  /* The `/cdp` relay (browser-cdp.ts) is outside the bearer check, like `/hm`
+     and `/bm`: the loopback key in the path is the credential, and the session
+     id names the only thread the connection drives for. */
+  const relayPath = parseCdpRelayPath(url.pathname);
+  if (relayPath) {
+    const caller = workflowEngine.resolveCaller(relayPath.key, relayPath.sessionId);
+    if (!caller) {
+      socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    cdpWss.handleUpgrade(req, socket, head, (ws) => {
+      attachCdpRelay(
+        ws,
+        { projectId: caller.projectId, sessionId: caller.id },
+        {
+          isPaused: (sessionId) => sessions.get(sessionId)?.bridge?.paused === true,
+          announce: (sessionId, projectId, tabId) => sessions.browserActivity(sessionId, projectId, tabId),
+        },
+      );
+    });
+    return;
+  }
   if (
     url.pathname !== "/ws" &&
     url.pathname !== "/terminal" &&
     url.pathname !== "/events" &&
-    url.pathname !== BROWSER_SOCKET_PATH
+    url.pathname !== BROWSER_SOCKET_PATH &&
+    url.pathname !== BROWSER_HOST_PATH
   ) {
     // Destroying the socket leaves the browser with a bare "connection failed".
     // An HTTP response at least names the problem in the network panel.
@@ -482,6 +509,23 @@ server.on("upgrade", (req, socket, head) => {
         ws,
       );
       if (refused) ws.close(4004, refused);
+      return;
+    }
+    /* A desktop app offering its native browser for a project (browser-hosts.ts).
+       Bearer-authenticated like the panel's own socket: whoever holds the
+       token can already open that project's browser. */
+    if (url.pathname === BROWSER_HOST_PATH) {
+      const projectId = url.searchParams.get("projectId") ?? "";
+      void getProject(projectId).then(
+        (project) => {
+          if (!project) ws.close(BROWSER_HOST_CLOSE.notFound, "no such project");
+          else attachBrowserHost(projectId, ws);
+        },
+        (error: unknown) => {
+          console.error(`[browser-host] attach failed for project ${projectId}:`, error);
+          if (ws.readyState === WebSocket.OPEN) ws.close(1011, "Browser host attach failed; see server logs");
+        },
+      );
       return;
     }
     if (url.pathname === BROWSER_SOCKET_PATH) {
@@ -546,6 +590,7 @@ async function shutdown(code: number): Promise<never> {
     routineGitTriggers?.stop();
     stopWatching();
     killProjectTerminals();
+    closeBrowserHosts();
     // Started here, awaited after the sessions: Chrome's graceful close is
     // what writes tabs.json, and it runs beside the agents' retirement.
     const browsersClosed = killProjectBrowsers();

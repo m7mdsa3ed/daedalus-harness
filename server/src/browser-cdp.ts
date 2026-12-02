@@ -1,0 +1,352 @@
+/* ── The `/cdp` relay ──
+ *
+ * What `chrome-devtools-mcp` connects to: `ws://127.0.0.1:<port>/cdp/<key>/<sessionId>`
+ * (docs/plans/browser-devtools.md). The loopback key is the credential (the
+ * `/hm` bargain) and the session id names the thread, so the project, the
+ * browser and the driver are all known before a frame moves. Each client gets
+ * its own websocket to the project's Chrome (`cdpEndpointFor`), and frames pass
+ * verbatim both ways. The relay reads `id`, `method`, `sessionId` and the
+ * `Target.attachedToTarget` answers, and it never rewrites a frame.
+ *
+ * What the harness adds on top of the stream, the same for every backend:
+ *   - activity: a mapped method on a tab session becomes the panel's "<agent>
+ *     is driving" overlay (`emitAgentActivity`), cleared 1.5 s after the last;
+ *   - the pause refusal: while the thread is held, its `Input.*` frames are
+ *     answered at once with a CDP error and never reach Chrome. Not held and
+ *     delivered later: chrome-devtools-mcp gives an action 5 s, so a late
+ *     click lands on a page the agent has given up on (phase 0). The error's
+ *     own text does not reach the model: puppeteer's locator retries a failed
+ *     input until that timeout and reports "did not become interactive". What
+ *     holds is the effect — the tool fails and the page never sees the input;
+ *   - the tab queue: every other `Input.*` frame waits its turn behind the
+ *     panel's own input on that tab (`relayInput`);
+ *   - liveness: an open relay keeps the browser off the idle sweep, and the
+ *     browser going away closes every relay on it with 1001, after which
+ *     chrome-devtools-mcp reconnects on its own next call.
+ */
+import { WebSocket } from "ws";
+
+import { onClaimChange, openHostChannel } from "./browser-hosts.js";
+import type { BrowserAgentAction, BrowserAgentActivity, BrowserRect, BrowserTabId } from "./browser-protocol.js";
+import { BrowserError, cdpEndpointFor, countRelay, emitAgentActivity, onBrowserGone, relayInput } from "./browsers.js";
+
+/** The relay's websocket path prefix: `/cdp/<key>/<sessionId>`. */
+export const CDP_RELAY_PREFIX = "/cdp/";
+
+/** How long a tab stays "being driven" after the last mapped frame. */
+export const ACTIVITY_LINGER_MS = 1500;
+
+/** The CDP error a paused thread's input is answered with. */
+export const PAUSED_INPUT_ERROR = { code: -32000, message: "Input refused: the person watching paused this agent. Wait for the turn to resume." };
+
+/** Larger than any screenshot or trace chunk Chrome sends. */
+const MAX_FRAME = 256 * 1024 * 1024;
+
+export interface CdpRelayDeps {
+  /** Whether the thread is held (`bridge.paused`), read per input frame. */
+  isPaused(sessionId: string): boolean;
+  /** The thread's first frame that names a tab: opens its browser panel. */
+  announce(sessionId: string, projectId: string, tabId: BrowserTabId): void;
+}
+
+interface CdpFrame {
+  id?: number;
+  method?: string;
+  sessionId?: string;
+  params?: Record<string, unknown>;
+  result?: unknown;
+  error?: unknown;
+}
+
+/** Where a relay's frames go: the server's Chrome (a websocket to its
+    loopback port) or a desktop app's native browser (a host channel). */
+interface Upstream {
+  /** Only the server's Chrome has the panel's tab queue and overlay. */
+  kind: "server" | "desktop";
+  ready: boolean;
+  send(frame: string): void;
+  /** The desktop host draws the overlay itself; the server's goes to the panel. */
+  activity?(tabId: BrowserTabId, activity: BrowserAgentActivity | null): void;
+  close(code: number, reason: string): void;
+}
+
+interface Relay {
+  projectId: string;
+  sessionId: string;
+  client: WebSocket;
+  upstream: Upstream | null;
+  /** Client frames that arrived before the upstream opened. */
+  backlog: string[];
+  /** CDP session id → tab (target) id, from `Target.attachedToTarget`. */
+  tabs: Map<string, BrowserTabId>;
+  /** Input frames forwarded and not yet answered, by request id. */
+  inputs: Map<number, () => void>;
+  /** Tabs this relay drew activity on, and the timer that clears each. */
+  activity: Map<BrowserTabId, ReturnType<typeof setTimeout>>;
+  /** Counted against the host's `relays` (once the browser is up). */
+  counted: boolean;
+  closed: boolean;
+}
+
+const relays = new Set<Relay>();
+/** Threads already told they are driving, this boot (one panel open each). */
+const announced = new Set<string>();
+
+onBrowserGone((projectId) => {
+  for (const relay of [...relays]) {
+    if (relay.projectId === projectId && relay.upstream?.kind === "server") close(relay, 1001, "the browser closed");
+  }
+});
+/* The project's browser moved between the server and a desktop app: every
+   client reconnects, and lands on whichever holds it now. */
+onClaimChange((projectId) => {
+  for (const relay of [...relays]) if (relay.projectId === projectId) close(relay, 1001, "the project's browser moved");
+});
+
+/** The path's key and session id, or null when it is not a relay path. */
+export function parseCdpRelayPath(pathname: string): { key: string; sessionId: string } | null {
+  if (!pathname.startsWith(CDP_RELAY_PREFIX)) return null;
+  const [key, sessionId] = pathname.slice(CDP_RELAY_PREFIX.length).split("/");
+  return key && sessionId ? { key, sessionId } : null;
+}
+
+/** Take a client socket the upgrade has already authorised for `sessionId`
+    in `projectId`, and relay it to that project's Chrome. */
+export function attachCdpRelay(client: WebSocket, caller: { projectId: string; sessionId: string }, deps: CdpRelayDeps): void {
+  const relay: Relay = {
+    projectId: caller.projectId,
+    sessionId: caller.sessionId,
+    client,
+    upstream: null,
+    backlog: [],
+    tabs: new Map(),
+    inputs: new Map(),
+    activity: new Map(),
+    counted: false,
+    closed: false,
+  };
+  relays.add(relay);
+
+  client.on("message", (raw) => onClientFrame(relay, raw.toString(), deps));
+  client.on("close", () => close(relay, 1000, ""));
+  client.on("error", () => close(relay, 1011, "client error"));
+
+  /* A desktop app holding the project is the browser; the server's Chrome is
+     not launched for a client that will never use it. */
+  const desktop = openHostChannel(relay.projectId, {
+    onFrame: (frame) => onUpstreamFrame(relay, frame),
+    onClose: (reason) => close(relay, 1001, reason.slice(0, 120)),
+  });
+  if (desktop) {
+    relay.upstream = {
+      kind: "desktop",
+      ready: true,
+      send: (frame) => desktop.send(frame),
+      activity: (tabId, activity) => desktop.activity(tabId, activity),
+      close: () => desktop.close(),
+    };
+    return;
+  }
+
+  void cdpEndpointFor(relay.projectId).then(
+    (endpoint) => {
+      if (relay.closed) return;
+      // Counted only now: before the launch there was no host to hold off the sweep.
+      countRelay(relay.projectId, 1);
+      relay.counted = true;
+      relay.upstream = dial(relay, endpoint);
+    },
+    (error: unknown) => {
+      const reason = error instanceof BrowserError ? error.message : "the browser did not start";
+      close(relay, 1011, reason.slice(0, 120));
+    },
+  );
+}
+
+function dial(relay: Relay, endpoint: string): Upstream {
+  const upstream = new WebSocket(endpoint, { perMessageDeflate: false, maxPayload: MAX_FRAME });
+  const handle: Upstream = {
+    kind: "server",
+    ready: false,
+    send: (frame) => upstream.send(frame),
+    close: (code, reason) => {
+      if (upstream.readyState === WebSocket.OPEN || upstream.readyState === WebSocket.CONNECTING) upstream.close(code, reason);
+    },
+  };
+  upstream.on("open", () => {
+    handle.ready = true;
+    for (const frame of relay.backlog) upstream.send(frame);
+    relay.backlog = [];
+  });
+  upstream.on("message", (raw) => onUpstreamFrame(relay, raw.toString()));
+  upstream.on("close", () => close(relay, 1001, "the browser connection closed"));
+  upstream.on("error", (error) => {
+    console.warn(`[browser ${relay.projectId}] cdp relay upstream:`, error.message);
+    close(relay, 1011, "the browser connection failed");
+  });
+  return handle;
+}
+
+function toUpstream(relay: Relay, frame: string): void {
+  const upstream = relay.upstream;
+  if (upstream?.ready) upstream.send(frame);
+  else if (!relay.closed) relay.backlog.push(frame);
+}
+
+function toClient(relay: Relay, frame: CdpFrame | string): void {
+  if (relay.client.readyState === WebSocket.OPEN) relay.client.send(typeof frame === "string" ? frame : JSON.stringify(frame));
+}
+
+function onClientFrame(relay: Relay, text: string, deps: CdpRelayDeps): void {
+  let frame: CdpFrame;
+  try {
+    frame = JSON.parse(text) as CdpFrame;
+  } catch {
+    return toUpstream(relay, text);
+  }
+  const tabId = frame.sessionId ? relay.tabs.get(frame.sessionId) : undefined;
+  const isInput = typeof frame.method === "string" && frame.method.startsWith("Input.");
+
+  if (isInput && typeof frame.id === "number" && deps.isPaused(relay.sessionId)) {
+    toClient(relay, { id: frame.id, ...(frame.sessionId ? { sessionId: frame.sessionId } : {}), error: PAUSED_INPUT_ERROR });
+    return;
+  }
+
+  noteActivity(relay, frame, tabId, deps);
+
+  /* The tab queue is the server Chrome's: on a desktop browser the person's
+     own input is native and never passes through here. */
+  if (isInput && tabId && typeof frame.id === "number" && relay.upstream?.kind !== "desktop") {
+    const id = frame.id;
+    void relayInput(relay.projectId, tabId, () => {
+      const answered = new Promise<void>((resolve) => relay.inputs.set(id, resolve));
+      toUpstream(relay, text);
+      return answered;
+    }).catch(() => {
+      /* The tab closed while queued: forward anyway, Chrome answers the error. */
+      toUpstream(relay, text);
+    });
+    return;
+  }
+  toUpstream(relay, text);
+}
+
+function onUpstreamFrame(relay: Relay, text: string): void {
+  let frame: CdpFrame | null = null;
+  try {
+    frame = JSON.parse(text) as CdpFrame;
+  } catch {
+    /* not ours to judge */
+  }
+  if (frame) {
+    if (typeof frame.id === "number") {
+      const answered = relay.inputs.get(frame.id);
+      if (answered) {
+        relay.inputs.delete(frame.id);
+        answered();
+      }
+    } else if (frame.method === "Target.attachedToTarget") {
+      const params = frame.params as { sessionId?: string; targetInfo?: { targetId?: string; type?: string } } | undefined;
+      if (params?.sessionId && params.targetInfo?.targetId && params.targetInfo.type === "page") {
+        relay.tabs.set(params.sessionId, params.targetInfo.targetId);
+      }
+    } else if (frame.method === "Target.detachedFromTarget") {
+      const sessionId = (frame.params as { sessionId?: string } | undefined)?.sessionId;
+      if (sessionId) relay.tabs.delete(sessionId);
+    }
+  }
+  toClient(relay, text);
+}
+
+/** The overlay's verb for a frame, or null when the frame is bookkeeping.
+    `Runtime.*` is deliberately unmapped: puppeteer uses it for everything. */
+export function actionFor(frame: CdpFrame): { action: BrowserAgentAction; rect: BrowserRect | null } | null {
+  const p = frame.params ?? {};
+  switch (frame.method) {
+    case "Input.dispatchMouseEvent":
+      if (p.type === "mousePressed") {
+        const x = Number(p.x);
+        const y = Number(p.y);
+        return { action: "click", rect: Number.isFinite(x) && Number.isFinite(y) ? { x: x - 12, y: y - 12, width: 24, height: 24 } : null };
+      }
+      if (p.type === "mouseWheel") return { action: "scroll", rect: null };
+      return null;
+    case "Input.dispatchKeyEvent":
+      return { action: typeof p.text === "string" && p.text ? "type" : "press", rect: null };
+    case "Input.insertText":
+      return { action: "type", rect: null };
+    case "Page.navigate":
+      return { action: "navigate", rect: null };
+    case "Page.reload":
+      return { action: "reload", rect: null };
+    case "Page.navigateToHistoryEntry":
+      return { action: "back", rect: null };
+    case "Accessibility.getFullAXTree":
+      return { action: "snapshot", rect: null };
+    case "Page.captureScreenshot":
+      return { action: "screenshot", rect: null };
+    case "Page.handleJavaScriptDialog":
+      return { action: "dialog", rect: null };
+    case "Emulation.setDeviceMetricsOverride":
+      return { action: "viewport", rect: null };
+    default:
+      return null;
+  }
+}
+
+function noteActivity(relay: Relay, frame: CdpFrame, tabId: BrowserTabId | undefined, deps: CdpRelayDeps): void {
+  if (!tabId) return;
+  const mapped = actionFor(frame);
+  if (!mapped) return;
+  const activity: BrowserAgentActivity = { sessionId: relay.sessionId, tabId, action: mapped.action, rect: mapped.rect, at: Date.now() };
+  showActivity(relay, tabId, activity);
+  const previous = relay.activity.get(tabId);
+  if (previous) clearTimeout(previous);
+  relay.activity.set(
+    tabId,
+    setTimeout(() => {
+      relay.activity.delete(tabId);
+      showActivity(relay, tabId, null);
+    }, ACTIVITY_LINGER_MS),
+  );
+  if (!announced.has(relay.sessionId)) {
+    announced.add(relay.sessionId);
+    deps.announce(relay.sessionId, relay.projectId, tabId);
+  }
+}
+
+/** The overlay goes where the browser is: the server Chrome's panel viewers,
+    or the desktop host that draws it in the page. */
+function showActivity(relay: Relay, tabId: BrowserTabId, activity: BrowserAgentActivity | null): void {
+  if (relay.upstream?.activity) relay.upstream.activity(tabId, activity);
+  else emitAgentActivity(relay.projectId, tabId, activity);
+}
+
+function close(relay: Relay, code: number, reason: string): void {
+  if (relay.closed) return;
+  relay.closed = true;
+  relays.delete(relay);
+  if (relay.counted) countRelay(relay.projectId, -1);
+  for (const [tabId, timer] of relay.activity) {
+    clearTimeout(timer);
+    showActivity(relay, tabId, null);
+  }
+  relay.activity.clear();
+  for (const answered of relay.inputs.values()) answered();
+  relay.inputs.clear();
+  try {
+    relay.upstream?.close(code, reason);
+  } catch {
+    /* already gone */
+  }
+  try {
+    if (relay.client.readyState === WebSocket.OPEN || relay.client.readyState === WebSocket.CONNECTING) relay.client.close(code, reason);
+  } catch {
+    /* already gone */
+  }
+}
+
+/** How many relays are open (tests). */
+export function openRelayCount(projectId?: string): number {
+  return [...relays].filter((relay) => !projectId || relay.projectId === projectId).length;
+}

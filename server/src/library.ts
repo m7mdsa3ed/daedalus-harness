@@ -51,14 +51,14 @@ export const BUILTIN_MCP: Record<BuiltinMcp, { id: string; name: string; descrip
     id: "builtin:browser",
     name: "Browser",
     description:
-      "Drive the project's own browser — the one in the Browser panel — by accessibility snapshot, real clicks and typing, screenshots, console and network logs; needs Chrome on the server.",
+      "Drive the project's own browser — the one in the Browser panel — with Chrome DevTools: accessibility snapshots, real clicks and typing, screenshots, console and network, performance traces and Lighthouse. Needs Chrome and chrome-devtools-mcp 1.14 or newer on the server.",
   },
 };
 
 /**
  * The built-ins whose stdio server is synthesized from a *thread*: its env
  * names the calling session's own loopback URL (`agents`, `harness`, and
- * `browser`, whose loopback maps the thread to its project's browser). There is no such
+ * `browser`, whose `/cdp` relay maps the thread to its project's browser). There is no such
  * server without a thread, so a settings screen — or any caller with no session
  * behind it — can neither connect to one nor list its tools. The two that
  * resolve without a thread are `web-search` (on `data/config.json`) and

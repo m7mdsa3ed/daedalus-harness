@@ -552,9 +552,19 @@ export interface BrowserTabDeleteResponse {
 
 /** `GET /api/browser/status`. Measured, never assumed: `version` comes from
     launching it (`browser.version()`), not a parsed `--version`. */
-export type BrowserStatusResponse =
+/** Whether `builtin:browser` can spawn: chrome-devtools-mcp found on PATH
+    and at least 1.14 by what it says in MCP `initialize`. */
+export type BrowserDevtoolsMcpStatus =
+  | { available: true; path: string; version: string }
+  | { available: false; path: string | null; version: string | null; reason: string; install: string };
+
+export type BrowserStatusResponse = (
   | { available: true; version: string; executablePath: string }
-  | { available: false; reason: string };
+  | { available: false; reason: string }
+) & {
+  /** Absent from a server older than the chrome-devtools-mcp swap. */
+  devtoolsMcp?: BrowserDevtoolsMcpStatus;
+};
 
 /** The REST paths, spelled once. */
 export const browserPaths = {

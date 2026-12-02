@@ -1,10 +1,11 @@
 /* ── The project browser's tools ──
-   Calls into the harness's `browser` MCP server, read in `lib/tools/browser.ts`
-   (matched on the leaf name and the server, never here). A browser step is
-   about a page, so the view leads with the page: an `act` or `navigate` is one
-   line — verb, element, where the page ended up — a `snapshot` folds to its
-   first lines, and a `screenshot` is the image it already carries. The rest
-   keep the page line and draw their answer as text. */
+   Calls into the server named `browser` (chrome-devtools-mcp on the project's
+   Chrome), read in `lib/tools/browser.ts` (matched on the leaf name and the
+   server, never here). A browser step is about a page, so the view leads with
+   the page: an action (click, fill, navigate, …) is one line — verb, element,
+   where the page ended up — a snapshot folds to its first lines, and a
+   screenshot is the image it already carries. The rest (traces, Lighthouse,
+   console, network) keep the page line and draw their answer as text. */
 import * as React from "react"
 import { GlobeIcon } from "lucide-react"
 import { ToolCallSkeleton } from "@/components/ui/skeletons"
@@ -12,9 +13,11 @@ import { CodeBlock, DetailSection, PANE_PAD, SmartBlock } from "@/components/too
 import {
   browserElementName,
   browserInput,
+  browserTargetUid,
   browserVerb,
   displayUrl,
   extractBrowserCall,
+  isBrowserAction,
   type BrowserCall,
 } from "@/lib/tools"
 import type { ToolItem } from "@/lib/store"
@@ -31,7 +34,7 @@ export function BrowserDetail({ item, active }: { item: ToolItem; active: boolea
   const answer = call.snapshot.length || call.image || call.page ? null : call.text.trim()
   return (
     <div className="space-y-2">
-      {call.tool === "act" || call.tool === "navigate" ? (
+      {isBrowserAction(call) ? (
         <ActLine item={item} call={call} />
       ) : (
         call.page && <PageLine call={call} />
@@ -55,12 +58,12 @@ export function BrowserDetail({ item, active }: { item: ToolItem; active: boolea
     the snapshot that issued the uid, which is an earlier step's answer. */
 function ActLine({ item, call }: { item: ToolItem; call: BrowserCall }) {
   const threadId = useThreadId()
-  const uid = typeof call.args.uid === "string" ? call.args.uid : null
+  const uid = browserTargetUid(call)
   const element = useStoreSelect((state) =>
     uid && threadId ? browserElementName(state.threads[threadId]?.items ?? [], item.id, uid) : null
   )
   const input = browserInput(call)
-  const asked = call.tool === "navigate" && typeof call.args.url === "string" ? call.args.url : null
+  const asked = typeof call.args.url === "string" ? call.args.url : null
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-sm leading-5">
       <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -75,7 +78,7 @@ function ActLine({ item, call }: { item: ToolItem; call: BrowserCall }) {
       ) : (
         asked && <PageLink url={asked} />
       )}
-      {call.head && !/ done$|^navigated$|^status 2\d\d$/.test(call.head) && (
+      {call.head && !/ done$|^navigated$|^status 2\d\d$|^Successfully /.test(call.head) && (
         <span className={cn("shrink-0", call.failed ? "text-destructive" : "text-muted-foreground")}>{call.head}</span>
       )}
     </div>

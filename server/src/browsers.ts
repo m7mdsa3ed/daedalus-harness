@@ -32,7 +32,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import type { WebSocket } from "ws";
 import puppeteer from "puppeteer-core";
-import type { Browser, CDPSession, Dialog, ElementHandle, HTTPRequest, Page, Target } from "puppeteer-core";
+import type { Browser, CDPSession, Dialog, Page, Target } from "puppeteer-core";
 import { z } from "zod";
 
 import {
@@ -59,8 +59,6 @@ export const MAX_BROWSERS = 4;
 export const IDLE_MS = 15 * 60 * 1000;
 /** How often the sweeper looks for idle browsers. */
 const SWEEP_MS = 60 * 1000;
-/** Entries kept per tab in each of the console and network rings. */
-const RING_SIZE = 500;
 /** A graceful `browser.close()` that has not finished by now is a SIGKILL. */
 const CLOSE_TIMEOUT_MS = 3_000;
 /** A viewer whose socket has this much queued skips frames until it drains. */
@@ -108,56 +106,6 @@ export class BrowserError extends HttpError {
 // State
 // ---------------------------------------------------------------------------
 
-/** A bounded log with a monotonic cursor, so a reader can ask "since N". */
-export class Ring<T> {
-  readonly capacity: number;
-  private items: { seq: number; value: T }[] = [];
-  private next = 1;
-  constructor(capacity: number) {
-    this.capacity = capacity;
-  }
-  push(value: T): number {
-    const seq = this.next++;
-    this.items.push({ seq, value });
-    if (this.items.length > this.capacity) this.items.shift();
-    return seq;
-  }
-  /** Entries with a seq greater than `cursor`, oldest first. */
-  since(cursor = 0): { seq: number; value: T }[] {
-    return this.items.filter((item) => item.seq > cursor);
-  }
-  /** The seq the next push gets; a reader's cursor for "from now". */
-  get cursor(): number {
-    return this.next - 1;
-  }
-}
-
-export interface ConsoleEntry {
-  at: number;
-  /** `console.*` level, or `"exception"` for an uncaught page error. */
-  level: string;
-  text: string;
-  url: string | null;
-}
-
-export interface RequestEntry {
-  at: number;
-  url: string;
-  method: string;
-  resourceType: string;
-  status: number | null;
-  /** Chrome's error text when the request failed. */
-  failure: string | null;
-  durationMs: number | null;
-}
-
-/** Filled by the MCP step: element handles under uids that embed the
-    generation, so a stale uid fails loudly. Cleared on main-frame navigation. */
-export interface SnapshotSlot {
-  generation: number;
-  handles: Map<string, ElementHandle>;
-}
-
 interface TabViewport {
   width: number;
   height: number;
@@ -179,15 +127,6 @@ export interface BrowserTabState {
   queue: Promise<unknown>;
   /** Exclusive operations in flight; a host with any is not idle. */
   busy: number;
-  snapshot: SnapshotSlot | null;
-  /** Bumped per snapshot, never reset, so uids from before a reset stay stale. */
-  snapshotGeneration: number;
-  console: Ring<ConsoleEntry>;
-  network: Ring<RequestEntry>;
-  /** Requests in flight, for the settle wait. */
-  inflight: Set<HTTPRequest>;
-  /** When `inflight` last changed. */
-  networkChangedAt: number;
   dialog: { handle: Dialog; state: BrowserDialog } | null;
   /** Called once when a dialog opens (`untilDialog`). */
   dialogWaiters: Set<() => void>;
@@ -231,6 +170,12 @@ export interface BrowserHost {
   browser: Browser | null;
   launching: Promise<BrowserHost> | null;
   version: string;
+  /** Chrome's loopback CDP websocket (`launchChrome`), null while not up or
+      when the launch offered none. Memory only; never sent to a client. */
+  cdpEndpoint: string | null;
+  /** `/cdp` relay connections open on this browser: each holds it off the
+      idle sweep and eviction, as a viewer does. */
+  relays: number;
   tabs: Map<BrowserTabId, BrowserTabState>;
   adopting: Map<Page, Promise<BrowserTabState | null>>;
   viewers: Set<Viewer>;
@@ -261,6 +206,9 @@ let sweeper: ReturnType<typeof setInterval> | null = null;
 export type BrowserLauncher = (spec: { projectId: string; userDataDir: string }) => Promise<{
   browser: Browser;
   executablePath: string;
+  /** Chrome's own loopback websocket, for the `/cdp` relay. Absent = this
+      browser offers none (a test's fake), and the relay refuses. */
+  cdpEndpoint?: string;
 }>;
 
 let now: () => number = Date.now;
@@ -279,7 +227,16 @@ export function _setLauncherForTest(fn: BrowserLauncher | null): void {
 async function launchChrome({ userDataDir }: { userDataDir: string }) {
   const found = await locateChrome();
   if ("reason" in found) throw new BrowserError("unavailable", found.reason);
-  const args = ["--window-size=1280,800", "--no-first-run", "--no-default-browser-check"];
+  /* The pipe stays the panel's. The port is for the `/cdp` relay alone
+     (browser-cdp.ts), which dials it on behalf of chrome-devtools-mcp:
+     ephemeral, loopback only, and never handed to anyone. */
+  const args = [
+    "--window-size=1280,800",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--remote-debugging-port=0",
+    "--remote-debugging-address=127.0.0.1",
+  ];
   // Chrome refuses to start its sandbox as root; pm2 under root is common.
   if (process.getuid?.() === 0) args.push("--no-sandbox");
   const browser = await puppeteer.launch({
@@ -295,7 +252,20 @@ async function launchChrome({ userDataDir }: { userDataDir: string }) {
     handleSIGTERM: false,
     handleSIGHUP: false,
   });
-  return { browser, executablePath: found.path };
+  return { browser, executablePath: found.path, cdpEndpoint: readDevToolsActivePort(userDataDir) };
+}
+
+/** Chrome writes the port it picked for `--remote-debugging-port=0` into the
+    profile as `<port>\n<browser path>`, before the pipe answers. Null when the
+    file is missing or unreadable — the relay then refuses, the panel is fine. */
+function readDevToolsActivePort(userDataDir: string): string | undefined {
+  try {
+    const [port, path] = readFileSync(join(userDataDir, "DevToolsActivePort"), "utf8").trim().split("\n");
+    if (!/^\d+$/.test(port ?? "") || !path?.startsWith("/devtools/browser/")) return undefined;
+    return `ws://127.0.0.1:${port}${path}`;
+  } catch {
+    return undefined;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -390,6 +360,8 @@ function newHost(projectId: string): BrowserHost {
     browser: null,
     launching: null,
     version: "",
+    cdpEndpoint: null,
+    relays: 0,
     tabs: new Map(),
     adopting: new Map(),
     viewers: new Set(),
@@ -405,7 +377,7 @@ function newHost(projectId: string): BrowserHost {
 
 const running = (host: BrowserHost) => host.browser !== null || host.launching !== null;
 const isIdle = (host: BrowserHost) =>
-  host.viewers.size === 0 && !host.launching && [...host.tabs.values()].every((tab) => tab.busy === 0);
+  host.viewers.size === 0 && host.relays === 0 && !host.launching && [...host.tabs.values()].every((tab) => tab.busy === 0);
 
 /** Is a browser up (or coming up) for this project. */
 export function isBrowserRunning(projectId: string): boolean {
@@ -476,6 +448,7 @@ async function launch(host: BrowserHost, userDataDir: string): Promise<BrowserHo
   }
   const { browser } = launched;
   try {
+    host.cdpEndpoint = launched.cdpEndpoint ?? null;
     return await adoptLaunched(host, browser, launched.executablePath, saved);
   } catch (error) {
     /* Chrome is up but the host never became usable. The caller forgets a
@@ -606,12 +579,6 @@ function newTab(host: BrowserHost, page: Page, cdp: CDPSession, id: string): Bro
     loading: false,
     queue: Promise.resolve(),
     busy: 0,
-    snapshot: null,
-    snapshotGeneration: 0,
-    console: new Ring(RING_SIZE),
-    network: new Ring(RING_SIZE),
-    inflight: new Set(),
-    networkChangedAt: now(),
     dialog: null,
     dialogWaiters: new Set(),
     agent: null,
@@ -630,7 +597,6 @@ function wireTab(host: BrowserHost, tab: BrowserTabState): void {
   page.on("framenavigated", (frame) => {
     if (frame !== page.mainFrame()) return;
     tab.url = page.url();
-    clearSnapshot(tab);
     refresh();
   });
   cdp.on("Page.frameStartedLoading", (event: { frameId: string }) => {
@@ -659,43 +625,6 @@ function wireTab(host: BrowserHost, tab: BrowserTabState): void {
     broadcast(host, { type: "dialog", tabId: tab.id, dialog: state });
     for (const wake of [...tab.dialogWaiters]) wake();
   });
-  page.on("console", (message) => {
-    const location = message.location();
-    tab.console.push({ at: now(), level: message.type(), text: message.text(), url: location.url ?? null });
-  });
-  page.on("pageerror", (error) => {
-    tab.console.push({ at: now(), level: "exception", text: error instanceof Error ? error.message : String(error), url: null });
-  });
-
-  const entries = new Map<HTTPRequest, RequestEntry>();
-  page.on("request", (request) => {
-    const entry: RequestEntry = {
-      at: now(),
-      url: request.url(),
-      method: request.method(),
-      resourceType: request.resourceType(),
-      status: null,
-      failure: null,
-      durationMs: null,
-    };
-    entries.set(request, entry);
-    tab.network.push(entry);
-    tab.inflight.add(request);
-    tab.networkChangedAt = now();
-  });
-  const settle = (request: HTTPRequest, failed: boolean) => {
-    const entry = entries.get(request);
-    entries.delete(request);
-    tab.inflight.delete(request);
-    tab.networkChangedAt = now();
-    if (!entry) return;
-    entry.durationMs = now() - entry.at;
-    if (failed) entry.failure = request.failure()?.errorText ?? "failed";
-    else entry.status = request.response()?.status() ?? null;
-  };
-  page.on("requestfinished", (request) => settle(request, false));
-  page.on("requestfailed", (request) => settle(request, true));
-
   page.on("close", () => removeTab(host, tab));
 }
 
@@ -719,7 +648,6 @@ function removeTab(host: BrowserHost, tab: BrowserTabState): void {
   tab.closed = true;
   host.adopting.delete(tab.page);
   if (tab.viewportTimer) clearTimeout(tab.viewportTimer);
-  clearSnapshot(tab);
   const order = [...host.tabs.keys()];
   const index = order.indexOf(tab.id);
   host.tabs.delete(tab.id);
@@ -736,6 +664,8 @@ function removeTab(host: BrowserHost, tab: BrowserTabState): void {
 }
 
 function dropTabs(host: BrowserHost): void {
+  host.cdpEndpoint = null;
+  for (const fn of goneListeners) fn(host.projectId);
   const wasClosing = host.closing;
   host.closing = true;
   for (const tab of [...host.tabs.values()]) removeTab(host, tab);
@@ -744,12 +674,6 @@ function dropTabs(host: BrowserHost): void {
   host.adopting.clear();
   host.front = null;
   host.ready = false;
-}
-
-function clearSnapshot(tab: BrowserTabState): void {
-  if (!tab.snapshot) return;
-  for (const handle of tab.snapshot.handles.values()) void handle.dispose().catch(() => {});
-  tab.snapshot = null;
 }
 
 /** Close Chrome, keeping the profile and writing `tabs.json` first. With
@@ -975,23 +899,6 @@ export async function untilDialog<T>(tab: BrowserTabState, work: Promise<T>): Pr
   }
 }
 
-/** The tab an agent in `sessionId` acts on by default: the one in front of a
-    viewer in that thread's dock, else the one that thread last selected.
-    Null means the caller opens one. */
-export function defaultTabFor(projectId: string, sessionId: string): BrowserTabId | null {
-  const host = hosts.get(projectId);
-  if (!host) return null;
-  for (const viewer of host.viewers) if (viewer.sessionId === sessionId && viewer.front && host.tabs.has(viewer.front)) return viewer.front;
-  const selected = host.sessionTabs.get(sessionId);
-  return selected && host.tabs.has(selected) ? selected : null;
-}
-
-/** Remember that `sessionId` is working in `tabId` (an agent's `tabs select`). */
-export function selectTabFor(projectId: string, sessionId: string, tabId: BrowserTabId): void {
-  const host = hosts.get(projectId);
-  if (host && host.tabs.has(tabId)) host.sessionTabs.set(sessionId, tabId);
-}
-
 /** What an agent is doing in a tab (null when it finished), fanned to every
     viewer for the overlay. Counts as activity. */
 export function emitAgentActivity(projectId: string, tabId: BrowserTabId, activity: BrowserAgentActivity | null): void {
@@ -1003,30 +910,55 @@ export function emitAgentActivity(projectId: string, tabId: BrowserTabId, activi
   broadcast(host, { type: "agent", tabId, activity });
 }
 
-/** An agent's `viewport` call: it wins until a person resizes. Null resets
-    the tab to the panel that last had input. */
-export async function setAgentViewport(
-  projectId: string,
-  tabId: BrowserTabId,
-  sessionId: string,
-  size: { width: number; height: number; dpr?: number } | null,
-): Promise<void> {
-  const host = hosts.get(projectId);
-  const tab = requireTab(projectId, tabId);
-  if (!host) return;
-  touch(host);
-  if (size) {
-    await applyViewport(host, tab, { ...clampViewport({ dpr: 1, ...size }), owner: { kind: "agent", sessionId } });
-    return;
-  }
-  const viewer = [...host.viewers].find((v) => v.front === tabId && v.viewport);
-  if (viewer?.viewport) await applyViewport(host, tab, { ...viewer.viewport, owner: { kind: "viewer", viewerId: viewer.id } });
-  else await applyViewport(host, tab, null);
-}
-
 /** Activity: input, a tool call, a viewer arriving or leaving. */
 function touch(host: BrowserHost): void {
   host.lastActivity = now();
+}
+
+// ---------------------------------------------------------------------------
+// The `/cdp` relay's door (browser-cdp.ts)
+// ---------------------------------------------------------------------------
+
+const goneListeners = new Set<(projectId: string) => void>();
+
+/** Called whenever a project's Chrome goes away (closed, crashed, evicted):
+    the relay closes every client it had on it. Returns the unsubscribe. */
+export function onBrowserGone(fn: (projectId: string) => void): () => void {
+  goneListeners.add(fn);
+  return () => goneListeners.delete(fn);
+}
+
+/** The project's Chrome, launched if needed, as the loopback websocket the
+    relay dials. Throws `BrowserError` (`unavailable`, `limit`, ...) like any
+    launch, and `unavailable` when this browser offers no CDP port. */
+export async function cdpEndpointFor(projectId: string): Promise<string> {
+  const host = await getOrLaunch(projectId);
+  if (!host.cdpEndpoint) throw new BrowserError("unavailable", "this browser has no CDP endpoint");
+  return host.cdpEndpoint;
+}
+
+/** A relay connection opened (+1) or closed (-1) on the project's browser.
+    An open one keeps the browser off the idle sweep and out of eviction. */
+export function countRelay(projectId: string, delta: 1 | -1): void {
+  const host = hosts.get(projectId);
+  if (!host) return;
+  host.relays = Math.max(0, host.relays + delta);
+  touch(host);
+}
+
+/** One relayed `Input.*` frame, through the tab's queue beside the panel's
+    own input. `send` forwards the frame and resolves on Chrome's answer. A
+    dialog opening on the tab releases the queue (the `untilDialog` rule), so
+    an agent click that opens `alert()` cannot freeze the panel's answer. A tab
+    the host does not know yet (just created over the relay) is not queued. */
+export function relayInput(projectId: string, tabId: BrowserTabId, send: () => Promise<unknown>): Promise<unknown> {
+  if (!findTab(projectId, tabId)) return send();
+  return runExclusive(projectId, tabId, async (tab) => {
+    const sent = send();
+    const outcome = await untilDialog(tab, sent);
+    // The answer still reaches the client when the dialog closes; only the queue moves on.
+    return outcome.dialog ? undefined : outcome.value;
+  });
 }
 
 // ---------------------------------------------------------------------------

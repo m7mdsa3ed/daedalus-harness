@@ -699,75 +699,87 @@ scheduler, the growing `def`, `workflow_runs` or "nothing survives a restart", t
 ## Driving the browser
 
 The Preview panel still only draws files and diffs (`docs/client.md`). What an agent drives is
-the project's **browser**: the same headless Chrome a person uses in the Browser panel. Plan and
-decisions: `docs/plans/browser.md`.
+the project's **browser**: the same headless Chrome a person uses in the Browser panel. Plans:
+`docs/plans/browser.md` (the browser and panel), `docs/plans/browser-devtools.md` (this agent
+path, and the native desktop view still to come).
 
-- **`builtin:browser` is a library row like `harness`** (`BUILTIN_MCP.browser` in `library.ts`),
-  linked to a profile or picked on a thread. It is thread-scoped (`THREAD_SCOPED_BUILTINS`): its
-  stdio child is synthesized per thread by `browserServer` in `sessions.ts`, so Settings can
-  neither connect to it nor list its tools. **No Chrome, no server**: the spawn asks
-  `locateChrome()` (`browser-status.ts`, `DAEDALUS_CHROME` or puppeteer's stable-Chrome lookup)
-  and leaves the server out when there is none, because a tool that cannot answer is not
-  advertised. Boot no longer deletes the row: the `DELETE ... 'builtin:browser'` left from the
-  old relay's removal is gone from `retitleBuiltinMcp`.
+- **`builtin:browser` is Google's `chrome-devtools-mcp`, pointed at the `/cdp` relay.** A library
+  row like `harness` (`BUILTIN_MCP.browser` in `library.ts`), linked to a profile or picked on a
+  thread, thread-scoped (`THREAD_SCOPED_BUILTINS`), so Settings can neither connect to it nor list
+  its tools. The spawn (`browserServer` in `devtools-mcp-status.ts`) is the **globally installed
+  binary, never `npx`**, with `--wsEndpoint=ws://127.0.0.1:<port>/cdp/<key>/<sessionId>`
+  (`engine.cdpUrlFor`) and fixed flags a row cannot drop: `--no-usage-statistics`,
+  `--no-performance-crux` and `CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1` (nothing leaves the
+  machine), `--screenshotFormat=jpeg --screenshotMaxWidth=1280` (image tokens scale with size).
+  `DAEDALUS_DEVTOOLS_MCP_ARGS` appends (`--slim`, `--category-memory=false`, …).
+- **Measured, never assumed** (`devtools-mcp-status.ts`): found on PATH (`DAEDALUS_DEVTOOLS_MCP`
+  overrides), versioned from MCP `initialize`'s `serverInfo.version`, never `--version`, and
+  required **>= 1.14.0** (page-id routing on by default, `--wsEndpoint`). Cached 5 min in memory.
+  **No Chrome, or no chrome-devtools-mcp new enough, no server**: the spawn leaves the row out
+  and logs why, because a tool that cannot answer is not advertised. `GET /api/browser/status`
+  carries `devtoolsMcp` (available, version, or the reason and the install line), and the MCP
+  settings row says it.
+- **Cost**: 33 tools, ~8.3k tokens in every thread that links it (1.14.0, measured), up from the
+  ~2k our own nine tools cost. What it buys is performance traces with insights, Lighthouse, heap
+  snapshots, network request bodies, emulation, CSS inspection and file upload.
 - **One Chrome per project, shared** (`browsers.ts`): launched lazily on the first panel open or
-  tool call, headless, with a persistent profile in `data/browsers/<projectId>` so logins
+  relay connection, headless, with a persistent profile in `data/browsers/<projectId>` so logins
   survive. Bounded like terminals: `MAX_BROWSERS` (4) server-wide with eviction of the least
-  recently active idle one, idle close after 15 min with no viewer and no activity, a minute
-  sweep, every browser closed on shutdown. Open tabs are written to `tabs.json` and reopened on
-  launch, because Chrome's own session restore does nothing headless. **Deleting a project
+  recently active idle one, idle close after 15 min with no viewer, no relay and no activity, a
+  minute sweep, every browser closed on shutdown. Open tabs are written to `tabs.json` and reopened
+  on launch, because Chrome's own session restore does nothing headless. **Deleting a project
   deletes its profile** (`killProjectBrowsers(id, { deleteProfile: true })`), logins included.
-- **Why our own server and not `chrome-devtools-mcp`.** That server is 30 tools and ~6.6k tokens
-  in every thread that links it (`--slim` is too thin to click anything), it would be a second
-  CDP client the panel cannot see or coordinate with, it reports usage to Google by default, and
-  it would need a debugging port behind a key. Ours goes through the server, which already holds
-  the only CDP connection: one input path, one tab model, and the panel draws what the agent
-  does. What we give up is traces, Lighthouse and heap snapshots.
-- **`--remote-debugging-pipe`, never a port** (puppeteer `pipe: true`). No TCP listener exists,
-  so nothing else on the machine can attach. This is the property the removed CDP relay lacked.
-- **The tools** (`browser-mcp-tools.ts`, one catalogue read by the stdio child and by the route,
-  so what the model is told and what the server accepts cannot disagree; flat schemas, the whole
-  list held under ~2k tokens by `test/browser-mcp.test.ts`):
-  `tabs` (list/new/select/close), `navigate` (url, back, forward, reload), `snapshot` (the
-  accessibility tree, one `[uid] role "name"` line per node), `act` (click, dblclick, hover,
-  fill, type, press, select, scroll, drag, dialog on a uid), `screenshot` (the tab or one uid,
-  JPEG at most 1280px wide), `evaluate` (JavaScript in the page, JSON result), `wait_for` (text
-  or uid), `logs` (console or network since a cursor, or one request's detail) and `viewport`
-  (size, `mobile`, or `reset`). `navigate` and `act` wait for the page to settle (navigation,
-  network quiet, a frame; capped at 10 s and said when the cap was hit) and return a snapshot.
-- **A uid names one snapshot.** Each node's element handle is kept under a uid that embeds the
-  snapshot generation (`browser-agent.ts`), so a stale uid fails loudly ("snapshot again")
-  instead of clicking the wrong element.
-- **Input is real and serialised per tab.** Agent actions go through puppeteer's
-  `ElementHandle` methods, which dispatch real `Input.*` events, inside the tab's queue
-  (`runExclusive`) that the panel's own mouse, wheel, key and text input share. A person and an
-  agent on one tab are serialised, not prevented; Pause agent on the panel is the control.
-  Navigation and dialog answers skip the queue on purpose.
-- **A dialog never freezes a tab.** An action that opens `alert()`/`confirm()`/`prompt()` blocks
-  in Chrome until the dialog is answered, and the answer would wait behind it in the queue.
-  `untilDialog` returns the moment a dialog opens, so `act`, `evaluate` and the panel's input
-  answer at once; the result reports the dialog, `act {action: "dialog"}` answers it, and
-  `screenshot`/`wait_for` refuse while one is open.
-- **Each thread has its own tab.** The default is the tab in front of a panel in that thread's
-  dock, else the last one it selected, else a new one; `tabId` is accepted everywhere, so
-  several threads share one browser without stealing focus. **Subagents and workflow steps get
-  the browser too**, on the parent's project browser with a tab of their own: unlike `agents`
-  and `harness` it is a capability, not delegation.
-- **The `/bm` loopback.** The child holds no CDP state and no browser: it POSTs each call to
-  `BROWSER_URL` = `/bm/<key>/<sessionId>/<tool>` (`engine.browserUrlFor`, beside
-  `harnessUrlFor`), and `routes/browser.ts` resolves the key and the thread with `resolveCaller`
-  **before reading the body or doing any work** (a wrong key is a 404), then maps the thread to
-  its project's browser. A server restart costs nothing to reconnect: the next call relaunches
-  the browser and old uids are simply stale.
-- **`browser_activity` opens the panel.** The first call a thread makes (per thread, per server
-  boot) fans a live-only, absolute `browser_activity {projectId, tabId}` to that thread's peers
-  through `SessionManager.browserActivity`. It is not in `JOURNALED_EVENTS` and is never
-  replayed, and it comes from the route, which is the harness's own code, never from
-  interpreting a `session/update`. The client opens the thread dock's Browser panel on that tab
-  (`docs/client.md`, "The Browser panel"). Each action also fans an `agent` activity frame
-  (action and element rect) to the panel's viewers, for the overlay.
-- **Gated by feature names**: `browserMcp` in `compat.ts` (this server and the event),
-  `browserPanel` for the panel and its routes.
+- **The pipe is the panel's** (puppeteer `pipe: true`). Chrome also listens on an ephemeral
+  127.0.0.1 debugging port for the relay; that port is unauthenticated, as every Chrome debugging
+  port is, and is never advertised or handed to a client.
+- **The `/cdp` relay** (`browser-cdp.ts`, feature `browserCdp`). The upgrade checks the loopback
+  key with `resolveCaller` before anything else (a wrong key is a 404, outside the bearer check
+  like `/hm`), opens its own socket to Chrome's port (`host.cdpEndpoint`, read from
+  `DevToolsActivePort`) and passes frames verbatim. `GET /cdp/<key>/<sessionId>/json/version`
+  answers discovery with the relay's URL, so `--browserUrl` works as well as `--wsEndpoint`. The
+  relay reads `id`, `method`, `sessionId` and `Target.attachedToTarget`, and never rewrites a frame.
+- **What the relay adds**, the same for every client:
+  - *activity*: a mapped method on a tab session (`Input.*`, navigation, `getFullAXTree`,
+    `captureScreenshot`, dialogs, `setDeviceMetricsOverride`; never `Runtime.*`, which puppeteer
+    uses for everything) is the panel's `agent` activity, a click as a 24px box around the press
+    point, cleared 1.5 s after the last. The first one per thread per boot fans the live-only
+    `browser_activity {projectId, tabId}` through `SessionManager.browserActivity`, which opens
+    the thread dock's Browser panel on that tab (`docs/client.md`);
+  - *the tab queue*: each `Input.*` frame goes through the tab's `runExclusive` queue beside the
+    panel's own input (`relayInput`), released by Chrome's answer or by a dialog opening on the tab
+    (the `untilDialog` rule), so an agent click that opens `alert()` cannot freeze the panel's
+    answer. The queue orders events, not whole tool calls: a person's keystroke can land between
+    two of a `fill`'s keys;
+  - *the pause*: while the thread is held (`bridge.paused`), its `Input.*` frames are **refused
+    at once** with a CDP error and never reach Chrome. Holding them instead was measured to fail
+    anyway (chrome-devtools-mcp gives an action 5 s) and then deliver the input late. The model
+    does not see our message: puppeteer's locator retries a failed input until that timeout and
+    reports "did not become interactive". What holds is the effect;
+  - *liveness*: an open relay keeps the browser off the idle sweep and out of eviction
+    (`host.relays`), and the browser going away closes every relay on it with 1001.
+    chrome-devtools-mcp reconnects on its own next call and tells the model page ids changed.
+- **On the desktop app the browser is the app's, not the server's.** A desktop app with the
+  project's Browser panel open claims the project over `/browser-host?projectId=&token=`
+  (`browser-hosts.ts`, feature `browserNative`; bearer-checked like `/browser`), and while the
+  claim holds the relay sends a client's frames there instead of to Chrome — the server's Chrome
+  is not even launched. The host's main process answers the browser-level protocol over its
+  WebContentsViews (`client/electron/cdp-browser.cjs`) with no debugging port. One host per
+  project, the newest claim wins (the older hears 4009), and every claim change closes the
+  project's relays with 1001 so chrome-devtools-mcp reconnects to the new owner. Activity is
+  forwarded to the host, which draws the ring inside the page; the pause refusal is the relay's
+  and applies to both backends; the tab queue is the server Chrome's only (a person's input to a
+  native view never passes through the server). The two backends are two browsers: logins and
+  `localhost` are the desktop's on one and the server's on the other.
+- **Pages, not our tabs.** chrome-devtools-mcp numbers pages itself and routes by `pageId` (on by
+  default since 1.14), so several threads share one browser without stealing each other's page.
+  **Subagents and workflow steps get the browser too**, on the parent's project browser: unlike
+  `agents` and `harness` it is a capability, not delegation.
+- **Tool views** (`client/src/lib/tools/browser.ts`) match the leaf name and the server named
+  `browser`, and read chrome-devtools-mcp's answers (`## Pages` with `[selected]`, `uid=… role
+  "name"` snapshot lines). The harness's earlier tools (`tabs`, `navigate`, `snapshot`, `act`, …,
+  served over the removed `/bm` loopback) are still read, because a journal keeps its shape.
+- **Gated by feature names**: `browserMcp` in `compat.ts` (this row and the event),
+  `browserCdp` for the relay, `browserPanel` for the panel and its routes.
 - **The browser browses from the server's network.** `localhost` is the server's, which suits a
   dev server running there. This adds no reach the bearer token does not already give: the same
   token opens a terminal on that machine.

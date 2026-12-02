@@ -337,9 +337,10 @@ export class WorkflowEngine {
     return `http://127.0.0.1:${this.opts.port}/hm/${this.key}/${session.id}`;
   }
 
-  /** The same loopback key under `/bm`, for the `browser` MCP server. */
-  browserUrlFor(session: Pick<Session, "id">): string {
-    return `http://127.0.0.1:${this.opts.port}/bm/${this.key}/${session.id}`;
+  /** The `/cdp` relay for this thread (browser-cdp.ts): what
+      chrome-devtools-mcp is given as `--wsEndpoint` for `builtin:browser`. */
+  cdpUrlFor(session: Pick<Session, "id">): string {
+    return `ws://127.0.0.1:${this.opts.port}/cdp/${this.key}/${session.id}`;
   }
 
   /** The thread a `/wf/<key>/<sessionId>` path speaks for, or null. */

@@ -1,5 +1,8 @@
 /* ── The browser panel ──
-   A window onto the project's headless Chrome (docs/plans/browser.md, Client).
+   On the desktop app, against a server that routes agents to it, this is the
+   native browser (`native-browser-panel.tsx`, docs/plans/browser-devtools.md).
+   Everywhere else — the PWA, a phone — it is the stream below:
+   a window onto the project's headless Chrome (docs/plans/browser.md, Client).
    The browser and its tabs are the server's and shared: every panel on a
    project, every device and (phase 2) every agent see the same tabs, so this
    component owns nothing but a view -- which tab it is looking at, and the
@@ -46,6 +49,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Logo } from "@/components/ui/logo"
 import { PanelToolbar } from "@/components/workspace/primitives"
+import { NativeBrowserPanel, useNativeBrowser } from "@/components/workspace/native-browser-panel"
 import { useCoarsePointer } from "@/hooks/use-device"
 import type { Actions } from "@/lib/actions"
 import { reportError } from "@/lib/errors"
@@ -91,6 +95,13 @@ type PanelProps = IDockviewPanelProps<Params> & { actions?: Actions }
 const VIEWPORT_DEBOUNCE_MS = 150
 
 export function BrowserPanel(props: PanelProps) {
+  /* The desktop app's native browser, where the server routes agents to it:
+     a real browser in the panel instead of this stream. */
+  if (useNativeBrowser(props.params.projectId)) return <NativeBrowserPanel {...props} />
+  return <StreamedBrowserPanel {...props} />
+}
+
+function StreamedBrowserPanel(props: PanelProps) {
   const status = useBrowserStatus()
   if (!status.enabled)
     return (

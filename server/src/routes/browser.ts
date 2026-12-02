@@ -1,7 +1,6 @@
 import type { Hono } from "hono";
 import { z } from "zod";
-import { browserTabOf, runBrowserTool } from "../browser-agent.js";
-import { isBrowserTool } from "../browser-mcp-tools.js";
+import { CDP_RELAY_PREFIX } from "../browser-cdp.js";
 import type {
   BrowserTabCreateResponse,
   BrowserTabDeleteResponse,
@@ -9,25 +8,29 @@ import type {
 } from "../browser-protocol.js";
 import { getBrowserStatus } from "../browser-status.js";
 import { closeTab, listTabs, openTab, profileDir } from "../browsers.js";
+import { getDevtoolsMcpStatus } from "../devtools-mcp-status.js";
 import { getProject } from "../projects.js";
 import type { Session } from "../sessions.js";
 import { flag } from "./helpers.js";
 
 const CreateSchema = z.object({ url: z.string().min(1).max(32_768).optional() });
 
-/** What the `/bm` loopback needs: the workflow engine's caller resolution, and
-    the manager's door for the live-only `browser_activity` event. */
-export interface BrowserMcpDeps {
+/** What the `/cdp` discovery route needs: the workflow engine's caller
+    resolution (the loopback key is the credential). */
+export interface BrowserCdpDeps {
   runner: { resolveCaller(key: string, sessionId: string): Pick<Session, "id" | "projectId"> | null };
-  announce(sessionId: string, projectId: string, tabId: string): void;
 }
 
 /** The browser panel's REST half (docs/plans/browser.md, `browser-protocol.ts`).
     A refusal is a `BrowserError` with its status, which `app.onError` answers
     as `{ error }`. GET never launches a browser; POST and the socket do.
-    Given `mcp`, also the `/bm` loopback the `browser` MCP server drives. */
-export function browserRoutes(app: Hono, mcp?: BrowserMcpDeps): void {
-  app.get("/api/browser/status", async (c) => c.json(await getBrowserStatus({ refresh: flag(c, "refresh") })));
+    Given `cdp`, also the `/cdp` relay's HTTP discovery. */
+export function browserRoutes(app: Hono, cdp?: BrowserCdpDeps): void {
+  app.get("/api/browser/status", async (c) => {
+    const refresh = flag(c, "refresh");
+    const [chrome, devtoolsMcp] = await Promise.all([getBrowserStatus({ refresh }), getDevtoolsMcpStatus({ refresh })]);
+    return c.json({ ...chrome, devtoolsMcp });
+  });
 
   app.get("/api/projects/:id/browser/tabs", async (c) => {
     const id = c.req.param("id");
@@ -52,34 +55,25 @@ export function browserRoutes(app: Hono, mcp?: BrowserMcpDeps): void {
     return c.json({ ok: true } satisfies BrowserTabDeleteResponse);
   });
 
-  if (mcp) browserMcpRoutes(app, mcp);
+  if (cdp) cdpDiscoveryRoutes(app, cdp);
 }
 
 /**
- * `/bm/<key>/<sessionId>/<tool>` — outside `/api`, so outside the bearer check:
- * the loopback key is the credential and the session id names the only thread
- * the call acts for (the `/hm` bargain, routes/harness.ts). The thread's
- * project names the browser; a subagent or workflow step is a thread of its
- * parent's project, so it drives the same browser on a tab of its own.
+ * `GET /cdp/<key>/<sessionId>/json/version` — the HTTP discovery a CDP client
+ * asks first when it is given `--browserUrl` instead of `--wsEndpoint`. It
+ * answers with the relay's own websocket, never Chrome's: the port behind the
+ * relay is not anyone's to dial. Same key check as the relay's upgrade.
  */
-function browserMcpRoutes(app: Hono, { runner, announce }: BrowserMcpDeps): void {
-  /** Threads already told they are driving, this boot. */
-  const announced = new Set<string>();
-
-  app.post("/bm/:key/:sessionId/:tool", async (c) => {
-    const caller = runner.resolveCaller(c.req.param("key") ?? "", c.req.param("sessionId") ?? "");
-    if (!caller) return c.json({ error: "not found" }, 404);
-    const tool = c.req.param("tool") ?? "";
-    if (!isBrowserTool(tool)) return c.json({ error: `unknown browser tool: ${tool}` }, 404);
-    const who = { projectId: caller.projectId, sessionId: caller.id };
-    const result = await runBrowserTool(who, tool, await c.req.json().catch(() => ({})));
-    if (!announced.has(caller.id)) {
-      const tabId = browserTabOf(who);
-      if (tabId) {
-        announced.add(caller.id);
-        announce(caller.id, caller.projectId, tabId);
-      }
-    }
-    return c.json(result);
+function cdpDiscoveryRoutes(app: Hono, { runner }: BrowserCdpDeps): void {
+  app.get("/cdp/:key/:sessionId/json/version", (c) => {
+    const key = c.req.param("key") ?? "";
+    const sessionId = c.req.param("sessionId") ?? "";
+    if (!runner.resolveCaller(key, sessionId)) return c.json({ error: "not found" }, 404);
+    const host = c.req.header("host") ?? "127.0.0.1";
+    return c.json({
+      Browser: "Chrome (Daedalus relay)",
+      "Protocol-Version": "1.3",
+      webSocketDebuggerUrl: `ws://${host}${CDP_RELAY_PREFIX}${key}/${sessionId}`,
+    });
   });
 }

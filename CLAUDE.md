@@ -494,11 +494,19 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   speaks the rest — media, instructions, `list_changed`, elicitation, sampling (behind a
   permission), roots, progress — and joins a tool's images to the next step as a user message,
   because an OpenAI-compatible tool message is text only.
-- **The browser is the server's: one headless Chrome per project, over a pipe, never a port**
-  (`browsers.ts`). The Browser panel (`/browser` socket) and the agent's `builtin:browser`
-  (our own MCP, not `chrome-devtools-mcp`, over the `/bm` loopback) are both clients of it, so
-  input is serialised per tab and the panel draws what the agent does; `browser_activity` is
-  live-only. Preview still only draws files and diffs; Electron opens no debugging port.
+- **The browser is the server's: one headless Chrome per project, the panel on its pipe**
+  (`browsers.ts`). **`builtin:browser` is `chrome-devtools-mcp`** — the global binary, never
+  `npx`, measured >= 1.14 from MCP `initialize` (`devtools-mcp-status.ts`), fixed no-telemetry
+  flags — and **it reaches Chrome only through the `/cdp/<key>/<sessionId>` relay**
+  (`browser-cdp.ts`), never Chrome's own loopback port: the relay passes frames verbatim, draws
+  the panel's activity, puts input in the panel's per-tab queue and **refuses a paused thread's
+  `Input.*` rather than holding it**; `browser_activity` is live-only. Old journals' tool calls
+  (our removed `/bm` tools) are still read. **On the desktop app the panel is a native browser**
+  (WebContentsViews over the panel, `electron/browser-host.cjs`), and while it holds the
+  project's claim (`/browser-host`, newest wins) the relay routes agents to it instead of the
+  server's Chrome; the app answers CDP itself (`cdp-browser.cjs`), so **Electron still opens no
+  debugging port**. A tab view is hidden with `setVisible`, never detached (a detached view has
+  no viewport, and every input to it times out). Preview still only draws files and diffs.
   → `docs/mcp-and-workflows.md` "Driving the browser", `docs/client.md` "The Browser panel".
 - **The marketplace indexes nothing** (`server/src/mcp-registry.ts`): Browse proxies an MCP
   Registry's `GET /v0/servers` (`config.mcpRegistryUrl`, the official one by default) and maps
@@ -1116,7 +1124,9 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   **It opens as the transcript alone, and the transcript wears no strip** (`syncStrips`: a
   group holding only it has its header hidden); **every other panel comes from the + floating
   over it, and lands at its kind's own place** (`SLOT`: readings a column at the right edge,
-  preview beside the transcript, a shell under it — later ones join that group).
+  preview beside the transcript, a shell under it — later ones join that group; a reading or
+  preview whose slot has no group joins one already open beside the transcript as a tab, while a
+  shell always keeps its own pane below).
   **It is one surface, not a dock of cards**: panes are flush and meet at a hairline, and the
   other panes' strips are title bars — bare tabs, an underline in front (`.dock-nested`).
   Each thread keeps its arrangement on this device (`lib/workspace/thread-docks.ts`).

@@ -319,7 +319,43 @@ declare global {
       onShortcut?: (handler: (id: string) => void) => () => void
       /** Connecting over the system's ssh (electron/ssh.cjs). */
       ssh?: DesktopSsh
+      /** The native Browser panel (electron/browser-host.cjs). */
+      browser?: DesktopBrowser
     }
+  }
+  /** One project's native browser, as main reports it on `browser:state`. */
+  interface DesktopBrowserState {
+    projectId: string
+    /** Whether this app holds the project's browser on the server: "taken" means
+        another app does (agents drive that one), "refused" the server said no. */
+    claim: "connecting" | "held" | "taken" | "refused"
+    front: string | null
+    /** A still of the page while harness UI covers the panel, as a data URL. */
+    still: string | null
+    /** The agent driving each tab, by tab id (`BrowserAgentActivity`). */
+    activity: Record<string, { sessionId: string; tabId: string; action: string; rect: { x: number; y: number; width: number; height: number } | null; at: number }>
+    notice: { text: string; at: number } | null
+    tabs: {
+      id: string
+      url: string
+      title: string
+      favicon: string | null
+      loading: boolean
+      canGoBack: boolean
+      canGoForward: boolean
+      openedBy: "user" | "agent" | "page"
+    }[]
+  }
+  interface DesktopBrowser {
+    open: (projectId: string, serverUrl: string, token: string) => Promise<{ ok: true } | { ok: false; error: string }>
+    close: (projectId: string) => Promise<void>
+    bounds: (projectId: string, rect: { x: number; y: number; width: number; height: number } | null) => void
+    occlude: (projectId: string, on: boolean) => void
+    navigate: (projectId: string, action: "url" | "back" | "forward" | "reload" | "stop", url?: string) => Promise<void>
+    tab: (projectId: string, action: "new" | "select" | "close", tabId?: string, url?: string) => Promise<void>
+    devtools: (projectId: string) => Promise<void>
+    reclaim: (projectId: string) => Promise<void>
+    onState: (handler: (state: DesktopBrowserState) => void) => () => void
   }
   type SshAnswer<T = object> = Promise<({ ok: true } & T) | { ok: false; error: string }>
   interface DesktopSsh {

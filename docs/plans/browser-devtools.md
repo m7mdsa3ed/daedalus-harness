@@ -1,8 +1,56 @@
 # Plan: a native browser in the desktop panel, driven by `chrome-devtools-mcp`
 
-Status: **proposed**. Supersedes the agent half of `docs/plans/browser.md` (phase 2: our own
-`builtin:browser` tools). The server's headless project Chrome and its screencast panel stay, as the
-fallback for the PWA and phones.
+Status: **phases 0-3 built (2026-12-02)**; phase 4 is optional and not started. See "Phase 0
+results" and each phase's note. Supersedes the agent
+half of `docs/plans/browser.md` (phase 2: our own `builtin:browser` tools). The server's headless
+project Chrome and its screencast panel stay, as the fallback for the PWA and phones.
+
+## Phase 0 results (2026-12-02)
+
+Run outside the app, in throwaway scripts: Electron **45.6.0** (Chromium 156.0.8078.114) on Xvfb, one
+`BaseWindow` with each tab a `WebContentsView`, a main-process shim answering the browser-level
+protocol for N tabs over `webContents.debugger` (no debugging port), a logging websocket relay in
+front of it, and `chrome-devtools-mcp` **1.14.0** (bundled puppeteer 25.18.1) driven through its MCP
+tools with `--wsEndpoint`. The same run against headless Google Chrome 151 was the baseline. The
+scripts are kept in `docs/plans/spikes/browser-devtools/` (`shim-main.cjs`, `relay.mjs`, `run.mjs`):
+throwaway code with `/tmp` paths, not a starting point to copy from.
+
+- **The shim passed the whole tool list, identically to real Chrome**: `list_pages`, `new_page`,
+  `select_page`, `take_snapshot`, `fill`, `fill_form` (text + checkbox), `click` (verified by the
+  page's own handler), `evaluate_script`, `hover`, `press_key`, `type_text`, a click that opens
+  `alert()` + `handle_dialog`, a `window.open` popup (appeared in `list_pages` as a new tab, via
+  `setWindowOpenHandler` → a new view), `take_screenshot`, `list_console_messages`, `navigate_page`
+  url and back, `list_network_requests`, `wait_for`, `emulate`, `resize_page`,
+  `performance_start_trace`/`stop_trace`, `close_page`. Per-action timings matched Chrome's
+  (fill ~250 ms, click ~250 ms: chrome-devtools-mcp's own settle wait).
+- **What the shim had to answer itself**: `Browser.getVersion`, `Target.getBrowserContexts` (empty:
+  pages carry a fixed `browserContextId`), `setDiscoverTargets`, `setAutoAttach` (browser level:
+  attach every tab, flat sessions), `getTargets`, `getTargetInfo`, `attachToTarget`,
+  `detachFromTarget`, `createTarget`, `closeTarget`, `activateTarget`, `getDevToolsTarget` (empty);
+  on a tab session `Target.setAutoAttach` (no-op), `Runtime.runIfWaitingForDebugger`,
+  `Browser.getWindowForTarget`, `Browser.setContentsSize`. Everything else on a tab session went
+  to `webContents.debugger.sendCommand` verbatim. Electron rejects `Autofill.*` (puppeteer ignores
+  the error) and `Storage.getStorageKey` errors on `data:` origins in Chrome too.
+- **Reconnect works without restarting the MCP.** Dropping every relay connection (1001) and
+  calling again: chrome-devtools-mcp reconnected on its own, said "the browser was restarted or
+  reconnected since the last call. Page ids have changed", and the next `list_pages` +
+  `take_snapshot` on the new id passed. So a claim change only costs the agent a `list_pages`, and
+  no per-server restart door is needed. **Page ids are renumbered**, so the agent has to re-list.
+- **The pause hold works within chrome-devtools-mcp's 5 s action timeout, and fails past it.**
+  Holding every `Input.*` frame for 3 s: the click landed after the release and the page saw it.
+  Held 10 s: the tool failed at 5 s ("did not become interactive", the locator timeout) and its
+  three mouse frames were delivered *after* the failure, late, to a page the agent had already
+  given up on. **Changed below**: on a hold, the relay answers held `Input.*` with a CDP error,
+  never by delivering late.
+- **`Overlay.highlightRect` draws inside the view** (red at the sampled pixel in both
+  `capturePage()` and `Page.captureScreenshot`), sent by main on the tab's own debugger while
+  chrome-devtools-mcp was attached, and a `take_snapshot` after it still passed. It is not in a
+  screenshot of the X root window, which is expected under Xvfb with no compositor and was not
+  re-checked on a real desktop.
+- **Not verified**: a real Windows desktop (the app's actual host here), an OOPIF or worker child
+  session, file upload, downloads, and the tokens a real model run costs. The spike's first pass
+  showed a false "hang": the relay's hold flag was left on disk by an earlier run, so every
+  `Input.*` was held. Worth remembering when the real relay's hold is tested.
 
 ## Goal
 
@@ -65,9 +113,8 @@ chrome-devtools-mcp ──ws──▶ /cdp/<key>/<sid> ──▶ host socket ─
   No claim means the server Chrome. The panel's toolbar says which one is live ("On this
   computer" / "On the server").
 - **A claim change moves the agent.** The relay closes every MCP connection for that project
-  (1001), and the next call reconnects to the new backend. Whether chrome-devtools-mcp reconnects
-  on its own is the first thing the spike answers. If it does not, the bridge restarts that one
-  MCP server, which needs a per-server restart door we do not have yet.
+  (1001), and the next call reconnects to the new backend. chrome-devtools-mcp reconnects on its own
+  (phase 0) and tells the model page ids changed, so nothing restarts.
 - **The two backends are two browsers.** The desktop one browses from that computer, with its
   network, its `localhost` (WSL forwards a WSL dev server's ports) and its own logins. The server
   one has the server's. Logins do not follow a claim change. That is said in the panel, never
@@ -196,9 +243,16 @@ reads frames and never rewrites them.
   boundary, shown only where `canPause`. It never depended on our MCP, and it works the same on
   both backends.
 - **Added, in the relay**: while the driving thread is `paused`, that session's `Input.*` frames are
-  held, not forwarded, released on resume, and answered with a CDP error (`-32000 "turn
-  cancelled"`) on cancel. So Pause also stops hands mid-call (the third field of a `fill_form`).
-  Only `Input.*` is held: holding `Runtime`/`DOM` would stall puppeteer's bookkeeping, not the agent.
+  **refused at once** with a CDP error (`-32000 "paused by the person watching"`), not held. The
+  spike showed why: chrome-devtools-mcp gives an action 5 s, so a hold longer than that fails the
+  tool anyway and then delivers the input late, to a page the agent has already moved on from. A
+  refusal fails the one tool call and the page never sees the input, and the next call after
+  resume works (verified end to end in `test:chrome-devtools-mcp`). **The refusal's words do not
+  reach the model**: puppeteer's locator retries a failed input until its 5 s timeout and reports
+  "did not become interactive" (found building phase 2). So Pause also stops hands mid-call (the
+  third field of a `fill_form`). Only
+  `Input.*` is refused: refusing `Runtime`/`DOM` would break puppeteer's bookkeeping, not the agent's
+  hands.
 - **A call already in flight still finishes** unless it is input. A long `performance_*` trace runs
   on. Stop (cancel) is the hard stop.
 
@@ -219,20 +273,30 @@ reads frames and never rewrites them.
 
 ## Phases
 
-0. **Spike (gate)**, desktop backend only, outside the app: an Electron 45 script with two
-   `WebContentsView`s and the N-page shim over `webContents.debugger`, a throwaway relay, and
-   chrome-devtools-mcp 1.14 run through its own tool list end to end (`new_page`, `navigate_page`,
-   `take_snapshot`, `click`, `fill_form`, `handle_dialog`, `take_screenshot`, `list_network_requests`,
-   `performance_start_trace`/`stop`, `close_page`, a `window.open` popup). Also check reconnect after
-   the relay drops, `Overlay.highlightRect` from a second id range, and an `Input.*` frame held
-   10 s. **Stop and rethink** if the shim cannot pass the list. The fallback then is a local
-   Google Chrome spawned by Electron over a pipe, in its own window rather than the panel (real
-   Chrome, still zero lag, but not docked).
-1. **Relay + server backend**: `/cdp` and `/browser-host` upgrades in `index.ts`, `cdpEndpoint`,
+0. **Spike (gate) — done, passed** (see "Phase 0 results"). Still open from it: a run on a real
+   Windows desktop, an OOPIF and a worker child session, and file upload. Had it failed, the
+   fallback was a local Google Chrome spawned by Electron over a pipe, in its own window rather
+   than the panel.
+1. **Relay + server backend** — the `/cdp` half is built (2026-12-02: `server/src/browser-cdp.ts`,
+   `test:browser-cdp`); `/browser-host` and claims wait for phase 3, which is their only user:
+   `/cdp` and `/browser-host` upgrades in `index.ts`, `cdpEndpoint`,
    claims, activity, the pause hold, the queue for relayed input. Feature `browserCdp`.
-2. **Swap the MCP**: the row spawns chrome-devtools-mcp, binary status, our modules and `/bm`
+2. **Swap the MCP** — built (2026-12-02: `server/src/devtools-mcp-status.ts`,
+   `test:chrome-devtools-mcp`; `browser-mcp.ts`, `browser-mcp-tools.ts`, `browser-agent.ts`,
+   `/bm` and `test:browser-mcp` deleted; tool views read both shapes). `browserMcp` was kept, not
+   removed: it still names the row and `browser_activity`, and old clients gate on it.
+   The row spawns chrome-devtools-mcp, binary status, our modules and `/bm`
    deleted, tool views rewritten.
-3. **Desktop backend**: `browser-host.cjs`, panel placement, occlusion stills, the host socket,
+3. **Desktop backend** — built (2026-12-02: `client/electron/browser-host.cjs`, `cdp-browser.cjs`,
+   `native-browser-panel.tsx`, `native-occlusion.ts`, `server/src/browser-hosts.ts`; checked by
+   `test:cdp-browser`, `test:browser-cdp` and an end-to-end run of chrome-devtools-mcp 1.14 against
+   the shipped host under Xvfb). Two findings changed the design: a tab view must stay attached
+   and be hidden with `setVisible`, never detached (a detached view has a 0x0 viewport and no
+   frames, so every click on a background tab timed out), and a hidden tab's screenshot comes
+   from `capturePage({stayHidden})` (the debugger's never resolves). Not built: downloads beyond
+   the OS folder, HTTP auth and certificate sheets, find in page. Not verified: a real Windows
+   desktop, popout windows, touch. Original scope:
+   `browser-host.cjs`, panel placement, occlusion stills, the host socket,
    downloads, permissions, auth, certificates, DevTools, the "Run the browser here" claim. Feature
    `browserNative`.
 4. **Optional**: headed server Chrome under Xvfb, the DevTools frontend in a panel for the server
@@ -246,8 +310,8 @@ CHANGELOG line. `docs/plans/browser.md` gets a pointer to this file in its statu
 
 - `test:browser-cdp` (new, server): bad key refused; no claim → server backend; a claim routes new
   connections to the host and closes old ones with 1001; the newest claim wins and the loser gets
-  4009; activity names the session and a point rect; a paused session's `Input.*` is held, then
-  released on resume and errored on cancel; a relayed click that opens `alert()` releases the queue.
+  4009; activity names the session and a point rect; a paused session's `Input.*` is refused at once
+  with the pause error and passes again after resume; a relayed click that opens `alert()` releases the queue.
 - `test:chrome-devtools-mcp` (new, real binary, skips below 1.14): the fixed flags and env are
   present; `navigate_page` + `take_snapshot` on a `data:` page through the relay on the server backend.
 - `client/electron/browser-host.check.cjs` (new): the shim's `Target.*` answers for create, close and
@@ -260,7 +324,10 @@ CHANGELOG line. `docs/plans/browser.md` gets a pointer to this file in its statu
 ## Costs and risks
 
 - **The shim is the project.** Being puppeteer's browser for N pages over `webContents.debugger` is
-  what failed last time with one page. Phase 0 exists to fail fast on it.
+  what failed last time with one page. Phase 0 passed the full tool list on Linux. The risk left
+  is drift: a chrome-devtools-mcp or Electron upgrade can start sending a browser-level method the
+  shim does not answer. The shim must refuse unknown browser-level methods loudly, and the spike's
+  tool run becomes a test that runs per upgrade.
 - **Native views over a DOM app**: every overlay that can cover the panel must be known, or it
   draws under the page. The occlusion signal has to be wired into the app's portal layer once,
   not per component.

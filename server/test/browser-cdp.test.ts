@@ -1,0 +1,450 @@
+// Run: pnpm test:browser-cdp
+// The `/cdp` relay (browser-cdp.ts): against a fake Chrome (a ws server that
+// answers like one), then end to end against real Chrome when one is installed.
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { WebSocket, WebSocketServer } from "ws";
+
+import {
+  ACTIVITY_LINGER_MS,
+  PAUSED_INPUT_ERROR,
+  actionFor,
+  attachCdpRelay,
+  openRelayCount,
+  parseCdpRelayPath,
+  type CdpRelayDeps,
+} from "../src/browser-cdp.js";
+import { attachBrowserHost, closeBrowserHosts, isClaimed } from "../src/browser-hosts.js";
+import { locateChrome } from "../src/browser-status.js";
+import {
+  IDLE_MS,
+  _setLauncherForTest,
+  _setNowForTest,
+  getOrLaunch,
+  isBrowserRunning,
+  killProjectBrowsers,
+  listTabs,
+  runExclusive,
+  sweepBrowsers,
+  type BrowserLauncher,
+} from "../src/browsers.js";
+import { DATA_DIR } from "../src/config.js";
+
+assert.ok(DATA_DIR.startsWith("/tmp/"), "run through `pnpm test:browser-cdp`, which points DAEDALUS_DATA_DIR at /tmp");
+rmSync(join(DATA_DIR, "browsers"), { recursive: true, force: true });
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ---------------------------------------------------------------------------
+// A fake Chrome: a puppeteer-shaped Browser for browsers.ts, and a CDP
+// websocket for the relay to dial. One tab, target "T1", session "S1".
+// ---------------------------------------------------------------------------
+
+class FakeCdp extends EventEmitter {
+  async send(method: string) {
+    if (method === "Target.getTargetInfo") return { targetInfo: { targetId: "T1" } };
+    return {};
+  }
+}
+class FakePage extends EventEmitter {
+  readonly frame = {};
+  readonly cdp = new FakeCdp();
+  url() {
+    return "about:blank";
+  }
+  mainFrame() {
+    return this.frame;
+  }
+  isClosed() {
+    return false;
+  }
+  async createCDPSession() {
+    return this.cdp;
+  }
+  async goto() {
+    return null;
+  }
+  async title() {
+    return "";
+  }
+  async evaluate() {
+    return null;
+  }
+  async setViewport() {}
+  async bringToFront() {}
+  async close() {}
+}
+class FakeBrowser extends EventEmitter {
+  page = new FakePage();
+  async version() {
+    return "FakeChrome/1.0";
+  }
+  async pages() {
+    return [this.page];
+  }
+  async newPage() {
+    return this.page;
+  }
+  async close() {
+    this.emit("disconnected");
+  }
+  process() {
+    return null;
+  }
+}
+
+interface FakeCdpServer {
+  url: string;
+  /** Every frame the relay forwarded, in order. */
+  received: { id?: number; method?: string; sessionId?: string }[];
+  /** Hold answers to these methods until `release()`. */
+  hold: Set<string>;
+  release(): void;
+  close(): Promise<void>;
+  sockets: Set<WebSocket>;
+}
+
+async function fakeCdpServer(): Promise<FakeCdpServer> {
+  const server = http.createServer();
+  const wss = new WebSocketServer({ server });
+  const received: FakeCdpServer["received"] = [];
+  const hold = new Set<string>();
+  const held: (() => void)[] = [];
+  const sockets = new Set<WebSocket>();
+  wss.on("connection", (ws) => {
+    sockets.add(ws);
+    ws.on("close", () => sockets.delete(ws));
+    ws.on("message", (raw) => {
+      const frame = JSON.parse(raw.toString()) as { id?: number; method?: string; sessionId?: string };
+      received.push(frame);
+      const answer = () => {
+        if (frame.method === "Target.setAutoAttach" && !frame.sessionId) {
+          ws.send(JSON.stringify({ method: "Target.attachedToTarget", params: { sessionId: "S1", targetInfo: { targetId: "T1", type: "page" }, waitingForDebugger: false } }));
+        }
+        ws.send(JSON.stringify({ id: frame.id, ...(frame.sessionId ? { sessionId: frame.sessionId } : {}), result: {} }));
+      };
+      if (frame.method && hold.has(frame.method)) held.push(answer);
+      else answer();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  return {
+    url: `ws://127.0.0.1:${port}/devtools/browser/fake`,
+    received,
+    hold,
+    sockets,
+    release() {
+      for (const answer of held.splice(0)) answer();
+    },
+    async close() {
+      for (const ws of sockets) ws.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+let cdp: FakeCdpServer;
+let fakeBrowser: FakeBrowser | null = null;
+const fakeLauncher: BrowserLauncher = async () => {
+  fakeBrowser = new FakeBrowser();
+  return { browser: fakeBrowser as never, executablePath: "/fake/chrome", cdpEndpoint: cdp.url };
+};
+
+// ---------------------------------------------------------------------------
+// A relay client: the relay's client side is a real ws pair, so the relay
+// sees exactly what chrome-devtools-mcp's socket would give it.
+// ---------------------------------------------------------------------------
+
+interface Client {
+  ws: WebSocket;
+  frames: { id?: number; method?: string; sessionId?: string; error?: { message: string }; result?: unknown }[];
+  call(method: string, params?: unknown, sessionId?: string): Promise<{ result?: unknown; error?: { message: string } }>;
+  closed: Promise<{ code: number; reason: string }>;
+}
+
+let nextId = 0;
+/** Every loopback server a test opened, closed in \`after\` so the run exits. */
+const servers: http.Server[] = [];
+async function relayClient(projectId: string, sessionId: string, deps: CdpRelayDeps): Promise<Client> {
+  const server = http.createServer();
+  servers.push(server);
+  const wss = new WebSocketServer({ server });
+  wss.on("connection", (ws) => attachCdpRelay(ws, { projectId, sessionId }, deps));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  const frames: Client["frames"] = [];
+  const waiters = new Map<number, (frame: Client["frames"][number]) => void>();
+  ws.on("message", (raw) => {
+    const frame = JSON.parse(raw.toString()) as Client["frames"][number];
+    frames.push(frame);
+    if (typeof frame.id === "number") waiters.get(frame.id)?.(frame);
+  });
+  const closed = new Promise<{ code: number; reason: string }>((resolve) =>
+    ws.on("close", (code, reason) => {
+      server.close();
+      resolve({ code, reason: reason.toString() });
+    }),
+  );
+  await new Promise<void>((resolve, reject) => {
+    ws.once("open", () => resolve());
+    ws.once("error", reject);
+  });
+  return {
+    ws,
+    frames,
+    closed,
+    call(method, params = {}, session) {
+      const id = ++nextId;
+      return new Promise((resolve) => {
+        waiters.set(id, resolve);
+        ws.send(JSON.stringify({ id, method, params, ...(session ? { sessionId: session } : {}) }));
+      });
+    },
+  };
+}
+
+const deps = (over: Partial<CdpRelayDeps> = {}): CdpRelayDeps & { announced: string[] } => {
+  const announced: string[] = [];
+  return { isPaused: () => false, announce: (sessionId, _projectId, tabId) => announced.push(`${sessionId}:${tabId}`), announced, ...over };
+};
+
+test.before(async () => {
+  cdp = await fakeCdpServer();
+  _setLauncherForTest(fakeLauncher);
+});
+test.after(async () => {
+  closeBrowserHosts();
+  for (const server of servers) server.closeAllConnections?.();
+  for (const server of servers) server.close();
+  await killProjectBrowsers();
+  _setLauncherForTest(null);
+  _setNowForTest(null);
+  await cdp.close();
+});
+test.beforeEach(async () => {
+  await killProjectBrowsers();
+  cdp.received.length = 0;
+  cdp.hold.clear();
+});
+
+test("parseCdpRelayPath reads the key and the thread, and nothing else", () => {
+  assert.deepEqual(parseCdpRelayPath("/cdp/k3y/sess-1"), { key: "k3y", sessionId: "sess-1" });
+  assert.equal(parseCdpRelayPath("/cdp/k3y"), null);
+  assert.equal(parseCdpRelayPath("/bm/k3y/sess-1"), null);
+});
+
+test("actionFor maps hands and reads, never Runtime", () => {
+  assert.deepEqual(actionFor({ method: "Input.dispatchMouseEvent", params: { type: "mousePressed", x: 100, y: 50 } }), {
+    action: "click",
+    rect: { x: 88, y: 38, width: 24, height: 24 },
+  });
+  assert.equal(actionFor({ method: "Input.dispatchMouseEvent", params: { type: "mouseMoved", x: 1, y: 1 } }), null);
+  assert.equal(actionFor({ method: "Input.dispatchKeyEvent", params: { type: "keyDown", text: "a" } })?.action, "type");
+  assert.equal(actionFor({ method: "Input.dispatchKeyEvent", params: { type: "rawKeyDown" } })?.action, "press");
+  assert.equal(actionFor({ method: "Accessibility.getFullAXTree" })?.action, "snapshot");
+  assert.equal(actionFor({ method: "Runtime.callFunctionOn" }), null);
+});
+
+test("frames pass through verbatim, launching the browser on first use", async () => {
+  const d = deps();
+  const client = await relayClient("p1", "thread-a", d);
+  const reply = await client.call("Browser.getVersion");
+  assert.deepEqual(reply.result, {});
+  assert.ok(isBrowserRunning("p1"));
+  assert.equal(cdp.received.at(-1)?.method, "Browser.getVersion");
+  client.ws.close();
+  await client.closed;
+});
+
+test("an input frame names the tab: activity, the panel opens once, then clears", async () => {
+  const d = deps();
+  const client = await relayClient("p1", "thread-a", d);
+  await client.call("Target.setAutoAttach", { autoAttach: true, flatten: true });
+  await sleep(20);
+  await client.call("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 20, button: "left" }, "S1");
+  await client.call("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 20, button: "left" }, "S1");
+  assert.deepEqual(d.announced, ["thread-a:T1"], "announced once per thread");
+  const tab = (await getOrLaunch("p1")).tabs.get("T1");
+  assert.equal(tab?.agent?.action, "click");
+  assert.equal(tab?.agent?.sessionId, "thread-a");
+  await sleep(ACTIVITY_LINGER_MS + 100);
+  assert.equal(tab?.agent, null, "activity clears after the linger");
+  client.ws.close();
+  await client.closed;
+});
+
+test("a paused thread's input is refused at once and never reaches Chrome", async () => {
+  let paused = true;
+  const client = await relayClient("p1", "thread-b", deps({ isPaused: () => paused }));
+  await client.call("Target.setAutoAttach", { autoAttach: true, flatten: true });
+  await sleep(20);
+  const before = cdp.received.length;
+  const refused = await client.call("Input.dispatchKeyEvent", { type: "keyDown", text: "x" }, "S1");
+  assert.equal(refused.error?.message, PAUSED_INPUT_ERROR.message);
+  assert.equal(cdp.received.length, before, "nothing forwarded");
+  const read = await client.call("Accessibility.getFullAXTree", {}, "S1");
+  assert.ok(read.result, "reads still pass while paused");
+  paused = false;
+  const passed = await client.call("Input.dispatchKeyEvent", { type: "keyDown", text: "x" }, "S1");
+  assert.ok(passed.result, "input passes after resume");
+  client.ws.close();
+  await client.closed;
+});
+
+test("relayed input waits behind the panel's input on the same tab", async () => {
+  const client = await relayClient("p1", "thread-c", deps());
+  await client.call("Target.setAutoAttach", { autoAttach: true, flatten: true });
+  await sleep(20);
+  let releasePanel!: () => void;
+  const panel = runExclusive("p1", "T1", () => new Promise<void>((resolve) => (releasePanel = resolve)));
+  const order: string[] = [];
+  const agent = client.call("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }, "S1").then(() => order.push("agent"));
+  await sleep(50);
+  assert.ok(!cdp.received.some((f) => f.method === "Input.dispatchMouseEvent"), "held behind the panel");
+  order.push("panel");
+  releasePanel();
+  await panel;
+  await agent;
+  assert.deepEqual(order, ["panel", "agent"]);
+  client.ws.close();
+  await client.closed;
+});
+
+test("an open relay keeps the browser off the idle sweep; closing it lets the sweep run", async () => {
+  let clock = 5_000_000;
+  _setNowForTest(() => clock);
+  const client = await relayClient("p1", "thread-d", deps());
+  await client.call("Browser.getVersion");
+  clock += IDLE_MS + 60_000;
+  assert.deepEqual(await sweepBrowsers(), [], "held by the relay");
+  client.ws.close();
+  await client.closed;
+  await sleep(20);
+  clock += IDLE_MS + 60_000;
+  assert.deepEqual(await sweepBrowsers(), ["p1"]);
+  _setNowForTest(null);
+});
+
+test("the browser going away closes every relay on it with 1001", async () => {
+  const client = await relayClient("p1", "thread-e", deps());
+  await client.call("Browser.getVersion");
+  await killProjectBrowsers("p1");
+  const { code } = await client.closed;
+  assert.equal(code, 1001);
+  assert.equal(openRelayCount("p1"), 0);
+});
+
+test("a browser that cannot launch closes the relay with its reason", async () => {
+  _setLauncherForTest(async () => {
+    throw new Error("no chrome here");
+  });
+  const client = await relayClient("p2", "thread-f", deps());
+  const { code, reason } = await client.closed;
+  assert.equal(code, 1011);
+  assert.match(reason, /did not start/);
+  _setLauncherForTest(fakeLauncher);
+});
+
+// ---------------------------------------------------------------------------
+// A desktop app holding the project: the relay goes to it, not to Chrome
+// ---------------------------------------------------------------------------
+
+/** A desktop host on a real ws pair: answers every CDP request with {} and
+    records what the server sent it. */
+async function desktopHost(projectId: string) {
+  const server = http.createServer();
+  servers.push(server);
+  const wss = new WebSocketServer({ server });
+  wss.on("connection", (ws) => attachBrowserHost(projectId, ws));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  const got: { t: string; id?: number; data?: string; tabId?: string; activity?: unknown }[] = [];
+  ws.on("message", (raw) => {
+    const frame = JSON.parse(raw.toString()) as (typeof got)[number];
+    got.push(frame);
+    if (frame.t === "cdp" && frame.data) {
+      const cdpFrame = JSON.parse(frame.data) as { id?: number; method?: string; sessionId?: string };
+      if (cdpFrame.method === "Target.setAutoAttach" && !cdpFrame.sessionId) {
+        ws.send(JSON.stringify({ t: "cdp", id: frame.id, data: JSON.stringify({ method: "Target.attachedToTarget", params: { sessionId: "DS1", targetInfo: { targetId: "DT1", type: "page" } } }) }));
+      }
+      ws.send(JSON.stringify({ t: "cdp", id: frame.id, data: JSON.stringify({ id: cdpFrame.id, result: { desktop: true }, ...(cdpFrame.sessionId ? { sessionId: cdpFrame.sessionId } : {}) }) }));
+    }
+  });
+  const closed = new Promise<number>((resolve) => ws.on("close", (code) => resolve(code)));
+  await new Promise<void>((resolve) => ws.once("open", () => resolve()));
+  for (let i = 0; i < 50 && !isClaimed(projectId); i++) await sleep(10);
+  return { ws, got, closed, stop: () => new Promise<void>((resolve) => { ws.close(); server.close(() => resolve()); }) };
+}
+
+test("a claimed project's relay talks to the desktop host, and Chrome is never launched", async () => {
+  await killProjectBrowsers();
+  const host = await desktopHost("p-desk");
+  assert.ok(isClaimed("p-desk"));
+  const d = deps();
+  const client = await relayClient("p-desk", "thread-desk", d);
+  const reply = await client.call("Browser.getVersion");
+  assert.deepEqual(reply.result, { desktop: true }, "answered by the host");
+  assert.ok(!isBrowserRunning("p-desk"), "the server's Chrome stayed down");
+  assert.ok(host.got.some((f) => f.t === "open"));
+
+  await client.call("Target.setAutoAttach", { autoAttach: true, flatten: true });
+  await sleep(20);
+  await client.call("Input.dispatchMouseEvent", { type: "mousePressed", x: 40, y: 40 }, "DS1");
+  await sleep(20);
+  const activity = host.got.find((f) => f.t === "activity" && f.activity);
+  assert.equal(activity?.tabId, "DT1", "the host is told what to draw in the page");
+  assert.deepEqual(d.announced, ["thread-desk:DT1"]);
+
+  // A pause refuses input on the desktop backend too.
+  const paused = await relayClient("p-desk", "thread-desk-2", deps({ isPaused: () => true }));
+  await paused.call("Target.setAutoAttach", { autoAttach: true, flatten: true });
+  await sleep(20);
+  const refused = await paused.call("Input.dispatchKeyEvent", { type: "keyDown", text: "x" }, "DS1");
+  assert.equal(refused.error?.message, PAUSED_INPUT_ERROR.message);
+
+  // The host leaving moves the project back: every relay reconnects.
+  await host.stop();
+  assert.equal((await client.closed).code, 1001);
+  assert.equal((await paused.closed).code, 1001);
+  assert.ok(!isClaimed("p-desk"));
+});
+
+test("a newer claim replaces the older host with 4009", async () => {
+  const first = await desktopHost("p-two");
+  const second = await desktopHost("p-two");
+  assert.equal(await first.closed, 4009);
+  assert.ok(isClaimed("p-two"));
+  await second.stop();
+});
+
+// ---------------------------------------------------------------------------
+// Real Chrome: the relay in front of the browser browsers.ts launches
+// ---------------------------------------------------------------------------
+
+const chrome = await locateChrome();
+test("real Chrome: a tab created over the relay is one of the host's tabs", { skip: "reason" in chrome ? chrome.reason : false }, async () => {
+  _setLauncherForTest(null);
+  try {
+    const client = await relayClient("real", "thread-real", deps());
+    const version = await client.call("Browser.getVersion");
+    assert.match(String((version.result as { product?: string }).product), /Chrome/);
+    const created = await client.call("Target.createTarget", { url: "data:text/html,<title>relayed</title>hi" });
+    const targetId = (created.result as { targetId: string }).targetId;
+    for (let i = 0; i < 50 && !listTabs("real").tabs.some((t) => t.id === targetId); i++) await sleep(100);
+    assert.ok(listTabs("real").tabs.some((t) => t.id === targetId), "the panel's host adopted the relayed tab");
+    await client.call("Target.closeTarget", { targetId });
+    for (let i = 0; i < 50 && listTabs("real").tabs.some((t) => t.id === targetId); i++) await sleep(100);
+    assert.ok(!listTabs("real").tabs.some((t) => t.id === targetId), "and dropped it when the relay closed it");
+    client.ws.close();
+    await client.closed;
+  } finally {
+    await killProjectBrowsers("real", { deleteProfile: true });
+    _setLauncherForTest(fakeLauncher);
+  }
+});

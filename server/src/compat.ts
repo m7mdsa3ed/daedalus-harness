@@ -105,8 +105,10 @@ export const FEATURES = [
       `/browser` viewer socket (`browser-protocol.ts`). Present does not mean a
       Chrome is installed; the status route says that. */
   "browserPanel",
-  /** `builtin:browser`, the harness's own browser MCP, and the live-only
-      `browser_activity` thread event that opens a thread's browser panel. */
+  /** `builtin:browser` (chrome-devtools-mcp on the project's Chrome, through
+      the `/cdp` relay since `browserCdp`; the harness's own tools before) and
+      the live-only `browser_activity` thread event that opens a thread's
+      browser panel. */
   "browserMcp",
   /** The server-wide `/events` socket (`server-events.ts`, `ServerEvent` in
       protocol.ts): a `hello` snapshot of every listed thread's status, then
@@ -131,6 +133,14 @@ export const FEATURES = [
       running turn can take steers itself in after that window, said as
       `staged_config.steerAt` / `caught_up.stagedSteerAt`. */
   "stagedSteer",
+  /** The `/cdp/<key>/<sessionId>` relay to the project's Chrome
+      (browser-cdp.ts), for chrome-devtools-mcp: activity on the panel, input
+      in the tab queue, `Input.*` refused while the thread is paused. */
+  "browserCdp",
+  /** The `/browser-host?projectId=&token=` socket (browser-hosts.ts): a
+      desktop app claims a project's browser for its native view, and the
+      `/cdp` relay sends agents there while the claim holds. */
+  "browserNative",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

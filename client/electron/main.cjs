@@ -4,6 +4,7 @@ const fs = require("node:fs")
 const http = require("node:http")
 const { installTray, setActivity, refreshTray } = require("./tray.cjs")
 const { installSsh } = require("./ssh.cjs")
+const { installBrowserHost } = require("./browser-host.cjs")
 
 const DEV_URL = process.env.ELECTRON_DEV_URL || ""
 
@@ -740,6 +741,8 @@ if (!app.requestSingleInstanceLock()) {
 
   // SSH connect (ssh.cjs): its IPC, and its tunnels ended on quit.
   installSsh(ipcMain, app, () => BrowserWindow.getAllWindows())
+  // The native Browser panel (browser-host.cjs): WebContentsViews an agent drives through the server.
+  installBrowserHost(ipcMain)
 
   app.whenReady().then(() => {
     installMenu()

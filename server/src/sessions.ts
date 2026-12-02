@@ -59,8 +59,8 @@ import { checkInstalled } from "./agent-status.js";
 import { STEER_GRACE_MAX_MS, SessionQueue, steerGraceMs } from "./session-queue.js";
 import type { AutonomyPolicy } from "./autonomy.js";
 import { AGENTS_SERVER_NAME, HARNESS_SERVER_NAME } from "./workflows/types.js";
-import { BROWSER_SERVER_NAME } from "./browser-mcp-tools.js";
 import { locateChrome } from "./browser-status.js";
+import { browserServer, getDevtoolsMcpStatus, type CdpUrlSource } from "./devtools-mcp-status.js";
 import { deleteSearchIndex } from "./search.js";
 import { getQuota, invalidateQuota, planReadable, setRuntimeLiveCheck } from "./quota.js";
 import { profileUsage } from "./usage-api.js";
@@ -663,11 +663,7 @@ export function harnessServer(session: Pick<Session, "id">, source: HarnessUrlSo
   return harnessMcpServer(HARNESS_SERVER_NAME, "harness-mcp", [{ name: "HARNESS_URL", value: source.harnessUrlFor(session) }]);
 }
 
-/** The harness's own `browser` MCP server: the thread's project browser
-    (`browsers.ts`), driven over the `/bm` loopback that names the thread. */
-export function browserServer(session: Pick<Session, "id">, source: BrowserUrlSource): StdioMcpServer {
-  return harnessMcpServer(BROWSER_SERVER_NAME, "browser-mcp", [{ name: "BROWSER_URL", value: source.browserUrlFor(session) }]);
-}
+
 
 export interface SessionEvents {
   /** Fired only while no client is attached — used for push notifications. */
@@ -708,10 +704,7 @@ export interface HarnessUrlSource {
   harnessUrlFor(session: Pick<Session, "id">): string;
 }
 
-/** The same key under `/bm`, for the `browser` MCP server. */
-export interface BrowserUrlSource {
-  browserUrlFor(session: Pick<Session, "id">): string;
-}
+
 
 /** A turn's outcome as `whenTurnSettled` reports it. */
 export interface TurnOutcome {
@@ -747,7 +740,7 @@ export class SessionManager {
   /** One-shot waiters for a turn to settle, by session — see `whenTurnSettled`. */
   private turnWaiters = new Map<string, { turnId: string; settle: (outcome: TurnOutcome) => void; fail: (error: Error) => void }[]>();
   /** Injected at boot; null means no thread is handed the workflow server. */
-  private workflowRunner: (WorkflowUrlSource & HarnessUrlSource & BrowserUrlSource) | null = null;
+  private workflowRunner: (WorkflowUrlSource & HarnessUrlSource & CdpUrlSource) | null = null;
   /** The event-journal concern — the buffered writes, the reads that flush
       first, the turn-boundary math and the replay framing — extracted to
       session-journal.ts. The manager decides when; the journal knows the table. */
@@ -1691,11 +1684,11 @@ export class SessionManager {
     return [...this.sessions.values()].filter((s) => s.parentSessionId === id);
   }
 
-  setWorkflowRunner(runner: WorkflowUrlSource & HarnessUrlSource & BrowserUrlSource): void {
+  setWorkflowRunner(runner: WorkflowUrlSource & HarnessUrlSource & CdpUrlSource): void {
     this.workflowRunner = runner;
   }
 
-  /** The `/bm` route saying this thread's agent is driving its project's
+  /** The `/cdp` relay saying this thread's agent is driving its project's
       browser. Live-only (not in `JOURNALED_EVENTS`), to every peer. */
   browserActivity(id: string, projectId: string, tabId: string): void {
     const session = this.sessions.get(id);
@@ -2508,12 +2501,14 @@ export class SessionManager {
     const links = this.effectiveLinks(session, profile);
     /* The browser is a capability, not delegation, so a subagent or a workflow
        step gets it too — on its parent's project browser (it is a thread of
-       that project), with a tab of its own. No Chrome, no server: a tool that
-       cannot answer is not advertised. */
-    const browser =
-      this.workflowRunner && links.mcpServerIds.includes(BUILTIN_MCP.browser.id) && "path" in (await locateChrome())
-        ? browserServer(session, this.workflowRunner)
-        : null;
+       that project). No Chrome, or no chrome-devtools-mcp new enough, no
+       server: a tool that cannot answer is not advertised. */
+    let browser: StdioMcpServer | null = null;
+    if (this.workflowRunner && links.mcpServerIds.includes(BUILTIN_MCP.browser.id) && "path" in (await locateChrome())) {
+      const devtools = await getDevtoolsMcpStatus();
+      if (devtools.available) browser = browserServer(session, this.workflowRunner, devtools.path);
+      else console.warn(`[mcp] ${session.id}: builtin:browser left out — ${devtools.reason} (${devtools.install})`);
+    }
     const required = session.parentSessionId ? [] : (agent?.requiredMcp ?? []).filter((id) => !links.mcpServerIds.includes(id));
     const withRequired: LinkSet = required.length
       ? { ...links, mcpServerIds: [...links.mcpServerIds, ...required] }

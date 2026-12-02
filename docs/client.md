@@ -2380,9 +2380,42 @@ double-click on a divider evens out the views it separates — in the main dock 
 
 ## The Browser panel
 
-A window onto the project's headless Chrome, which is the server's (`server/src/browsers.ts`,
-one per project, shared by every panel, device and agent). The agent half is
-`docs/mcp-and-workflows.md`, "Driving the browser"; the plan is `docs/plans/browser.md`.
+Two backends behind one panel kind, picked by `BrowserPanel`: **on the desktop app, against a
+server with `browserNative`, the panel is a real browser** (`native-browser-panel.tsx`, below);
+everywhere else — the PWA, a phone, an older server — it is a window onto the project's headless
+Chrome, which is the server's (`server/src/browsers.ts`, one per project, shared by every panel,
+device and agent). The agent half is `docs/mcp-and-workflows.md`, "Driving the browser"; the
+plans are `docs/plans/browser.md` and `docs/plans/browser-devtools.md`.
+
+- **The native panel is WebContentsViews laid over the page box** (`electron/browser-host.cjs`,
+  through `window.desktop.browser`). Pages render and take input natively: no stream, no lag,
+  the real DevTools (the toolbar's code button, or Inspect on the page's context menu). The tab
+  strip, address bar and buttons stay React; the page box reports its window rectangle to main
+  on every resize and every frame it moves (a sash, a tab dragged to another group), and `null`
+  while the panel is hidden. **Every tab stays a child of the window, and only the front one is
+  visible** — a view detached from the window has a 0x0 viewport and no animation frames, so
+  puppeteer's visible-and-still wait never passed on a background tab (measured). A screenshot
+  of a tab that is not painting comes from `capturePage({stayHidden})`, because the debugger's
+  own never resolves there. Each project gets its own persistent session partition
+  (`persist:daedalus-browser-<projectId>`): cookies stay on this computer and never touch the
+  app's session, where the token lives; tabs are sandboxed with no preload and no node,
+  permissions are denied, a page's `window.open` opens a tab, and only http(s)/about/data/blob
+  load.
+- **A native view paints above every DOM element**, so anything the app draws over the panel —
+  a menu, dialog, toast, drag ghost — would be hidden under the page. `lib/workspace/native-occlusion.ts`
+  asks the document rather than each component: a MutationObserver on `<body>` and `<html>`
+  plus a 5×5 `elementsFromPoint` hit test of the page box, once per frame; while anything
+  outside the box is on top, main hides the view behind a still of it (`browser:occlude`).
+- **The claim**: the native host holds `/browser-host?projectId=&token=` on the server
+  (`server/src/browser-hosts.ts`), and while it does, an agent's chrome-devtools-mcp is routed
+  to these views. The toolbar says where agents land ("This computer"); a newer claim from
+  another app wins (4009) and the panel offers Take back. Agent activity arrives over the host
+  socket: the badge with Pause is a strip above the page (a DOM badge cannot sit over a native
+  view) and the ring is drawn by Chrome inside the page (`Overlay.highlightRect`, sent by main on
+  its own debugger calls). The browser browses from this computer, with its own logins: they do
+  not follow the project to the server's Chrome.
+
+The rest of this section is the streamed panel.
 
 - **Panel kind `browser`** (`lib/workspace/panels.ts`): `{ kind: "browser"; projectId; viewId;
   tabId? }`, not a singleton. `viewId` tells two panels on one browser apart; the tabs are the

@@ -56,6 +56,8 @@ import type { ColumnDef } from "@/lib/table"
 import { useCatalogState, useInvalidateCatalog, useMcpServers } from "@/lib/queries/catalog"
 import { mcpCatalogKey } from "@/lib/queries/keys"
 import { useFeature } from "@/lib/queries/surfaces"
+import { useBrowserStatus } from "@/lib/queries/browser"
+import { Notice } from "@/components/notice"
 import { useQueries, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import { cn } from "@/lib/utils"
 import { useTableFilter } from "@/lib/use-table-filter"
@@ -102,7 +104,7 @@ const BUILTINS: {
   { kind: "knowledge", label: "Knowledge base", detail: "per-project knowledge base", hint: "A per-project knowledge base the agent can read and write" },
   { kind: "agents", label: "Agents", detail: "agents and workflows", hint: "Let the agent hand work to another worker: a subagent on its own model, another profile and agent pair (Codex, Claude Code, Daedalus), or a multi-step workflow — each drawn as a subagent in the calling thread" },
   { kind: "harness", label: "Harness", detail: "manage the harness", hint: "Let the agent manage the harness itself — read and write tasks on the board, list projects, and add profiles" },
-  { kind: "browser", label: "Browser", detail: "drive the project browser", hint: "Let the agent drive the project's browser, the one in the Browser panel — snapshots, real clicks and typing, screenshots, console and network logs. Needs Chrome on the server" },
+  { kind: "browser", label: "Browser", detail: "drive the project browser", hint: "Let the agent drive the project's browser, the one in the Browser panel, with Chrome DevTools — snapshots, real clicks and typing, screenshots, console and network, traces and Lighthouse. Needs Chrome and chrome-devtools-mcp 1.14+ on the server" },
 ]
 
 const builtinOf = (kind: BuiltinKind) => BUILTINS.find((b) => b.kind === kind)
@@ -577,6 +579,7 @@ function McpDetail({
   return (
     <>
       {isThreadScoped(server) && <McpThreadScoped />}
+      {server.type === "builtin" && server.builtin === "browser" && <BrowserMcpReadiness />}
       {server.type === "http" && server.auth === "oauth" && (
         <McpConnection server={server} settings={settings} refresh={refresh} />
       )}
@@ -684,6 +687,28 @@ function McpThreadScoped() {
       Resolved at spawn, on the thread that links it — its connection is that thread's own, so there is
       nothing to connect to from Settings. Link it to a profile or a thread to give an agent its tools.
     </p>
+  )
+}
+
+/**
+ * What `builtin:browser` needs on the server, said where it is linked: the
+ * row spawns chrome-devtools-mcp, and a missing or old binary means a thread
+ * that links it gets no browser tools at all (a tool that cannot answer is not
+ * advertised). Read off `GET /api/browser/status`; silent on a server older
+ * than the swap, which does not report it.
+ */
+function BrowserMcpReadiness() {
+  const { data } = useBrowserStatus()
+  if (!data) return null
+  if (!data.available) return <Notice tone="warn">No Chrome on this server: {data.reason}</Notice>
+  const devtools = data.devtoolsMcp
+  if (!devtools) return null
+  if (devtools.available)
+    return <p className="text-sm text-muted-foreground">Runs chrome-devtools-mcp {devtools.version} against Chrome {data.version}.</p>
+  return (
+    <Notice tone="warn">
+      {devtools.reason}. Install it on the server with <code className="font-mono">{devtools.install}</code>
+    </Notice>
   )
 }
 

@@ -132,7 +132,9 @@ export {
   browserInput,
   browserNodeLabel,
   browserSummary,
+  browserTargetUid,
   browserVerb,
+  isBrowserAction,
 } from "./tools/browser"
 
 export type { WebResult, WebSearchCall, WebFetchCall } from "./tools/web"

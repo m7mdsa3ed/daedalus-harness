@@ -1,8 +1,10 @@
 /* The runnable check behind the browser-tools reader: every dialect's name for
    a call into the `browser` server comes out as one call, another server's
    `snapshot` does not, the answer's page line and snapshot are read, an
-   `act`'s element is named from the snapshot that issued its uid, and the
-   row's heading and summary say what happened to the page.
+   action's element is named from the snapshot that issued its uid, and the
+   row's heading and summary say what happened to the page. chrome-devtools-mcp
+   (the server since the swap) first, from its real 1.14 answers; the
+   harness's earlier tools after, because old journals keep their shape.
 
      pnpm exec tsx --tsconfig tsconfig.app.json src/lib/tools/browser.check.mjs   (from client/)
 */
@@ -42,6 +44,50 @@ const tool = (name, rawInput, rawOutput, extra = {}) => ({
   ...extra,
 })
 
+// ── chrome-devtools-mcp ──
+const DT_SNAP = '## Latest page snapshot\nuid=1_0 RootWebArea "Form" url="data:text/html,x"\n  uid=1_1 textbox "Name"\n  uid=1_2 button "Go"\n'
+const dtSnap = tool("mcp__browser__take_snapshot", { pageId: 2 }, envelope(DT_SNAP), { id: "dt-snap" })
+assert.equal(extractBrowserCall(dtSnap).snapshot.length, 3)
+assert.equal(toolSummary(dtSnap, false), "3 nodes")
+assert.equal(toolHeading(dtSnap).title, "Read the page")
+
+const dtClick = tool("mcp__browser__click", { pageId: 2, uid: "1_2" }, envelope("Successfully clicked on the element"), { id: "dt-click" })
+const dtc = extractBrowserCall(dtClick)
+assert.equal(dtc.tool, "click")
+assert.equal(dtc.head, "Successfully clicked on the element")
+assert.deepEqual(browserHeading(dtc), { title: "Click", detail: "[1_2]" })
+assert.equal(browserElementName([dtSnap, dtClick], "dt-click", "1_2"), 'button "Go"')
+assert.equal(toolViewOf(dtClick), "browser")
+
+const dtFill = tool("mcp__browser__fill", { pageId: 2, uid: "1_1", value: "Ada" }, envelope("Successfully filled out the element"))
+assert.deepEqual(browserHeading(extractBrowserCall(dtFill)), { title: "Fill", detail: '[1_1] "Ada"' })
+
+// A page-changing tool lists pages; the selected one is where the page ended up.
+const dtNav = tool(
+  "mcp__browser__navigate_page",
+  { pageId: 2, type: "url", url: "https://example.com/" },
+  envelope("Successfully navigated to https://example.com/.\n## Pages\n1: about:blank\n2: Example Domain (https://example.com/) [selected]")
+)
+const dtn = extractBrowserCall(dtNav)
+assert.deepEqual(dtn.page, { tabId: "2", url: "https://example.com/", title: "Example Domain" })
+assert.equal(toolSummary(dtNav, false), "example.com")
+assert.equal(toolHeading(dtNav).title, "Open")
+assert.equal(browserHeading(extractBrowserCall(tool("mcp__browser__navigate_page", { type: "back" }, envelope("")))).title, "Go back")
+
+const dtShot = tool("mcp__browser__take_screenshot", { pageId: 2 }, envelope("Took a screenshot of the current page's viewport.", true))
+assert.equal(extractBrowserCall(dtShot).image.mimeType, "image/jpeg")
+assert.equal(toolSummary(dtShot, false), "image")
+
+const dtErr = tool("mcp__browser__click", { pageId: 2, uid: "99_99" }, { content: [{ type: "text", text: 'Error: Element uid "99_99" not found on page 2.' }], isError: true })
+assert.equal(extractBrowserCall(dtErr).failed, true)
+assert.equal(browserSummary(extractBrowserCall(dtErr)), "error")
+
+assert.equal(browserHeading(extractBrowserCall(tool("mcp__browser__lighthouse_audit", { mode: "navigation" }, envelope("")))).title, "Run a Lighthouse audit")
+// Codex keeps the pair apart; the server is still checked.
+assert.equal(extractBrowserCall(tool("mcp.browser.list_pages", { server: "browser", tool: "list_pages", arguments: {} }, { result: envelope("## Pages\n1: about:blank [selected]") })).tool, "list_pages")
+assert.equal(extractBrowserCall(tool("mcp__other__take_snapshot", {}, envelope(DT_SNAP))), null)
+
+// ── The harness's earlier tools (old journals) ──
 // Claude Code / our runtime: flattened name; the server is checked.
 const act = tool("mcp__browser__act", { action: "click", uid: "3_7" }, envelope(PAGE), { id: "act-1" })
 const call = extractBrowserCall(act)
