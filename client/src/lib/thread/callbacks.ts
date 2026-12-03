@@ -231,7 +231,7 @@ export function makeThreadCallbacks(
        restarted. Live-only, so it never arrives inside a replay — and it
        carries the row's own state rather than the agent's, which is why it
        patches the session and not the thread. */
-    onConfigNotice: (text) => send({ type: "notice", id, text, config: true }),
+    onConfigNotice: (text, change) => send({ type: "notice", id, text, config: true, change }),
     /* The server's answer about where this thread ended up, which is also
        what ends this device's optimism about it: the row moves and the
        overlay the menu was drawing from is dropped in the same commit, so

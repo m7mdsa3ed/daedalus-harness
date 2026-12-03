@@ -1893,7 +1893,10 @@ double-click on a divider evens out the views it separates — in the main dock 
   toolbar's `PanelLeft` mark navigates back to it from a file or a diff instead of hiding a
   pane that is not there. That is what makes a phone, or a Preview docked beside a terminal,
   able to browse at all; before, the panel said it was too narrow for the tree and offered
-  nothing, on the one `+ → Files` gesture that asked for it.
+  nothing, on the one `+ → Files` gesture that asked for it. Wide enough for both, **hiding the
+  tree collapses the pane, it never takes it out of the layout**: swapping the group for a plain
+  box remounted the preview beside it, and a remounted `FilePreview` re-reads the file — a drag of
+  the divider shut is the same hide, so the toolbar's mark and the preference agree either way.
 - **The Preview panel holds open files, and an unsaved edit is never the editor's to keep.**
   `tabs` in the `web` descriptor are the files open and `file` the one in front; a file pointed
   at from outside arrives as `file` alone and becomes a tab, so there is one reading of the
@@ -2524,7 +2527,9 @@ enabled ones), the landing chips and the palette name the same noun. Code is
   `syncStrips` hides the header of a group holding only it) and, from the + floating over it
   only, Changes/Plan/Agents/Details/Tokens (`ThreadSection`), Terminal, Preview and Tasks — each at
   its kind's own place (`SLOT`: readings a column at the right edge, preview and board beside
-  the transcript, a shell below it; later ones join that group as tabs). The panes are flush,
+  the transcript, a shell below it; later ones join that group as tabs, and a reading or preview whose
+  slot has no group yet joins a non-shell group already open beside the transcript — the focused
+  one first — as a tab instead of splitting the thread again; a shell always gets its own pane below). The panes are flush,
   meeting at hairlines, and their strips are title bars with an underlined tab
   (`.dock-nested`), so a pane never reads as another thread. A hidden chat tab is
   `display: none` (`ChatPanel`): the inner dock's `always` overlays escape the outer's

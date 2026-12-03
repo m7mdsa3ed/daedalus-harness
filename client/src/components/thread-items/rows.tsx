@@ -28,7 +28,7 @@ import {
   SquareIcon,
   WrenchIcon,
 } from "lucide-react"
-import { ChevronRightIcon, CopyIcon, GitBranch as GitBranchIcon, History as HistoryIcon, Layers as LayersIcon, SlidersHorizontal as SlidersIcon } from "lucide-react"
+import { ChevronRightIcon, CopyIcon, GitBranch as GitBranchIcon, History as HistoryIcon, Layers as LayersIcon } from "lucide-react"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button } from "@/components/ui/button"
 import { ItemContextMenu } from "@/components/item-context-menu"
@@ -105,6 +105,7 @@ import {
   StreamedAgentText,
   StreamedProse,
   TaskNotificationCard,
+  ConfigChangeRow,
 } from "@/components/thread-cards"
 import {
   pluralNoun,
@@ -1379,26 +1380,17 @@ export const ThreadItemView = React.memo(function ThreadItemView({
          An interrupt stays one short line that does not give. */
       const wraps = item.kind === "notice" && item.config === true
       if (wraps) {
-        // "Persona: kept - reason" -> setting name, then the detail.
-        const m = /^([^:]{1,40}):\s+([\s\S]+)$/.exec(item.text)
+        /* A setting change draws in `thread-cards` beside the transcript's other
+           cards, and the delta inside it is the server's (`configNoticeChange`):
+           a set says what moved, a value says the pair, and anything without a
+           reading is said as it was sent. */
         return (
-          <div className="flex justify-center py-2">
-            <div className="flex min-w-0 max-w-full items-start gap-2.5 rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-xs shadow-sm">
-              <SlidersIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-              <p className="min-w-0 wrap-anywhere text-muted-foreground">
-                {m ? (
-                  <>
-                    <span className="font-medium text-foreground">{m[1]}</span>
-                    <span className="mx-1.5 text-border">/</span>
-                    {m[2]}
-                  </>
-                ) : (
-                  item.text
-                )}
-              </p>
-              {showTimestamps && <Timestamp at={item.at} />}
-            </div>
-          </div>
+          <ConfigChangeRow
+            change={item.configChange}
+            text={item.text}
+            at={item.at}
+            showTimestamp={showTimestamps}
+          />
         )
       }
       return (

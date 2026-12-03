@@ -61,7 +61,7 @@ export const BUILTIN_MCP: Record<BuiltinMcp, { id: string; name: string; descrip
  * `browser`, whose `/cdp` relay maps the thread to its project's browser). There is no such
  * server without a thread, so a settings screen — or any caller with no session
  * behind it — can neither connect to one nor list its tools. The two that
- * resolve without a thread are `web-search` (on `data/config.json`) and
+ * resolve without a thread are `web-search` (on the stored search backend) and
  * `knowledge` (on the project). Kept here, beside `BUILTIN_MCP`, in the module
  * that owns the built-in kinds and low enough that nothing imports it upward.
  */

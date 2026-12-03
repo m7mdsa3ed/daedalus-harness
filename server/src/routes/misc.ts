@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import { z } from "zod";
-import { readWebSearch, type loadConfig } from "../config.js";
+import type { loadConfig } from "../config.js";
+import { defaultSearchProvider } from "../search-providers.js";
 import { getWebSearchUsage } from "../websearch-usage.js";
 import { SPEND_GROUPS, spendBy, type SpendGroupBy } from "../model-calls/index.js";
 import { SEARCH_LIMIT, searchEvents } from "../search.js";
@@ -69,11 +70,11 @@ export function miscRoutes(
   app.get("/api/health", async (c) => {
     await dbAvailable();
     const token = bearerToken(c.req.header("authorization"), c.req.query("token"));
-    // `webSearch` is only whether the search API is configured — never the token.
+    // `webSearch` is only whether a backend is configured — never its key.
     // The contract numbers ride the unauthenticated route because the gate must be able to
     // say "too old" before a token is known good (`compat.ts`).
     return c.json({
-      ok: true, name: "daedalus", authorized: token === config.token, webSearch: Boolean(readWebSearch()),
+      ok: true, name: "daedalus", authorized: token === config.token, webSearch: Boolean(await defaultSearchProvider()),
       api: API, minClientApi: MIN_CLIENT_API, database: dbStatus(),
     });
   });

@@ -58,6 +58,7 @@ import { groupSourcesBySite, sourceLabel, type SourceSite, type TurnSources } fr
 import { stripPromptSuggestions } from "@/lib/suggestions"
 import { dominantTextDir } from "@/lib/text-direction"
 import { cn } from "@/lib/utils"
+import type { ConfigNoticeChange } from "@daedalus/protocol"
 import { autonomyLine } from "@/lib/autonomy-text"
 import type { AutonomyItem, CompactionItem, PlanItem, ShellItem, ThreadItem, VoiceItem } from "@/lib/store"
 
@@ -425,6 +426,129 @@ TaskNotificationCard.displayName = "TaskNotificationCard"
 export function ActionPill(props: Omit<React.ComponentProps<typeof Button>, "size">) {
   return <Button variant="outline" size="xs" {...props} />
 }
+
+/* ── A setting that changed ──
+   The row for a `config_notice`: a setting a person moved, said in the
+   transcript because the menu only ever shows where the thread *is*, and the
+   record of when it moved is the reason to read back at all.
+
+   It used to print the two readings it was diffed from, joined by an arrow —
+   `MCP: Harness, Autosense, …, Trackright → Harness, Autosense, …, Trackright,
+   Bugsnag`. That is the whole catalogue twice to report one addition, and it
+   wraps to three lines the moment a library outgrows a row. So:
+
+   — **A set says what moved.** `MCP` + `Bugsnag` when one was added, `- ` for
+     one taken away, and `3 added, 1 removed` past the point the names stop
+     being worth reading. Names, because "which server" is the question.
+   — **A value says the pair.** `Model Fast → Smart` is the change; there is
+     nothing to shorten and both ends are the fact.
+   — **A line with no reading at all** (`Forked from "…"`, a dropped staged
+     change) is prose, said as it was sent.
+
+   It is a line about the thread rather than a break in it, so it is not the
+   interrupt rule: a card in the transcript's column, the same geometry as a
+   step's, so a change reads in place between the calls around it. */
+
+/** Past this many names on one side, the row counts them instead of listing —
+    `MCP +9` says the same thing as nine chips and does not wrap to a page. */
+const DELTA_NAMES_MAX = 4
+
+const DeltaName = React.memo(function DeltaName({
+  name,
+  added,
+}: {
+  name: string
+  added: boolean
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-px font-medium",
+        added ? "bg-success/12 text-success" : "bg-destructive/10 text-destructive line-through decoration-destructive/40"
+      )}
+      title={`${added ? "Added" : "Removed"}: ${name}`}
+    >
+      <span className="truncate">{name}</span>
+    </span>
+  )
+})
+DeltaName.displayName = "DeltaName"
+
+/** One side of a set's delta: the names while they are few, the count after. */
+function deltaNames(names: string[], added: boolean) {
+  if (names.length === 0) return null
+  if (names.length > DELTA_NAMES_MAX) {
+    return (
+      <span className={cn("font-medium tabular-nums", added ? "text-success" : "text-destructive")}>
+        {added ? "+" : "−"}
+        {names.length}
+      </span>
+    )
+  }
+  return names.map((name) => <DeltaName key={name} name={name} added={added} />)
+}
+
+export const ConfigChangeRow = React.memo(function ConfigChangeRow({
+  change,
+  text,
+  at,
+  showTimestamp,
+}: {
+  /** The delta, when the server sent one. Absent on old journals. */
+  change?: ConfigNoticeChange
+  /** The row as the server wrote it — the fallback, and the source of the
+      setting's name when there is no `change`. */
+  text: string
+  at?: number
+  showTimestamp?: boolean
+}) {
+  /* `Label: detail` — the shape every notice has, whether or not it carries a
+     `change`: a notice with no reading (`Forked from "…"`) still names itself
+     this way. A name that is not one is the whole line. */
+  const parsed = /^([^:]{1,40}):\s+([\s\S]+)$/.exec(text)
+  const label = change?.label ?? parsed?.[1]
+  const body = change ? undefined : parsed?.[2]
+  const added = change?.added ?? []
+  const removed = change?.removed ?? []
+  const isSet = change !== undefined && (change.added !== undefined || change.removed !== undefined)
+  /* A value change — the pair — is only worth an arrow when both ends are
+     known; a thread's first model has no `from`. */
+  const pair = change && !isSet ? (change.from !== undefined ? [change.from, change.to] : null) : null
+
+  return (
+    <div className="flex justify-center py-2">
+      <div className="flex min-w-0 max-w-full items-start gap-2.5 rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-xs shadow-sm">
+        <SettingsIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          {label && <span className="font-medium text-foreground">{label}</span>}
+          {isSet ? (
+            <>
+              {deltaNames(added, true)}
+              {deltaNames(removed, false)}
+              {added.length === 0 && removed.length === 0 && (
+                <span className="text-muted-foreground">unchanged</span>
+              )}
+            </>
+          ) : pair ? (
+            <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-muted-foreground">
+              <span className="truncate line-through decoration-border">{pair[0]}</span>
+              <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-border" />
+              <span className="truncate font-medium text-foreground" title={pair[1]}>
+                {pair[1]}
+              </span>
+            </span>
+          ) : (
+            <span className="min-w-0 text-pretty wrap-anywhere text-muted-foreground">
+              {body ?? change?.to ?? text}
+            </span>
+          )}
+        </div>
+        {showTimestamp && <Timestamp at={at} className="ml-auto shrink-0 self-center" />}
+      </div>
+    </div>
+  )
+})
+ConfigChangeRow.displayName = "ConfigChangeRow"
 
 /**
  * A failure, in the flow of the conversation. Loud enough not to be missed and

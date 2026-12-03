@@ -2,7 +2,6 @@
    the composer's `/` and `@` reads (`routes/library.ts`) and the `@mcp:`
    mention resolver (`mentions/resolvers/mcp.ts`) both stand on. */
 import type * as acp from "./acp.js";
-import { getConfig } from "./config.js";
 import { getProject, type Project } from "./projects.js";
 import { mcpServersFor, type SessionManager } from "./sessions.js";
 
@@ -22,7 +21,7 @@ export async function threadMcpServers(sessions: SessionManager, sessionId: stri
   const ids = sessions.effectiveLinks(session).mcpServerIds;
   const resolved = await Promise.all(
     ids.map(async (id) => {
-      const { servers } = await mcpServersFor({ mcpServerIds: [id] }, project, getConfig(), null);
+      const { servers } = await mcpServersFor({ mcpServerIds: [id] }, project);
       return servers[0] ? { id, def: servers[0] } : null;
     }),
   );

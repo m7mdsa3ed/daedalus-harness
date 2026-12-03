@@ -7,7 +7,7 @@
    always wanted whole, and a stable module-level fallback keeps a pending
    read from re-rendering the consumers that treat "not yet" as empty. */
 import * as React from "react"
-import { useQueries, useQueryClient } from "@tanstack/react-query"
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import {
   api,
@@ -64,8 +64,16 @@ const list = <T,>(data: unknown): T[] => (Array.isArray(data) ? (data as T[]) : 
 const CATALOG_STALE_MS = 60_000
 
 export function useProfiles(): Profile[] {
-  const settings = useServer()
-  return list<Profile>(useApiQuery<Profile[]>(profilesKey(settings), "/api/profiles", {
+  return useProfilesOn(useServer())
+}
+
+/** One named server's profiles, wherever the caller sits in the tree — for a
+    surface that resolves against a project on another connected server
+    without being re-provided under it (the New tab page). */
+export function useProfilesOn(server: ServerSettings): Profile[] {
+  return list<Profile>(useQuery({
+    queryKey: profilesKey(server),
+    queryFn: ({ signal }) => api<Profile[]>(server, "/api/profiles", { signal }),
     staleTime: CATALOG_STALE_MS,
   }).data)
 }
@@ -188,6 +196,24 @@ export function useAllProjects(): Project[] {
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps -- each answer's identity is the dependency
   }, [servers, ...datas])
+}
+
+/**
+ * Keep every connected server's profiles in the cache. The draft actions read
+ * them synchronously (`catalog.profiles(server)`) to resolve a thread started
+ * in, or moved to, another server's project, and nothing else reads another
+ * server's profiles until one of its threads is open — so without this the
+ * sidebar's + on such a project resolved no pair and minted nothing.
+ */
+export function useConnectedProfiles(): void {
+  const servers = useConnectedServers()
+  useQueries({
+    queries: servers.map((server) => ({
+      queryKey: profilesKey(server),
+      queryFn: ({ signal }: { signal: AbortSignal }) => api<Profile[]>(server, "/api/profiles", { signal }),
+      staleTime: CATALOG_STALE_MS,
+    })),
+  })
 }
 
 /** The spaces this server holds, in their switcher order. */

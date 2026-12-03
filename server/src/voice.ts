@@ -10,7 +10,6 @@ import { z } from "zod";
 import { db, profiles as profilesTable, projects as projectsTable, voiceProviders as voiceTable } from "./db/index.js";
 import { invokeMcp } from "./mcp-check.js";
 import { mcpServersFor } from "./sessions.js";
-import { loadConfig } from "./config.js";
 import type * as acp from "./acp.js";
 
 /**
@@ -272,7 +271,6 @@ export async function voiceSetup(
     const { servers } = await mcpServersFor(
       { mcpServerIds: row.mcpServerIds },
       { id: scope?.projectId ?? "" },
-      loadConfig(),
     );
     mcpServers = servers;
   }

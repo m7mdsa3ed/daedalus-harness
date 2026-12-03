@@ -27,6 +27,7 @@ import {
   uiGroupsOf,
 } from "./personas.js";
 import type { SuggestKind, SuggestableCommand } from "./personas.js";
+import { diffConfig, type ConfigReading } from "./config-diff.js";
 import { listHelpers } from "./project-helpers.js";
 import { listScriptsUnder } from "./project-scripts.js";
 import { noteThreadLinked, noteTurnStarted, taskBrief } from "./task-threads.js";
@@ -45,8 +46,9 @@ import { claim as claimPrewarmed, draftPairOf, specKeyFor, sweepPrewarm } from "
 import { HttpError } from "./http-error.js";
 import * as git from "./git.js";
 import { getProject } from "./projects.js";
-import { databaseUrl, getConfig, loadConfig } from "./config.js";
+import { databaseUrl, getConfig } from "./config.js";
 import { WEB_SEARCH_SERVER_NAME, toMcpServerEnv } from "./websearch.js";
+import { defaultSearchProvider } from "./search-providers.js";
 import { pruneWebSearchUsage, recordWebSearchUsage } from "./websearch-usage.js";
 import { KNOWLEDGE_SERVER_NAME, toKnowledgeServerEnv } from "./knowledge-db.js";
 import { AcpBridge, isGoalCommand, planGoalAction, resolveAgentSpawn, sameGoal, spawnProcess, toWireError, type BridgeHost, type ConfigNoticeLabel, type SpawnSpec } from "./acp-bridge.js";
@@ -507,7 +509,6 @@ function truncateReason(reason: string): string {
 export async function mcpServersFor(
   links: Pick<LinkSet, "mcpServerIds">,
   project: Pick<Project, "id">,
-  config: ReturnType<typeof loadConfig>,
   /** The `agents` server — every way of handing work to another worker, the
       workflow shapes included. Null for a thread that is itself a child (one
       level, never a tree) and for a caller with no thread behind it. */
@@ -531,7 +532,7 @@ export async function mcpServersFor(
     if (s.type === "builtin") {
       const built =
         s.builtin === "web-search"
-          ? websearchServer(config)
+          ? await websearchServer()
           : s.builtin === "knowledge"
             ? knowledgeServer(project)
             : s.builtin === "agents"
@@ -580,16 +581,20 @@ export type StdioMcpServer = {
 };
 
 /**
- * The harness's own `web-search` MCP server, synthesized from
- * `data/config.json` — the library row that links it stores nothing, so the
- * credentials come live and a config edit is picked up on the next
- * session/new or respawn. Null when search is not configured: a thread must
+ * The harness's own `web-search` MCP server, synthesized from the default
+ * `search_providers` row — the library row that links it stores nothing, so the
+ * backend and its key come live and an edit is picked up on the next
+ * session/new or respawn. Null when no backend is configured: a thread must
  * not advertise tools that cannot answer, however it was linked.
+ *
+ * Async because the backend is a row now rather than a block in a file that was
+ * already loaded into memory; `mcpServersFor` was already awaiting this
+ * function's result, so the spawn path did not change shape.
  */
-export function websearchServer(config: ReturnType<typeof loadConfig>): StdioMcpServer | null {
-  const ws = config.webSearch;
-  if (!ws) return null;
-  return harnessMcpServer(WEB_SEARCH_SERVER_NAME, "websearch-mcp", toMcpServerEnv(ws));
+export async function websearchServer(): Promise<StdioMcpServer | null> {
+  const provider = await defaultSearchProvider();
+  if (!provider) return null;
+  return harnessMcpServer(WEB_SEARCH_SERVER_NAME, "websearch-mcp", toMcpServerEnv(provider));
 }
 
 /**
@@ -2516,7 +2521,6 @@ export class SessionManager {
     const { servers: mcpServers, skipped } = await mcpServersFor(
       withRequired,
       project,
-      getConfig(),
       agents,
       harness,
       browser,
@@ -2781,7 +2785,7 @@ export class SessionManager {
     next: { profile: Profile; agentId: string; project: Project; model?: string },
     effort: string | undefined,
     /** The readings taken before any of this moved — see `noteConfig`. */
-    before: Record<ConfigNoticeLabel, string>,
+    before: Record<ConfigNoticeLabel, ConfigReading>,
   ): Promise<unknown> {
     /* Three conditions, and every one of them is "the log in front of this
        thread is the conversation the load is about to restate":
@@ -3231,62 +3235,80 @@ export class SessionManager {
     "Commands",
   ];
 
-  private async configLabels(session: Session): Promise<Record<ConfigNoticeLabel, string>> {
+  private async configLabels(session: Session): Promise<Record<ConfigNoticeLabel, ConfigReading>> {
     const agent = await getAgent(session.agentId);
     /* The catalog's label where the profile owns one, the raw id where it does
        not — the same fallback `selectValueName` makes, for the same reason: an
        id nobody can name is still better than saying nothing changed. */
     const model = session.profile?.models?.find((m) => m.id === session.model);
     return {
-      Profile: session.profile?.name ?? session.profileId,
-      Agent: agent?.name ?? session.agentId,
-      Model: model?.label || session.model || "Default",
-      Effort: session.effort || "Default",
-      Persona: session.personaId ? ((await personaLibrary.get(session.personaId))?.name ?? session.personaId) : "None",
-      "Follow-ups": session.suggestKinds.length ? session.suggestKinds.join(", ") : "Off",
-      "Drawn UI": !session.uiGroups.length
-        ? "Off"
-        : session.uiGroups.length < UI_GROUP_IDS.length
-          ? `${session.uiGroups.length} of ${UI_GROUP_IDS.length} groups`
-          : "All",
+      Profile: { text: session.profile?.name ?? session.profileId },
+      Agent: { text: agent?.name ?? session.agentId },
+      Model: { text: model?.label || session.model || "Default" },
+      Effort: { text: session.effort || "Default" },
+      Persona: {
+        text: session.personaId ? ((await personaLibrary.get(session.personaId))?.name ?? session.personaId) : "None",
+      },
+      "Follow-ups": { text: session.suggestKinds.length ? session.suggestKinds.join(", ") : "Off" },
+      "Drawn UI": {
+        text: !session.uiGroups.length
+          ? "Off"
+          : session.uiGroups.length < UI_GROUP_IDS.length
+            ? `${session.uiGroups.length} of ${UI_GROUP_IDS.length} groups`
+            : "All",
+      },
       // Never diffed here: the mode travels its own door and writes its own row
       // (`AcpBridge.setMode`). Present so the record is total.
-      Mode: session.modeId ?? "",
+      Mode: { text: session.modeId ?? "" },
       ...(await this.linkLabels(session)),
     };
   }
 
-  /** A thread's tool links as words for a config row — one reading per kind,
-      the ids resolved against the library so `MCP: none → Workflow` names a
-      server rather than a uuid. Read off `session.links`, which is the active
-      selection: `applyStagedLinks` writes it before the notices are taken, so
-      the diff is between two readings and never a guess from the patch. An
-      emptied set reads `none`, matching the menus' own word for it. */
-  private async linkLabels(session: Session): Promise<{ MCP: string; Skills: string; Commands: string }> {
+  /** A thread's tool links as a reading per kind — the ids resolved against the
+      library so `MCP: none → Workflow` names a server rather than a uuid, and
+      kept as `names` so the diff is by membership and not by string. Read off
+      `session.links`, which is the active selection: `applyStagedLinks` writes
+      it before the notices are taken, so the diff is between two readings and
+      never a guess from the patch. An emptied set reads `none`, matching the
+      menus' own word for it. */
+  private async linkLabels(
+    session: Session,
+  ): Promise<Record<"MCP" | "Skills" | "Commands", ConfigReading>> {
     const [mcp, skills, commands] = await Promise.all([
       mcpLibrary.list(),
       skillLibrary.list(),
       commandLibrary.list(),
     ]);
-    const names = (list: { id: string; name: string }[], ids: string[]): string =>
-      ids.length === 0 ? "none" : ids.map((id) => list.find((item) => item.id === id)?.name ?? id).join(", ");
+    const read = (list: { id: string; name: string }[], ids: string[]): ConfigReading => {
+      const names = ids.map((id) => list.find((item) => item.id === id)?.name ?? id);
+      return { text: names.length === 0 ? "none" : names.join(", "), names };
+    };
     return {
-      MCP: names(mcp, session.links.mcpServerIds),
-      Skills: names(skills, session.links.skillIds),
-      Commands: names(commands, session.links.commandIds),
+      MCP: read(mcp, session.links.mcpServerIds),
+      Skills: read(skills, session.links.skillIds),
+      Commands: read(commands, session.links.commandIds),
     };
   }
 
   private noteConfig(
     session: Session,
-    before: Record<ConfigNoticeLabel, string>,
-    after: Record<ConfigNoticeLabel, string>,
+    before: Record<ConfigNoticeLabel, ConfigReading>,
+    after: Record<ConfigNoticeLabel, ConfigReading>,
   ): void {
     const bridge = session.bridge;
     if (!bridge) return;
     for (const label of this.configLabelOrder) {
-      if (before[label] === after[label]) continue;
-      bridge.noteConfigChange(label, before[label], after[label]);
+      /* Diffed by membership where the setting is a set, so a reorder — which
+         changes the reading's text without changing what the thread carries —
+         is not a change at all. See `config-diff.ts`. */
+      const delta = diffConfig(before[label], after[label]);
+      if (!delta) continue;
+      bridge.noteConfigChange(
+        label,
+        delta.from,
+        delta.to,
+        delta.added ? { added: delta.added, removed: delta.removed ?? [] } : undefined,
+      );
     }
   }
 

@@ -947,6 +947,45 @@ export const voiceProviders = pgTable("voice_providers", {
   updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
 });
 
+/** A web-search backend the built-in `web-search` MCP server answers against
+    (`websearch.ts`, `search-providers.ts`). One row per backend, keyed by a
+    generated id: unlike a voice provider the kind is not the identity, because
+    two Brave keys or two SearXNG instances are a real thing to want.
+
+    `kind` picks the protocol spoken on the wire, and it is the whole of what the
+    harness knows about a vendor — the URLs, the request shape and the answer's
+    parser all live behind it. `custom` is the OpenAI-ish `/v1/search` +
+    `/v1/web/fetch` pair a gateway (9router, cc-cli's webproxy) serves; the rest
+    speak the vendor's own API directly, which is what lets the MCP answer with
+    no gateway in front of it.
+
+    The row stores no resolved URL: `baseUrl` is whichever an empty value leaves
+    the kind's default for, so a provider that moves its host is a code change
+    and not a migration. `apiKey` is the server's alone — the client is told
+    `hasKey` — and it is injected into the MCP subprocess's env at spawn, never
+    into a journal or a tool call. */
+export const searchProviders = pgTable("search_providers", {
+  id: text("id").primaryKey(),
+  /** What the person calls it ("Brave — work key"). */
+  name: text("name").notNull(),
+  kind: text("kind").$type<"custom" | "searxng" | "brave" | "tavily" | "firecrawl">().notNull(),
+  /** Empty means the kind's own default host. */
+  baseUrl: text("base_url").notNull().default(""),
+  apiKey: text("api_key").notNull().default(""),
+  /** Results per search. Clamped by the caller; 0 means the kind's default. */
+  maxResults: integer("max_results").notNull().default(10),
+  /** `custom` only: the model id the gateway serves for `/v1/search`. The
+      vendors' own APIs have nothing to name, so these stay empty for them. */
+  searchModel: text("search_model").notNull().default(""),
+  /** `custom` only: the model id the gateway serves for `/v1/web/fetch`. */
+  fetchModel: text("fetch_model").notNull().default(""),
+  /** The backend the web-search server answers with. Exactly one row holds it;
+      `search-providers.ts` keeps that true across save and delete. */
+  isDefault: boolean("is_default").notNull().default(false),
+  createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+});
+
 /** A titled knowledge-base entry, keyed to a project. The agent's `knowledge`
     MCP server reads and writes these; `project_id` scopes every query so
     nothing a workspace learns leaks into another. Search is substring `LIKE`

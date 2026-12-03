@@ -38,7 +38,7 @@ import { useShortcut } from "@/hooks/use-hotkey"
 import type { Actions } from "@/lib/actions"
 import { useDesktopBridge } from "@/lib/desktop"
 import { useChord } from "@/lib/keybindings"
-import { useActiveSpace, useAllProjects } from "@/lib/queries/catalog"
+import { useActiveSpace, useAllProjects, useConnectedProfiles } from "@/lib/queries/catalog"
 import { useSetupState } from "@/lib/agent-setup"
 import {
   currentThreadId,
@@ -130,6 +130,9 @@ export function AppShell({
   /* Every connected server's projects: the dock's prune and a routed thread's
      space are about whatever project a tab is on, wherever it lives. */
   const projects = useAllProjects()
+  /* …and their profiles, which the draft actions resolve a new thread's pair
+     from without subscribing (`useConnectedProfiles`). */
+  useConnectedProfiles()
   /* Whether some connected server's list has still to answer. An unknown
      `/t/<id>` is adopted as a draft only once none has — a deep link to a
      thread on a server still booting must not become an empty draft on the

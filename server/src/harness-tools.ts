@@ -1004,6 +1004,74 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     readOnly: true,
   },
 
+  /* ── Web-search backends ───────────────────────────────────────────────────
+     The stored backends the built-in `web-search` MCP server answers through
+     (`search-providers.ts`) — what Settings › Web search edits. These are the
+     routes the settings page calls, so an agent managing them and a person
+     managing them are the same write, with the same validation and the same
+     rules about which row is the default.
+
+     A key is write-only here as it is in the form: no row ever returns one, so
+     `search_providers_list` says `hasKey`, and an update that leaves `apiKey`
+     out (or blank) keeps the stored one. */
+  {
+    name: "search_providers_kinds",
+    title: "Web-search provider kinds",
+    description:
+      "The backend kinds that can be configured, each with its label, whether it needs an API key, and `searchIsLocal` — false for Firecrawl, whose Local build forwards /v2/search to Firecrawl Cloud. Read this before search_providers_create.",
+    method: "GET",
+    path: "/api/search-providers/kinds",
+    readOnly: true,
+  },
+  {
+    name: "search_providers_list",
+    title: "List web-search backends",
+    description:
+      "The stored web-search backends the harness's own web search and fetch tools answer through: id, name, kind, baseUrl, maxResults, isDefault and `hasKey` (the key itself is never returned). The `isDefault` row is the one every thread spawns with.",
+    method: "GET",
+    path: "/api/search-providers",
+    readOnly: true,
+  },
+  {
+    name: "search_providers_create",
+    title: "Add a web-search backend",
+    description:
+      "Add a backend. Fields: name, kind (from search_providers_kinds), apiKey, baseUrl (empty uses the kind's own host), maxResults (0 = ten), isDefault, and — for kind `custom` only — searchModel and fetchModel. The first row saved becomes the default whatever it asks. A web-search server with no backend configured is not advertised to threads at all.",
+    method: "POST",
+    path: "/api/search-providers",
+    data: true,
+  },
+  {
+    name: "search_providers_update",
+    title: "Edit a web-search backend",
+    description:
+      "Edit a backend by id. Read search_providers_list first: every field is required by the route, and a blank apiKey keeps the stored key. Setting isDefault takes the default from the row that holds it.",
+    method: "PUT",
+    path: "/api/search-providers/:id",
+    params: id,
+    data: true,
+  },
+  {
+    name: "search_providers_delete",
+    title: "Remove a web-search backend",
+    description:
+      "Delete a backend by id. If it was the default the oldest survivor takes over, so a thread never spawns against rows with no default among them.",
+    method: "DELETE",
+    path: "/api/search-providers/:id",
+    params: id,
+    destructive: true,
+  },
+  {
+    name: "search_providers_check",
+    title: "Test a web-search backend",
+    description:
+      "Run one real search through a saved backend, using its stored key and settings as they are (not a draft). Pass `query` or the server picks one. Answers `{hits, error}`: a provider that ran and refused comes back with `error` in its own words and no hits.",
+    method: "POST",
+    path: "/api/search-providers/:id/check",
+    params: id,
+    data: true,
+  },
+
   /* ── Readouts ──────────────────────────────────────────────────────────── */
   {
     name: "quota_get",

@@ -52,6 +52,8 @@ import { miscRoutes } from "./routes/misc.js";
 import { fimRoutes } from "./routes/fim.js";
 import { sideModelRoutes } from "./routes/side-models.js";
 import { voiceRoutes } from "./routes/voice.js";
+import { searchProviderRoutes } from "./routes/search-providers.js";
+import { migrateLegacyConfig } from "./search-providers.js";
 import { profileRoutes } from "./routes/profiles.js";
 import { spaceRoutes } from "./routes/spaces.js";
 import { workspaceRoutes } from "./routes/workspace.js";
@@ -112,6 +114,11 @@ await migrateScheduledMessages();
 await retitleBuiltinMcp();
 await seedModelPrompts();
 await writeModelPromptsLibrary();
+/* `data/config.json`'s old `webSearch` block becomes a `custom` provider row,
+   once — so an install that was searching before the backends moved into the
+   database goes on searching. Idempotent, and silent with rows already there.
+   See search-providers.ts. */
+await migrateLegacyConfig();
 /* The model-role vocabulary: the three defaults, seeded only into an install
    that has none. See model-roles.ts. */
 await seedDefaultModelRoles();
@@ -363,6 +370,7 @@ sessionRoutes(app, { sessions });
 prewarmRoutes(app, { sessions });
 classifyRoutes(app, { sessions });
 voiceRoutes(app, { sessions });
+searchProviderRoutes(app);
 taskRoutes(app, { sessions, tasks });
 mentionRoutes(app, { sessions });
 workflowRoutes(app, { engine: workflows, sessions });

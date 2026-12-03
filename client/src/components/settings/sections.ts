@@ -28,6 +28,7 @@ import {
   DatabaseBackup,
   FolderIcon,
   Gauge,
+  Globe,
   AudioLines,
   Keyboard,
   KeyRound,
@@ -240,6 +241,16 @@ export const SETTINGS_SECTIONS = [
     description: "ACP runtimes registered on the server, including any added from the ACP Agent Registry.",
   },
   {
+    id: "web-search",
+    page: lazyPage(() => import("./web-search"), "WebSearchPage"),
+    sub: [{ path: ":entryId", page: lazyPage(() => import("./web-search"), "WebSearchFormPage") }],
+    label: "Web search",
+    icon: Globe,
+    title: "Web search",
+    description:
+      "The backends the harness's own web-search and web-fetch tools answer through — Brave, Tavily, SearXNG, Firecrawl or a custom gateway such as 9router. One is the default; keys stay on the server. Threads linked to the web-search server get these tools instead of the runtime's built-in ones.",
+  },
+  {
     id: "usage",
     page: lazyPage(() => import("./quota"), "QuotaPage"),
     label: "Usage",
@@ -336,6 +347,6 @@ export const SETTINGS_NAV_GROUPS: readonly {
   { label: "Workspace", sections: ["projects", "files", "knowledge", "rules"] },
   { label: "Tools", sections: ["mcp", "skills", "commands", "personas"] },
   { label: "AI & models", sections: ["profiles", "agents", "model-roles", "model-prompts", "ai"] },
-  { label: "Services", sections: ["usage", "voice"] },
+  { label: "Services", sections: ["web-search", "usage", "voice"] },
   { label: "Server", sections: ["backup"] },
 ] as const

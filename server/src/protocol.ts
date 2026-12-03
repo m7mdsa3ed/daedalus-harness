@@ -249,6 +249,30 @@ export interface ThreadHold {
   error?: WireError;
 }
 
+/**
+ * One setting change, as the delta rather than the two readings it was taken
+ * from (`config_notice.change`).
+ *
+ * A tool link is a set, and the readings that diff it are name lists:
+ * `MCP: Harness, Autosense, …, Trackright → Harness, Autosense, …, Trackright,
+ * Bugsnag` is a paragraph to say one server was added. `added`/`removed` are
+ * what actually moved, so the row prints the change and not the catalogue.
+ *
+ * `from`/`to` stay for the settings that are one value — a model, an effort, a
+ * profile — where there is nothing to diff and the pair *is* the change.
+ */
+export interface ConfigNoticeChange {
+  label: string;
+  /** The whole of the old reading; absent when this is not a change of state
+      (`Forked from "…"`), which is also when `added`/`removed` are absent. */
+  from?: string;
+  to: string;
+  /** A set's membership, when the setting is one. Names, in the reading's
+      order, so the row can say "2 added" without re-reading the catalogue. */
+  added?: string[];
+  removed?: string[];
+}
+
 /** What a goal can be asked to do over `_session/goal` — the union of what
     claude-agent-acp (`set`, `clear`), codex-acp (all four) and the Daedalus
     agent advertise at `_meta.jetbrains.air.goal.actions`. A session offers only
@@ -1313,8 +1337,14 @@ export type ThreadEvent =
       per accepted change, in arrival order; a change made while idle journals
       only the `session_config` above and draws no row. The client renders it
       as a `notice` rule (`Mode: Plan → Build`). Absolute text, replayed
-      verbatim — never a delta to resolve. */
-  | { ev: "config_notice"; seq: number; text: string }
+      verbatim — never a delta to resolve.
+
+      `change` is that same row as structure, so the reader draws the *delta*
+      rather than the two readings it was made from: a tool link is a set, and
+      `MCP: a, b, c, …, z → a, b, c, …, z, Bug` prints every name twice to say
+      one was added. Absent on anything journaled before it existed, where
+      `text` is still the whole of the row. */
+  | { ev: "config_notice"; seq: number; text: string; change?: ConfigNoticeChange }
   /** The turn is held at a step boundary, or no longer is. Absolute and
       live-only, like `queue`: it is current state rather than history, so
       `caught_up` carries it on attach and a replay never redraws an old hold.

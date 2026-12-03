@@ -47,6 +47,7 @@ import {
   rules as rulesTable,
   modelRoles as modelRolesTable,
   voiceProviders as voiceTable,
+  searchProviders as searchProvidersTable,
   themes as themesTable,
   type NameValue,
   type RoutineBody,
@@ -399,6 +400,22 @@ const ModelRolesRow = z.object({
 
 /** A voice backend. `apiKey` is absent under `secrets=0`, and a blank one
     keeps the install's own — the profile-key rule. */
+/** A web-search backend. `apiKey` is absent under `secrets=0`, and a blank
+    one keeps the install's own — the profile-key rule again. */
+const SearchProviderRow = z.object({
+  id: str.min(1),
+  name: str,
+  kind: z.enum(["custom", "searxng", "brave", "tavily", "firecrawl"]),
+  baseUrl: str.default(""),
+  apiKey: str.optional(),
+  maxResults: int.default(10),
+  searchModel: str.default(""),
+  fetchModel: str.default(""),
+  isDefault: z.boolean().default(false),
+  createdAt: int,
+  updatedAt: int,
+});
+
 const VoiceRow = z.object({
   provider: z.enum(["openai", "google"]),
   apiKey: str.optional(),
@@ -943,6 +960,7 @@ export const BundleSchema = z.object({
   themes: z.array(ThemeRow).default([]),
   /** Realtime voice backends (Settings › Voice). */
   voiceProviders: z.array(VoiceRow).default([]),
+  searchProviders: z.array(SearchProviderRow).default([]),
   /** `app_settings` as a record. */
   settings: z.record(str, str).default({}),
   config: z.object({ webSearch: WebSearchBlock.optional() }).default({}),
@@ -1054,6 +1072,9 @@ export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
     voiceProviders: (await db.select().from(voiceTable)).map(({ apiKey, ...row }) =>
       opts.includeSecrets ? { ...row, apiKey } : row,
     ),
+    searchProviders: (await db.select().from(searchProvidersTable)).map(({ apiKey, ...row }) =>
+      opts.includeSecrets ? { ...row, apiKey } : row,
+    ),
     settings: Object.fromEntries(await (await db.select().from(appSettingsTable)).map((r) => [r.key, r.value])),
     config: webSearch
       ? {
@@ -1071,7 +1092,7 @@ export type ImportSummary = Record<
   | "agents" | "profiles" | "mcpServers" | "mcpOauth" | "skills" | "commands" | "personas" | "modelPrompts" | "spaces" | "projects" | "projectHelpers" | "knowledge" | "settings"
   | "rules" | "modelRoles" | "themes" | "voiceProviders" | "sessions" | "queue" | "scheduled" | "wfRuns" | "wfEvents" | "wfSaved" | "events" | "boards" | "boardStatuses" | "sprints" | "boardViews" | "boardLists" | "tasks" | "taskComments" | "taskActivity" | "taskLinks"
   | "routines" | "routineTriggers" | "routineRuns"
-  | "webSearchUsage" | "pushTokens" | "notifications" | "composerHistory",
+  | "webSearchUsage" | "searchProviders" | "pushTokens" | "notifications" | "composerHistory",
   number
 > & {
   /** Rows dropped because the row they belong to is in neither the bundle
@@ -1186,7 +1207,7 @@ function foldLegacyScheduled(bundle: Bundle, summary: ImportSummary): void {
 export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<ImportSummary> {
   const summary: ImportSummary = {
     agents: 0, profiles: 0, mcpServers: 0, mcpOauth: 0, skills: 0, commands: 0, personas: 0, modelPrompts: 0, spaces: 0, projects: 0, projectHelpers: 0, knowledge: 0, settings: 0,
-    rules: 0, modelRoles: 0, themes: 0, voiceProviders: 0, sessions: 0, queue: 0, scheduled: 0, wfRuns: 0, wfEvents: 0, wfSaved: 0, events: 0, boards: 0, boardStatuses: 0, sprints: 0, boardViews: 0, boardLists: 0, tasks: 0, taskComments: 0, taskActivity: 0, taskLinks: 0,
+    rules: 0, modelRoles: 0, themes: 0, voiceProviders: 0, searchProviders: 0, sessions: 0, queue: 0, scheduled: 0, wfRuns: 0, wfEvents: 0, wfSaved: 0, events: 0, boards: 0, boardStatuses: 0, sprints: 0, boardViews: 0, boardLists: 0, tasks: 0, taskComments: 0, taskActivity: 0, taskLinks: 0,
     routines: 0, routineTriggers: 0, routineRuns: 0,
     webSearchUsage: 0, pushTokens: 0, notifications: 0, composerHistory: 0,
     orphaned: 0, missingSecrets: false,
@@ -1202,6 +1223,7 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
   const existingTriggers = new Map(await (await db.select().from(routineTriggersTable)).map((t) => [t.id, t]));
   const existingWebSearch = readWebSearch();
   const existingVoice = new Map((await db.select().from(voiceTable)).map((v) => [v.provider, v]));
+  const existingSearch = new Map((await db.select().from(searchProvidersTable)).map((s) => [s.id, s]));
 
   await db.transaction(async (tx) => {
     if (mode === "replace") {
@@ -1221,6 +1243,7 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
         composerHistoryTable,
         agentOptionsTable,
         voiceTable,
+        searchProvidersTable,
       ]) {
         await tx.delete(table);
       }
@@ -1393,6 +1416,22 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
     });
     await upsertChunked(tx, voiceTable, "provider", voiceRows);
     summary.voiceProviders = voiceRows.length;
+
+    /* Web-search backends. A row's key is the install's own where the bundle
+       left it out, exactly like a profile's — and an imported row that asks to
+       be the default takes it from the rows already here, because a spawn reads
+       one default and two would be a coin toss. */
+    const searchRows = bundle.searchProviders.map((s) => ({
+      ...s,
+      apiKey: s.apiKey || existingSearch.get(s.id)?.apiKey || "",
+    }));
+    if (searchRows.some((s) => s.isDefault)) {
+      const [winner] = searchRows.filter((s) => s.isDefault);
+      for (const s of searchRows) s.isDefault = s.id === winner.id;
+      await tx.update(searchProvidersTable).set({ isDefault: false });
+    }
+    await upsertChunked(tx, searchProvidersTable, "id", searchRows);
+    summary.searchProviders = searchRows.length;
 
     /* The link tables are replaced wholesale per owner: `writeLinks` drops the
        owner's rows and re-adds only ids the library actually holds, so a

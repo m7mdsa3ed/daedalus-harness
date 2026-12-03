@@ -24,6 +24,7 @@ import type {
   TurnGeneration,
   WireError,
   RequestFrom,
+  ConfigNoticeChange,
 } from "@daedalus/protocol"
 import { api, wsUrl, type ServerSettings } from "./settings"
 
@@ -140,8 +141,10 @@ export interface ThreadCallbacks {
     goalActions: GoalAction[] | undefined
   ) => void
   /** A mode, model or effort change that landed mid-turn. Journaled, so replays
-      redraw it inline where it happened; rendered as a `notice` rule. */
-  onConfigNotice: (text: string) => void
+      redraw it inline where it happened; rendered as a `notice` rule. `change`
+      is the same row as structure — the delta — for anything journaled after it
+      existed; absent, `text` is the whole of the row. */
+  onConfigNotice: (text: string, change?: ConfigNoticeChange) => void
   /** The thread moved to another profile, model or effort without restarting.
       Fanned out to every device, this one included — the server resolves what
       a cleared value means, so the answer is what to draw. */
@@ -737,7 +740,7 @@ export class ThreadSocket {
         )
         return
       case "config_notice":
-        this.callbacks.onConfigNotice(event.text)
+        this.callbacks.onConfigNotice(event.text, event.change)
         return
       case "turn_started":
         this.callbacks.onTurnStarted(

@@ -16,7 +16,6 @@ import { serve } from "@hono/node-server";
 import { db, mcpOauth as mcpOauthTable, mcpServers as mcpServersTable } from "../src/db/index.js";
 import { mcpServers as mcpLibrary } from "../src/library.js";
 import { mcpServersFor } from "../src/sessions.js";
-import { getConfig } from "../src/config.js";
 import {
   accessTokenFor,
   authStateOf,
@@ -408,14 +407,14 @@ await test("a second 401 clears the connection and reports it, rather than hangi
 await test("an unauthorized server is not advertised at spawn; a connected one is, as the proxy", async () => {
   const links = { mcpServerIds: [rowId] };
   const project = { id: "proj-1" };
-  const off = await mcpServersFor(links, project, getConfig());
+  const off = await mcpServersFor(links, project);
   assert.deepEqual(off.servers, [], "a tool that cannot answer is not offered");
   assert.deepEqual(off.skipped, [rowId]);
 
   // Reconnect, and it comes back — as the shim's URL, never its own.
   await mcpOauth.patch(rowId, { accessToken: "access-manual", refreshToken: "refresh-manual", expiresAt: Date.now() + 3600_000, lastError: null });
   issued.set("access-manual", { refresh: "refresh-manual", expiresIn: 3600 });
-  const on = await mcpServersFor(links, project, getConfig());
+  const on = await mcpServersFor(links, project);
   assert.equal(on.servers.length, 1);
   assert.deepEqual(on.skipped, []);
   const [only] = on.servers as { type: string; url: string; headers: { name: string }[] }[];
@@ -425,7 +424,7 @@ await test("an unauthorized server is not advertised at spawn; a connected one i
 
   // A row that does not use OAuth is handed its own URL exactly as before.
   const plain = await mcpLibrary.create({ type: "http", name: "plain", url: "https://plain.example/mcp", headers: [], auth: "none" });
-  const both = await mcpServersFor({ mcpServerIds: [plain.id] }, project, getConfig());
+  const both = await mcpServersFor({ mcpServerIds: [plain.id] }, project);
   assert.equal((both.servers[0] as { url: string }).url, "https://plain.example/mcp");
   await mcpLibrary.remove(plain.id);
 });

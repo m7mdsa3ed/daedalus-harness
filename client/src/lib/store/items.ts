@@ -2,6 +2,7 @@ import type * as acp from "@daedalus/acp"
 import type {
   AsyncTaskState,
   AttachmentRef,
+  ConfigNoticeChange,
   SubagentState,
   WorkflowProgressEntry,
   RequestFrom,
@@ -19,6 +20,10 @@ export interface TextItem {
   text: string
   /** Set on `notice` rows that announce a setting change. */
   config?: boolean
+  /** That change as structure, when the server sent it (`config_notice.change`):
+      what moved, so the row draws the delta instead of the two readings. Absent
+      on anything journaled before it existed, where `text` is the whole row. */
+  configChange?: ConfigNoticeChange
   /** A thought's: when the model began thinking — the end of the step before
       it on the same owner (or the message that asked), not its first chunk.
       An agent that sends a thinking block whole, once it is done, puts its

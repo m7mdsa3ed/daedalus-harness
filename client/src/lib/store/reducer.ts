@@ -2,6 +2,7 @@ import type * as acp from "@daedalus/acp"
 import type {
   AttachmentRef,
   CallsVia,
+  ConfigNoticeChange,
   GoalAction,
   QueuedMessage,
   QuotaSnapshot,
@@ -201,7 +202,7 @@ export type Action =
   | { type: "drop-user-message"; id: string }
   /** The whole queue, absolute. */
   | { type: "queue"; id: string; items: QueuedMessage[] }
-  | { type: "notice"; id: string; text: string; config?: boolean }
+  | { type: "notice"; id: string; text: string; config?: boolean; change?: ConfigNoticeChange }
   | {
       type: "error"
       id: string
@@ -697,6 +698,7 @@ export function reducer(state: State, action: Action): State {
             text: action.text,
             at: Date.now(),
             ...(action.config ? { config: true as const } : {}),
+            ...(action.change ? { configChange: action.change } : {}),
           },
         ],
       })

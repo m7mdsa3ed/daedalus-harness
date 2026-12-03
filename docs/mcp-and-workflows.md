@@ -9,11 +9,11 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   search overrides); they are `mcp_servers.type = "builtin"` rows now — `BUILTIN_MCP` in
   `library.ts`, fixed ids `builtin:web-search` / `builtin:knowledge` — linked by a project, a
   profile or a thread exactly like any other server. The row is a *handle*: it stores no
-  command, env or credentials, and `mcpServersFor` resolves it at spawn to `websearchServer(config)`
-  (config.json's backend, live, so a token is never cached in a row) or `knowledgeServer(project)`
-  (the thread's project id in env — which is why it could never be a stored command). A linked
-  web-search row resolves to *nothing* while search is unconfigured: a tool that cannot answer is
-  not advertised. `session.websearchViaMcp` — what makes the bridge disallow the runtime's own
+  command, env or credentials, and `mcpServersFor` resolves it at spawn to `websearchServer()`
+  (the default `search_providers` row, live, so a token is never cached in a row) or
+  `knowledgeServer(project)` (the thread's project id in env — which is why it could never be a
+  stored command). A linked web-search row resolves to *nothing* while no backend is configured: a
+  tool that cannot answer is not advertised. `session.websearchViaMcp` — what makes the bridge disallow the runtime's own
   web tools and what gates usage recording — is now "the resolved list contains it",
   for any agent. **Which tools those are is the agent row's** (`AgentDef.builtinTools`, seed
   20: `{via: "acp-meta", tools: {webSearch: ["WebSearch", "WebFetch"], workflow:
@@ -32,6 +32,38 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   "Add web search" / "Add knowledge base" button on the MCP page, idempotent by id, and a
   built-in row has no Edit (nothing to edit) but can be deleted. Migration `0021` linked every
   profile that had a toggle on to the injected row before dropping the columns.
+
+## The web-search backends
+
+- **The MCP server speaks each provider's API itself; the gateway is one kind among five.**
+  `web-search` used to answer only through a single OpenAI-ish pair (`/v1/search` +
+  `/v1/web/fetch`) served by a gateway — 9router, or cc-cli's `webproxy.ts`. That shape is now
+  `kind: "custom"`, and beside it `brave`, `tavily`, `searxng` and `firecrawl` are called on their
+  own APIs (`searchRaw`, `websearch.ts`), so nothing has to sit in the middle unless the person
+  wants one. **Firecrawl is the one whose halves disagree**: `/v2/scrape` renders on your machine
+  either way, but `/v2/search` only searches locally on the self-hosted Docker stack — Firecrawl
+  Local (the single binary on :3002) forwards it to Firecrawl Cloud, keylessly and rate limited, and
+  `FIRECRAWL_CLOUD=off` turns search off rather than making it local. That is `searchIsLocalOnly`
+  in `websearch.ts`, reported per kind on `GET /api/search-providers/kinds` so the Settings form
+  says it before a person finds out from an empty result list.
+  The kinds' hosts, request shapes and answer parsers are one switch, behind the same
+  `web_search` / `web_fetch` tools — a runtime sees no difference, and `toHits` still reads every
+  envelope (`results`, `data`, `web.results`). **Every kind but `custom` is fetched by the harness
+  itself** and reduced to text by `stripTags`: none of Brave, Tavily or SearXNG offers a page
+  renderer, and adding one to a subprocess whose job is two tools is the wrong trade — which is
+  also why `custom` keeps the gateway's fetch and `firecrawl` gets `/v2/scrape`, the two that
+  render JavaScript.
+- **The backend is a row, not a block in `config.json`** (`search_providers`,
+  `search-providers.ts`): a name, a kind, a base URL, a key, a result count and one `isDefault`,
+  with the key injected into the subprocess's env at spawn and never sent to a browser (a row
+  says `hasKey`; a blank `apiKey` on save keeps the stored one). **The first row saved is the
+  default** and a sole existing row cannot stop being it, because with one backend there is no
+  other candidate; deleting the default hands it to the oldest survivor, so a spawn never sees
+  rows with no default among them. `data/config.json`'s old `webSearch` block is migrated in
+  once at boot behind an `app_settings` flag — not an "is the table empty" test, which would hand
+  a deleted backend back on the next restart. Settings › Web search (`/settings/web-search`) is
+  the editor, and its Check runs one real search against the saved row and draws the hits or the
+  provider's own words.
 
 ## OAuth MCP shim
 

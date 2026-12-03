@@ -23,6 +23,7 @@ import type {
   GoalAction,
   HistoryLost,
   QueuedMessage,
+  ConfigNoticeChange,
   RestoreState,
   SessionUpdate,
   ThreadEvent,
@@ -3268,8 +3269,8 @@ export class AcpBridge implements ConnectionRoute {
       nothing; and worse, `heldSteers` renders a pending notice as a `steer`
       row, so the change the user had just made appeared in the queue as a
       message they had not sent. Emit it now: the boundary is here. */
-  private holdConfigNotice(text: string): void {
-    const event: ThreadEvent = { ev: "config_notice", seq: 0, text };
+  private holdConfigNotice(text: string, change: ConfigNoticeChange): void {
+    const event: ThreadEvent = { ev: "config_notice", seq: 0, text, change };
     if (this.paused) {
       this.host.emit(event);
       return;
@@ -3304,6 +3305,10 @@ export class AcpBridge implements ConnectionRoute {
     label: ConfigNoticeLabel,
     from: string | undefined,
     to: string,
+    /** A set's membership, when the setting is one — see
+        `ConfigNoticeChange`. The text stays the whole reading so the row is
+        still legible to anything that only knows `text`. */
+    delta?: { added: string[]; removed: string[] },
     /** `now`: say it where the journal is, not at the next step boundary. For a
         notice about the turn that has *just* been opened — its message is
         already drawn and the agent has said nothing yet, so there is no step to
@@ -3311,8 +3316,9 @@ export class AcpBridge implements ConnectionRoute {
     opts: { now?: boolean } = {},
   ): void {
     const text = configNoticeText(label, from, to);
-    if (this.promptActive && !opts.now) this.holdConfigNotice(text);
-    else this.host.emit({ ev: "config_notice", seq: 0, text });
+    const change: ConfigNoticeChange = { label, from, to, ...delta };
+    if (this.promptActive && !opts.now) this.holdConfigNotice(text, change);
+    else this.host.emit({ ev: "config_notice", seq: 0, text, change });
   }
 
   private emitConfig(except?: Peer): void {

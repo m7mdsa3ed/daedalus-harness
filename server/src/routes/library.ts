@@ -128,7 +128,7 @@ export function libraryRoutes(app: Hono, deps: { sessions: SessionManager }): vo
     const projects = await listProjects();
     const project = (projectId && projects.find((p) => p.id === projectId)) || projects[0];
     if (!project) return { error: "add a project first", status: 400 as const };
-    const { servers } = await mcpServersFor({ mcpServerIds: [id] }, project, getConfig(), null);
+    const { servers } = await mcpServersFor({ mcpServerIds: [id] }, project);
     const def = servers[0];
     if (def) return { def, project };
     /* The cases worth naming rather than reporting as a failure: a builtin whose

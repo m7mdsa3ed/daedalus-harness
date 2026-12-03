@@ -38,6 +38,7 @@ const TABLES = [
   ["scheduled", "Scheduled prompts"],
   ["tasks", "Tasks"],
   ["webSearchUsage", "Web-search usage rows"],
+  ["searchProviders", "Web-search backends"],
   ["pushTokens", "Push tokens"],
 ] as const
 
@@ -50,6 +51,7 @@ interface BundlePeek {
   redacted?: { secrets?: boolean; journals?: boolean }
   counts: Record<TableKey, number>
   hasWebSearch: boolean
+  hasSearchProviders: boolean
 }
 
 type ImportSummary = Record<TableKey, number> & { orphaned: number; missingSecrets: boolean }
@@ -68,6 +70,7 @@ function peek(text: string): BundlePeek {
     redacted: raw.redacted as BundlePeek["redacted"],
     counts,
     hasWebSearch: Boolean(config?.webSearch),
+    hasSearchProviders: Array.isArray(raw.searchProviders) && (raw.searchProviders as unknown[]).length > 0,
   }
 }
 
@@ -203,7 +206,7 @@ function ExportPanel({ settings }: { settings: ServerSettings }) {
         {TABLES.map(([key, label]) => (
           <Check key={key} on={key !== "events" || journals} label={label} />
         ))}
-        <Check on label="Web-search backend" />
+        <Check on label="Web-search backends" />
         <Check on={secrets} label="Credentials" />
       </Group>
       <FormActions
@@ -332,7 +335,12 @@ function ImportPanel({ settings }: { settings: ServerSettings }) {
             {TABLES.map(([key, label]) => (
               <Check key={key} on={file.peek.counts[key] > 0} off="None" label={label} value={file.peek.counts[key]} />
             ))}
-            <Check on={file.peek.hasWebSearch} off="None" label="Web-search backend" value={file.peek.hasWebSearch ? "yes" : "no"} />
+            <Check
+              on={file.peek.hasWebSearch || file.peek.hasSearchProviders}
+              off="None"
+              label="Web-search backends"
+              value={file.peek.hasSearchProviders ? `${file.peek.counts.searchProviders}` : file.peek.hasWebSearch ? "yes" : "no"}
+            />
           </Group>
           {(redacted?.secrets || redacted?.journals) && (
             <Section>

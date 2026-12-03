@@ -335,7 +335,13 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
         if (!classified) return;
         for (const [label, outcome] of [["Persona", classified.persona], ["Model", classified.model]] as const) {
           if (outcome.said === null) continue;
-          session.bridge!.noteConfigChange(label, outcome.picked !== null ? outcome.from : undefined, outcome.said, { now: true });
+          session.bridge!.noteConfigChange(
+            label,
+            outcome.picked !== null ? outcome.from : undefined,
+            outcome.said,
+            undefined,
+            { now: true },
+          );
         }
       };
       /* The first message rides the create, so it is on the server the moment

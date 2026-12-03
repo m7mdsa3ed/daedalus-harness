@@ -27,6 +27,7 @@ import {
   themeAbyss,
   themeLight,
   type DockviewApi,
+  type IDockviewPanel,
   type IDockviewPanelHeaderProps,
   type IDockviewPanelProps,
 } from "dockview-react"
@@ -113,7 +114,9 @@ const SECTIONS: ThreadSectionKind[] = ["changes", "agents", "details", "trace"]
 /* ── Where each kind lives ──
    A panel opens at its kind's own place, not wherever the focus happens to be:
    the readings are one column down the right edge, the preview stands beside the transcript, a shell sits under it. Once a slot has a group,
-   its kinds join that group as tabs; move one and the slot follows it. */
+   its kinds join that group as tabs; move one and the slot follows it. A side or
+   beside kind whose slot has no group yet joins a group already open beside
+   the transcript rather than splitting the thread again; a shell never does. */
 type Slot = "side" | "beside" | "below"
 const SLOT: Record<Exclude<ThreadPanelKind, "transcript">, Slot> = {
   changes: "side",
@@ -153,9 +156,17 @@ function place(
     return
   }
   const slot = SLOT[kind]
-  const home = api.panels.find(
-    (panel) => panel.api.component !== "transcript" && SLOT[panel.api.component as keyof typeof SLOT] === slot
-  )
+  /* Its slot's group first. Failing that, a side or beside kind joins a pane
+     already open beside the transcript (the focused one, else any) as a tab;
+     a shell keeps its own pane under the transcript and shares with neither. */
+  const transcriptGroup = api.getPanel("transcript")?.group
+  const slotOf = (panel: IDockviewPanel) => SLOT[panel.api.component as keyof typeof SLOT]
+  const besides = api.panels.filter((panel) => panel.group !== transcriptGroup)
+  const shared = slot === "below" ? [] : besides.filter((panel) => slotOf(panel) !== "below")
+  const home =
+    besides.find((panel) => slotOf(panel) === slot) ??
+    shared.find((panel) => panel.group === api.activeGroup) ??
+    shared[0]
   const position = home
     ? { referenceGroup: home.group.id }
     : slot === "side"

@@ -36,8 +36,9 @@ import { useSetupState } from "@/lib/agent-setup"
 import { LandingSkeleton } from "@/components/landing/landing-skeleton"
 import { ThreadDock } from "@/components/workspace/thread-dock"
 import type { Actions } from "@/lib/actions"
-import { useProfiles, useProjects } from "@/lib/queries/catalog"
-import { ThreadServerProvider } from "@/lib/server-context"
+import { useAllProjects, useProfilesOn } from "@/lib/queries/catalog"
+import { ThreadServerProvider, useServer } from "@/lib/server-context"
+import { serverById } from "@/lib/settings"
 import { PageFrame } from "@/components/page-primitives"
 import { threadPath } from "@/lib/router"
 import { useSessionMeta } from "@/lib/store"
@@ -81,11 +82,10 @@ export function LandingPage({
 }
 
 function LandingComposer({ actions }: { actions: Actions }) {
-  /* The primary's projects: the console resolves its draft against the
-     primary's profiles. Another server's project is one pick away in the
-     composer's own scope row, which moves the draft there. */
-  const projects = useProjects()
-  const profiles = useProfiles()
+  /* Every connected server's projects: the remembered project may live on
+     any of them (picking another server's project in the scope row remembers
+     it), and the console has to open where the reader last chose. */
+  const projects = useAllProjects()
   const navigate = useNavigate()
   /* Which project this console's thread starts in, when the console was
      reached by a deep link that aims one (`?project=`, `landingPath`). A
@@ -107,6 +107,13 @@ function LandingComposer({ actions }: { actions: Actions }) {
       projects[0]?.id,
     [projects, wantedProject, rememberedProject]
   )
+  /* The draft resolves against its project's own server's profiles — a
+     profile id means nothing on another server. Read here, not from the
+     cache, so another server's list is fetched when nothing else has. */
+  const primary = useServer()
+  const project = projects.find((p) => p.id === projectId)
+  const profiles = useProfilesOn(serverById(project?.serverId) ?? primary)
+  const profilesReady = profiles.length > 0
 
   /* A thread that has been sent is not this page's to forget. The send is what
      unmounts this component (`beforeSend` navigates), and it navigates *before*
@@ -127,7 +134,6 @@ function LandingComposer({ actions }: { actions: Actions }) {
      centres the welcome and then jerks it upward when the box arrives. */
   const [sessionId, setSessionId] = React.useState("")
   React.useLayoutEffect(() => {
-    const project = projects.find((p) => p.id === projectId)
     if (!project) return
     /* The console's own project — the deep-linked one, else the remembered
        one, else the first — resolved against *that project's* start defaults,
@@ -140,9 +146,10 @@ function LandingComposer({ actions }: { actions: Actions }) {
       if (!sent.current) void actions.deleteThread(id)
     }
     // `projects`/`profiles` are query-cache arrays and change identity on every
-    // refresh; what this depends on is which project it is minting against.
+    // refresh; what this depends on is which project it is minting against, and
+    // whether that project's server has answered with its profiles yet.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, actions])
+  }, [projectId, profilesReady, actions])
 
   const meta = useSessionMeta(sessionId)
 

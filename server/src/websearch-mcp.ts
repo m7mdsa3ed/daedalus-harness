@@ -20,7 +20,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { readSearchEnv, runFetch, runSearch } from "./websearch.js";
+import { readSearchEnv, resultCount, runFetch, runSearch } from "./websearch.js";
 
 const server = new McpServer(
   { name: "web-search", version: "1.0.0" },
@@ -35,7 +35,7 @@ server.registerTool(
   {
     title: "Web search",
     description:
-      "Search the web and return ranked results with title, URL and snippet. Use for questions that depend on current information.",
+      "Search the web and return ranked results with title, URL and snippet. Use for questions that depend on current information. The backend is the harness's own — call this rather than a built-in web tool.",
     inputSchema: {
       query: z.string().min(1).max(2000).describe("The search query."),
     },
@@ -47,8 +47,7 @@ server.registerTool(
     },
   },
   async ({ query }: { query: string }) => {
-    const env = readSearchEnv(process.env);
-    const text = await runSearch(env, query);
+    const text = await runSearch(readSearchEnv(process.env), query);
     return { content: [{ type: "text", text }] };
   },
 );
@@ -70,11 +69,20 @@ server.registerTool(
     },
   },
   async ({ url }: { url: string }) => {
-    const env = readSearchEnv(process.env);
-    const text = await runFetch(env, url);
+    const text = await runFetch(readSearchEnv(process.env), url);
     return { content: [{ type: "text", text }] };
   },
 );
+
+/* Say which backend this process is on, once, on stderr — the only place a
+   spawn's setup can be read afterwards, and the first question asked when
+   results look wrong. */
+try {
+  const provider = readSearchEnv(process.env);
+  process.stderr.write(`web-search backend: ${provider.kind}, ${resultCount(provider)} results\n`);
+} catch (err) {
+  process.stderr.write(`web-search backend misconfigured: ${(err as Error).message}\n`);
+}
 
 const transport = new StdioServerTransport();
 server

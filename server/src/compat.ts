@@ -141,6 +141,13 @@ export const FEATURES = [
       desktop app claims a project's browser for its native view, and the
       `/cdp` relay sends agents there while the claim holds. */
   "browserNative",
+  /** Stored web-search backends: `GET/POST /api/search-providers`,
+      `PUT/DELETE /api/search-providers/:id`, `…/:id/check` and
+      `/api/search-providers/kinds`, plus `searchProviders` in a backup
+      bundle. Before this a server had one backend in `data/config.json`; the
+      MCP tools, their names and their env contract are unchanged, so a client
+      without this name simply has no page to configure them on. */
+  "searchProviders",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

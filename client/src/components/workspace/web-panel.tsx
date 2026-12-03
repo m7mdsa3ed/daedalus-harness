@@ -41,6 +41,7 @@
    for them. */
 import * as React from "react"
 import type { IDockviewPanelProps } from "dockview-react"
+import type { PanelImperativeHandle } from "react-resizable-panels"
 import { ArrowLeftIcon, ArrowRightIcon, FileIcon, PanelLeftIcon, XIcon } from "lucide-react"
 
 import { useConfirm } from "@/components/confirm-dialog"
@@ -96,6 +97,10 @@ export function WebPanel({ api, params }: IDockviewPanelProps<WebPanelParams>) {
   const confirm = useConfirm()
   const dirty = useDirtyPaths(projectId)
   const [root, width] = useElementWidth<HTMLDivElement>()
+  /* The tree's pane, collapsed rather than taken out of the tree: hiding it by
+     swapping the group for a plain box remounted the preview beside it, and a
+     remounted `FilePreview` re-reads the file — a reload on every toggle. */
+  const explorer = React.useRef<PanelImperativeHandle | null>(null)
   const [history, setHistory] = React.useState<PreviewHistory>(EMPTY_HISTORY)
   const [editing, setEditing] = React.useState<ReadonlySet<string>>(new Set())
   const [line, setLine] = React.useState<{ path: string; line: number } | null>(null)
@@ -220,6 +225,14 @@ export function WebPanel({ api, params }: IDockviewPanelProps<WebPanelParams>) {
   )
 
   const wide = width >= TREE_MIN_WIDTH
+  /* The toggle is a collapse, never a different tree of components: the group
+     stays mounted so the preview beside it keeps its state and its read. */
+  React.useLayoutEffect(() => {
+    const handle = explorer.current
+    if (!handle) return
+    if (prefs.explorer) handle.expand()
+    else handle.collapse()
+  }, [wide, prefs.explorer])
   /** A phone, or a preview docked beside a terminal: the tree and the file are
       two screens inside one panel, never one beside the other — so the narrow
       panel ignores the hide-the-tree preference, which is about a pane. */
@@ -384,38 +397,55 @@ export function WebPanel({ api, params }: IDockviewPanelProps<WebPanelParams>) {
 
   return (
     <div ref={root} className="flex h-full min-h-0 flex-col pt-[var(--dock-content-overlap,var(--app-header-h))]">
-      {treeScreen ? (
-        /* One screen, the whole panel: the tree's own header is the toolbar, so
-           there is nothing above it to repeat the word "Files". */
-        <div className="min-h-0 flex-1">
-          <ProjectFiles projectId={projectId} selected={marked} onOpen={open} onRenamed={renamed} onDeleted={deleted} />
-        </div>
-      ) : wide && prefs.explorer ? (
-        /* The divider's width is kept per device: how wide a pane is belongs to
-           the reader, not to the conversation or to a layout saved elsewhere. */
+      {narrow ? (
+        treeScreen ? (
+          /* One screen, the whole panel: the tree's own header is the toolbar, so
+             there is nothing above it to repeat the word "Files". */
+          <div className="min-h-0 flex-1">
+            <ProjectFiles projectId={projectId} selected={marked} onOpen={open} onRenamed={renamed} onDeleted={deleted} />
+          </div>
+        ) : (
+          <div className="min-h-0 flex-1">{content}</div>
+        )
+      ) : (
+        /* Both panes stay mounted whatever the toggle says: the tree is collapsed
+           to nothing rather than swapped out, so the preview keeps its state, its
+           scroll and its read instead of reloading on every toggle. The divider's
+           width is kept per device: how wide a pane is belongs to the reader, not
+           to the conversation or to a layout saved elsewhere. */
         <ResizablePanelGroup
           orientation="horizontal"
           className="min-h-0 flex-1"
           onLayoutChanged={(_layout, meta) => {
-            if (meta.isUserInteraction) setPreviewPrefs({ width: treeWidth.current })
+            /* Dragging the divider shut is hiding the tree, so the toggle has
+               to agree with it — the preference is the reader's either way. */
+            if (meta.isUserInteraction)
+              setPreviewPrefs({ width: treeWidth.current, explorer: !explorer.current?.isCollapsed() })
           }}
         >
           <ResizablePanel
             id="explorer"
+            panelRef={explorer}
+            collapsible
+            collapsedSize={0}
             defaultSize={prefs.width}
             minSize={TREE_WIDTH.min}
             maxSize={TREE_WIDTH.max}
-            onResize={(size) => (treeWidth.current = Math.round(size.inPixels))}
+            onResize={(size) => {
+              if (size.inPixels > 0) treeWidth.current = Math.round(size.inPixels)
+            }}
           >
-            <ProjectFiles projectId={projectId} selected={marked} onOpen={open} onRenamed={renamed} onDeleted={deleted} />
+            <div className={cn("h-full", !prefs.explorer && "invisible")}>
+              <ProjectFiles projectId={projectId} selected={marked} onOpen={open} onRenamed={renamed} onDeleted={deleted} />
+            </div>
           </ResizablePanel>
-          <ResizableHandle />
+          {/* Collapsed, the divider has no line to draw — but it stays in the
+              layout, because it is what makes the pane resizable again. */}
+          <ResizableHandle className={prefs.explorer ? undefined : "bg-transparent"} />
           <ResizablePanel id="preview" minSize={240}>
             {content}
           </ResizablePanel>
         </ResizablePanelGroup>
-      ) : (
-        <div className="min-h-0 flex-1">{content}</div>
       )}
     </div>
   )

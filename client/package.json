@@ -11,6 +11,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
+    "publish:release": "node scripts/publish-release.mjs",
     "electron:dev": "sh -c 'vite & VITE=$!; trap \"kill $VITE\" EXIT; ELECTRON_DEV_URL=http://localhost:5173 electron .'",
     "electron:start": "pnpm build && electron .",
     "electron:dist": "pnpm build && node scripts/electron-dist.mjs",
