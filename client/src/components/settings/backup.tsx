@@ -1,12 +1,12 @@
 import * as React from "react"
-import { Download, FileJson, Upload } from "lucide-react"
+import { Download, FileJson, Server, Upload } from "lucide-react"
 import { useConfirm } from "@/components/confirm-dialog"
-import { Button } from "@/components/ui/button"
+import { Button } from "@/components/ui/busy-button"
 import { Switch } from "@/components/ui/switch"
 import { ErrorNote } from "@/components/error-note"
 import { Notice } from "@/components/notice"
 import { captureError, reportPromise, type InlineError } from "@/lib/errors"
-import { ApiError, api, type ServerSettings } from "@/lib/settings"
+import { ApiError, api, loadServers, subscribeServers, type ServerSettings } from "@/lib/settings"
 import { FormActions, Group, PageForm, PageHeader, Row, Section, Segmented, StatusBadge, TabBar } from "./primitives"
 import { sectionMeta } from "./sections"
 import { useSettingsPage } from "./layout"
@@ -74,10 +74,11 @@ function peek(text: string): BundlePeek {
   }
 }
 
-/** Fetch the bundle with the bearer token and hand it to the browser as a
-    download. `api()` parses JSON; this wants the bytes and the filename the
-    server chose, so it goes to fetch directly. */
-async function downloadBackup(settings: ServerSettings, opts: { secrets: boolean; journals: boolean }) {
+/** GET /api/backup from `settings`'s server with its bearer token in the
+    header (the route refuses `?token=`). `api()` parses JSON; callers here
+    want the bytes, the filename or the raw text, so it goes to fetch directly.
+    Shared by the export download and the server-to-server import. */
+async function fetchBackup(settings: ServerSettings, opts: { secrets: boolean; journals: boolean }): Promise<Response> {
   const url = new URL("/api/backup", settings.url)
   // The server defaults secrets to OFF now; carrying them needs the explicit
   // opt-in. Sent both ways so the intent is never left to a default.
@@ -95,6 +96,12 @@ async function downloadBackup(settings: ServerSettings, opts: { secrets: boolean
     }
     throw new ApiError({ status: res.status, path: "/api/backup", serverMessage })
   }
+  return res
+}
+
+/** Fetch the bundle and hand it to the browser as a download. */
+async function downloadBackup(settings: ServerSettings, opts: { secrets: boolean; journals: boolean }) {
+  const res = await fetchBackup(settings, opts)
   const name =
     /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "daedalus-backup.json"
   const blob = await res.blob()
@@ -218,10 +225,78 @@ function ExportPanel({ settings }: { settings: ServerSettings }) {
   )
 }
 
+/** Pick one of this device's other saved connections and pull its backup.
+    Only servers this app is already connected to are offered: the bundle is
+    fetched with that server's own token, which never reaches this server. */
+function ServerSource({
+  current,
+  busy,
+  picked,
+  onPull,
+}: {
+  current: ServerSettings
+  busy: boolean
+  picked?: string
+  onPull: (source: ServerSettings, opts: { secrets: boolean; journals: boolean }) => Promise<void>
+}) {
+  const [servers, setServers] = React.useState(loadServers)
+  React.useEffect(() => subscribeServers(() => setServers(loadServers())), [])
+  const others = servers.filter((s) => s.id !== current.id && s.url !== current.url)
+  const [secrets, setSecrets] = React.useState(true)
+  const [journals, setJournals] = React.useState(true)
+  const [fetching, setFetching] = React.useState<string | null>(null)
+
+  const fetchFrom = (s: ServerSettings) => {
+    setFetching(s.id)
+    void onPull(s, { secrets, journals }).finally(() => setFetching(null))
+  }
+
+  if (others.length === 0) {
+    return (
+      <Section>
+        <Notice tone="info">
+          No other server is saved on this device. Add one from the server switcher, then come back to pull its data in.
+        </Notice>
+      </Section>
+    )
+  }
+  return (
+    <>
+      <Group label="Pull from" hint="Fetches that server's backup with its own token, then imports it into this server.">
+        {others.map((s) => (
+          <Row key={s.id} icon={Server} title={s.name} subtitle={s.url}>
+            <Button
+              type="button"
+              variant={picked === s.url ? "secondary" : "outline"}
+              size="sm"
+              className="pointer-coarse:h-11"
+              loading={fetching === s.id}
+              disabled={busy || fetching !== null}
+              onClick={() => fetchFrom(s)}
+            >
+              <Download data-icon="inline-start" />
+              {picked === s.url ? "Fetch again" : "Fetch"}
+            </Button>
+          </Row>
+        ))}
+      </Group>
+      <Group label="What to bring">
+        <Row title="Include credentials" subtitle="Profile API keys, MCP header and env values and web-search tokens from the other server.">
+          <Switch checked={secrets} onCheckedChange={setSecrets} aria-label="Include credentials" />
+        </Row>
+        <Row title="Include thread transcripts" subtitle="The journaled event log of every thread. Without it threads still come over and revive through the agent's own store.">
+          <Switch checked={journals} onCheckedChange={setJournals} aria-label="Include thread transcripts" />
+        </Row>
+      </Group>
+    </>
+  )
+}
+
 function ImportPanel({ settings }: { settings: ServerSettings }) {
   const confirm = useConfirm()
   const inputRef = React.useRef<HTMLInputElement>(null)
-  const [file, setFile] = React.useState<{ name: string; size: number; text: string; peek: BundlePeek } | null>(null)
+  const [source, setSource] = React.useState<"file" | "server">("file")
+  const [file, setFile] = React.useState<{ name: string; size: number; text: string; peek: BundlePeek; from?: string } | null>(null)
   const [mode, setMode] = React.useState<"merge" | "replace">("merge")
   const [busy, setBusy] = React.useState(false)
   /* An unreadable or unparseable file leaves the row saying "Choose a backup
@@ -238,6 +313,21 @@ function ImportPanel({ settings }: { settings: ServerSettings }) {
     } catch (err) {
       setFile(null)
       setPickError(captureError(err, "Couldn't read that file"))
+    }
+  }
+
+  /* Another server's bundle, pulled by this browser with that server's own
+     token and then handled exactly like a picked file: the same peek, the same
+     confirm, the same import route on this server. */
+  const pull = async (source: ServerSettings, opts: { secrets: boolean; journals: boolean }) => {
+    setPickError(null)
+    try {
+      const res = await fetchBackup(source, opts)
+      const text = await res.text()
+      setFile({ name: source.name, size: new Blob([text]).size, text, peek: peek(text), from: source.url })
+    } catch (err) {
+      setFile(null)
+      setPickError(captureError(err, `Couldn't fetch the backup from ${source.name}`))
     }
   }
 
@@ -301,6 +391,24 @@ function ImportPanel({ settings }: { settings: ServerSettings }) {
           e.target.value = ""
         }}
       />
+      <Section label="Source">
+        <Segmented
+          label="Import source"
+          value={source}
+          onChange={(next) => {
+            setSource(next)
+            setFile(null)
+            setPickError(null)
+          }}
+          options={[
+            { value: "file", label: "File" },
+            { value: "server", label: "Another server" },
+          ]}
+        />
+      </Section>
+      {source === "server" ? (
+        <ServerSource current={settings} busy={busy} picked={file?.from} onPull={pull} />
+      ) : (
       <Group label="Import" hint="Restore from a JSON file exported from this page, on this server or another.">
         <Row
           icon={FileJson}
@@ -324,6 +432,7 @@ function ImportPanel({ settings }: { settings: ServerSettings }) {
           </Button>
         </Row>
       </Group>
+      )}
       {pickError && (
         <Section>
           <ErrorNote error={pickError} />
@@ -331,7 +440,7 @@ function ImportPanel({ settings }: { settings: ServerSettings }) {
       )}
       {file ? (
         <>
-          <Group label="In this file">
+          <Group label={file.from ? `On ${file.name}` : "In this file"}>
             {TABLES.map(([key, label]) => (
               <Check key={key} on={file.peek.counts[key] > 0} off="None" label={label} value={file.peek.counts[key]} />
             ))}

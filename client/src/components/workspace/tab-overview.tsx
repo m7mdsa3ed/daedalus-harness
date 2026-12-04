@@ -1,13 +1,14 @@
 /* ── The phone's tab overview ──
    What the strip's tab-count button and its downward drag open on a phone, in
-   place of the bottom-sheet dialog that used to: a full-screen grid of the
-   group's tabs, Chrome Android's. It is not a sheet that rises from the bottom
+   place of the bottom-sheet dialog that used to: a full-screen list of the
+   group's tabs, drawn as the sidebar draws threads (its ground, its rows,
+   its status colours) so the two lists read as one. It is not a sheet that rises from the bottom
    edge while the finger is at the top — it **grows out of the strip** the
    finger is pulling, a clip that widens from the tab's own pill to the whole
-   screen with the cards rising into it, and it follows the finger the whole
-   way (`lib/workspace/tab-overview.ts` is the state; `useTabSwipe` in
+   screen with the rows rising into it, and it follows the finger the whole
+   way, then a spring carries it on from the finger's own speed (`lib/workspace/tab-overview.ts` is the state; `useTabSwipe` in
    dock-surface.tsx feeds it). Let go short of the line and it folds back into
-   the tab; past it, or flicked, it opens. Picking a card, Done, Escape, or a
+   the tab; past it, or flicked, it opens. Picking a row, Done, Escape, or a
    pull up on its header fold it back into the strip the same way.
 
    The desktop keeps the centred dialog (`TabGrid`, tab-actions.tsx): there is
@@ -20,8 +21,7 @@ import { ChevronUpIcon, HistoryIcon, PinIcon, PlusIcon, XIcon } from "lucide-rea
 
 import { Count } from "@/components/settings/primitives"
 import { Button } from "@/components/ui/button"
-import { AgentIcon } from "@/components/entity-icon"
-import { PANEL_ICONS, PanelIcon } from "@/components/workspace/panel-kinds"
+import { ChatPanelIcon, PANEL_ICONS, PanelIcon } from "@/components/workspace/panel-kinds"
 import { PanelStatusDot } from "@/components/workspace/panel-status-dot"
 import { descriptorOf } from "@/components/workspace/dock-context"
 import { useLiveSessions } from "@/lib/thread/statuses"
@@ -35,15 +35,19 @@ import {
   closeTabOverview,
   dragTabOverview,
   releaseTabOverview,
-  settledTabOverview,
+  subscribeOverviewProgress,
   useTabOverview,
   type OverviewOrigin,
 } from "@/lib/workspace/tab-overview"
 import { cn } from "@/lib/utils"
 
-/** The morph's own ease and length: `--dur-slow` on `--ease-emphasized`. */
-const MORPH_MS = 320
-const MORPH_EASE = "cubic-bezier(0.16, 1, 0.3, 1)"
+/* The sidebar's own row and group label (`SidebarMenuButton`,
+   `SidebarGroupLabel`), a touch taller for a finger: the overview is the
+   phone's thread list for what is open, so it reads like the one beside it. */
+const ROW =
+  "flex h-11 w-full min-w-0 items-center gap-2.5 rounded-lg px-3 text-left text-sm outline-hidden transition-colors ring-sidebar-ring focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground [&_svg]:size-4 [&_svg]:shrink-0"
+const GROUP_LABEL =
+  "flex h-8 items-center gap-2 px-3 text-xs font-medium text-sidebar-foreground/70 [&>svg]:size-4 [&>svg]:shrink-0"
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n))
@@ -71,8 +75,6 @@ function fallbackOrigin(): OverviewOrigin {
   return { top: 8, left: 56, width: Math.max(0, w - 112), height: 36 }
 }
 
-const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches
-
 export function TabOverview({
   group,
   panels,
@@ -91,20 +93,82 @@ export function TabOverview({
   const overview = useTabOverview()
   const mine = overview.group === group
   const recent = useRecentThreads(mine)
+  const { phase, settled } = overview
+  const dragging = phase === "dragging"
+  const closing = phase === "closing"
+
+  const scrimRef = React.useRef<HTMLDivElement>(null)
   const surfaceRef = React.useRef<HTMLDivElement>(null)
-  const { progress: p, dragging, closing } = overview
+  const groundRef = React.useRef<HTMLDivElement>(null)
+  const contentRef = React.useRef<HTMLDivElement>(null)
+  const headerRef = React.useRef<HTMLDivElement>(null)
+  const listRef = React.useRef<HTMLUListElement>(null)
+  const recentRef = React.useRef<HTMLElement>(null)
+  const footerRef = React.useRef<HTMLDivElement>(null)
 
-  /* Landed back in the strip: unmount. The transition's own end is the usual
-     signal; the timer covers a reduced-motion reader (no transition at all)
-     and a transition the browser skipped. */
-  React.useEffect(() => {
-    if (!mine || !closing) return
-    const timer = window.setTimeout(settledTabOverview, reducedMotion() ? 0 : MORPH_MS + 80)
-    return () => window.clearTimeout(timer)
-  }, [mine, closing])
+  /* Every frame of the morph is written here, straight to the DOM: the spring
+     and the finger move the progress at display rate, and a React render per
+     frame (the whole list, every row's hooks) is what made it stutter. Nothing
+     here has a CSS transition, so the spring is the only clock. */
+  const origin = overview.origin
+  React.useLayoutEffect(() => {
+    if (!mine) return
+    const o = origin ?? fallbackOrigin()
+    const apply = (p: number) => {
+      const surface = surfaceRef.current
+      if (!surface) return
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const q = 1 - p
+      const top = o.top * q
+      const right = (vw - o.left - o.width) * q
+      const bottom = (vh - o.top - o.height) * q
+      const left = o.left * q
+      /* The box is the tab: it keeps the pill's full rounding while it is still
+         small and squares off only as it reaches the screen's edges, so the
+         shape reads as one object stretching, not a rectangle being uncovered. */
+      const radius = lerp(o.height / 2, 0, clamp01((p - 0.6) / 0.4) ** 2)
+      surface.style.clipPath = `inset(${top}px ${right}px ${bottom}px ${left}px round ${radius}px)`
+      /* The ground arrives fast but not at once: at the very start the tab under
+         it shows through, so nothing white flashes over the strip. */
+      if (groundRef.current) groundRef.current.style.opacity = String(clamp01(p / 0.22))
+      if (scrimRef.current) scrimRef.current.style.opacity = String(p * 0.35)
+      /* The contents ride inside the box: pinned to its top edge and scaled
+         from the strip's centre, so they grow with the shape instead of being
+         revealed by it. */
+      if (contentRef.current) {
+        contentRef.current.style.transformOrigin = `${o.left + o.width / 2}px 0px`
+        contentRef.current.style.transform = `translateY(${top * 0.6}px) scale(${lerp(0.9, 1, p)})`
+      }
+      const reveal = clamp01((p - 0.25) / 0.55)
+      if (headerRef.current) {
+        headerRef.current.style.opacity = String(reveal)
+        headerRef.current.style.transform = `translateY(${-10 * (1 - reveal)}px)`
+      }
+      /* Each row has its own window of the progress, so the list fills top-down
+         whether a finger or the spring is moving it. */
+      const rows = listRef.current?.children
+      if (rows)
+        for (let i = 0; i < rows.length; i++) {
+          const step = Math.min(i, 10)
+          const own = clamp01((p - 0.3 - step * 0.035) / 0.45)
+          const el = rows[i] as HTMLElement
+          el.style.opacity = String(own)
+          el.style.transform = `translateY(${(1 - own) * (10 + step * 4)}px)`
+        }
+      const late = clamp01((p - 0.5) / 0.45)
+      if (recentRef.current) recentRef.current.style.opacity = String(late)
+      if (footerRef.current) {
+        footerRef.current.style.opacity = String(late)
+        footerRef.current.style.transform = `translateY(${20 * (1 - late)}px)`
+      }
+    }
+    return subscribeOverviewProgress(apply)
+    /* Re-subscribing on a list change writes the new rows' styles at once. */
+  }, [mine, origin, panels.length, recent.length, onNew])
 
-  /* Open and still: take focus so Escape and a screen reader land inside. */
-  const settledOpen = mine && !dragging && !closing && p === 1
+  /* Open and at rest: take focus so Escape and a screen reader land inside. */
+  const settledOpen = mine && settled
   React.useEffect(() => {
     if (settledOpen) surfaceRef.current?.focus({ preventScroll: true })
   }, [settledOpen])
@@ -116,18 +180,19 @@ export function TabOverview({
 
   /* A pull up on the header folds it back, following the finger like the
      drag that opened it. */
-  const fold = React.useRef<{ id: number; y: number; t: number; v: number; py: number } | null>(null)
+  const fold = React.useRef<{ id: number; y: number; t: number; v: number; py: number; moving: boolean } | null>(null)
   const onHeaderDown = (e: React.PointerEvent) => {
     if (e.pointerType !== "touch" || closing) return
     if ((e.target as Element).closest("button")) return
     e.currentTarget.setPointerCapture(e.pointerId)
-    fold.current = { id: e.pointerId, y: e.clientY, t: e.timeStamp, v: 0, py: e.clientY }
+    fold.current = { id: e.pointerId, y: e.clientY, t: e.timeStamp, v: 0, py: e.clientY, moving: false }
   }
   const onHeaderMove = (e: React.PointerEvent) => {
     const f = fold.current
     if (!f || e.pointerId !== f.id) return
     const dy = e.clientY - f.y
-    if (dy > -8 && !overview.dragging) return
+    if (dy > -8 && !f.moving) return
+    f.moving = true
     const dt = e.timeStamp - f.t
     if (dt >= 32) {
       f.v = (e.clientY - f.py) / dt
@@ -141,21 +206,10 @@ export function TabOverview({
     if (!f || e.pointerId !== f.id) return
     fold.current = null
     // Upwards is negative clientY velocity, which is already "towards closed".
-    if (overview.dragging) releaseTabOverview(f.v)
+    if (f.moving) releaseTabOverview(f.v)
   }
 
   if (!mine) return null
-
-  const origin = overview.origin ?? fallbackOrigin()
-  const vw = window.innerWidth
-  const vh = window.innerHeight
-  const q = 1 - p
-  const radius = lerp(origin.height / 2, 0, p)
-  const clip = `inset(${origin.top * q}px ${(vw - origin.left - origin.width) * q}px ${(vh - origin.top - origin.height) * q}px ${origin.left * q}px round ${radius}px)`
-  const ease = dragging ? "none" : `${MORPH_MS}ms ${MORPH_EASE}`
-  /* The contents wait for the box to have room: invisible for the first part
-     of the pull, then rising in. */
-  const reveal = clamp01((p - 0.2) / 0.6)
 
   const pick = (panel: IDockviewPanel) => {
     panel.api.setActive()
@@ -165,9 +219,9 @@ export function TabOverview({
   return createPortal(
     <>
       <div
+        ref={scrimRef}
         aria-hidden
-        className="fixed inset-0 z-50 bg-black"
-        style={{ opacity: p * 0.35, transition: dragging ? "none" : `opacity ${ease}` }}
+        className="fixed inset-0 z-50 bg-black opacity-0"
         onClick={closeTabOverview}
       />
       <div
@@ -182,29 +236,24 @@ export function TabOverview({
           e.stopPropagation()
           closeTabOverview()
         }}
-        onTransitionEnd={(e) => {
-          if (e.target === e.currentTarget && e.propertyName === "clip-path" && closing) settledTabOverview()
-        }}
         className={cn(
-          "fixed inset-0 z-50 flex flex-col bg-background text-foreground outline-none",
-          closing && "pointer-events-none"
+          "fixed inset-0 z-50 flex flex-col overflow-hidden text-sidebar-foreground outline-none",
+          (closing || dragging) && "pointer-events-none"
         )}
-        style={{ clipPath: clip, transition: dragging ? "none" : `clip-path ${ease}`, willChange: "clip-path" }}
+        style={{ clipPath: "inset(50%)", willChange: "clip-path" }}
       >
+        <div ref={groundRef} aria-hidden className="absolute inset-0 bg-sidebar opacity-0" />
+        <div ref={contentRef} className="relative flex min-h-0 flex-1 flex-col will-change-transform">
         <div
-          className="flex shrink-0 touch-none items-center gap-2 px-3 pb-2"
-          style={{
-            paddingTop: "max(0.75rem, env(safe-area-inset-top))",
-            opacity: reveal,
-            transform: `translateY(${-16 * q}px)`,
-            transition: dragging ? "none" : `opacity ${ease}, transform ${ease}`,
-          }}
+          ref={headerRef}
+          className="pointer-events-auto flex shrink-0 touch-none items-center gap-2 px-3 pb-2 opacity-0"
+          style={{ paddingTop: "max(0.75rem, env(safe-area-inset-top))" }}
           onPointerDown={onHeaderDown}
           onPointerMove={onHeaderMove}
           onPointerUp={onHeaderUp}
           onPointerCancel={onHeaderUp}
         >
-          <h2 className="text-base font-semibold">Tabs</h2>
+          <h2 className="ps-1 text-base font-semibold">Tabs</h2>
           <Count>{panels.length}</Count>
           <div className="ml-auto flex items-center gap-1">
             {panels.length > 1 && (
@@ -227,65 +276,53 @@ export function TabOverview({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-4">
-          <div className="grid grid-cols-2 gap-2.5">
-            {panels.map((panel, i) => (
-              <OverviewCard
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-4">
+          <ul ref={listRef} className="flex flex-col gap-0.5" aria-label="Open tabs">
+            {panels.map((panel) => (
+              <OverviewRow
                 key={panel.id}
                 panel={panel}
-                lift={(1 - reveal) * (14 + Math.min(i, 8) * 6)}
-                reveal={reveal}
-                ease={ease}
-                dragging={dragging}
                 onPick={() => pick(panel)}
                 onClose={() => onClose(panel.id)}
               />
             ))}
-          </div>
+          </ul>
 
           {recent.length > 0 && (
-            <section
-              className="mt-5"
-              style={{ opacity: reveal, transition: dragging ? "none" : `opacity ${ease}` }}
-            >
-              <h3 className="flex h-8 items-center gap-2 px-1 text-xs font-medium text-muted-foreground">
-                <HistoryIcon className="size-4" />
+            <section ref={recentRef} className="mt-4 opacity-0">
+              <h3 className={GROUP_LABEL}>
+                <HistoryIcon />
                 Recent
               </h3>
-              <div className="flex flex-col gap-1">
+              <ul className="flex flex-col gap-0.5">
                 {recent.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => {
-                      closeTabOverview()
-                      onOpenThread(s.id)
-                    }}
-                    className="flex min-h-12 items-center gap-2.5 rounded-2xl px-3 text-left active:bg-muted"
-                  >
-                    <span className="flex size-4 shrink-0 items-center justify-center">
-                      <AgentIcon agentId={s.agentId} className="size-4" />
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-sm">{s.title || "Untitled thread"}</span>
-                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                      {relativeAge(activityAt(s))}
-                    </span>
-                  </button>
+                  <li key={s.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeTabOverview()
+                        onOpenThread(s.id)
+                      }}
+                      className={cn(ROW, "pr-3")}
+                    >
+                      <ChatPanelIcon agentId={s.agentId} projectId={s.projectId} className="size-4" />
+                      <span className="min-w-0 flex-1 truncate">{s.title || "Untitled thread"}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                        {relativeAge(activityAt(s))}
+                      </span>
+                    </button>
+                  </li>
                 ))}
-              </div>
+              </ul>
             </section>
           )}
         </div>
 
         {onNew && (
           <div
-            className="shrink-0 border-t border-border/60 px-3 pt-2"
-            style={{
-              paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))",
-              opacity: reveal,
-              transform: `translateY(${24 * q}px)`,
-              transition: dragging ? "none" : `opacity ${ease}, transform ${ease}`,
-            }}
+            ref={footerRef}
+            className="shrink-0 border-t border-sidebar-border px-3 pt-2 opacity-0"
+            style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}
           >
             <Button
               variant="secondary"
@@ -301,26 +338,19 @@ export function TabOverview({
             </Button>
           </div>
         )}
+        </div>
       </div>
     </>,
     document.body
   )
 }
 
-function OverviewCard({
+function OverviewRow({
   panel,
-  lift,
-  reveal,
-  ease,
-  dragging,
   onPick,
   onClose,
 }: {
   panel: IDockviewPanel
-  lift: number
-  reveal: number
-  ease: string
-  dragging: boolean
   onPick: () => void
   onClose: () => void
 }) {
@@ -331,44 +361,44 @@ function OverviewCard({
   const status = usePanelStatus(panel.id)
   const pinned = usePanelPinned(panel.id)
   const active = panel.api.isActive
+  const waiting = status?.tone === "attention"
   return (
-    <div
-      className={cn(
-        "relative flex min-h-28 flex-col rounded-2xl bg-card ring-1 ring-border transition-shadow",
-        active && "ring-2 ring-primary"
-      )}
-      style={{
-        opacity: reveal,
-        transform: `translateY(${lift}px)`,
-        transition: dragging ? "none" : `opacity ${ease}, transform ${ease}`,
-      }}
-    >
+    /* Its opacity and offset are the morph's, written by the surface. */
+    <li className="relative opacity-0">
       <button
         type="button"
         aria-current={active ? "true" : undefined}
+        aria-label={status ? `${title}, ${status.label}` : title}
         onClick={onPick}
-        className="flex min-w-0 flex-1 flex-col gap-2 rounded-2xl p-3 pr-10 text-left active:bg-muted"
+        className={cn(
+          ROW,
+          "pr-12",
+          active && "bg-sidebar-accent font-medium text-sidebar-accent-foreground",
+          /* The sidebar's wash for a thread waiting on the reader; the active
+             row keeps its own selected ground. */
+          !active && waiting && "bg-warning/10 active:bg-warning/15"
+        )}
       >
-        <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-muted">
-          {descriptor ? (
-            <PanelIcon panel={descriptor} className="size-4" />
-          ) : (
-            Icon && <Icon className="size-4 text-muted-foreground" />
+        {descriptor ? <PanelIcon panel={descriptor} className="size-4" /> : Icon && <Icon className="text-muted-foreground" />}
+        {/* The status is the title's colour, as on a sidebar row: amber while
+            it waits on you, a shimmer while a turn runs. A stopped or dirty
+            tab keeps the quiet dot after it. */}
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate",
+            waiting && "text-warning",
+            status?.tone === "running" && "harness-shimmer"
           )}
-        </span>
-        <span className={cn("line-clamp-3 text-sm font-medium", status?.tone === "running" && "harness-shimmer")}>
+        >
           {title}
         </span>
-        {status && (
-          <span className="mt-auto flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-            <PanelStatusDot status={status} aria-hidden role={undefined} />
-            <span className="truncate">{status.label}</span>
-          </span>
+        {status && status.tone !== "attention" && (
+          <PanelStatusDot status={status} aria-hidden role={undefined} />
         )}
       </button>
-      {/* Beside the card's button, not inside it: closing never switches. */}
+      {/* Beside the row's button, not inside it: closing never switches. */}
       {pinned ? (
-        <span className="absolute top-1.5 right-1.5 flex size-9 items-center justify-center">
+        <span className="pointer-events-none absolute inset-y-0 right-1 flex w-10 items-center justify-center">
           <PinIcon aria-label="Pinned" className="size-3.5 text-muted-foreground" />
         </span>
       ) : (
@@ -377,11 +407,11 @@ function OverviewCard({
           size="icon"
           aria-label={`Close ${title}`}
           onClick={onClose}
-          className="absolute top-1 right-1 text-muted-foreground"
+          className="absolute top-1/2 right-1 size-9 -translate-y-1/2 rounded-md text-muted-foreground hover:bg-sidebar-border"
         >
           <XIcon />
         </Button>
       )}
-    </div>
+    </li>
   )
 }

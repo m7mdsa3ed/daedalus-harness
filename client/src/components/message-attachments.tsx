@@ -1,5 +1,5 @@
 import * as React from "react"
-import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ImageOffIcon } from "lucide-react"
+import { DownloadIcon, ImageOffIcon, Maximize2Icon } from "lucide-react"
 
 import {
   Attachment,
@@ -11,8 +11,8 @@ import {
   AttachmentTitle,
 } from "@/components/ui/attachment"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { fileExtension, fileGlyph, useAttachmentBlob } from "@/components/composer-attachments"
+import { ImageLightbox } from "@/components/image-lightbox"
 import { downloadAttachment, formatBytes } from "@/lib/attachments"
 import { reportError } from "@/lib/errors"
 import { useServer } from "@/lib/server-context"
@@ -61,7 +61,16 @@ export function MessageAttachments({ attachments }: { attachments: Ref[] }) {
       {images.length > 0 && <ImageMosaic images={images} onOpen={setViewing} onUrl={onUrl} />}
       {files.length > 0 && <FileList files={files} />}
       {images.length > 0 && (
-        <Lightbox images={images} urls={urls} index={viewing} onIndex={setViewing} />
+        <ImageLightbox
+          items={images.map((image) => ({
+            id: image.id,
+            name: image.name,
+            size: image.size,
+            src: image.inlineData ?? urls[image.id],
+          }))}
+          index={viewing}
+          onIndex={setViewing}
+        />
       )}
     </div>
   )
@@ -146,131 +155,37 @@ function ImageTile({
       onClick={onOpen}
       title={image.name}
       aria-label={more > 0 ? `Open ${image.name} and ${more} more` : `Open ${image.name}`}
-      className={cn(box, "relative shrink-0 overflow-hidden transition-opacity hover:opacity-90")}
+      className={cn(
+        box,
+        "group/img relative shrink-0 cursor-zoom-in overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+      )}
     >
       <img
         src={src}
         alt={image.name}
-        className={single ? "max-h-72 w-auto max-w-full object-contain" : "size-full object-cover"}
+        draggable={false}
+        className={cn(
+          "transition-transform duration-300 ease-surface group-hover/img:scale-[1.03] motion-reduce:transition-none",
+          single ? "max-h-72 w-auto max-w-full object-contain" : "size-full object-cover"
+        )}
       />
-      {more > 0 && (
+      {more > 0 ? (
         <span className="absolute inset-0 flex items-center justify-center bg-black/55 text-lg font-medium text-white">
           +{more}
         </span>
+      ) : (
+        /* Says "this opens bigger" where a pointer can hover; a touch reader
+           taps a picture to open it anyway. */
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-0 flex items-end justify-end bg-linear-to-t from-black/35 via-transparent to-transparent p-1.5 opacity-0 transition-opacity group-hover/img:opacity-100 group-focus-visible/img:opacity-100"
+        >
+          <span className="flex size-6 items-center justify-center rounded-full bg-black/60 text-white">
+            <Maximize2Icon className="size-3" />
+          </span>
+        </span>
       )}
     </button>
-  )
-}
-
-/**
- * Every image in the message, one at a time, with the arrows (and the arrow
- * keys) walking between them. One dialog for the message rather than one per
- * tile, so paging is a state change and not a close-and-reopen.
- */
-function Lightbox({
-  images,
-  urls,
-  index,
-  onIndex,
-}: {
-  images: Ref[]
-  urls: Record<string, string>
-  index: number | null
-  onIndex: (index: number | null) => void
-}) {
-  const settings = useServer()
-  const image = index === null ? undefined : images[index]
-  const many = images.length > 1
-  const step = (by: number) =>
-    index !== null && onIndex((index + by + images.length) % images.length)
-  return (
-    <Dialog open={image !== undefined} onOpenChange={(open) => !open && onIndex(null)}>
-      <DialogContent
-        className="w-auto max-w-[min(64rem,calc(var(--float-w)-2rem))] gap-2 p-2 ring-edge-float"
-        onKeyDown={(event) => {
-          if (!many) return
-          if (event.key === "ArrowLeft") step(-1)
-          else if (event.key === "ArrowRight") step(1)
-          else return
-          event.preventDefault()
-        }}
-      >
-        {image && (
-          <>
-            <DialogTitle className="sr-only">{image.name}</DialogTitle>
-            <div className="relative flex items-center justify-center">
-              <LightboxImage key={image.id} image={image} known={urls[image.id]} />
-              {many && (
-                <>
-                  <Button
-                    variant="secondary"
-                    size="icon"
-                    aria-label="Previous image"
-                    onClick={() => step(-1)}
-                    className="absolute left-2 rounded-full opacity-80 hover:opacity-100"
-                  >
-                    <ChevronLeftIcon />
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="icon"
-                    aria-label="Next image"
-                    onClick={() => step(1)}
-                    className="absolute right-2 rounded-full opacity-80 hover:opacity-100"
-                  >
-                    <ChevronRightIcon />
-                  </Button>
-                </>
-              )}
-            </div>
-            <div className="flex min-w-0 items-center gap-2 px-1 text-sm text-muted-foreground">
-              <span className="min-w-0 flex-1 truncate" title={image.name}>
-                <span className="font-medium text-foreground">{image.name}</span> ·{" "}
-                {formatBytes(image.size)}
-              </span>
-              {many && (
-                <span className="tabular-nums">
-                  {(index ?? 0) + 1} / {images.length}
-                </span>
-              )}
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={`Download ${image.name}`}
-                onClick={() =>
-                  void downloadAttachment(settings, image).catch((err) =>
-                    reportError(err, `Couldn't download ${image.name}`)
-                  )
-                }
-              >
-                <DownloadIcon />
-              </Button>
-            </div>
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-/** An image the mosaic folded away has not been fetched yet — this is its
-    one fetch. One the mosaic drew is reused as it is. */
-function LightboxImage({ image, known }: { image: Ref; known?: string }) {
-  const fetched = useAttachmentBlob(image.inlineData || known ? null : image.id)
-  const src = image.inlineData ?? known ?? fetched.url
-  if (!src) {
-    return (
-      <div className="flex size-64 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
-        {fetched.failed ? <ImageOffIcon className="size-6" /> : null}
-      </div>
-    )
-  }
-  return (
-    <img
-      src={src}
-      alt={image.name}
-      className="max-h-[calc(var(--float-h)-5rem)] w-auto rounded-2xl object-contain"
-    />
   )
 }
 

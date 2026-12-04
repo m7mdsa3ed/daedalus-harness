@@ -1128,6 +1128,7 @@ export const Composer = React.memo(function Composer({
           delivery={delivery}
           onRemoveAttachment={files.remove}
           onRetryAttachment={files.retry}
+          onReplaceAttachment={files.replace}
         />
         {/* Says what the box is showing and how to get back out of it — without
             it, a recalled prompt is indistinguishable from one you typed. */}

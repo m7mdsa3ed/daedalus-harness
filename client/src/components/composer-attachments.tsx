@@ -13,6 +13,8 @@ import {
   LinkIcon,
   MessageSquareQuoteIcon,
   PaperclipIcon,
+  PencilIcon,
+  Trash2Icon,
   RotateCwIcon,
   XIcon,
   type LucideIcon,
@@ -30,6 +32,8 @@ import {
   AttachmentTrigger,
 } from "@/components/ui/attachment"
 import { Button } from "@/components/ui/button"
+import { ImageEditor } from "@/components/image-editor"
+import { ImageLightbox } from "@/components/image-lightbox"
 import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { Spinner } from "@/components/ui/spinner"
 import { resolveDelivery } from "@daedalus/delivery"
@@ -128,12 +132,30 @@ export function ComposerAttachments({
   delivery,
   onRemoveAttachment,
   onRetryAttachment,
+  onReplaceAttachment,
 }: {
   attachments: DraftAttachment[]
   delivery: AttachmentDelivery
   onRemoveAttachment: (id: string) => void
   onRetryAttachment: (id: string) => void
+  /** An edited image in place of the one it was made from. */
+  onReplaceAttachment: (id: string, file: File) => void
 }) {
+  /* Ready images only: an upload in flight has no bytes to show yet. */
+  const images = attachments.filter((entry) => entry.mimeType.startsWith("image/") && entry.status === "ready")
+  const [viewing, setViewing] = React.useState<number | null>(null)
+  const [editing, setEditing] = React.useState<string | null>(null)
+  /* Each tile fetched its own bytes; the viewer and the editor reuse them. */
+  const [urls, setUrls] = React.useState<Record<string, string>>({})
+  const onUrl = React.useCallback(
+    (id: string, url: string) => setUrls((prev) => (prev[id] === url ? prev : { ...prev, [id]: url })),
+    []
+  )
+  const edited = editing ? attachments.find((entry) => entry.id === editing) : undefined
+  const open = (id: string) => {
+    const index = images.findIndex((entry) => entry.id === id)
+    if (index >= 0) setViewing(index)
+  }
   if (attachments.length === 0) return null
   const label = `${attachments.length} file${attachments.length === 1 ? "" : "s"}`
   const total = attachments.reduce((sum, entry) => sum + entry.size, 0)
@@ -177,6 +199,9 @@ export function ComposerAttachments({
               delivery={delivery}
               onRemove={() => onRemoveAttachment(entry.id)}
               onRetry={() => onRetryAttachment(entry.id)}
+              onOpen={() => open(entry.id)}
+              onEdit={() => setEditing(entry.id)}
+              onUrl={onUrl}
             />
           ) : (
             <FileChip
@@ -189,6 +214,54 @@ export function ComposerAttachments({
           )
         )}
       </div>
+      <ImageLightbox
+        items={images.map((entry) => ({ id: entry.id, name: entry.name, size: entry.size, src: urls[entry.id] }))}
+        index={viewing !== null && viewing < images.length ? viewing : null}
+        onIndex={setViewing}
+        actions={(item) => (
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-white/85 hover:bg-white/10 hover:text-white"
+              onClick={() => {
+                setViewing(null)
+                setEditing(item.id)
+              }}
+            >
+              <PencilIcon data-icon="inline-start" />
+              Edit
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="text-white/85 hover:bg-white/10 hover:text-white"
+              aria-label={`Remove ${item.name}`}
+              title="Remove from the message"
+              onClick={() => {
+                const left = images.length - 1
+                setViewing(left === 0 || viewing === null ? null : Math.min(viewing, left - 1))
+                onRemoveAttachment(item.id)
+              }}
+            >
+              <Trash2Icon />
+            </Button>
+          </>
+        )}
+      />
+      {edited && urls[edited.id] && (
+        <ImageEditor
+          key={edited.id}
+          src={urls[edited.id]}
+          name={edited.name}
+          mimeType={edited.mimeType}
+          onCancel={() => setEditing(null)}
+          onSave={(file) => {
+            setEditing(null)
+            onReplaceAttachment(edited.id, file)
+          }}
+        />
+      )}
     </ComposerStripItem>
   )
 }
@@ -305,13 +378,22 @@ function ImageTile({
   delivery,
   onRemove,
   onRetry,
+  onOpen,
+  onEdit,
+  onUrl,
 }: {
   attachment: DraftAttachment
   delivery: AttachmentDelivery
   onRemove: () => void
   onRetry: () => void
+  onOpen: () => void
+  onEdit: () => void
+  onUrl: (id: string, url: string) => void
 }) {
   const thumb = useAttachmentUrl(attachment.status === "ready" ? attachment.id : null)
+  React.useEffect(() => {
+    if (thumb) onUrl(attachment.id, thumb)
+  }, [thumb, attachment.id, onUrl])
   const outcome = forecast(attachment, delivery)
   const failed = attachment.status === "error"
   const title = failed
@@ -319,17 +401,28 @@ function ImageTile({
     : outcome
       ? `${attachment.name} · ${formatBytes(attachment.size)} — ${outcome.reason}`
       : attachment.name
+  /* Corner controls: shown on hover or focus where a pointer can hover,
+     always on touch where it cannot. */
+  const corner =
+    "absolute flex size-5 items-center justify-center rounded-full bg-background/90 text-foreground shadow-sm opacity-0 transition-opacity group-hover/tile:opacity-100 focus-visible:opacity-100 group-focus-within/tile:opacity-100 pointer-coarse:size-6 pointer-coarse:opacity-100"
   return (
     <div
       data-slot="attachment"
       title={title}
       className={cn(
-        "group/tile relative size-14 shrink-0 overflow-hidden rounded-2xl border bg-muted",
+        "group/tile relative size-16 shrink-0 overflow-hidden rounded-2xl border bg-muted",
         failed && "border-destructive/40 bg-destructive/10 text-destructive"
       )}
     >
       {thumb ? (
-        <img src={thumb} alt={attachment.name} className="size-full object-cover" />
+        <button
+          type="button"
+          onClick={onOpen}
+          aria-label={`Preview ${attachment.name}`}
+          className="block size-full cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        >
+          <img src={thumb} alt={attachment.name} draggable={false} className="size-full object-cover" />
+        </button>
       ) : (
         <div className="flex size-full items-center justify-center text-muted-foreground">
           {attachment.status === "uploading" ? <Spinner /> : <ImageIcon className="size-5" />}
@@ -346,15 +439,26 @@ function ImageTile({
         </button>
       )}
       {outcome && outcome.delivery === "link" && (
-        <span className="absolute bottom-2 left-2 flex size-5 items-center justify-center rounded-full bg-background/90 text-muted-foreground">
+        <span className="pointer-events-none absolute bottom-1.5 left-1.5 flex size-5 items-center justify-center rounded-full bg-background/90 text-muted-foreground">
           <LinkIcon className="size-3" />
         </span>
+      )}
+      {thumb && (
+        <button
+          type="button"
+          onClick={onEdit}
+          aria-label={`Edit ${attachment.name}`}
+          title="Crop, rotate, mark up"
+          className={cn(corner, "right-1.5 bottom-1.5")}
+        >
+          <PencilIcon className="size-3" />
+        </button>
       )}
       <button
         type="button"
         onClick={onRemove}
         aria-label={`Remove ${attachment.name}`}
-        className="absolute top-2 right-2 flex size-5 items-center justify-center rounded-full bg-background/90 text-foreground opacity-0 transition-opacity group-hover/tile:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+        className={cn(corner, "top-1.5 right-1.5")}
       >
         <XIcon className="size-3" />
       </button>

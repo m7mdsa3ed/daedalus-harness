@@ -152,6 +152,36 @@ export function useComposerAttachments(sessionId: string) {
     [upload]
   )
 
+  /** An edited image takes the place of the one it was made from: a new row
+      under a new id (the upload is idempotent on content, so the old id cannot
+      carry new bytes), in the same spot in the pile, and the old row goes.
+      Not saved to the library — the original already was. */
+  const replace = React.useCallback(
+    (id: string, file: File) => {
+      const next = uuid()
+      files.current.set(next, file)
+      started.current.add(next)
+      setAttachments((prev) =>
+        prev.map((entry) =>
+          entry.id === id
+            ? {
+                id: next,
+                name: file.name || entry.name,
+                mimeType: file.type || entry.mimeType,
+                size: file.size,
+                status: "uploading" as const,
+              }
+            : entry
+        )
+      )
+      files.current.delete(id)
+      started.current.delete(id)
+      upload(next, file)
+      void deleteAttachment(settings, id).catch(() => {})
+    },
+    [settings, upload]
+  )
+
   /** Sent: the rows belong to the thread now, so nothing is deleted — only
       forgotten here. */
   const clear = React.useCallback(() => {
@@ -179,5 +209,5 @@ export function useComposerAttachments(sessionId: string) {
     [attachments]
   )
 
-  return { attachments, ready, uploading, add, addFromLibrary, remove, retry, clear, restore }
+  return { attachments, ready, uploading, add, addFromLibrary, remove, retry, replace, clear, restore }
 }
