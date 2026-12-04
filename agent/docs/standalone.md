@@ -45,6 +45,7 @@ template works either way).
 | `DAEDALUS_AGENT_MODEL_PROMPTS_FILE` | Path to a JSON file mapping model ids to instruction text (`{version: 1, entries: [{match, prompt}]}`), re-read every turn — see [prompting.md](./prompting.md). The harness writes this from its library; standalone, hand-write or script it. | none (built-in family calibrations stand alone) |
 | `DAEDALUS_AGENT_PROJECT_INSTRUCTIONS` | `0` to stop reading `AGENTS.md` / `CLAUDE.md` from the workspace. | on |
 | `DAEDALUS_AGENT_PROMPT_CACHE_KEY` | `0` to stop sending `prompt_cache_key` (the session id) — the affinity hint that keeps a thread's steps on one backend, so its prefix cache stays warm. Turn it off only for an upstream that rejects unknown body fields. | on |
+| `DAEDALUS_AGENT_MAX_STEPS` | How many model steps one turn may take before it stops as `max_turn_requests`. `0` lifts the cap, so a turn keeps stepping until the model finishes on its own. | `100` |
 | `DAEDALUS_AGENT_HOME` | Where transcripts live. | `~/.daedalus-agent` |
 
 **Only OpenAI-compatible endpoints.** There is no Anthropic-messages path and no

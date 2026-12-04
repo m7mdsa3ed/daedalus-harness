@@ -52,7 +52,8 @@ export interface TurnDeps {
   clientCaps: () => acp.ClientCapabilities | null;
 }
 
-const MAX_STEPS = 100;
+/* The step cap is the profile's (`DAEDALUS_AGENT_MAX_STEPS`, default 100,
+   `0` meaning no cap) and is read off `env.maxSteps` per turn. */
 /* A summary that is itself near the window buys nothing, and a turn that
    re-crosses the threshold after every step would otherwise compact forever —
    each cycle burning a whole step to ask the same summarizer. */
@@ -288,6 +289,9 @@ export async function handlePrompt(
        boundary to request the same answer again. */
     let midTurnCompactions = 0;
     let compactionDead = false;
+    /* A profile may lift the step cap (`DAEDALUS_AGENT_MAX_STEPS`, `0` meaning
+       none): read once here, and every boundary below asks the same figure. */
+    const maxSteps = deps.env.maxSteps;
 
     for (;;) {
       const msgsBefore = session.messages.length;
@@ -321,7 +325,7 @@ export async function handlePrompt(
       let compactManual = false;
       /* How many model steps this attempt took, read off the messages the turn
          kept (one assistant message per step). Checked at the late-steer
-         boundary below against the same `MAX_STEPS` the stream is stopped at,
+         boundary below against the same cap the stream is stopped at,
          so a thought that arrives at the ceiling waits for the next turn
          instead of driving a step past the cap. */
       let stepsTaken = 0;
@@ -399,7 +403,7 @@ export async function handlePrompt(
           abortSignal: abort.signal,
           maxRetries: 0,
           stopWhen: [
-            stepCountIs(MAX_STEPS),
+            ...(maxSteps > 0 ? [stepCountIs(maxSteps)] : []),
             /* The step boundary is the only place a mid-turn compaction can
                happen, so asking for one is what ends the attempt there. */
             () => compactMidTurn,
@@ -507,7 +511,7 @@ export async function handlePrompt(
            reasons they have always been — a run must not fail on them. */
         const finishFailure =
           outcome.error === undefined && session.holdOnError
-            ? failedFinish(outcome.finishReason, stepsTaken >= MAX_STEPS)
+            ? failedFinish(outcome.finishReason, maxSteps > 0 && stepsTaken >= maxSteps ? maxSteps : false)
             : undefined;
         if (outcome.error !== undefined || finishFailure) {
           failure = outcome.error ?? finishFailure;
@@ -546,7 +550,7 @@ export async function handlePrompt(
 
           let stopReason: acp.StopReason = outcome.aborted
             ? "cancelled"
-            : outcome.finishReason === "tool-calls" && stepsTaken >= MAX_STEPS
+            : outcome.finishReason === "tool-calls" && maxSteps > 0 && stepsTaken >= maxSteps
               ? "max_turn_requests"
               : mapFinishReason(outcome.finishReason);
 
@@ -559,7 +563,7 @@ export async function handlePrompt(
              one bound is the step cap: at the last step the loop has nowhere
              left to send it, and the `finally` below keeps it as context for
              the next turn rather than dropping it. */
-          const late = abort.signal.aborted || stepsTaken >= MAX_STEPS ? [] : drainSteers();
+          const late = abort.signal.aborted || (maxSteps > 0 && stepsTaken >= maxSteps) ? [] : drainSteers();
           if (late.length > 0) {
             attempt = 0;
             continue;
@@ -1368,7 +1372,7 @@ async function runSubagent(
         tools,
         abortSignal: session.abort?.signal,
         maxRetries: 0,
-        stopWhen: stepCountIs(MAX_STEPS),
+        stopWhen: deps.env.maxSteps > 0 ? stepCountIs(deps.env.maxSteps) : () => false,
         reasoning: session.effort ?? undefined,
         maxOutputTokens: deps.env.maxOutputTokens ?? undefined,
         repairToolCall: makeRepairToolCall({ readFiles: session.readFiles }),
@@ -2011,12 +2015,12 @@ function firstLine(text: string): string | null {
  * they are ACP stop reasons, and honest ones — but they are both "this model
  * would not finish this", which is a thing a reader can fix by moving off it.
  */
-function failedFinish(reason: string, stepCapped = false): Error | undefined {
+function failedFinish(reason: string, stepCapped: false | number = false): Error | undefined {
   switch (reason) {
     case "tool-calls":
       /* The loop was cut by the step cap while the model still wanted tools:
          unfinished work, which used to end as a clean `end_turn`. */
-      return stepCapped ? new Error(`the turn hit the ${MAX_STEPS}-step limit before the work was done`) : undefined;
+      return stepCapped !== false ? new Error(`the turn hit the ${stepCapped}-step limit before the work was done`) : undefined;
     case "error":
       return new Error("the model provider ended the step with an error");
     case "content-filter":

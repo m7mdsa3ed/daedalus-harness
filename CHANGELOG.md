@@ -11,6 +11,12 @@ goes under `## [Unreleased]`, in a section for today. The server parses this
 file for `GET /api/meta` (Settings › General shows it), and reads it line by
 line: keep each bullet on a single line.
 
+## [Unreleased]
+
+### 2026-12-04
+
+- **The Daedalus agent's 100-step turn cap is now a setting, and `DAEDALUS_AGENT_MAX_STEPS=0` removes it.** `env.ts` reads the new key into `AgentEnv.maxSteps` (`0` meaning no cap, unset or unreadable meaning 100), and `turn.ts` reads it once per turn in place of the hardcoded `MAX_STEPS` — `stopWhen` is only given `stepCountIs(maxSteps)` when the cap is above zero, so a capless turn ends when the model finishes on its own rather than at a boundary, while the late-steer drain, the compaction boundary and the `max_turn_requests` finish still ask the same figure, and `failedFinish` names the cap it actually hit.
+
 ## [0.3.1] - 2026-12-03
 
 ### 2026-12-03

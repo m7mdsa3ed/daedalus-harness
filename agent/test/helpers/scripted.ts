@@ -47,6 +47,7 @@ export function testEnv(overrides: Partial<AgentEnv> = {}): AgentEnv {
        what the agent has — which is what the subagent tests exercise. */
     subagents: "local",
     goalMaxIterations: 25,
+    maxSteps: 100,
     modelPromptsFile: null,
     home: mkdtempSync(join(tmpdir(), "daedalus-agent-test-")),
     ...overrides,

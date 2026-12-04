@@ -786,3 +786,34 @@ console.log("turn.test.ts passed");
   });
   console.log("turn: step ids ok");
 }
+
+// --- the step cap: `maxSteps` bounds a turn, and 0 lifts it entirely ---
+{
+  const steps = (id: string) => toolCallScript("bash", { command: "true" }, { id });
+  const capped = buildAgentApp({
+    env: testEnv({ maxSteps: 2 }),
+    makeModel: scriptedModel([steps("a"), steps("b"), steps("c")]),
+  });
+  const { app: client } = makeClient();
+  await connectPair(capped, client, async (ctx) => {
+    await initialize(ctx);
+    const { sessionId } = await ctx.request("session/new", { cwd, mcpServers: [] });
+    await ctx.request("session/set_mode", { sessionId, modeId: "bypassPermissions" });
+    const response = await ctx.request("session/prompt", { sessionId, prompt: promptOf("go") });
+    assert.equal(response.stopReason, "max_turn_requests", "two steps is the cap");
+  });
+
+  const open = buildAgentApp({
+    env: testEnv({ maxSteps: 0 }),
+    makeModel: scriptedModel([steps("a"), steps("b"), steps("c"), textScript("finished ")]),
+  });
+  const pair = makeClient();
+  await connectPair(open, pair.app, async (ctx) => {
+    await initialize(ctx);
+    const { sessionId } = await ctx.request("session/new", { cwd, mcpServers: [] });
+    await ctx.request("session/set_mode", { sessionId, modeId: "bypassPermissions" });
+    const response = await ctx.request("session/prompt", { sessionId, prompt: promptOf("go") });
+    assert.equal(response.stopReason, "end_turn", "no cap, so the model ends the turn itself");
+  });
+  console.log("turn: step cap ok");
+}

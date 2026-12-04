@@ -101,6 +101,10 @@ export interface AgentEnv {
       `0` turns the continuation off: the goal is still tracked and the model
       still has `get_goal`/`update_goal`, but a run that stops ends the prompt. */
   goalMaxIterations: number;
+  /** How many model steps one turn may take before it stops as
+      `max_turn_requests` (`DAEDALUS_AGENT_MAX_STEPS`, default 100). `0` lifts
+      the cap: a turn keeps stepping until the model finishes on its own. */
+  maxSteps: number;
   home: string;
 }
 
@@ -125,6 +129,14 @@ function goalCap(v: string | undefined): number {
   const s = str(v);
   const n = s === null ? NaN : Math.floor(Number(s));
   return Number.isFinite(n) && n >= 0 ? n : 25;
+}
+
+/** The step cap: a whole number, `0` meaning no cap; unset or unreadable is
+    the default. */
+function stepCap(v: string | undefined): number {
+  const s = str(v);
+  const n = s === null ? NaN : Math.floor(Number(s));
+  return Number.isFinite(n) && n >= 0 ? n : 100;
 }
 
 /* A malformed map is treated as an absent one: the window falls back to the
@@ -224,6 +236,7 @@ export function readEnv(env: NodeJS.ProcessEnv = process.env): AgentEnv {
     codeMode: ["1", "true", "on"].includes((str(env.DAEDALUS_AGENT_CODE_MODE) ?? "").toLowerCase()),
     subagents: (["harness", "off", "local"] as const).find((v) => v === str(env.DAEDALUS_AGENT_SUBAGENTS)) ?? "local",
     goalMaxIterations: goalCap(env.DAEDALUS_AGENT_GOAL_MAX_ITERATIONS),
+    maxSteps: stepCap(env.DAEDALUS_AGENT_MAX_STEPS),
     home: str(env.DAEDALUS_AGENT_HOME) ?? join(homedir(), ".daedalus-agent"),
   };
 }
