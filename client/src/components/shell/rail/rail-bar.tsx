@@ -354,7 +354,13 @@ export function RailBar({
             {brandMark}
           </div>
         </SidebarHeader>
-        <div className="no-scrollbar flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-y-auto overscroll-contain px-2 py-2">
+        {/* `data-rail-scroll` is the fade (`index.css`): the column is the one
+            thing that scrolls, so it is the box that gets masked, and a rail
+            that fits wears no mask at all. */}
+        <div
+          data-rail-scroll
+          className="no-scrollbar flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-y-auto overscroll-contain px-2 py-2"
+        >
           {items}
         </div>
         <div className="flex shrink-0 flex-col items-center gap-1 border-t border-sidebar-border px-2 pt-2 pb-2">
@@ -382,7 +388,10 @@ export function RailBar({
       )}
     >
       {brandMark}
-      <div className="no-scrollbar flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto overscroll-contain px-1">
+      <div
+        data-rail-scroll="x"
+        className="no-scrollbar flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto overscroll-contain px-1"
+      >
         {items}
       </div>
       {newItem}

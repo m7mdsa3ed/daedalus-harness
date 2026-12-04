@@ -17,6 +17,10 @@ line: keep each bullet on a single line.
 
 - **The Daedalus agent's 100-step turn cap is now a setting, and `DAEDALUS_AGENT_MAX_STEPS=0` removes it.** `env.ts` reads the new key into `AgentEnv.maxSteps` (`0` meaning no cap, unset or unreadable meaning 100), and `turn.ts` reads it once per turn in place of the hardcoded `MAX_STEPS` — `stopWhen` is only given `stepCountIs(maxSteps)` when the cap is above zero, so a capless turn ends when the model finishes on its own rather than at a boundary, while the late-steer drain, the compaction boundary and the `max_turn_requests` finish still ask the same figure, and `failedFinish` names the cap it actually hit.
 
+### 2026-12-03
+
+- **The rail fades its edges the way the tab strip does, so a column of projects that scrolls says there is more of it.** The vertical rail's mark column (`rail-bar.tsx`) and the phone's bottom bar carry a new `data-rail-scroll` attribute, and `index.css` masks that box from two registered lengths (`--rail-fade-start`/`--rail-fade-end`) animated by `scroll(self)`/`scroll(self inline)` over the first and last 1.25rem of travel — no scroll listener and no component state, and a rail that fits inside its column has no scroll timeline, so both lengths stay 0 and nothing is masked. Longhands only, never the `animation` shorthand, for the reason the tab strip states: folded together with `animation-timeline` it is a declaration Chromium drops. The mask is on the scrolling column rather than the `<nav>`, so the brand row and the footer's controls stay whole at both ends.
+
 ## [0.3.1] - 2026-12-03
 
 ### 2026-12-03

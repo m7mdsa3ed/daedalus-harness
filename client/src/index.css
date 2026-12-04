@@ -3341,6 +3341,86 @@ html .dv-tab {
   }
 }
 
+/* The rail's fade, the tab strip's own bargain turned upright ("A fade at
+   whichever edge has more tabs past it", above): scroll-driven, so no listener
+   and no state on the component, and a rail that does not overflow has no
+   scroll timeline, so both lengths stay at their initial 0 and nothing is
+   masked. It goes on the *column that scrolls*, never on the nav: the brand's
+   row and the footer's controls are outside it and stay whole at both ends.
+
+   1.25rem rather than the strip's 1.5rem, because this axis is a 40px mark and
+   not a 9rem tab: the column's own 8px of padding is what the fade eats first,
+   so at rest the first and last mark keep their edge and only a scroll moves
+   one under it. */
+@property --rail-fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --rail-fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes rail-fade-start {
+  to { --rail-fade-start: 1.25rem; }
+}
+@keyframes rail-fade-end {
+  from { --rail-fade-end: 1.25rem; }
+  to { --rail-fade-end: 0px; }
+}
+/* Longhands and never the shorthand, for the reason the strip spells out: a
+   shorthand folded together with `animation-timeline` is a declaration
+   Chromium drops, and the fade would simply never run.
+   The whole block is behind `@supports` because the alternative on a browser
+   with no scroll timelines is worse than no fade: `animation-fill-mode: both`
+   over a zero-length animation applies each keyframe's end state, so the edges
+   would sit permanently faded on a rail that fits. Here they simply are not
+   masked. */
+@supports (animation-timeline: scroll()) {
+[data-rail-scroll] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 var(--rail-fade-start),
+    #000 calc(100% - var(--rail-fade-end)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 var(--rail-fade-start),
+    #000 calc(100% - var(--rail-fade-end)),
+    transparent
+  );
+  animation-name: rail-fade-start, rail-fade-end;
+  animation-timing-function: linear;
+  animation-fill-mode: both;
+  animation-timeline: scroll(self), scroll(self);
+  animation-range-start: 0, calc(100% - 1.25rem);
+  animation-range-end: 1.25rem, 100%;
+}
+/* The phone's bottom bar is the same rail lying down, so it gets the same fade
+   across its own axis. */
+[data-rail-scroll="x"] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--rail-fade-start),
+    #000 calc(100% - var(--rail-fade-end)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--rail-fade-start),
+    #000 calc(100% - var(--rail-fade-end)),
+    transparent
+  );
+  animation-timeline: scroll(self inline), scroll(self inline);
+}
+}
+
 /* No scrollbar on the strip: dockview draws its own thumb (`.dv-scrollbar`)
    over the tabs. The wheel, a touchpad and the tab list still scroll/jump. */
 html .dv-tabs-and-actions-container .dv-scrollbar {
