@@ -129,6 +129,11 @@ export function readSearchEnv(env: NodeJS.ProcessEnv): SearchProvider {
     baseUrl: base,
     apiKey: env.WEB_SEARCH_API_TOKEN ?? "",
     maxResults: Number(env.WEB_SEARCH_MAX_RESULTS) || 0,
+    // `custom` only: its gateway routes `/v1/search` and `/v1/web/fetch` by
+    // model id and answers 400 to a request that names none.
+    ...(kind === "custom"
+      ? { searchModel: env.WEB_SEARCH_MODEL ?? "", fetchModel: env.WEB_FETCH_MODEL ?? "" }
+      : {}),
   };
 }
 

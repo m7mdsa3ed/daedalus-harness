@@ -28,7 +28,7 @@ mkdirSync(DATA, { recursive: true });
 
 const { websearchServer, mcpServersFor } = await import("../src/sessions.js");
 const { mcpServers } = await import("../src/library.js");
-const { toMcpServerEnv, SEARCH_ENV_KEYS, WEB_SEARCH_SERVER_NAME, defaultBaseUrl, kindRequiresKey, toHits, searchIsLocalOnly } =
+const { toMcpServerEnv, readSearchEnv, SEARCH_ENV_KEYS, WEB_SEARCH_SERVER_NAME, defaultBaseUrl, kindRequiresKey, toHits, searchIsLocalOnly } =
   await import("../src/websearch.js");
 const { saveSearchProvider, deleteSearchProvider, listSearchProviders, defaultSearchProvider, migrateLegacyConfig } =
   await import("../src/search-providers.js");
@@ -92,6 +92,24 @@ await test("toMcpServerEnv maps a provider to the env vars", () => {
     WEB_FETCH_MODEL: "fetch-combo",
     WEB_SEARCH_MAX_RESULTS: "7",
   });
+});
+
+await test("readSearchEnv reads back what toMcpServerEnv wrote, model ids included", () => {
+  /* The spawned server reads its backend from this env. Dropping the model ids
+     here sent `model: ""` to a custom gateway, which answers 400 "Missing
+     required field: provider (or model)" to every search and fetch. */
+  const cfg = {
+    kind: "custom" as const,
+    baseUrl: "http://localhost:20128",
+    apiKey: "secret",
+    searchModel: "search-combo",
+    fetchModel: "fetch-combo",
+    maxResults: 7,
+  };
+  const env = Object.fromEntries(toMcpServerEnv(cfg).map((p) => [p.name, p.value]));
+  assert.deepEqual(readSearchEnv(env), cfg);
+  const brave = readSearchEnv({ ...env, WEB_SEARCH_KIND: "brave" });
+  assert.equal(brave.searchModel, undefined, "only custom carries model ids");
 });
 
 await test("kinds carry a default host, and only the vendors demand a key", () => {
