@@ -832,6 +832,7 @@ function ModelEditorFields({
                   <>
                     <SelectItem value="systemone">systemone — /v1/systemone</SelectItem>
                     <SelectItem value="systemone-gateway">systemone-gateway — /v1/decisions</SelectItem>
+                    <SelectItem value="gemini">gemini — /v1beta/decisions</SelectItem>
                   </>
                 ) : (
                   <SelectItem value="openai-completions">openai-completions — prompt + suffix</SelectItem>

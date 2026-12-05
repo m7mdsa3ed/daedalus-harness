@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { appSettings, db, type ModelDef } from "./db/index.js";
+import { DECISION_WIRES } from "./decide.js";
 import { HttpError } from "./http-error.js";
 import { getProfile, listProfiles, type Profile } from "./profiles.js";
 import type { DecisionThresholds } from "./classify/judge.js";
@@ -32,9 +33,10 @@ export type SideLane = "completion" | "decision";
  *  keeps its name rather than moving a stored value for tidiness. */
 const LANES: Record<SideLane, { kind: "completion" | "decision"; wires: readonly string[]; key: string; noun: string }> = {
   completion: { kind: "completion", wires: ["openai-completions"], key: "fim", noun: "completion" },
-  /* Both System One doors: the editor offers `systemone-gateway` for a decision
-     model, and a lane that accepted only `systemone` never listed it. */
-  decision: { kind: "decision", wires: ["systemone", "systemone-gateway"], key: "decision", noun: "decision" },
+  /* Every wire `decide.ts` has an adapter for, read off its table: a list kept
+     here by hand once left `systemone-gateway` unlisted while the editor
+     offered it. */
+  decision: { kind: "decision", wires: DECISION_WIRES, key: "decision", noun: "decision" },
 };
 
 export const SIDE_LANES = Object.keys(LANES) as SideLane[];

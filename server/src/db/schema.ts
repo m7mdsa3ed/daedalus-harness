@@ -92,10 +92,12 @@ export interface AgentBehavior {
     names none is still only a catalogue row. `systemone` is TypeSafe's own
     contract, at `{origin}/v1/systemone`, and Kev serves it unchanged;
     `systemone-gateway` is the same body on a gateway's `/v1/decisions`
-    (Portkey, LiteLLM); `openai-completions` is the legacy completions shape
+    (Portkey, LiteLLM); `gemini` is Google's Decisions API at
+    `/v1beta/decisions` (`x-goog-api-key`, the context named `input`);
+    `openai-completions` is the legacy completions shape
     with `suffix`, which DeepSeek's `/beta` base and Mistral's
     `/v1/fim/completions` both speak. */
-export const MODEL_WIRES = ["systemone", "systemone-gateway", "openai-completions"] as const;
+export const MODEL_WIRES = ["systemone", "systemone-gateway", "gemini", "openai-completions"] as const;
 export type ModelWire = (typeof MODEL_WIRES)[number];
 
 /** One model in a profile's catalog. Nested, and only ever read as a whole.

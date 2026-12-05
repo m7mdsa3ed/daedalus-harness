@@ -1,7 +1,7 @@
 import { HttpError } from "./http-error.js";
 import type { Profile } from "./profiles.js";
 
-/* ── Decisions: System One ──
+/* ── Decisions: one call, an adapter per wire ──
  *
  * The decision lane's *call* (`docs/plans/model-kinds.md`,
  * `docs/plans/persona-decision.md`): a `kind: "decision"` model on a profile,
@@ -9,11 +9,12 @@ import type { Profile } from "./profiles.js";
  * label and generating no text. Nothing here is a turn — no session, no
  * transcript, no journal. Which profile and model answer is `side-models.ts`.
  *
+ * Vendors agree on the questions and disagree on everything around them — the
+ * path, the credential's header, what the shared context is called — so each
+ * wire is one adapter in `WIRES` and the caller never learns which one ran.
  * Nothing outside this file spells a vendor's path or payload, as `fim.ts` does
  * for the completion lane.
  */
-
-export type DecisionWire = "systemone" | "systemone-gateway";
 
 const TIMEOUT_MS = 5_000;
 
@@ -49,17 +50,65 @@ export interface DecisionResult {
   model: string;
 }
 
+/** How one wire is spoken. `root` is the version a bare origin gets. */
+interface WireAdapter {
+  root: string;
+  tail: string;
+  /** The credential's header; absent key, absent header. */
+  auth: (apiKey: string) => Record<string, string>;
+  body: (call: DecisionCall) => Record<string, unknown>;
+}
+
+const bearer = (apiKey: string) => ({ authorization: `Bearer ${apiKey}` });
+const systemOneBody = (call: DecisionCall) => ({ model: call.model, state: call.state, questions: call.questions });
+
+/**
+ * Every wire this lane speaks. `systemone` is TypeSafe's own contract (Kev
+ * serves it unchanged); `systemone-gateway` is the same body on a gateway's
+ * `/v1/decisions` (Portkey, LiteLLM); `gemini` is Google's Decisions API
+ * (`gemini-decision-1`), Beta on `/v1beta/decisions`, which takes the key in
+ * `x-goog-api-key` — a bearer is a 401 there, because Google reads it as an
+ * OAuth token — and calls the shared context `input`, a string or content
+ * blocks. Text only for now: a JSON state goes in as one serialized text
+ * block, the way Google's docs say structured data should, so its keys stay
+ * data rather than reading as blocks.
+ */
+const WIRES = {
+  systemone: { root: "v1", tail: "systemone", auth: bearer, body: systemOneBody },
+  "systemone-gateway": { root: "v1", tail: "decisions", auth: bearer, body: systemOneBody },
+  gemini: {
+    root: "v1beta",
+    tail: "decisions",
+    auth: (apiKey: string) => ({ "x-goog-api-key": apiKey }),
+    body: (call: DecisionCall) => ({ model: call.model, input: geminiInput(call.state), questions: call.questions }),
+  },
+} satisfies Record<string, WireAdapter>;
+
+export type DecisionWire = keyof typeof WIRES;
+
+/** The wires the decision lane may call, for `side-models.ts` to filter by. */
+export const DECISION_WIRES = Object.keys(WIRES) as DecisionWire[];
+
+export const isDecisionWire = (wire: string | undefined): wire is DecisionWire =>
+  !!wire && Object.prototype.hasOwnProperty.call(WIRES, wire);
+
+/** Gemini's `input`: text as it is, anything else serialized into one text block. */
+function geminiInput(state: unknown): string {
+  return typeof state === "string" ? state : JSON.stringify(state);
+}
+
 /**
  * Where a wire lives. The path is the `wire` column, never a guess from the
  * host (a gateway in the URL says nothing about which of the two it speaks), but
- * the *root* is: a base already ending in `/v1` takes the tail alone, any other
- * gets the version — `https://api.typesafe.ai` and `http://localhost:20128/v1`
- * are both real profiles, and appending `/v1/systemone` to the second doubles it.
+ * the *root* is: a base already ending in a version (`/v1`, `/v1beta`,
+ * `/v2alpha`) takes the tail alone, any other gets the wire's own version —
+ * `https://api.typesafe.ai` and `http://localhost:20128/v1` are both real
+ * profiles, and appending `/v1/systemone` to the second doubles it.
  */
 export function decisionUrl(baseUrl: string, wire: DecisionWire): string {
   const root = baseUrl.trim().replace(/\/+$/, "");
-  const tail = wire === "systemone" ? "systemone" : "decisions";
-  return /\/v\d+$/.test(root) ? `${root}/${tail}` : `${root}/v1/${tail}`;
+  const adapter = WIRES[wire];
+  return /\/v\d+(?:alpha|beta)?\d*$/.test(root) ? `${root}/${adapter.tail}` : `${root}/${adapter.root}/${adapter.tail}`;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -68,24 +117,31 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const probability = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) ? value : undefined;
 
+function labelled(dist: Record<string, unknown>): Record<string, number> | undefined {
+  const labels: Record<string, number> = {};
+  for (const [label, p] of Object.entries(dist)) {
+    const n = probability(p);
+    if (n !== undefined) labels[label] = n;
+  }
+  return Object.keys(labels).length ? labels : undefined;
+}
+
 function readAnswer(raw: unknown): DecisionAnswer | null {
   if (!isRecord(raw)) return null;
   const out: DecisionAnswer = {};
-  // `noul` is the probability itself on both envelopes.
+  // `noul` is the probability itself on every envelope.
   const noul = probability(raw.noul) ?? probability(raw.probability);
   if (noul !== undefined) out.probability = noul;
-  /* The distribution is `choice` on the documented envelope; the gateway (measured
-     2026-11-03) puts the winning label in `choice` and the distribution in
-     `probabilities`. */
-  const dist = isRecord(raw.choice) ? raw.choice : isRecord(raw.probabilities) ? raw.probabilities : null;
-  if (dist) {
-    const labels: Record<string, number> = {};
-    for (const [label, p] of Object.entries(dist)) {
-      const n = probability(p);
-      if (n !== undefined) labels[label] = n;
-    }
-    if (Object.keys(labels).length) out.choice = labels;
-  }
+  /* The distribution is `choice` on the documented System One envelope; the
+     gateway (measured 2026-11-03) and Gemini put the winning label in `choice`
+     and the distribution in `probabilities`. A score answer carries
+     `probabilities` too — per *level* — so when the answer says its type, only
+     a choice answer's distribution is read as one: a rubric's levels are not
+     labels anybody offered. */
+  const isScore = raw.type === "score";
+  const dist = isRecord(raw.choice) ? raw.choice : !isScore && isRecord(raw.probabilities) ? raw.probabilities : null;
+  const choice = dist ? labelled(dist) : undefined;
+  if (choice) out.choice = choice;
   const score = probability(raw.score);
   if (score !== undefined) out.score = score;
   const confidence = probability(raw.confidence);
@@ -94,9 +150,11 @@ function readAnswer(raw: unknown): DecisionAnswer | null {
 }
 
 /**
- * The two envelopes both live: the hosted API and Kev put each question's block
- * at the top level beside `model`; the 9router gateway measured on this install
- * wraps them in `answers`. An `answers` object wins when present.
+ * Both envelopes live: the hosted System One API and Kev put each question's
+ * block at the top level beside `model`; the 9router gateway measured on this
+ * install and Gemini wrap them in `answers`. An `answers` object wins when
+ * present. A Gemini input the policy blocked answers `prompt_feedback` with an
+ * empty `answers`, which is said as the block, not as garbage.
  */
 export function readDecision(body: unknown, asked: string[], fallbackModel: string): DecisionResult {
   if (!isRecord(body)) throw new HttpError("the decision came back unreadable", 502);
@@ -106,7 +164,14 @@ export function readDecision(body: unknown, asked: string[], fallbackModel: stri
     const answer = readAnswer(source[name]);
     if (answer) answers[name] = answer;
   }
-  if (!Object.keys(answers).length) throw new HttpError("the decision came back unreadable", 502);
+  if (!Object.keys(answers).length) {
+    const feedback = isRecord(body.prompt_feedback) ? body.prompt_feedback : null;
+    if (feedback && typeof feedback.block_reason === "string") {
+      const said = typeof feedback.block_reason_message === "string" ? `: ${feedback.block_reason_message}` : "";
+      throw new HttpError(`the provider blocked the input (${feedback.block_reason})${said}`.slice(0, 600), 502);
+    }
+    throw new HttpError("the decision came back unreadable", 502);
+  }
   return { answers, model: typeof body.model === "string" && body.model ? body.model : fallbackModel };
 }
 
@@ -124,9 +189,10 @@ export async function decide(profile: Profile, call: DecisionCall): Promise<Deci
   if ((entry.kind ?? "chat") !== "decision") {
     throw new HttpError(`"${call.model}" is a chat model — this lane needs kind: "decision"`, 400);
   }
-  if (entry.wire !== "systemone" && entry.wire !== "systemone-gateway") {
-    throw new HttpError(`"${call.model}" has no systemone wire, so nothing here can call it`, 400);
+  if (!isDecisionWire(entry.wire)) {
+    throw new HttpError(`"${call.model}" has no ${DECISION_WIRES.join(" or ")} wire, so nothing here can call it`, 400);
   }
+  const wire = entry.wire;
   const asked = Object.keys(call.questions);
   if (!asked.length) throw new HttpError("there is nothing to decide", 400);
   if (call.state === undefined || call.state === null || call.state === "") {
@@ -138,15 +204,15 @@ export async function decide(profile: Profile, call: DecisionCall): Promise<Deci
 
   let res: Response;
   try {
-    res = await fetch(decisionUrl(baseUrl, entry.wire), {
+    res = await fetch(decisionUrl(baseUrl, wire), {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        ...(profile.apiKey ? { authorization: `Bearer ${profile.apiKey}` } : {}),
+        ...(profile.apiKey ? WIRES[wire].auth(profile.apiKey) : {}),
         /* A profile's own headers win, last, because that is what they are for. */
         ...Object.fromEntries((profile.headers ?? []).map((h) => [h.name, h.value])),
       },
-      body: JSON.stringify({ model: call.model, state: call.state, questions: call.questions }),
+      body: JSON.stringify(WIRES[wire].body(call)),
       signal,
     });
   } catch (err) {

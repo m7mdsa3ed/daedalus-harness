@@ -268,13 +268,21 @@ Corrected: an earlier version of this section claimed `decisions.ts`, `routes/de
 `decisions` table and `test:decisions` shipped. They did not, and the "What ships now" section above
 is the truth about them. What exists for the decision lane is:
 
-- `server/src/decide.ts` — the System One call (`systemone` at `/v1/systemone`, `systemone-gateway`
-  at `/v1/decisions`, a versioned-root URL rule), both response envelopes, the refusals.
+- `server/src/decide.ts` — one call, an adapter per wire in `WIRES` (path, credential header, body):
+  `systemone` at `/v1/systemone`, `systemone-gateway` at `/v1/decisions`, and `gemini` — Google's
+  Decisions API (`gemini-decision-1`, Beta) at `/v1beta/decisions`, keyed by `x-goog-api-key`, with
+  the state sent as `input` (text only; a JSON state is one serialized string). A versioned-root URL
+  rule that counts `/v1beta` and `/v1alpha` as versions, both response envelopes, a score answer's
+  per-level `probabilities` kept out of `choice`, a Gemini `prompt_feedback` block said as the block,
+  and the refusals. The decision lane's wires are read off `WIRES` (`DECISION_WIRES`).
 - `server/src/side-models.ts` — the lane's install-wide (profile, model), and the persona question's
   thresholds (`personaDecision`).
 - Its first consumer, persona classification (`docs/plans/persona-decision.md`), now one question of the `server/src/classify/` pipeline beside model routing.
-- `pnpm test:decide` — a real local HTTP server asserting the path, the bearer, the body, both
-  envelopes and the refusals.
+- `pnpm test:decide` — a real local HTTP server asserting each wire's path, credential header and
+  body, both envelopes, Gemini's typed answers, and the refusals.
+
+Still text only: Gemini's `input` also takes image, audio, video and PDF blocks, and TypeSafe's
+`assets` map takes images, but no attachment reaches a decision call yet.
 
 Still open: the permission gate, the builtin `decide` MCP server, the `decisions` table and editor,
 and `/api/fim` beyond the composer.

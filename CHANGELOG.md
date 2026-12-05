@@ -13,6 +13,10 @@ line: keep each bullet on a single line.
 
 ## [Unreleased]
 
+### 2026-12-05
+
+- **A decision model can be Google's Gemini Decision 1, on a new `gemini` wire.** `decide.ts` is now one call with an adapter per wire (`WIRES`: path, credential header, body); `gemini` posts to `/v1beta/decisions` with the key in `x-goog-api-key` (Google answers a bearer with 401) and sends the state as `input`, a JSON state as one serialized string — text only, no attachments yet. The decision lane's accepted wires are read off that table, Settings › Models offers `gemini — /v1beta/decisions` for a decision model, a base URL ending in `/v1beta` or `/v1alpha` is no longer given a second `/v1`, a `score` answer's per-level probabilities are no longer misread as a `choice` distribution, and an input Gemini's policy blocked is reported as the block rather than as an unreadable answer.
+
 ### 2026-12-04
 
 - **Attached images open in a full-screen lightbox, and an image in the composer can be edited before it is sent.** `image-lightbox.tsx` is one viewer for a sent message's pictures and the composer's: zoom and pan, pinch and swipe on touch, rotate and mirror (view only, no bytes change), a ground for transparent PNGs, a filmstrip, and copy/save/open-in-tab. `image-editor.tsx` crops, rotates, flips, marks up (pen, highlighter, arrow, box, text, redact, pixelate) and adjusts brightness/contrast/saturation on a canvas with undo/redo; Save hands a new file to `useComposerAttachments.replace`, which uploads it under a new id in the same spot and deletes the old upload. Composer tiles grow to 64px and gain a pencil corner; the lightbox carries Edit and Remove.

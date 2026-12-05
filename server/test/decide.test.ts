@@ -9,7 +9,7 @@
 import "./require-temp-data.js";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { decide, decisionUrl, readDecision } from "../src/decide.js";
+import { decide, decisionUrl, readDecision, type DecisionWire } from "../src/decide.js";
 import { HttpError } from "../src/http-error.js";
 import { appSettings, db, profiles as profilesTable } from "../src/db/index.js";
 import { createProfile, deleteProfile } from "../src/profiles.js";
@@ -35,6 +35,7 @@ async function test(name: string, fn: () => Promise<void> | void) {
 interface Seen {
   url: string;
   authorization: string | null;
+  googKey: string | null;
   body: Record<string, unknown>;
 }
 const seen: Seen[] = [];
@@ -46,6 +47,7 @@ const server = createServer((req, res) => {
     seen.push({
       url: req.url ?? "",
       authorization: (req.headers.authorization as string) ?? null,
+      googKey: (req.headers["x-goog-api-key"] as string) ?? null,
       body: raw ? JSON.parse(raw) : {},
     });
     res.writeHead(reply.status, { "content-type": "application/json" });
@@ -59,7 +61,7 @@ const questions = { persona: { type: "choice" as const, instructions: "which?", 
 await db.delete(appSettings);
 await db.delete(profilesTable);
 
-const base = (wire: "systemone" | "systemone-gateway" | undefined, baseUrl = origin) => ({
+const base = (wire: DecisionWire | undefined, baseUrl = origin) => ({
   name: "stub",
   agents: { daedalus: {} },
   baseUrl,
@@ -81,6 +83,13 @@ await test("decisionUrl: a versioned root takes the tail alone, any other gets t
   assert.equal(decisionUrl("https://api.typesafe.ai/", "systemone"), "https://api.typesafe.ai/v1/systemone");
   assert.equal(decisionUrl("http://localhost:20128/v1", "systemone"), "http://localhost:20128/v1/systemone");
   assert.equal(decisionUrl("http://localhost:20128/v1/", "systemone-gateway"), "http://localhost:20128/v1/decisions");
+  // Each wire brings its own version for a bare origin; a beta or alpha root is a version too.
+  const google = "https://generativelanguage.googleapis.com";
+  assert.equal(decisionUrl(google, "gemini"), `${google}/v1beta/decisions`);
+  assert.equal(decisionUrl(`${google}/v1beta/`, "gemini"), `${google}/v1beta/decisions`, "a /v1beta base is not doubled");
+  assert.equal(decisionUrl(`${google}/v1alpha`, "gemini"), `${google}/v1alpha/decisions`);
+  assert.equal(decisionUrl("http://gw/v1beta", "systemone-gateway"), "http://gw/v1beta/decisions");
+  assert.equal(decisionUrl("http://gw/beta", "gemini"), "http://gw/beta/v1beta/decisions", "a path that only says beta is not a version");
 });
 
 await test("readDecision: the hosted envelope and the gateway's `answers` envelope", () => {
@@ -104,6 +113,35 @@ await test("readDecision: the hosted envelope and the gateway's `answers` envelo
   assert.equal(gateway.model, "jev-1.13-free", "reports what answered, not what was asked");
   assert.equal(readDecision({ answers: { x: { noul: 0.81 } } }, ["x"], "m").answers.x?.probability, 0.81);
   assert.equal(readDecision({ persona: { choice: { a: 1 } } }, ["persona"], "asked").model, "asked", "no model in the body");
+});
+
+await test("readDecision: Gemini's typed answers - a score's levels are not a choice", () => {
+  // Shapes from the Decisions API guide (aistudio.google.com/docs/decisions-api, 2026-11-11).
+  const got = readDecision(
+    {
+      answers: {
+        is_defect: { type: "noul", noul: 0.94, confidence: 0.94 },
+        next_action: { type: "choice", choice: "human_escalation", probabilities: { human_escalation: 0.76, other: 0.24 }, confidence: 0.76 },
+        churn_risk: { type: "score", score: 2.99, legend: { "0": "calm", "1": "angry" }, probabilities: { "0": 0.01, "1": 0.99 }, confidence: 0.99 },
+      },
+      usage: { total_input_tokens: 324, total_output_tokens: 0, total_tokens: 324 },
+    },
+    ["is_defect", "next_action", "churn_risk"],
+    "gemini-decision-1",
+  );
+  assert.deepEqual(got.answers.is_defect, { probability: 0.94, confidence: 0.94 });
+  assert.deepEqual(got.answers.next_action, { choice: { human_escalation: 0.76, other: 0.24 }, confidence: 0.76 });
+  assert.deepEqual(got.answers.churn_risk, { score: 2.99, confidence: 0.99 }, "per-level probabilities stay out of `choice`");
+  assert.equal(got.model, "gemini-decision-1", "Gemini names no model, so the asked one is reported");
+  // An untyped answer keeps the old reading, so a gateway that omits `type` still parses.
+  assert.deepEqual(readDecision({ answers: { x: { probabilities: { a: 0.6, b: 0.4 } } } }, ["x"], "m").answers.x, { choice: { a: 0.6, b: 0.4 } });
+});
+
+await test("readDecision: a blocked input is said as the block, not as garbage", () => {
+  assert.throws(
+    () => readDecision({ answers: {}, prompt_feedback: { block_reason: "safety", block_reason_message: "harmful" } }, ["persona"], "m"),
+    (e) => e instanceof HttpError && e.status === 502 && e.message === "the provider blocked the input (safety): harmful",
+  );
 });
 
 await test("readDecision: unreadable is a 502, not a pick", () => {
@@ -140,6 +178,29 @@ await test("decide: systemone-gateway takes /decisions, and a /v1 base is not do
   }
 });
 
+await test("decide: gemini posts `input` to /v1beta/decisions with x-goog-api-key and no bearer", async () => {
+  const profile = await createProfile(base("gemini"));
+  try {
+    seen.length = 0;
+    reply = { status: 200, body: { answers: { persona: { type: "choice", choice: "a", probabilities: { a: 0.9, none: 0.1 }, confidence: 0.9 } } } };
+    const got = await decide(profile, { model: "jev", state: "Project: p\n\nhello", questions });
+    assert.equal(seen[0]?.url, "/v1beta/decisions");
+    assert.equal(seen[0]?.googKey, "sk-test");
+    assert.equal(seen[0]?.authorization, null, "Google reads a bearer as an OAuth token and answers 401");
+    assert.deepEqual(seen[0]?.body, { model: "jev", input: "Project: p\n\nhello", questions });
+    assert.deepEqual(got.answers.persona?.choice, { a: 0.9, none: 0.1 });
+    assert.equal(got.model, "jev");
+
+    // A JSON state is one serialized text input, never content blocks keyed by its fields.
+    seen.length = 0;
+    await decide(profile, { model: "jev", state: { order: { id: "8821" } }, questions });
+    assert.equal(seen[0]?.body.input, JSON.stringify({ order: { id: "8821" } }));
+    assert.equal("state" in (seen[0]?.body ?? {}), false);
+  } finally {
+    await deleteProfile(profile.id);
+  }
+});
+
 await test("decide: refusals are configuration answers, a 429 is the provider's", async () => {
   const profile = await createProfile(base("systemone"));
   const noWire = await createProfile(base(undefined));
@@ -162,13 +223,16 @@ await test("decide: refusals are configuration answers, a 429 is the provider's"
   }
 });
 
-await test("side-models: the decision lane lists and stores both System One wires", async () => {
+await test("side-models: the decision lane lists and stores every decision wire", async () => {
   const a = await createProfile({ ...base("systemone"), name: "a" });
   const b = await createProfile({ ...base("systemone-gateway"), name: "b" });
+  const g = await createProfile({ ...base("gemini"), name: "g" });
   try {
     const candidates = await sideCandidates("decision");
     assert.ok(candidates.some((c) => c.profileId === a.id && c.model === "jev"));
     assert.ok(candidates.some((c) => c.profileId === b.id && c.model === "jev"), "systemone-gateway is a candidate");
+    assert.ok(candidates.some((c) => c.profileId === g.id && c.model === "jev"), "gemini is a candidate");
+    assert.equal((await setSideDefault("decision", { profileId: g.id, model: "jev" })).default?.profileId, g.id);
     assert.equal((await setSideDefault("decision", { profileId: b.id, model: "jev" })).default?.profileId, b.id);
     await assert.rejects(setSideDefault("decision", { profileId: a.id, model: "chat" }), (e) => e instanceof HttpError && e.status === 400);
     await assert.rejects(setSideDefault("completion", { profileId: a.id, model: "jev" }), (e) => e instanceof HttpError && e.status === 400);
@@ -176,6 +240,7 @@ await test("side-models: the decision lane lists and stores both System One wire
     await setSideDefault("decision", null);
     await deleteProfile(a.id);
     await deleteProfile(b.id);
+    await deleteProfile(g.id);
   }
 });
 
