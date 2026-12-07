@@ -17,7 +17,7 @@ import type { AuthorizationServerMetadata } from "@modelcontextprotocol/sdk/shar
 import type * as acp from "../acp.js";
 import type { AutonomyPolicy } from "../autonomy.js";
 import type { PeakSchedule } from "../peak.js";
-import type { CallDoor, ModelCall, ToolUse } from "../protocol.js";
+import type { CallDoor, ModelCall, NotificationRef, ToolUse } from "../protocol.js";
 
 /*
  * The harness's own data. Everything that used to be a `data/*.json` file lives
@@ -512,7 +512,7 @@ export const profiles = pgTable("profiles", {
   /** Two selection flags, one column each — both keep the row, its credentials
       and its linked tools, and both leave every thread already on the profile
       running: a flag on a profile is a state, not a deletion, the same bargain
-      `routines.enabled` makes. It is the *selection* that is closed, which is
+      a paused signal makes. It is the *selection* that is closed, which is
       why nothing here filters the row out of `listProfiles`: settings and every
       lookup by id still see it.
       `hidden` takes the profile out of the pickers only, while the usage plan
@@ -1067,8 +1067,8 @@ export const sessions = pgTable(
         every accepted `set_mode`, not just the draft pick. */
     modeId: text("mode_id"),
     /** Every *other* agent selector this thread has been moved off its default
-        on — `{configId: value}`, the same shape `routines.config_choices`
-        holds and the same shape `applyChoices` replays.
+        on — `{configId: value}`, the same shape
+        a signal's `agent.run` config holds and the same shape `applyChoices` replays.
 
         `mode_id` above is the worked example of why this exists: a setting the
         user picked survives a revive only if there is a row to put it back
@@ -1340,358 +1340,6 @@ export const wfSaved = pgTable(
     updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
   },
   (t) => [uniqueIndex("wf_saved_name_scope").on(t.name, t.scope, t.projectId)],
-);
-
-/**
- * Routines — a saved thread-start that fires on its own.
- *
- * `AutonomyPolicy` is imported as a type from `../autonomy.js` rather than
- * restated here (this file otherwise imports nothing but drizzle): the policy is
- * the wire shape *and* the engine's shape, and a second copy in the schema would
- * be a second thing to keep in step. `QuotaSnapshot` living in `protocol.ts` and
- * being read by `db/schema.ts`'s neighbours is the same bargain.
- */
-
-/** What a routine's fire actually runs. A prompt, or a whole declarative
-    workflow (`workflows/graph.ts`, verbatim) — the second costs almost nothing
-    and is most of the point: the engine that runs phased pipelines against a
-    real thread already exists, and a routine that could only ask one question
-    nightly would be the weaker half of a machine already built. */
-export type RoutineBody =
-  | { kind: "prompt"; text: string }
-  | {
-      kind: "workflow";
-      /** An inline declarative definition. Exactly one of `definition` / `ref` is set. */
-      definition?: Record<string, unknown>;
-      /** A saved workflow, by name (`workflows/saved.ts`), resolved in the run thread's project. */
-      ref?: { name: string };
-      /** Inputs handed to the workflow; the fire payload is added as `payload`. */
-      args?: Record<string, unknown>;
-    };
-
-/** What happens to a run's answer. Every one is built out of something that
-    already exists, and every one is optional and plural. A failed action is
-    recorded on the run and never fails the run: the work already happened. */
-export type RoutineAction =
-  | { kind: "push" }
-  | { kind: "knowledge"; title?: string }
-  | { kind: "task"; boardId?: string; statusId?: string; title?: string }
-  | { kind: "routine"; routineId: string };
-
-/** One entry of `routine_runs.actions` — what an `onFinish` action did, its
-    failure included. `ref` names whatever it created (a knowledge entry's id, a
-    card's id, a chained run's id) so the UI can link to it. */
-export interface RoutineActionRecord {
-  kind: string;
-  ok: boolean;
-  error?: string;
-  ref?: string;
-}
-
-/** `skip` (the default) is what stops a nightly review that is still running
-    from becoming two agents in one cwd; `queue` waits for the live run. */
-export type RoutineOverlap = "skip" | "queue";
-
-/** `thread` mints a new thread per fire (the original routine). `session`
-    delivers the prompt into the one existing thread named by `session_id` —
-    what a scheduled message was; see docs/plans/automations.md. */
-export type RoutineRunsIn = "thread" | "session";
-/** What a fire does for slots missed while the server was off or asleep. */
-export type RoutineCatchup = "once" | "none";
-
-/**
- * A saved thread-start that fires on its own.
- *
- * Everything a `POST /api/sessions` body carries, this row stores — profile,
- * agent, project, model, effort, persona, config choices, links — because a
- * fire is literally `await manager.create(...)` with those values and then one
- * prompt. That is the constraint that keeps this small: **a routine must not be
- * able to start a thread the composer could not start.** A field a routine
- * needs and a draft does not means the draft is missing it.
- *
- * The project lives here and not on a trigger: a git trigger names a project by
- * construction, and letting a trigger override it would double the shape of the
- * fire path for a fan-out nothing asks for yet — which `routine_runs.fire_id`
- * is here to make a later feature rather than a later migration.
- *
- * None of profile/agent/project/persona is a foreign key, for the reason
- * `sessions` gives at its own three: a routine has to outlive a profile being
- * renamed away under it, and "this routine's project no longer exists" is a
- * sentence the UI can say where a vanished row is not.
- */
-export const routines = pgTable(
-  "routines",
-  {
-    id: text("id").primaryKey(),
-    name: text("name").notNull(),
-    description: text("description"),
-    /** False = every trigger is inert. The row is kept and listed — a disabled
-        routine is a state, not a deletion, and its history stays readable. */
-    enabled: boolean("enabled").notNull().default(true),
-    /** The workspace every run of this routine opens in. Not a foreign key: a
-        deleted project must leave a routine the UI can say that about. */
-    projectId: text("project_id").notNull(),
-    profileId: text("profile_id").notNull(),
-    agentId: text("agent_id").notNull(),
-    /** "" = defer to the profile/agent, exactly as an unset draft does. */
-    model: text("model").notNull().default(""),
-    effort: text("effort").notNull().default(""),
-    /** The draft's own picks against the agent's advertised selectors, replayed
-        after `session/new` exactly as `POST /api/sessions` replays them. */
-    configChoices: jsonb("config_choices")
-      .$type<Record<string, string | boolean>>()
-      .notNull()
-      .default({}),
-    /** Prompt or workflow — see RoutineBody. */
-    body: jsonb("body").$type<RoutineBody>().notNull(),
-    /** An optional JSON schema for the run's answer: the same field a workflow
-        step takes and compiled the same way, which buys the run one repair turn
-        and then a structured `routine_runs.verdict`. Null means the status stays
-        honest and bare — "the turn ended" and nothing more. */
-    output: jsonb("output").$type<Record<string, unknown>>(),
-    onFinish: jsonb("on_finish").$type<RoutineAction[]>().notNull().default([]),
-    overlap: text("overlap", { enum: ["skip", "queue"] })
-      .$type<RoutineOverlap>()
-      .notNull()
-      .default("skip"),
-    /** How this routine's runs answer the agent (see autonomy.ts). Stored whole
-        rather than spread into columns: it is one policy, always read together,
-        and it is the shape the form edits. */
-    autonomy: jsonb("autonomy").$type<AutonomyPolicy>().notNull(),
-    /** One run has completed. A routine cannot be widened to a blanket `allow`
-        until it has — the difference between an informed grant and a dismissed
-        dialog, and it costs exactly this boolean. */
-    dryRunCompleted: boolean("dry_run_completed").notNull().default(false),
-    /** Where a fire lands — see RoutineRunsIn. */
-    runsIn: text("runs_in", { enum: ["thread", "session"] })
-      .$type<RoutineRunsIn>()
-      .notNull()
-      .default("thread"),
-    /** The thread a `session`-mode routine delivers into. Not a foreign key
-        (a restore must not depend on the thread being in the bundle): a thread
-        that is gone is a `skipped` run saying so, and five of them in a row
-        disable the routine. For `thread` mode with `continueThread`, the thread
-        the engine minted on the first fire and every later fire continues —
-        written by the engine, and a gone or trashed one is replaced, not
-        skipped. Null otherwise. */
-    sessionId: text("session_id"),
-    /** `thread` mode only: mint the thread once and send every later fire
-        into it, under the routine's own agent, links and policy. */
-    continueThread: boolean("continue_thread").notNull().default(false),
-    /** Slots missed while the process was down: `once` fires the latest (within
-        7 days), `none` only records them as skipped. */
-    catchup: text("catchup", { enum: ["once", "none"] })
-      .$type<RoutineCatchup>()
-      .notNull()
-      .default("once"),
-    /** Run each thread in its own worktree. Stored; `thread` mode only. */
-    worktree: boolean("worktree").notNull().default(false),
-    /** The harness's own one-off notice (`workflows.ts` through
-        `createScheduled`): never listed, deleted once it has fired. */
-    ephemeral: boolean("ephemeral").notNull().default(false),
-    createdAt: bigint("created_at", { mode: "number" }).notNull(),
-    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
-  },
-  (t) => [index("routines_project").on(t.projectId)],
-);
-
-export type RoutineTriggerKind = "schedule" | "api" | "git" | "manual";
-
-/**
- * One way a routine fires. Several per routine, combinable, each enabled on its
- * own. The three kinds share a row because they share everything after the
- * fire: the run, the payload wrapper and the UI are identical whichever front
- * door was used, which is also why a GitHub webhook receiver is a later phase
- * and not a later table.
- */
-export const routineTriggers = pgTable(
-  "routine_triggers",
-  {
-    id: text("id").primaryKey(),
-    routineId: text("routine_id")
-      .notNull()
-      .references(() => routines.id, { onDelete: "cascade" }),
-    kind: text("kind", { enum: ["schedule", "api", "git", "manual"] }).$type<RoutineTriggerKind>().notNull(),
-    enabled: boolean("enabled").notNull().default(true),
-    // ── schedule ──
-    /** 5-field cron. Null for a one-off (`at_ms`) and for the other kinds.
-        UI presets write cron expressions; there is no second representation. */
-    cron: text("cron"),
-    /** IANA zone the cron is read in. Null = the server's own. */
-    tz: text("tz"),
-    /** Epoch ms of a one-off fire; null for a recurring one. */
-    atMs: bigint("at_ms", { mode: "number" }),
-    /** Fixed recurrence in ms, beside `cron` (an odd interval has no clean cron
-        form). Anchored on `next_fire_at`, not staggered. Null for cron/one-off. */
-    intervalMs: bigint("interval_ms", { mode: "number" }),
-    /** Checked at fire time, never at edit time. Today only
-        `{gitChangedSince: "lastRun"}` — one HEAD read against what the last run
-        recorded, which is the difference between a nightly review that reports
-        on yesterday and one that says "nothing happened" thirty times. */
-    condition: jsonb("condition").$type<{ gitChangedSince?: "lastRun" }>(),
-    /** Epoch ms of the next fire, stagger included, recomputed after each one.
-        Null when this trigger has no clock. Indexed: it is what the sweep asks. */
-    nextFireAt: bigint("next_fire_at", { mode: "number" }),
-    // ── api ──
-    /** sha-256 of the long-lived per-trigger token, never the token. This is
-        the only stored credential in the harness that STARTS A PROCESS on the
-        machine — a profile's key has to be replayed verbatim to a provider and
-        the key-in-path routes are derived from data/loopback-secret and unstored — so it is held hashed
-        and compared in constant time. Shown once, at mint. */
-    secretHash: text("secret_hash"),
-    /** When the token was minted, so the UI can say how old the credential it
-        cannot show is. Null when there is none. */
-    secretCreatedAt: bigint("secret_created_at", { mode: "number" }),
-    // ── git ──
-    /** Branch whose HEAD moving fires this, or null for "any". */
-    branch: text("branch"),
-    /** Path globs; a change matching any of them fires. Empty = any path. */
-    paths: jsonb("paths").$type<string[]>().notNull().default([]),
-    /** Debounce for the watcher, ms. */
-    debounceMs: integer("debounce_ms").notNull().default(30_000),
-    /** What the last evaluation recorded — the git oid a `gitChangedSince` or a
-        `git` trigger compares against. Null until the first fire. */
-    lastSeen: text("last_seen"),
-    lastFiredAt: bigint("last_fired_at", { mode: "number" }),
-    lastError: text("last_error"),
-    createdAt: bigint("created_at", { mode: "number" }).notNull(),
-  },
-  (t) => [
-    index("routine_triggers_routine").on(t.routineId),
-    index("routine_triggers_next").on(t.nextFireAt),
-  ],
-);
-
-/** `blocked` is the run that fell through to `askFallback` — the state a person
-    can act on, and deliberately distinct from the run that was refused
-    something and carried on to say so, which is an ordinary completion.
-    `skipped` is what a fire condition or the quota floor writes: not an error,
-    and it does not disturb `next_fire_at`. */
-export type RoutineRunStatus = "running" | "completed" | "failed" | "blocked" | "skipped";
-
-/**
- * One run of a routine, and one real thread.
- *
- * The thread is an ordinary session with its own transcript, searchable,
- * openable and revivable — NOT a workflow step: `parent_session_id` stays null
- * (a routine has no parent thread) and this row is what names it. Like a step
- * it is retired the moment its turn settles (`onSessionDurable`), so "continue
- * this run by hand" is the ordinary revive path.
- *
- * `session_id` is **not** a foreign key, for the reason
- * `sessions.parent_session_id` is not: an SQL cascade would delete the thread's
- * row underneath the manager's in-memory map, whose journals, FTS rows and
- * process are the manager's to take down. It is also nullable — a `skipped` run
- * never made one, and neither has a `running` one that has not spawned yet.
- *
- * `fire_id` is minted per fire and shared by every run that fire produced.
- * Today that is always one, and the column looks redundant; it is here from day
- * one because the moment a routine names more than one project a fire produces
- * N runs, and adding the grouping afterwards is a data rewrite of the one table
- * this feature accumulates rows in fastest.
- */
-export const routineRuns = pgTable(
-  "routine_runs",
-  {
-    id: text("id").primaryKey(),
-    routineId: text("routine_id")
-      .notNull()
-      .references(() => routines.id, { onDelete: "cascade" }),
-    /** Which trigger fired it, when one did. Not a foreign key and nullable: a
-        deleted trigger must not take the run history it produced with it. */
-    triggerId: text("trigger_id"),
-    fireId: text("fire_id").notNull(),
-    sessionId: text("session_id"),
-    /** Which door fired it, and the caller's own words if it brought any. The
-        text is NEVER parsed and never interpolated: it reaches the agent inside
-        the untrusted wrapper (`FIRE_PAYLOAD_OPEN`/`_CLOSE` in routines.ts). */
-    source: text("source", { enum: ["schedule", "api", "git", "manual", "routine"] }).notNull(),
-    payload: text("payload"),
-    /** True for a "Run now, forced to ask" — what clears `dry_run_completed`'s
-        gate, and what makes a run's own autonomy differ from the routine's. */
-    dryRun: boolean("dry_run").notNull().default(false),
-    status: text("status", { enum: ["running", "completed", "failed", "blocked", "skipped"] })
-      .$type<RoutineRunStatus>()
-      .notNull(),
-    /** Why a `skipped` run was skipped, why a `blocked` one is blocked, or why a
-        failed one failed. One column and not three: they are the same sentence
-        to the same reader, and two would only raise the question of which to
-        show. */
-    error: text("error"),
-    /** A short code for why a `skipped` run was skipped (`overlap`,
-        `thread-trashed`, `thread-missing`, `missed`, `disabled`, `quota`,
-        `unchanged`, `rate-limit`, `capacity`, `profile-missing`,
-        `project-missing`, `blanket-allow`, `chain-depth`, `workflow-unavailable`).
-        `error` carries the sentence. Null on every other status. */
-    skipReason: text("skip_reason"),
-    /** Inbox state of the run; null until the inbox phase assigns one. */
-    inboxState: text("inbox_state", { enum: ["unread", "read", "archived"] }).$type<"unread" | "read" | "archived">(),
-    /** The run's final prose, accumulated from `agent_message_chunk`s the way
-        workflows.ts does it and capped at LIMITS.outputBytes. */
-    output: text("output"),
-    /** The parsed, validated answer when the routine declared an `output`
-        schema — the only thing on the row that is about the *work* rather than
-        about the process, which is why it and not `status` is the list column. */
-    verdict: jsonb("verdict").$type<unknown>(),
-    /** What `onFinish` did, one entry per action, failures included. An action's
-        failure is recorded and never fails the run. */
-    actions: jsonb("actions")
-      .$type<RoutineActionRecord[]>()
-      .notNull()
-      .default([]),
-    /** The git oid this run saw, for the next `gitChangedSince` comparison. */
-    headOid: text("head_oid"),
-    /** Summed from the run's settled turns, for `maxRunTokens` and the digest. */
-    tokens: integer("tokens"),
-    startedAt: bigint("started_at", { mode: "number" }).notNull(),
-    endedAt: bigint("ended_at", { mode: "number" }),
-  },
-  (t) => [
-    index("routine_runs_routine").on(t.routineId, t.startedAt),
-    index("routine_runs_fire").on(t.fireId),
-  ],
-);
-
-/** A routine's library links — the third owner `db/links.ts` predicted, and a
-    descriptor there rather than a third copy of the queries. Same shape as
-    `session_mcp_servers` down to the cascades. */
-export const routineMcpServers = pgTable(
-  "routine_mcp_servers",
-  {
-    routineId: text("routine_id")
-      .notNull()
-      .references(() => routines.id, { onDelete: "cascade" }),
-    mcpServerId: text("mcp_server_id")
-      .notNull()
-      .references(() => mcpServers.id, { onDelete: "cascade" }),
-  },
-  (t) => [primaryKey({ columns: [t.routineId, t.mcpServerId] })],
-);
-
-export const routineSkills = pgTable(
-  "routine_skills",
-  {
-    routineId: text("routine_id")
-      .notNull()
-      .references(() => routines.id, { onDelete: "cascade" }),
-    skillId: text("skill_id")
-      .notNull()
-      .references(() => skills.id, { onDelete: "cascade" }),
-  },
-  (t) => [primaryKey({ columns: [t.routineId, t.skillId] })],
-);
-
-export const routineCommands = pgTable(
-  "routine_commands",
-  {
-    routineId: text("routine_id")
-      .notNull()
-      .references(() => routines.id, { onDelete: "cascade" }),
-    commandId: text("command_id")
-      .notNull()
-      .references(() => commands.id, { onDelete: "cascade" }),
-  },
-  (t) => [primaryKey({ columns: [t.routineId, t.commandId] })],
 );
 
 /**
@@ -2015,17 +1663,32 @@ export const notifications = pgTable(
   "notifications",
   {
     id: text("id").primaryKey(),
-    /** One of the kinds `notifications.ts` knows how to label and tint. Spelled
+    /** One of the kinds `notifications.ts` knows how to label and draw. Spelled
         as an enum here rather than bare text so the one place that has to agree
         with it — the backup bundle's row schema — is checked by the compiler
         instead of at import time, where a bad kind is a rolled-back restore. */
-    kind: text("kind", { enum: ["permission", "question", "turn_finished", "turn_failed"] }).notNull(),
+    kind: text("kind", { enum: ["permission", "question", "turn_finished", "turn_failed", "signal"] }).notNull(),
+    /** Who raised it — the polymorphic half: `thread` (a session event, keyed by
+        `sessionId`) or `signal` (a Notify step or an ask, keyed by `ref`). A new
+        producer is a new source and its own `ref` shape, never a new table. */
+    source: text("source", { enum: ["thread", "signal"] }).notNull().default("thread"),
+    /** How loud: drawn as the row's state and what decides a push for a source
+        that pushes by level. Null for the thread kinds, which say it by kind. */
+    level: text("level", { enum: ["info", "warn", "error"] }),
+    /** The notice's own headline when it has one (a signal's Notify title); a
+        thread notice is headed by its thread's title instead. */
+    title: text("title"),
     /** The thread the notice is about — what a click navigates to. Null for a
-        notice with no thread (none today, kept for the future). */
+        notice with no thread (a signal's). */
     sessionId: text("session_id"),
     threadTitle: text("thread_title"),
     /** The notice's own line — the error message, the tool wanting permission. */
     body: text("body"),
+    /** Where a non-thread notice links, by source — `signal`: `{ signalId,
+        signalName, runId, nodeId, askId?, dryRun? }`. What a click opens. */
+    ref: jsonb("ref").$type<NotificationRef>(),
+    /** The producer's own payload, carried as written (a Notify step's Data). */
+    data: jsonb("data"),
     /** 1 once a client has marked it read; unread is what the pill counts. */
     read: boolean("read").notNull().default(false),
     createdAt: bigint("created_at", { mode: "number" }).notNull(),
@@ -2033,6 +1696,7 @@ export const notifications = pgTable(
   (t) => [
     index("notifications_created").on(t.createdAt),
     index("notifications_unread").on(t.read, t.createdAt),
+    index("notifications_source").on(t.source, t.createdAt),
   ],
 );
 
@@ -2070,48 +1734,9 @@ export const agentQuota = pgTable("agent_quota", {
 });
 
 /**
- * DEPRECATED, no longer read or written: scheduled messages are `runs_in =
- * 'session'` routines (scheduled-migration.ts copies these rows once at boot).
- * Kept declared so a table push does not drop the rows before that has run.
- *
- * A scheduled message: send `text` to `session_id`'s agent at `nextAt`, then
- * again every `every_ms` until cancelled. The server owns delivery — a browser
- * tab closing must not be what stops a scheduled turn — which is why it is a
- * row here rather than a timer in the client. `every_ms` is null for a one-shot:
- * it fires once and the row is gone, where a recurring row is kept and advanced.
- */
-export const scheduledMessages = pgTable(
-  "scheduled_messages",
-  {
-    id: text("id").primaryKey(),
-    sessionId: text("session_id")
-      .notNull()
-      .references(() => sessions.id, { onDelete: "cascade" }),
-    text: text("text").notNull(),
-    /** Epoch ms of the next scheduled fire. */
-    nextAt: bigint("next_at", { mode: "number" }).notNull(),
-    /** Recurrence interval in ms; null = one-shot. */
-    everyMs: integer("every_ms"),
-    /** 1 = the sweep delivers it; 0 = paused (kept, skipped). Integer rather
-        than boolean mode so the API shape is explicit about what is stored. */
-    enabled: integer("enabled").notNull().default(1),
-    /** Epoch ms of the last sweep that could not deliver (missing/trashed
-        thread); null once a delivery succeeds or the row is edited. */
-    skippedAt: bigint("skipped_at", { mode: "number" }),
-    /** Why the last skip happened, for GET /api/scheduled. */
-    lastError: text("last_error"),
-    /** Consecutive skips. Past MAX_SCHEDULE_SKIPS the sweep stops selecting
-        the row instead of re-matching it every 15s forever; any PATCH resets. */
-    skipCount: integer("skip_count").notNull().default(0),
-    createdAt: bigint("created_at", { mode: "number" }).notNull(),
-  },
-  (t) => [index("scheduled_next").on(t.nextAt)],
-);
-
-/**
  * A thread's queued prompts: what the user typed while a turn was running,
  * sent — combined into ONE prompt — when that turn ends cleanly. Server-owned
- * for the same reason scheduled_messages is: a tab closing must not lose a
+ * because a tab closing must not lose a
  * message, and the turn end that drains it happens whether or not a browser is
  * attached. A table rather than a JSON column on `sessions`, because
  * `persist()` rewrites that whole row on every title sniff and model change and
@@ -2632,3 +2257,352 @@ export const agentProcesses = pgTable("agent_processes", {
   createdAt: bigint("created_at", { mode: "number" }).notNull(),
   updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
 });
+
+/* ─── Signals ─────────────────────────────────────────────────────────────────
+ *
+ * Durable, event-driven automations per subject (`server/src/signals/`, plan
+ * `docs/plans/signals.md`), ported from the mawared workflow engine. A signal
+ * is a versioned graph; a run (`signal_instances`) is one subject working
+ * through it, parked in Postgres while it waits. Everything that reaches a run
+ * goes through its inbox (`signal_mailbox`); each drive holds a fenced lease
+ * (`locked_by`), so a run is never advanced from a stale copy.
+ *
+ * Text ids throughout (ulid-like, time-ordered) where mawared used integer
+ * identities, so a backup merge never collides, and bigint epoch ms where it
+ * mixed in `timestamp` columns.
+ */
+
+export type SignalStatusColumn = "draft" | "active" | "paused" | "dry_run" | "draining";
+
+export const signals = pgTable(
+  "signals",
+  {
+    id: text("id").primaryKey(),
+    /** Stable handle: subflows, webhooks and templates name a signal by it. */
+    slug: text("slug").notNull(),
+    name: text("name").notNull(),
+    description: text("description").notNull().default(""),
+    /** Markdown write-up for the About tab. */
+    details: text("details").notNull().default(""),
+    status: text("status", { enum: ["draft", "active", "paused", "dry_run", "draining"] })
+      .$type<SignalStatusColumn>()
+      .notNull()
+      .default("draft"),
+    /** The editable graph; published copies live in signal_versions. */
+    draft: jsonb("draft").$type<Record<string, unknown>>().notNull(),
+    /** Draft settings; runs read their version's. */
+    settings: jsonb("settings").$type<Record<string, unknown>>().notNull().default({}),
+    activeVersionId: text("active_version_id"),
+    /**
+     * Where its `agent.run` threads live. The pair is each step's own
+     * (`agent.run` config), else this project's default pair.
+     * Not a foreign key: a deleted project must leave a signal the UI can say that about.
+     */
+    projectId: text("project_id").notNull(),
+    /** How the threads it spawns answer the agent (autonomy.ts). */
+    autonomy: jsonb("autonomy").$type<AutonomyPolicy>().notNull(),
+    /** One run whose Agent turns all completed under the forced-ask dry policy: what opens blanket `allow`. */
+    dryRunCompleted: boolean("dry_run_completed").notNull().default(false),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+  },
+  (t) => [uniqueIndex("signals_slug").on(t.slug), index("signals_project").on(t.projectId)],
+);
+
+export type SignalRow = typeof signals.$inferSelect;
+
+export const signalVersions = pgTable(
+  "signal_versions",
+  {
+    id: text("id").primaryKey(),
+    signalId: text("signal_id")
+      .notNull()
+      .references(() => signals.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    definition: jsonb("definition").$type<Record<string, unknown>>().notNull(),
+    /** Settings published with the version: its runs read these as settings.*. */
+    settings: jsonb("settings").$type<Record<string, unknown>>().notNull().default({}),
+    note: text("note").notNull().default(""),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (t) => [uniqueIndex("signal_versions_signal_version").on(t.signalId, t.version)],
+);
+
+export const signalInstances = pgTable(
+  "signal_instances",
+  {
+    id: text("id").primaryKey(),
+    signalId: text("signal_id")
+      .notNull()
+      .references(() => signals.id, { onDelete: "cascade" }),
+    versionId: text("version_id").notNull(),
+    subjectType: text("subject_type").notNull(),
+    subjectId: text("subject_id").notNull(),
+    status: text("status").notNull(),
+    currentNode: text("current_node"),
+    state: jsonb("state").$type<Record<string, unknown>>().notNull().default({}),
+    context: jsonb("context").$type<Record<string, unknown>>().notNull().default({}),
+    wait: jsonb("wait").$type<Record<string, unknown> | null>(),
+    waitKind: text("wait_kind"),
+    waitEvent: text("wait_event"),
+    waitKey: text("wait_key"),
+    nextRunAt: bigint("next_run_at", { mode: "number" }),
+    resource: text("resource"),
+    priority: jsonb("priority"),
+    queuedAt: bigint("queued_at", { mode: "number" }),
+    error: text("error"),
+    parentId: text("parent_id"),
+    parentNodeId: text("parent_node_id"),
+    /** At most one active exclusive run per (signal, subject): signal_instances_exclusive_idx. */
+    exclusive: boolean("exclusive").notNull().default(false),
+    lockedBy: text("locked_by"),
+    lockedUntil: bigint("locked_until", { mode: "number" }),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+    completedAt: bigint("completed_at", { mode: "number" }),
+  },
+  (t) => [
+    index("signal_instances_subject").on(t.subjectType, t.subjectId, t.status),
+    index("signal_instances_signal_status").on(t.signalId, t.status),
+    index("signal_instances_due").on(t.status, t.nextRunAt),
+    index("signal_instances_event").on(t.waitEvent, t.waitKey),
+    index("signal_instances_resource").on(t.resource, t.status),
+    index("signal_instances_parent").on(t.parentId),
+    uniqueIndex("signal_instances_exclusive_idx")
+      .on(t.signalId, t.subjectType, t.subjectId)
+      .where(sql`${t.exclusive} and ${t.status} in ('running', 'waiting')`),
+  ],
+);
+
+/** A run's timeline: one row per step, wait and delivery (rows over 4 KB are truncated). */
+export const signalEvents = pgTable(
+  "signal_events",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    instanceId: text("instance_id").notNull(),
+    signalId: text("signal_id").notNull(),
+    nodeId: text("node_id"),
+    type: text("type").notNull(),
+    data: jsonb("data"),
+    at: bigint("at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("signal_events_instance").on(t.instanceId, t.id)],
+);
+
+/** A run's inbox: every event, cancel, goto and wake reaches a run here first. */
+export const signalMailbox = pgTable(
+  "signal_mailbox",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    instanceId: text("instance_id").notNull(),
+    kind: text("kind").$type<"event" | "cancel" | "goto" | "wake" | "nudge" | "migrate">().notNull().default("event"),
+    hold: text("hold").$type<"taken" | "none">().notNull().default("taken"),
+    seen: boolean("seen").notNull().default(false),
+    name: text("name").notNull(),
+    key: text("key"),
+    payload: jsonb("payload"),
+    at: bigint("at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("signal_mailbox_instance").on(t.instanceId, t.name, t.id)],
+);
+
+/** Timed jobs a run owns (reminders, retries, cadence items). */
+export const signalSchedule = pgTable(
+  "signal_schedule",
+  {
+    id: text("id").primaryKey(),
+    instanceId: text("instance_id")
+      .notNull()
+      .references(() => signalInstances.id, { onDelete: "cascade" }),
+    signalId: text("signal_id").notNull(),
+    at: bigint("at", { mode: "number" }).notNull(),
+    action: text("action").notNull(),
+    data: jsonb("data"),
+    key: text("key"),
+    cancelOn: jsonb("cancel_on").$type<string[]>().notNull().default([]),
+    source: text("source").$type<"signal" | "agent" | "user" | "api">().notNull().default("signal"),
+    nodeId: text("node_id"),
+    status: text("status").$type<"pending" | "done" | "cancelled" | "failed">().notNull().default("pending"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    firedAt: bigint("fired_at", { mode: "number" }),
+    cancelledAt: bigint("cancelled_at", { mode: "number" }),
+    error: text("error"),
+  },
+  (t) => [index("signal_schedule_instance").on(t.instanceId, t.status, t.at), index("signal_schedule_due").on(t.status, t.at)],
+);
+
+/** Idempotent side effects: a write runs once per step visit. */
+export const signalOutbox = pgTable("signal_outbox", {
+  key: text("key").primaryKey(),
+  instanceId: text("instance_id").notNull(),
+  status: text("status").$type<"pending" | "done" | "failed">().notNull(),
+  result: jsonb("result"),
+  updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+});
+
+/** Capacity-limited things runs queue on (`signal:threads` caps live Agent turn threads). */
+export const signalResources = pgTable("signal_resources", {
+  name: text("name").primaryKey(),
+  capacity: integer("capacity").notNull().default(1),
+  paused: boolean("paused").notNull().default(false),
+  description: text("description"),
+});
+
+export const signalResourceHolders = pgTable(
+  "signal_resource_holders",
+  {
+    resource: text("resource").notNull(),
+    instanceId: text("instance_id").notNull(),
+    acquiredAt: bigint("acquired_at", { mode: "number" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.resource, t.instanceId] })],
+);
+
+export const signalCounters = pgTable("signal_counters", {
+  key: text("key").primaryKey(),
+  value: doublePrecision("value").notNull().default(0),
+  updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+});
+
+/**
+ * Per trigger: when a schedule or poll trigger last ran, the webhook
+ * credential, and what a poll last saw per subject (its `revision`). The
+ * credential lives here and never in the definition: a definition is backed
+ * up, versioned and shown in the builder.
+ */
+export const signalTriggerState = pgTable(
+  "signal_trigger_state",
+  {
+    signalId: text("signal_id")
+      .notNull()
+      .references(() => signals.id, { onDelete: "cascade" }),
+    triggerId: text("trigger_id").notNull(),
+    lastRunAt: bigint("last_run_at", { mode: "number" }),
+    lastError: text("last_error"),
+    /** sha-256 of a bearer token (shown once at mint). */
+    tokenHash: text("token_hash"),
+    /** An HMAC secret has to be held to verify a signature, so it is stored; never read back by a route. */
+    hmacSecret: text("hmac_secret"),
+    secretCreatedAt: bigint("secret_created_at", { mode: "number" }),
+    /** Poll dedup: subject key -> the last revision seen. */
+    seen: jsonb("seen").$type<Record<string, string>>().notNull().default({}),
+  },
+  (t) => [primaryKey({ columns: [t.signalId, t.triggerId] })],
+);
+
+/** A person's approval or form (the `ask` step). Answered on Signals > Asks. */
+export const signalAsks = pgTable(
+  "signal_asks",
+  {
+    id: text("id").primaryKey(),
+    instanceId: text("instance_id").notNull(),
+    signalId: text("signal_id").notNull(),
+    nodeId: text("node_id").notNull(),
+    kind: text("kind").$type<"approval" | "form">().notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    fields: jsonb("fields").$type<unknown[]>().notNull().default([]),
+    outcomes: jsonb("outcomes").$type<string[]>().notNull().default([]),
+    assignee: text("assignee"),
+    data: jsonb("data"),
+    status: text("status").$type<"open" | "done" | "cancelled" | "expired">().notNull().default("open"),
+    outcome: text("outcome"),
+    values: jsonb("values"),
+    completedBy: text("completed_by"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    dueAt: bigint("due_at", { mode: "number" }),
+    completedAt: bigint("completed_at", { mode: "number" }),
+  },
+  (t) => [index("signal_asks_status").on(t.status, t.createdAt), index("signal_asks_instance").on(t.instanceId)],
+);
+
+/** Every event raised (platform, signal, API) and what it reached. */
+export const signalEventLog = pgTable(
+  "signal_event_log",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    name: text("name").notNull(),
+    source: text("source").$type<"system" | "signal" | "api">().notNull(),
+    /** Where exactly it came from: "thread.turn_ended", "pr-review/notify", "api". */
+    origin: text("origin"),
+    key: text("key"),
+    subjectType: text("subject_type"),
+    subjectId: text("subject_id"),
+    payload: jsonb("payload"),
+    signalId: text("signal_id"),
+    instanceId: text("instance_id"),
+    /** Runs the event resumed or interrupted. */
+    delivered: jsonb("delivered").$type<string[]>().notNull().default([]),
+    /** Runs an event trigger started. */
+    started: jsonb("started").$type<string[]>().notNull().default([]),
+    error: text("error"),
+    at: bigint("at", { mode: "number" }).notNull(),
+  },
+  (t) => [
+    index("signal_event_log_at").on(t.at),
+    index("signal_event_log_name").on(t.name, t.id),
+    index("signal_event_log_subject").on(t.subjectType, t.subjectId),
+  ],
+);
+
+/**
+ * The harness threads a run's Agent turn steps used, and the turn each one is
+ * waiting on. What reconcile reads after a restart, and what the run page
+ * links to. `session_id` is not a foreign key: the manager owns a thread's
+ * teardown.
+ */
+export const signalThreads = pgTable(
+  "signal_threads",
+  {
+    instanceId: text("instance_id").notNull(),
+    nodeId: text("node_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    /** The turn an operation waits on; null once it settled. */
+    turnId: text("turn_id"),
+    /** run = the run's own thread (continued by later Agent turns), new, or session. */
+    mode: text("mode").$type<"run" | "new" | "session">().notNull(),
+    startedAt: bigint("started_at", { mode: "number" }).notNull(),
+    settledAt: bigint("settled_at", { mode: "number" }),
+  },
+  (t) => [primaryKey({ columns: [t.instanceId, t.nodeId, t.sessionId] }), index("signal_threads_session").on(t.sessionId), index("signal_threads_turn").on(t.turnId)],
+);
+
+/** A signal's library links — the fourth owner `db/links.ts` predicted. */
+export const signalMcpServers = pgTable(
+  "signal_mcp_servers",
+  {
+    signalId: text("signal_id")
+      .notNull()
+      .references(() => signals.id, { onDelete: "cascade" }),
+    mcpServerId: text("mcp_server_id")
+      .notNull()
+      .references(() => mcpServers.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.signalId, t.mcpServerId] })],
+);
+
+export const signalSkills = pgTable(
+  "signal_skills",
+  {
+    signalId: text("signal_id")
+      .notNull()
+      .references(() => signals.id, { onDelete: "cascade" }),
+    skillId: text("skill_id")
+      .notNull()
+      .references(() => skills.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.signalId, t.skillId] })],
+);
+
+export const signalCommands = pgTable(
+  "signal_commands",
+  {
+    signalId: text("signal_id")
+      .notNull()
+      .references(() => signals.id, { onDelete: "cascade" }),
+    commandId: text("command_id")
+      .notNull()
+      .references(() => commands.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.signalId, t.commandId] })],
+);

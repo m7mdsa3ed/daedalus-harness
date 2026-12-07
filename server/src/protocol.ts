@@ -948,6 +948,9 @@ export interface QueuedMessage {
   /** A composer steer whose words are on the wire while its transcript bubble
       waits for the current step to finish. It cannot be edited, removed or sent. */
   steer?: true;
+  /** A held `steer` row that is a setting change (`config_notice`), not words
+      the user sent: drawn as a setting, without the sent-message warning. */
+  setting?: true;
   /** A composer steer still in its undo window (`STEER_UNDO_MS`): an ordinary
       queued row — editable, removable — that goes into the running turn at
       this moment (epoch ms) unless it is taken back first. */
@@ -1592,18 +1595,40 @@ export interface ThreadStatus {
 /** A query family to re-ask. A hint, never data: the GET routes stay the
     owners of what they answer, so a frame lost to a reconnect costs only a
     late refresh, never a wrong one. */
+/**
+ * Where a notice that is not about a thread links, keyed by its source — the
+ * polymorphic half of the one inbox (`notifications.source`). A thread notice
+ * needs none: its `sessionId` is the link. A new source adds its own arm here.
+ */
+export type NotificationRef = {
+  source: "signal";
+  signalId: string;
+  signalName: string | null;
+  /** The run (instance) that raised it. */
+  runId: string | null;
+  nodeId: string | null;
+  /** Set when it is a person's ask, answered on the Asks tab. */
+  askId?: string;
+  dryRun?: boolean;
+};
+
 export type InvalidateHint =
   /** The thread list: a create, delete, restore, rename or title, pin, hide,
       mute or import, from any device or from no device at all. */
   | { key: "sessions" }
   /** The cross-thread inbox (`GET /api/pending`). */
   | { key: "pending" }
-  /** Automation runs: one became unread, or runs were marked read. */
-  | { key: "automations" }
   /** The sidebar's git summary: a turn ended, so the agent may have edited. */
   | { key: "gitSummary" }
   /** One workflow run's journal moved. */
-  | { key: "workflowRun"; sessionId: string; runId: string };
+  | { key: "workflowRun"; sessionId: string; runId: string }
+  /** The signal engine moved: a run, a job, an ask, a notification or a
+      definition. One hint for the whole surface; the page refetches what it
+      shows. */
+  | { key: "signals" }
+  /** The notification inbox (`GET /api/notifications`): one was recorded,
+      read or cleared, by any source on any device. */
+  | { key: "notifications" };
 
 export type ServerEvent =
   /** The first frame on every connection: one status per listed (not

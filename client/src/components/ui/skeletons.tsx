@@ -154,9 +154,9 @@ export function NotificationRowsSkeleton({
       {[...Array(rows).keys()].map((index) => (
         <li
           key={index}
-          className="flex min-h-12 items-start gap-3 p-3 @panel-sm:p-4"
+          className="flex items-start gap-3 px-4 py-3"
         >
-          <Skeleton className="mt-0.5 size-8 shrink-0 rounded-full" />
+          <Skeleton className="size-8 shrink-0 rounded-lg" />
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline gap-2">
               <Skeleton className="h-3.5 flex-1" />

@@ -6,7 +6,7 @@ import type { AutonomyItem } from "./store"
  *
  * It exists as one function because the sentence is the whole feature. A row
  * reading "allow" beside a tool name is not an audit trail; "Allowed without
- * asking — the routine's policy permits commands" is. The vocabulary is the
+ * asking — the run's policy permits commands" is. The vocabulary is the
  * harness's own and never the agent's: the optionId that carried the answer
  * belongs to one runtime and means nothing to a reader of another thread.
  */

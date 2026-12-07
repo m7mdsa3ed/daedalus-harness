@@ -1,6 +1,5 @@
 import type { Context, Hono } from "hono";
 import { z } from "zod";
-import { createScheduled, deleteScheduled, listScheduled, updateScheduled } from "../scheduler.js";
 import { TaskDirError, type TaskTailer } from "../tasks.js";
 import { expandTaskMentions } from "../task-mentions.js";
 import {
@@ -69,53 +68,9 @@ import {
 import type { SessionManager } from "../sessions.js";
 import { crud } from "./helpers.js";
 
-/* ── Scheduled messages (DEPRECATED alias) ──
-   Thin alias over routines with `runsIn: "session"` (scheduler.ts); new callers
-   use /api/routines. Ids are the routine's.
-   Server-delivered prompts for a thread: the client only says "send `text` at
-   `time` (opt. recurring)"; the sweep in scheduler.ts owns the firing, so a
-   scheduled turn happens whether or not any browser is attached. Schedules a
-   thread's row survives it, so deleting a thread cascades its schedules away. */
-const ScheduledInputSchema = z.object({
-  sessionId: z.string().min(1),
-  text: z.string().min(1).max(16_000),
-  nextAt: z.number().int().min(0),
-  everyMs: z.number().int().positive().optional().nullable(),
-});
-
-/* Edit a schedule in place: text, time, recurrence, or pause/resume
-   (`enabled`). Any patch also resets the row's skip state, so a schedule that
-   was parked after too many undeliverable sweeps is retried. */
-const ScheduledPatchSchema = z
-  .object({
-    text: z.string().min(1).max(16_000).optional(),
-    nextAt: z.number().int().min(0).optional(),
-    everyMs: z.number().int().positive().nullable().optional(),
-    enabled: z.boolean().optional(),
-  })
-  .refine((patch) => Object.keys(patch).length > 0, "nothing to update");
-
-/** Scheduled messages, the task workspace, and the background-task watch. */
+/** The task workspace and the background-task watch. */
 export function taskRoutes(app: Hono, deps: { sessions: SessionManager; tasks: TaskTailer }): void {
   const { sessions, tasks } = deps;
-
-  app.get("/api/scheduled", async (c) => c.json(await listScheduled()));
-  app.post("/api/scheduled", async (c) => {
-    const parsed = ScheduledInputSchema.safeParse(await c.req.json());
-    if (!parsed.success) return c.json({ error: parsed.error.issues }, 400);
-    // A schedule for a thread the server has never heard of can never fire. The
-    // thread need not be LIVE (a retired one is revivable, which is half the
-    // point of the feature) — but it has to exist.
-    const session = sessions.get(parsed.data.sessionId);
-    if (!session) return c.json({ error: "unknown session" }, 404);
-    return c.json(await createScheduled(parsed.data), 201);
-  });
-
-  app.patch("/api/scheduled/:id", crud(ScheduledPatchSchema).update(updateScheduled));
-
-  app.delete("/api/scheduled/:id", async (c) =>
-    (await deleteScheduled(c.req.param("id"))) ? c.json({ ok: true }) : c.json({ error: "not found" }, 404),
-  );
 
   /* ── Boards and their columns ──
      A board is a kanban and a status is one of its columns, both rows rather

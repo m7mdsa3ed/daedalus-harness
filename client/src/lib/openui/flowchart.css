@@ -1,0 +1,122 @@
+/* The shared flowchart (`interactive-flowchart.tsx`) in the Signals builder's
+   look (`components/signals/mawared/workflows.css`): a tinted canvas with a
+   fine dot grid and a faint major cross, cards with a tinted header band and an
+   icon chip, lift on hover, a ring when selected, a glow while running, pill
+   edge labels. Its own tokens, scoped to `.fx-scope`, all mapped onto the
+   theme's, so the builder's vendored stylesheet stays upstream's. */
+
+.fx-scope {
+  --fx-canvas: color-mix(in oklch, var(--muted) 55%, var(--background));
+  --fx-grid: color-mix(in oklch, var(--foreground) 16%, transparent);
+  --fx-panel: var(--card);
+  --fx-line: var(--border);
+  --fx-line-strong: color-mix(in oklch, var(--foreground) 22%, transparent);
+  --fx-ink-3: var(--muted-foreground);
+  --fx-accent: var(--primary);
+  --fx-accent-soft: color-mix(in oklch, var(--ring) 30%, transparent);
+  --fx-edge: color-mix(in oklch, var(--foreground) 35%, transparent);
+  --fx-ok: oklch(0.6 0.13 150);
+  --fx-warn: oklch(0.7 0.14 75);
+  --fx-bad: var(--destructive);
+  --fx-shadow: 0 1px 2px oklch(0 0 0 / 6%);
+  --fx-shadow-lift: 0 1px 2px oklch(0 0 0 / 6%), 0 10px 24px -10px oklch(0 0 0 / 22%);
+}
+.dark .fx-scope {
+  --fx-canvas: var(--background);
+  --fx-grid: color-mix(in oklch, var(--foreground) 12%, transparent);
+  --fx-line-strong: color-mix(in oklch, var(--foreground) 28%, transparent);
+  --fx-edge: color-mix(in oklch, var(--foreground) 42%, transparent);
+  --fx-ok: oklch(0.72 0.14 150);
+  --fx-warn: oklch(0.8 0.13 80);
+  --fx-shadow: 0 1px 2px oklch(0 0 0 / 40%);
+  --fx-shadow-lift: 0 1px 2px oklch(0 0 0 / 40%), 0 12px 28px -10px oklch(0 0 0 / 60%);
+}
+
+.fx-scope .react-flow {
+  --xy-background-color: var(--fx-canvas);
+  --xy-background-pattern-color: var(--fx-grid);
+  --xy-edge-stroke: var(--fx-edge);
+  --xy-edge-stroke-selected: var(--fx-accent);
+  --xy-connectionline-stroke: var(--fx-accent);
+  --xy-handle-background-color: var(--fx-panel);
+  --xy-handle-border-color: var(--fx-line-strong);
+  --xy-edge-label-background-color: var(--fx-panel);
+  --xy-edge-label-color: var(--muted-foreground);
+  --xy-minimap-background-color: var(--fx-panel);
+  --xy-minimap-mask-background-color: color-mix(in oklch, var(--background) 70%, transparent);
+  --xy-minimap-node-background-color: var(--fx-line-strong);
+  background: var(--fx-canvas);
+}
+.fx-scope .react-flow__background { background: transparent !important; }
+.fx-scope .fx-bg-major { --xy-background-pattern-color: color-mix(in oklch, var(--fx-grid) 60%, transparent); }
+.fx-scope .react-flow__attribution { display: none; }
+.fx-scope .react-flow__edge path { transition: stroke 140ms ease, stroke-width 140ms ease; }
+.fx-scope .react-flow__edge:hover path { stroke: color-mix(in oklch, var(--fx-accent) 70%, var(--fx-edge)); }
+.fx-scope .react-flow__edge.selected path { stroke: var(--fx-accent); stroke-width: 2; }
+.fx-scope .react-flow__edge-textbg { stroke: var(--fx-line-strong); stroke-width: 1; }
+.fx-scope .react-flow__edge-text { font-size: 11px; font-weight: 500; }
+.fx-scope .react-flow__minimap,
+.fx-scope .react-flow__controls {
+  border: 1px solid var(--fx-line);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: var(--fx-shadow);
+}
+
+/* A node: a card with a header band tinted by its tone and an icon chip. */
+.fx-node {
+  --fx-tone: var(--fx-ink-3);
+  position: relative;
+  border-radius: calc(var(--radius) + 2px);
+  background: var(--fx-panel);
+  border: 1px solid var(--fx-line);
+  box-shadow: var(--fx-shadow);
+  transition: box-shadow 160ms ease, border-color 140ms ease, transform 160ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.fx-node[data-tone="done"] { --fx-tone: var(--fx-ok); }
+.fx-node[data-tone="running"] { --fx-tone: var(--fx-accent); }
+.fx-node[data-tone="failed"] { --fx-tone: var(--fx-bad); border-color: color-mix(in oklch, var(--fx-bad) 60%, var(--fx-line)); }
+.fx-node[data-tone="pending"] { border-style: dashed; opacity: 0.6; }
+.fx-node[data-accent="info"] { --fx-tone: var(--fx-accent); }
+.fx-node[data-accent="success"] { --fx-tone: var(--fx-ok); }
+.fx-node[data-accent="warn"] { --fx-tone: var(--fx-warn); }
+.fx-node[data-accent="error"] { --fx-tone: var(--fx-bad); }
+.fx-node-head {
+  border-radius: calc(var(--radius) + 1px);
+  background: color-mix(in oklch, var(--fx-tone) 6%, var(--fx-panel));
+}
+.fx-node:has(.fx-node-body) .fx-node-head { border-radius: calc(var(--radius) + 1px) calc(var(--radius) + 1px) 0 0; }
+.fx-node-body { border-top: 1px dashed color-mix(in oklch, var(--fx-line) 80%, transparent); }
+.fx-node-chip {
+  display: inline-grid;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--fx-panel);
+  background: var(--fx-tone);
+  box-shadow: 0 1px 2px color-mix(in oklch, var(--fx-tone) 35%, transparent);
+}
+.fx-node:hover { border-color: var(--fx-line-strong); box-shadow: var(--fx-shadow-lift); transform: translateY(-1px); }
+.react-flow__node.dragging .fx-node { box-shadow: var(--fx-shadow-lift); transform: scale(1.02); }
+.fx-node[data-selected="true"] {
+  border-color: var(--fx-accent);
+  box-shadow: 0 0 0 3px var(--fx-accent-soft), var(--fx-shadow-lift);
+}
+.fx-node[data-tone="running"]:not([data-selected="true"]) { animation: fx-glow 1.8s ease-in-out infinite; }
+
+/* A diamond is drawn: its polygon takes the tone. */
+.fx-diamond polygon { fill: var(--fx-panel); stroke: var(--fx-line-strong); transition: stroke 140ms ease; }
+.fx-diamond[data-tone="done"] polygon { stroke: var(--fx-ok); }
+.fx-diamond[data-tone="running"] polygon,
+.fx-diamond[data-selected="true"] polygon { stroke: var(--fx-accent); }
+.fx-diamond[data-tone="failed"] polygon { stroke: var(--fx-bad); }
+.fx-diamond:hover polygon { stroke: color-mix(in oklch, var(--fx-accent) 60%, var(--fx-line-strong)); }
+
+@keyframes fx-glow {
+  0%, 100% { box-shadow: 0 0 0 3px color-mix(in oklch, var(--fx-accent) 30%, transparent), var(--fx-shadow); }
+  50% { box-shadow: 0 0 0 6px color-mix(in oklch, var(--fx-accent) 12%, transparent), var(--fx-shadow); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fx-node[data-tone="running"] { animation: none; }
+  .fx-node:hover,
+  .react-flow__node.dragging .fx-node { transform: none; }
+}

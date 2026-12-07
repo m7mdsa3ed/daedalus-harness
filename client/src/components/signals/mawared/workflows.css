@@ -1,0 +1,827 @@
+/* Workflow builder styles.
+   Scoped to `.wf-scope`. Every surface, ink and accent token maps onto the
+   app's own theme variables (index.css), so the builder follows the same
+   palette, fonts and dark mode as the rest of the app — status colours read
+   `--success`/`--warning`. Only the category hues (the stock `--chart-*` are
+   greys, which would make every category look alike) and the code colours are
+   workflow-specific. */
+
+.wf-scope {
+  --wf-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+
+  --wf-bg: var(--background);
+  --wf-canvas: color-mix(in oklch, var(--muted) 55%, var(--background));
+  --wf-grid: color-mix(in oklch, var(--foreground) 16%, transparent);
+  --wf-panel: var(--card);
+  --wf-panel-2: var(--muted);
+  --wf-line: var(--border);
+  --wf-line-strong: color-mix(in oklch, var(--foreground) 22%, transparent);
+  --wf-ink: var(--foreground);
+  --wf-ink-2: color-mix(in oklch, var(--muted-foreground) 70%, var(--foreground));
+  --wf-ink-3: var(--muted-foreground);
+  --wf-accent: var(--primary);
+  --wf-accent-soft: color-mix(in oklch, var(--ring) 30%, transparent);
+  --wf-accent-ink: var(--primary-foreground);
+  /* Form fields and their focus: in dark mode they follow the app's inputs (input.tsx), not the card. */
+  --wf-field: var(--wf-panel);
+  --wf-field-code: var(--wf-panel-2);
+  --wf-field-line: var(--wf-line);
+  --wf-focus: var(--wf-accent);
+  --wf-edge: color-mix(in oklch, var(--foreground) 35%, transparent);
+  --wf-ok: var(--success, oklch(0.6 0.13 150));
+  --wf-warn: var(--warning, oklch(0.7 0.14 75));
+  --wf-bad: var(--destructive);
+  --wf-shadow: 0 1px 2px oklch(0 0 0 / 6%);
+  --wf-shadow-lift: 0 1px 2px oklch(0 0 0 / 6%), 0 10px 24px -10px oklch(0 0 0 / 22%);
+
+  --wf-cat-flow: oklch(0.6 0.12 255);
+  --wf-cat-data: oklch(0.6 0.1 195);
+  --wf-cat-time: oklch(0.7 0.14 75);
+  --wf-cat-ai: oklch(0.6 0.16 300);
+  --wf-cat-integration: oklch(0.6 0.13 150);
+  --wf-cat-people: oklch(0.62 0.16 355);
+  --wf-cat-trigger: oklch(0.66 0.17 40);
+  --wf-cat-interrupt: oklch(0.62 0.15 15);
+  --wf-cat-handler: oklch(0.6 0.13 250);
+
+  --wf-code-key: oklch(0.5 0.12 250);
+  --wf-code-string: oklch(0.5 0.12 150);
+  --wf-code-number: oklch(0.55 0.14 45);
+  --wf-code-keyword: oklch(0.52 0.15 300);
+  --wf-code-fn: oklch(0.5 0.13 220);
+  --wf-code-punct: var(--muted-foreground);
+  --wf-code-comment: var(--muted-foreground);
+
+  background: var(--wf-bg);
+  color: var(--wf-ink);
+}
+
+.dark .wf-scope,
+.wf-scope.dark {
+  --wf-canvas: var(--background);
+  /* Opaque, so the code editor's sticky gutter still covers scrolled text. */
+  --wf-field: color-mix(in oklch, var(--foreground) 6%, var(--card));
+  --wf-field-code: var(--wf-field);
+  --wf-field-line: var(--input);
+  /* The primary is near-white here: focus uses the app's ring grey instead of a white outline. */
+  --wf-focus: color-mix(in oklch, var(--ring) 80%, var(--foreground));
+  --wf-accent-soft: color-mix(in oklch, var(--ring) 35%, transparent);
+  /* Steps lift off the near-black canvas; lines between them stay visible. */
+  --wf-line-strong: color-mix(in oklch, var(--foreground) 28%, transparent);
+  --wf-edge: color-mix(in oklch, var(--foreground) 42%, transparent);
+  --wf-grid: color-mix(in oklch, var(--foreground) 12%, transparent);
+  --wf-ok: var(--success, oklch(0.72 0.14 150));
+  --wf-warn: var(--warning, oklch(0.8 0.13 80));
+  --wf-shadow: 0 1px 2px oklch(0 0 0 / 40%);
+  --wf-shadow-lift: 0 1px 2px oklch(0 0 0 / 40%), 0 12px 28px -10px oklch(0 0 0 / 60%);
+
+  --wf-cat-flow: oklch(0.72 0.11 255);
+  --wf-cat-data: oklch(0.74 0.1 195);
+  --wf-cat-time: oklch(0.8 0.13 80);
+  --wf-cat-ai: oklch(0.74 0.13 300);
+  --wf-cat-integration: oklch(0.74 0.12 150);
+  --wf-cat-people: oklch(0.74 0.13 355);
+  --wf-cat-trigger: oklch(0.76 0.14 45);
+  --wf-cat-interrupt: oklch(0.74 0.13 15);
+  --wf-cat-handler: oklch(0.74 0.11 250);
+
+  --wf-code-key: oklch(0.78 0.1 250);
+  --wf-code-string: oklch(0.8 0.12 150);
+  --wf-code-number: oklch(0.8 0.13 55);
+  --wf-code-keyword: oklch(0.78 0.12 300);
+  --wf-code-fn: oklch(0.78 0.1 220);
+}
+
+.wf-mono {
+  font-family: var(--wf-mono);
+}
+
+/* ── Surfaces ─────────────────────────────────────────────────────────── */
+
+.wf-panel {
+  background: var(--wf-panel);
+  border-color: var(--wf-line);
+}
+
+/* Small section label, same as the app's muted captions. */
+.wf-eyebrow {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--wf-ink-3);
+}
+
+/* Category colour as a variable a component can read. */
+[data-cat="flow"] { --wf-cat: var(--wf-cat-flow); }
+[data-cat="data"] { --wf-cat: var(--wf-cat-data); }
+[data-cat="time"] { --wf-cat: var(--wf-cat-time); }
+[data-cat="ai"] { --wf-cat: var(--wf-cat-ai); }
+[data-cat="integration"] { --wf-cat: var(--wf-cat-integration); }
+[data-cat="people"] { --wf-cat: var(--wf-cat-people); }
+[data-cat="trigger"] { --wf-cat: var(--wf-cat-trigger); }
+[data-cat="interrupt"] { --wf-cat: var(--wf-cat-interrupt); }
+.wf-node[data-cat="interrupt"] { cursor: pointer; border-style: dashed; }
+[data-cat="handler"] { --wf-cat: var(--wf-cat-handler); }
+.wf-node[data-cat="handler"] { cursor: pointer; border-style: dashed; }
+/* Handler and interrupt cards: header, optional condition, steps, a line on how they work. */
+.wf-event-card { display: flex; flex-direction: column; }
+.wf-event-card .wf-node-head { border-radius: 13px 13px 0 0; }
+.wf-event-when {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  font-size: 10.5px;
+  color: var(--wf-ink-2);
+  background: color-mix(in oklch, var(--wf-cat) 6%, var(--wf-panel));
+  border-top: 1px dashed color-mix(in oklch, var(--wf-line) 80%, transparent);
+}
+.wf-event-steps { margin: 0; padding-inline: 10px; list-style: none; border-top: 1px dashed color-mix(in oklch, var(--wf-line) 80%, transparent); }
+.wf-event-step { display: flex; align-items: center; gap: 7px; font-size: 11.5px; min-width: 0; }
+.wf-event-how {
+  margin: 0;
+  margin-top: auto;
+  padding: 6px 12px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--wf-ink-3);
+  border-top: 1px dashed color-mix(in oklch, var(--wf-line) 80%, transparent);
+}
+
+.wf-tile {
+  display: inline-grid;
+  place-items: center;
+  border-radius: 7px;
+  color: var(--wf-cat, var(--wf-ink-2));
+  background: color-mix(in oklch, var(--wf-cat, var(--wf-ink-2)) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--wf-cat, var(--wf-ink-2)) 26%, transparent);
+}
+
+/* ── Status pill ──────────────────────────────────────────────────────── */
+
+.wf-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--wf-line-strong);
+  color: var(--wf-ink-2);
+  white-space: nowrap;
+}
+.wf-pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+.wf-pill[data-status="active"] { color: var(--wf-ok); border-color: color-mix(in oklch, var(--wf-ok) 40%, transparent); }
+.wf-pill[data-status="dry_run"] { color: var(--wf-cat-flow); border-color: color-mix(in oklch, var(--wf-cat-flow) 40%, transparent); }
+.wf-pill[data-status="paused"] { color: var(--wf-warn); border-color: color-mix(in oklch, var(--wf-warn) 45%, transparent); }
+.wf-pill[data-status="failed"] { color: var(--wf-bad); border-color: color-mix(in oklch, var(--wf-bad) 40%, transparent); }
+.wf-pill[data-status="running"],
+.wf-pill[data-status="waiting"] { color: var(--wf-accent); border-color: color-mix(in oklch, var(--wf-accent) 40%, transparent); }
+.wf-pill[data-status="active"]::before { animation: wf-pulse 2.4s ease-in-out infinite; }
+
+/* A status as a dot (the compact title island): live pulses, others hold. */
+.wf-status-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--wf-ink-3);
+  box-shadow: 0 0 0 3px color-mix(in oklch, currentColor 14%, transparent);
+  color: var(--wf-ink-3);
+}
+.wf-status-dot[data-status="active"] { background: var(--wf-ok); color: var(--wf-ok); animation: wf-pulse 2.4s ease-in-out infinite; }
+.wf-status-dot[data-status="dry_run"] { background: var(--wf-cat-flow); color: var(--wf-cat-flow); }
+.wf-status-dot[data-status="paused"],
+.wf-status-dot[data-status="draining"] { background: var(--wf-warn); color: var(--wf-warn); }
+
+/* ── Canvas (React Flow) ──────────────────────────────────────────────── */
+
+.wf-scope .react-flow {
+  --xy-background-color: var(--wf-canvas);
+  --xy-background-pattern-color: var(--wf-grid);
+  --xy-edge-stroke: var(--wf-edge);
+  --xy-edge-stroke-selected: var(--wf-accent);
+  --xy-connectionline-stroke: var(--wf-accent);
+  --xy-handle-background-color: var(--wf-panel);
+  --xy-handle-border-color: var(--wf-line-strong);
+  --xy-selection-background-color: var(--wf-accent-soft);
+  --xy-selection-border: 1px dashed var(--wf-accent);
+  --xy-minimap-background-color: var(--wf-panel);
+  --xy-minimap-mask-background-color: color-mix(in oklch, var(--wf-bg) 70%, transparent);
+  --xy-minimap-mask-stroke-color: var(--wf-line-strong);
+  --xy-minimap-node-background-color: var(--wf-line-strong);
+  --xy-edge-label-background-color: var(--wf-panel);
+  --xy-edge-label-color: var(--wf-ink-2);
+  background: var(--wf-canvas);
+}
+/* Two grids: fine dots for snapping, faint crosses every 160px for orientation. */
+.wf-scope .react-flow__background { background: transparent !important; }
+.wf-scope .wf-bg-major { --xy-background-pattern-color: color-mix(in oklch, var(--wf-grid) 60%, transparent); }
+.wf-scope .react-flow__edge path { transition: stroke 140ms ease, opacity 160ms ease, stroke-width 140ms ease; }
+.wf-scope .react-flow__edge:hover path { stroke: color-mix(in oklch, var(--wf-accent) 70%, var(--wf-edge)); }
+.wf-scope .react-flow__edge.selected path { stroke: var(--wf-accent); stroke-width: 2; }
+/* With a step selected, its links stand out and the rest recede. */
+.wf-scope .wf-has-focus .react-flow__edge:not(.wf-edge-active):not(.selected) path { opacity: 0.35; }
+.wf-scope .react-flow__edge.wf-edge-active path { stroke: var(--wf-accent); stroke-width: 2; }
+.wf-scope .wf-connection-line path { stroke: var(--wf-accent); stroke-width: 2; stroke-dasharray: 6 4; animation: wf-dash 0.6s linear infinite; }
+.wf-scope .wf-connection-line circle { fill: var(--wf-accent); }
+/* Branch name drawn on its link, where it drops into the next step. */
+.wf-edge-label {
+  position: absolute;
+  pointer-events: none;
+  padding: 2px 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--wf-ink);
+  background: var(--wf-panel);
+  border: 1px solid var(--wf-line-strong);
+  box-shadow: var(--wf-shadow);
+}
+.wf-edge-label[data-port="error"] .wf-edge-port { color: var(--wf-bad); }
+/* A described link: the branch name over the description, both in the one pill. */
+.wf-edge-label[data-note] {
+  display: grid;
+  justify-items: center;
+  gap: 1px;
+  max-width: 200px;
+  padding: 3px 9px;
+  white-space: normal;
+  text-align: center;
+}
+.wf-edge-note {
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 14px;
+  color: var(--wf-ink-2);
+  overflow-wrap: anywhere;
+}
+.wf-edge-label:not([data-note]) .wf-edge-port { display: inline; }
+.wf-edge-note-input {
+  width: 168px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 400;
+  text-align: center;
+  color: var(--wf-ink);
+}
+.wf-edge-delete {
+  position: absolute;
+  pointer-events: all;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  color: var(--wf-bad);
+  background: var(--wf-panel);
+  border: 1px solid color-mix(in oklch, var(--wf-bad) 45%, var(--wf-line));
+  box-shadow: var(--wf-shadow-lift);
+  cursor: pointer;
+  /* Opacity only: a transform animation would override the inline position. */
+  animation: wf-fade 140ms ease both;
+}
+.wf-edge-delete:hover { color: var(--wf-panel); background: var(--wf-bad); }
+.wf-scope .react-flow__minimap {
+  margin-right: calc(var(--wf-panel-offset, 0px) + 15px);
+  transition: margin-right 160ms ease;
+  border: 1px solid var(--wf-line);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: var(--wf-shadow);
+}
+.wf-scope .react-flow__edge-textbg { fill: var(--wf-panel); }
+.wf-scope .react-flow__edge-text { fill: var(--wf-ink-2); font-family: var(--wf-mono); font-size: 10px; }
+.wf-scope .react-flow__edge.wf-edge-error path { stroke: color-mix(in oklch, var(--wf-bad) 70%, transparent); stroke-dasharray: 5 4; }
+.wf-scope .react-flow__edge.wf-edge-trace path { stroke: var(--wf-accent); stroke-width: 2; }
+/* Trigger to the step it starts at; dashed while it follows the default entry. */
+.wf-scope .react-flow__edge.wf-edge-trigger path { stroke: color-mix(in oklch, var(--wf-cat-trigger) 75%, transparent); }
+.wf-scope .react-flow__edge.wf-edge-implied path { stroke-dasharray: 4 4; }
+.wf-scope .react-flow__edge.wf-edge-interrupt path { stroke: color-mix(in oklch, var(--wf-cat-interrupt) 75%, transparent); stroke-dasharray: 6 4; }
+/* A handler's relation to a step: the run never travels it, so no arrow and a light dotted line. */
+.wf-scope .react-flow__edge.wf-edge-handler path { stroke: color-mix(in oklch, var(--wf-cat-handler) 60%, transparent); stroke-dasharray: 2 4; stroke-linecap: round; }
+.wf-scope .react-flow__edge.wf-edge-handler.wf-edge-active path { stroke: var(--wf-cat-handler); }
+.wf-scope .react-flow__handle {
+  width: 9px;
+  height: 9px;
+  border-width: 1.5px;
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+/* While a link is being dragged, every input it could land on is offered. */
+.wf-scope .react-flow__handle.connectingto,
+.wf-scope .react-flow__handle.valid {
+  transform: scale(1.5);
+  background: var(--wf-accent);
+  border-color: var(--wf-accent);
+  box-shadow: 0 0 0 4px var(--wf-accent-soft);
+}
+.wf-scope .react-flow__handle:hover,
+.wf-scope .react-flow__handle.connectingfrom {
+  transform: scale(1.35);
+  background: var(--wf-accent);
+  border-color: var(--wf-accent);
+}
+.wf-scope .react-flow__attribution { display: none; }
+
+/* Node card: a soft, lifted surface. The category lives in the icon tile (a
+   gradient of its colour), the name over a muted summary, an optional
+   description, then a facts row of small tags - the step's kind, what it
+   touches, how it fails - and the output ports as chips. No stripe, no tinted
+   band. Every box keeps the size the layout computes (node-meta.ts). */
+.wf-node {
+  position: relative;
+  width: 232px;
+  border-radius: 14px;
+  /* Tinted by the card's category (--wf-cat, set by data-cat): a wash at the top fading to the panel. */
+  background:
+    linear-gradient(180deg, color-mix(in oklch, var(--wf-cat, var(--wf-ink-3)) 9%, var(--wf-panel)), color-mix(in oklch, var(--wf-cat, var(--wf-ink-3)) 3%, var(--wf-panel)) 70%);
+  border: 1px solid color-mix(in oklch, var(--wf-cat, var(--wf-line)) 22%, var(--wf-line));
+  box-shadow: 0 1px 1px oklch(0 0 0 / 4%), 0 6px 16px -10px oklch(0 0 0 / 22%);
+  transition: box-shadow 180ms ease, border-color 140ms ease, transform 180ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.dark .wf-node {
+  background:
+    linear-gradient(180deg, color-mix(in oklch, var(--wf-cat, var(--wf-ink-3)) 14%, var(--wf-panel)), color-mix(in oklch, var(--wf-cat, var(--wf-ink-3)) 5%, var(--wf-panel)) 70%);
+  box-shadow: 0 1px 1px oklch(0 0 0 / 30%), 0 8px 20px -12px oklch(0 0 0 / 60%);
+}
+/* Header: the pill row, then the title and summary, wrapped in full. Every
+   size here is mirrored by headHeight in node-meta.ts (HEAD_PAD, PILL_H,
+   PILL_GAP, TITLE_LINE_H, SUMMARY_GAP, SUMMARY_LINE_H). */
+.wf-node-head {
+  padding: 10px 12px;
+  border-radius: 13px 13px 0 0;
+  background: transparent;
+}
+.wf-node-head-row { display: flex; align-items: center; gap: 6px; height: 18px; margin-bottom: 6px; }
+.wf-node-title { font-size: 13px; line-height: 17px; font-weight: 600; color: var(--wf-ink); overflow-wrap: anywhere; }
+.wf-node-summary { margin-top: 2px; font-size: 10.5px; line-height: 14px; color: var(--wf-ink-3); overflow-wrap: anywhere; }
+.wf-node-facts {
+  border-top: 1px solid color-mix(in oklch, var(--wf-line) 55%, transparent);
+}
+.wf-node-ports {
+  border-top: 1px solid color-mix(in oklch, var(--wf-line) 55%, transparent);
+  border-radius: 0 0 13px 13px;
+}
+/* The card's kind and its icon, in the category colour, first row of the header. */
+.wf-kind-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--wf-cat, var(--wf-ink-3));
+  pointer-events: none;
+}
+.wf-kind-pill > svg { flex: none; }
+/* Run now on a schedule or poll trigger card, beside its kind label. */
+.wf-run-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--wf-accent);
+  background: var(--wf-accent-soft);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.wf-run-now:hover { color: var(--wf-accent-ink); background: var(--wf-accent); }
+.wf-run-now:focus-visible { outline: 2px solid var(--wf-focus); outline-offset: 1px; }
+/* Selected: an underline in the category colour, never a background. */
+.wf-node[data-selected="true"] .wf-kind-pill {
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklch, var(--wf-cat, var(--wf-ink-3)) 60%, transparent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+}
+/* Body text under the header starts at the header's inset: one rhythm (10px) between header and body. */
+.wf-node-desc { margin: 0; }
+/* A fact about the step: what it touches, how it fails. */
+.wf-fact {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--wf-ink-3);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--wf-line) 90%, transparent);
+}
+.wf-fact[data-tone="write"] { color: var(--wf-warn); box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--wf-warn) 40%, transparent); }
+.wf-fact[data-tone="warn"] { color: var(--wf-bad); box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--wf-bad) 35%, transparent); }
+.wf-node:not(:has(.wf-node-ports)):not(:has(.wf-node-facts)) .wf-node-head { border-radius: 13px; }
+/* Clamping (display, line clamp, max height) is inline on the element so no app rule can undo it. */
+.wf-node-desc { overflow-wrap: anywhere; }
+.wf-node-chip {
+  display: inline-grid;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--wf-cat, var(--wf-ink-3));
+  background: linear-gradient(145deg, color-mix(in oklch, var(--wf-cat, var(--wf-ink-3)) 22%, transparent), color-mix(in oklch, var(--wf-cat, var(--wf-ink-3)) 8%, transparent));
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--wf-cat, var(--wf-ink-3)) 26%, transparent);
+}
+/* Emit/Subflow card: how many workflows this step reaches (StepLinks). */
+.wf-step-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--wf-cat, var(--wf-accent));
+  background: color-mix(in oklch, var(--wf-cat, var(--wf-accent)) 14%, transparent);
+  cursor: default;
+}
+.wf-step-links[data-empty] {
+  color: var(--wf-ink-3);
+  background: var(--wf-panel-2);
+}
+.wf-node-port {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--wf-ink-2);
+  background: var(--wf-panel);
+  box-shadow: inset 0 0 0 1px var(--wf-line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Left to right the chip sits beside its handle at its own width. */
+/* One branch cell of the strip (box from branch-layout.ts). The handle offsets are the strip insets
+   (4px block, 6px inline) plus the 5px a branch handle sits outside the card: branchAnchor's numbers. Top to bottom the chip fills its cell and the
+   handle hangs under it; left to right the chip sits at its own width against the handle on the right edge. */
+.wf-branch { position: absolute; display: flex; align-items: center; }
+.wf-branch[data-side="bottom"] { justify-content: center; }
+.wf-branch[data-side="right"] { justify-content: flex-end; }
+.wf-branch[data-side="right"] .wf-node-port { width: auto; max-width: 100%; }
+.wf-node-port[data-port="error"] {
+  color: var(--wf-bad);
+  background: color-mix(in oklch, var(--wf-bad) 10%, transparent);
+}
+.wf-node:hover { border-color: var(--wf-line-strong); box-shadow: 0 2px 4px oklch(0 0 0 / 6%), 0 14px 30px -14px oklch(0 0 0 / 30%); transform: translateY(-2px); }
+.react-flow__node.dragging .wf-node { box-shadow: var(--wf-shadow-lift); transform: scale(1.02); cursor: grabbing; }
+.react-flow__node:focus-visible { outline: none; }
+.react-flow__node:focus-visible .wf-node { box-shadow: 0 0 0 2px var(--wf-focus), var(--wf-shadow); }
+.wf-node[data-selected="true"] {
+  border-color: var(--wf-focus);
+  box-shadow: 0 0 0 3px var(--wf-accent-soft), var(--wf-shadow-lift);
+}
+.wf-node[data-issue="error"] { border-color: color-mix(in oklch, var(--wf-bad) 60%, var(--wf-line)); }
+.wf-node[data-activity="current"] { border-color: color-mix(in oklch, var(--wf-accent) 40%, var(--wf-line)); box-shadow: 0 0 0 1px color-mix(in oklch, var(--wf-accent) 18%, transparent), 0 0 24px -4px color-mix(in oklch, var(--wf-accent) 45%, transparent), var(--wf-shadow); }
+.wf-node[data-activity="idle"] { opacity: 0.55; transition: opacity 260ms ease; }
+.wf-node[data-activity="visited"] { border-color: color-mix(in oklch, var(--wf-accent) 45%, var(--wf-line)); }
+/* The step a simulation or a traced run is on: a comet of light running round
+   the card's border (a conic arc on a registered angle, masked to the ring). */
+@property --wf-beam {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+.wf-node[data-activity="current"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  padding: 1.5px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: conic-gradient(from var(--wf-beam), transparent 0deg 250deg, color-mix(in oklch, var(--wf-accent) 60%, transparent) 320deg, var(--wf-accent) 352deg, transparent 360deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  animation: wf-beam 2.4s linear infinite;
+}
+@keyframes wf-beam {
+  to { --wf-beam: 360deg; }
+}
+/* Links the run has taken: a solid accent line with a pulse of light running
+   along it in the run's direction. The pulses relay from the trigger hop by
+   hop; the timing and dash pattern are `EdgePulse`'s inline style. */
+.wf-scope .react-flow__edge .wf-edge-pulse { display: none; pointer-events: none; }
+.wf-scope .react-flow__edge.wf-edge-trace path.react-flow__edge-path { stroke: color-mix(in oklch, var(--wf-accent) 55%, transparent); }
+.wf-scope .react-flow__edge.wf-edge-trace .wf-edge-pulse {
+  display: inline;
+  stroke: var(--wf-accent);
+  stroke-width: 3;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 4px color-mix(in oklch, var(--wf-accent) 70%, transparent));
+  animation-name: wf-pulse-travel;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+@keyframes wf-pulse-travel {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: -1; }
+}
+/* Opening the builder: cards rise in one after another (--wf-i is the card's order, set by the canvas). */
+/* The card inside, not React Flow's wrapper: the wrapper's transform is the card's position. */
+.wf-reveal .react-flow__node > * { animation: wf-rise 460ms cubic-bezier(0.2, 0.7, 0.2, 1) both; animation-delay: calc(min(var(--wf-i, 0), 24) * 45ms); }
+.wf-reveal .react-flow__edge { animation: wf-fade 420ms ease both; animation-delay: calc(min(var(--wf-n, 0), 24) * 45ms + 120ms); }
+/* A traced run's next scheduled job, hanging off the bottom edge of the step that planned it. */
+.wf-node-pending {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translate(-50%, 55%);
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: calc(100% - 1rem);
+  padding: 0.125rem 0.5rem;
+  border: 1px solid color-mix(in oklch, var(--wf-accent) 45%, var(--wf-line));
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--wf-accent) 12%, var(--wf-panel));
+  color: var(--wf-ink);
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+  box-shadow: var(--wf-shadow);
+  pointer-events: auto;
+}
+.wf-node[data-activity="idle"] .wf-node-pending { opacity: 1; }
+/* A traced step's run: hangs above the card so the layout is untouched. */
+.wf-node-trace {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 0;
+  transform: translateY(calc(-100% - 4px));
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.125rem 0.5rem;
+  border: 1px solid color-mix(in oklch, var(--wf-accent) 40%, var(--wf-line));
+  border-radius: 999px;
+  background: var(--wf-panel);
+  color: var(--wf-ink-2);
+  font-size: 10.5px;
+  line-height: 15px;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
+}
+.wf-node-trace:hover { border-color: var(--wf-accent); color: var(--wf-ink); }
+.wf-node-trace[data-status="error"] { border-color: color-mix(in oklch, var(--wf-bad) 55%, var(--wf-line)); color: var(--wf-bad); }
+.wf-node-trace[data-status="waiting"], .wf-node-trace[data-status="running"] { border-style: dashed; }
+.wf-node-note {
+  width: 232px;
+  border-radius: 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--wf-line-strong);
+  background: color-mix(in oklch, var(--wf-warn) 8%, var(--wf-panel));
+  color: var(--wf-ink-2);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+/* Breakpoint: a dot on the card's top-left corner. */
+.wf-node[data-breakpoint="true"]::after {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: -5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--wf-bad);
+  box-shadow: 0 0 0 2px var(--wf-panel);
+}
+
+/* ── Step review card (floats beside the step on the canvas) ─────────── */
+
+.wf-step-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: calc(var(--radius) + 4px);
+  border: 1px solid var(--wf-line);
+  background: var(--wf-panel);
+  color: var(--wf-ink);
+  box-shadow: 0 1px 2px oklch(0 0 0 / 6%), 0 12px 32px -12px oklch(0 0 0 / 28%);
+  max-height: min(56vh, 440px);
+  overflow: hidden;
+  animation: wf-rise 180ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  cursor: default;
+}
+.wf-step-card-body {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0 -12px;
+  padding: 0 12px;
+}
+.wf-step-outcome {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--wf-cat-flow);
+  background: color-mix(in oklch, var(--wf-cat-flow) 12%, transparent);
+}
+.wf-step-outcome[data-tone="ok"] { color: var(--wf-ok); background: color-mix(in oklch, var(--wf-ok) 12%, transparent); }
+.wf-step-outcome[data-tone="warn"] { color: var(--wf-warn); background: color-mix(in oklch, var(--wf-warn) 14%, transparent); }
+.wf-step-outcome[data-tone="bad"] { color: var(--wf-bad); background: color-mix(in oklch, var(--wf-bad) 12%, transparent); }
+.wf-scope .react-flow__node-toolbar { z-index: 20; }
+
+/* ── Code editor ──────────────────────────────────────────────────────── */
+
+/* In the side sheet an implicit grid column is the sheet's width: a long code line or a
+   nowrap button scrolls inside its own field instead of widening the whole sheet. */
+.wf-scope[data-slot="floating-panel"] .grid { grid-auto-columns: minmax(0, 1fr); }
+.wf-code {
+  --wf-code-line: 19px;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  border: 1px solid var(--wf-field-line);
+  border-radius: 8px;
+  background: var(--wf-field-code);
+  font-family: var(--wf-mono);
+  font-size: 12px;
+  line-height: var(--wf-code-line);
+  overflow: auto;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.wf-code:focus-within {
+  border-color: var(--wf-focus);
+  box-shadow: 0 0 0 3px var(--wf-accent-soft);
+}
+.wf-code[data-invalid="true"] { border-color: color-mix(in oklch, var(--wf-bad) 70%, transparent); }
+.wf-code-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex: none;
+  padding: 8px 8px 8px 10px;
+  text-align: right;
+  color: var(--wf-ink-3);
+  background: var(--wf-field-code);
+  border-right: 1px solid var(--wf-field-line);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.wf-code-body {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.wf-code-body > pre,
+.wf-code-body > textarea {
+  grid-area: 1 / 1;
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  font: inherit;
+  line-height: inherit;
+  letter-spacing: 0;
+  white-space: pre;
+  overflow-wrap: normal;
+  tab-size: 2;
+  min-width: 100%;
+  width: max-content;
+}
+.wf-code-body > textarea {
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--wf-ink);
+  outline: none;
+}
+.wf-code-body > textarea::placeholder { color: var(--wf-ink-3); }
+.wf-code-body > textarea::selection { background: color-mix(in oklch, var(--wf-accent) 30%, transparent); color: transparent; }
+.wf-code-body > pre { pointer-events: none; color: var(--wf-ink); }
+.wf-code[data-single="true"] .wf-code-gutter { display: none; }
+/* Single-line editors match the input height beside them: h-9 in the inspector, h-8 in nested forms. */
+/* They still scroll sideways with the caret or a trackpad; a scrollbar would add height and cover the text. */
+.wf-code[data-single="true"] {
+  --wf-code-line: 20px;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.wf-code[data-single="true"]::-webkit-scrollbar { display: none; }
+.wf-code[data-single="true"] .wf-code-body > pre,
+.wf-code[data-single="true"] .wf-code-body > textarea { padding-block: 7px; }
+.wf-form .wf-code[data-single="true"] .wf-code-body > pre,
+.wf-form .wf-code[data-single="true"] .wf-code-body > textarea { padding-block: 5px; }
+.wf-code[data-readonly="true"] .wf-code-body > textarea { caret-color: transparent; }
+/* Wrapped: both layers wrap at the same width, so the caret stays over the text. */
+.wf-code[data-wrap="true"] { overflow-x: hidden; }
+.wf-code[data-wrap="true"] .wf-code-gutter { display: none; }
+.wf-code[data-wrap="true"] .wf-code-body > pre,
+.wf-code[data-wrap="true"] .wf-code-body > textarea {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  width: 100%;
+}
+.wf-code-wrap { position: relative; min-width: 0; }
+.wf-code-wrap-toggle {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--wf-field-line);
+  border-radius: 5px;
+  background: var(--wf-field-code);
+  color: var(--wf-ink-3);
+  opacity: 0;
+  transition: opacity 120ms ease, color 120ms ease;
+}
+.wf-code-wrap:hover .wf-code-wrap-toggle,
+.wf-code-wrap:focus-within .wf-code-wrap-toggle,
+.wf-code-wrap-toggle:focus-visible { opacity: 1; }
+.wf-code-wrap-toggle:hover { color: var(--wf-ink); }
+.wf-code-wrap-toggle[aria-pressed="true"] { color: var(--wf-accent); }
+
+.wf-code .hljs-attr,
+.wf-code .hljs-property { color: var(--wf-code-key); }
+.wf-code .hljs-string,
+.wf-code .hljs-template-string { color: var(--wf-code-string); }
+.wf-code .hljs-number,
+.wf-code .hljs-literal { color: var(--wf-code-number); }
+.wf-code .hljs-keyword,
+.wf-code .hljs-built_in { color: var(--wf-code-keyword); }
+.wf-code .hljs-title,
+.wf-code .hljs-title.function_ { color: var(--wf-code-fn); }
+.wf-code .hljs-punctuation,
+.wf-code .hljs-operator { color: var(--wf-code-punct); }
+.wf-code .hljs-comment { color: var(--wf-code-comment); font-style: italic; }
+.wf-code .wf-tpl { color: var(--wf-accent); }
+
+/* ── Motion ───────────────────────────────────────────────────────────── */
+
+@keyframes wf-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@keyframes wf-fade {
+  from { opacity: 0; }
+}
+@keyframes wf-dash {
+  to { stroke-dashoffset: -10; }
+}
+@keyframes wf-rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.wf-rise {
+  animation: wf-rise 420ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  animation-delay: calc(var(--i, 0) * 45ms);
+}
+@media (prefers-reduced-motion: reduce) {
+  .wf-rise,
+  .wf-reveal .react-flow__node > *,
+  .wf-reveal .react-flow__edge,
+  .wf-node[data-activity="current"],
+  .wf-node[data-activity="current"]::before,
+  .wf-scope .react-flow__edge.wf-edge-trace .wf-edge-pulse,
+  .wf-pill[data-status="active"]::before,
+  .wf-status-dot[data-status="active"],
+  .wf-scope .wf-connection-line path { animation: none; }
+  .wf-node:hover,
+  .react-flow__node.dragging .wf-node { transform: none; }
+  .wf-scope .react-flow__edge.wf-edge-trace .wf-edge-pulse { display: none; }
+}

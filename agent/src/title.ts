@@ -1,4 +1,4 @@
-import { generateText } from "ai";
+import { streamText } from "ai";
 import type { AgentEnv } from "./env.js";
 import type { CallHooks } from "./trace.js";
 import type { ModelFactory } from "./provider.js";
@@ -9,7 +9,11 @@ const SYSTEM =
 
 /* The session's name from its first message, or null when the model says
    nothing usable — the caller keeps the first-line title. The small model, and
-   the prompt's head only: this runs beside the turn, not in front of it. */
+   the prompt's head only: this runs beside the turn, not in front of it.
+   Streamed, like every other call the agent makes: a gateway that forces
+   streaming upstream can answer a non-streaming request with the message JSON
+   under `text/event-stream` and a trailing `data: [DONE]` (9router on
+   `cc/*`), which the SDK rejects as "Invalid JSON response". */
 export async function generateTitle(
   env: AgentEnv,
   makeModel: ModelFactory,
@@ -19,7 +23,7 @@ export async function generateTitle(
   hooks?: CallHooks,
 ): Promise<string | null> {
   try {
-    const { text } = await generateText({
+    const result = streamText({
       model: makeModel(env, env.smallModel || modelId),
       system: SYSTEM,
       prompt: prompt.slice(0, 1_000),
@@ -27,11 +31,15 @@ export async function generateTitle(
       maxRetries: 0,
       abortSignal: signal,
       ...hooks,
+      onError: () => {}, // `result.text` rejects with it; the SDK's default would log it twice
     });
+    const text = await result.text;
     const title = text.trim().split("\n")[0]!.replace(/^["'`]+|["'`.]+$/g, "").trim();
     const words = title.split(/\s+/);
     return words.length >= 3 && words.length <= 7 ? title.slice(0, 80) : null;
-  } catch {
-    return null; // ponytail: no title is a fine answer; the first-line one stands
+  } catch (err) {
+    // No title is a fine answer — the first-line one stands — but a silent one hid a dead title call for weeks.
+    if (!signal.aborted) process.stderr.write(`title generation failed: ${err instanceof Error ? err.message : String(err)}\n`);
+    return null;
   }
 }

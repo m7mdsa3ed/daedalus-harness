@@ -35,7 +35,7 @@ import { Item } from "@/components/ui/item"
 import { Progress } from "@/components/ui/progress"
 import { Empty } from "@/components/empty"
 import { useConfirm } from "@/components/confirm-dialog"
-import { Count, TabBar } from "@/components/settings/primitives"
+import { Count, TabBar, ROWS_CARD } from "@/components/settings/primitives"
 import { COLOR_DOT, listsOf, sprintsOf, statusesOf, viewsOf, type Board, type BoardStatus, type BoardView, type Sprint } from "@/lib/boards"
 import { taskKey, type ReorderEntry, type Task, type TaskInput } from "@/lib/tasks-board"
 import {
@@ -419,8 +419,8 @@ function BoardColumnsSkeleton() {
 /** The list, table, calendar and sprint modes while the task read is out: one card of rows. */
 function BoardRowsSkeleton() {
   return (
-    <div aria-busy="true" className={cn("mx-auto w-full max-w-6xl py-3", INSET_X)}>
-      <div className="divide-y overflow-hidden rounded-2xl bg-card ring-1 ring-foreground/10">
+    <div aria-busy="true" className={cn("w-full py-3", INSET_X)}>
+      <div className={ROWS_CARD}>
         {[...Array(8).keys()].map((index) => (
           <div key={index} className="flex h-11 items-center gap-3 px-3">
             <Skeleton className="size-4 rounded-sm" />
@@ -942,7 +942,7 @@ export function BoardWorkspace({ location, actions }: { location: BoardLocation;
               <BoardRowsSkeleton />
             )
           ) : emptyState ? (
-            <div className={cn("mx-auto grid h-full w-full max-w-6xl content-start py-3", INSET_X)}>{emptyState}</div>
+            <div className={cn("grid h-full w-full content-start py-3", INSET_X)}>{emptyState}</div>
           ) : (
             <>
               {mode === "board" && (

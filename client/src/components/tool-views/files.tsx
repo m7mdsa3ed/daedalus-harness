@@ -10,6 +10,7 @@ import { DiffView } from "@/components/ui/diff-view"
 import { ToolCallSkeleton } from "@/components/ui/skeletons"
 import { ShellOutput } from "@/components/shell-output"
 import {
+  CHIP,
   CodeBlock,
   DetailSection,
   Highlighted,
@@ -71,10 +72,12 @@ export function CodeRunTools({ item }: { item: ToolItem }) {
   return (
     <div className="flex flex-wrap gap-1 pt-1" aria-label="Tools the script called">
       {calls.map((call) => (
-        <Badge key={call.name} variant="secondary" className="gap-1 font-mono" title={call.name}>
+        /* The app's own chip (`CHIP`), the shape every file and path in a
+           step's line wears — a bold pill here read as a second kind of thing. */
+        <span key={call.name} className={cn(CHIP, "text-foreground/80")} title={call.name}>
           {toolLeafName(call.name)}
           <span className="tabular-nums text-muted-foreground">×{call.count}</span>
-        </Badge>
+        </span>
       ))}
     </div>
   )

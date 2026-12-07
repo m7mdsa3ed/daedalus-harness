@@ -31,6 +31,7 @@ import { CopyButton } from "@/components/ui/copy-button"
 import { sectionMeta } from "./sections"
 import { useSettingsPage } from "./layout"
 import { useTableFilter } from "@/lib/use-table-filter"
+import { checkDesktopUpdate, hasDesktopUpdater, installDesktopUpdate } from "@/lib/desktop"
 
 /* ── General ──
    The servers this device knows (lib/settings stores several side by side),
@@ -261,6 +262,7 @@ function AboutStrip() {
         <Row title="Client" subtitle="The build this device is running.">
           <StatusBadge tone="info" dot={false}>{__APP_VERSION__}</StatusBadge>
         </Row>
+        {hasDesktopUpdater() && <DesktopUpdateRow />}
         <Row title="Update the server" subtitle="Run on the server host, in the harness checkout.">
           <span className="flex min-w-0 items-center gap-1">
             <code className="min-w-0 truncate rounded-md bg-muted px-2 py-0.5 font-mono text-sm">{SERVER_UPDATE_COMMAND}</code>
@@ -283,3 +285,54 @@ function AboutStrip() {
     </>
   )
 }
+
+/* The desktop shell's own check (main.cjs "Updates"). The background check
+   runs every six hours on its own; this is the person asking now. A found
+   update is downloaded before the answer comes back, so the next press is the
+   restart into it. Only drawn where main runs an updater. */
+type DesktopUpdateState =
+  | { phase: "idle" }
+  | { phase: "checking" }
+  | { phase: "current" }
+  | { phase: "ready"; version?: string }
+  | { phase: "failed"; error: string }
+
+function DesktopUpdateRow() {
+  const [state, setState] = React.useState<DesktopUpdateState>({ phase: "idle" })
+  const check = async () => {
+    setState({ phase: "checking" })
+    try {
+      const { available, version } = await checkDesktopUpdate()
+      setState(available ? { phase: "ready", version } : { phase: "current" })
+    } catch (error) {
+      setState({ phase: "failed", error: errorText(error) })
+    }
+  }
+  const install = async () => {
+    try {
+      await installDesktopUpdate()
+    } catch (error) {
+      setState({ phase: "failed", error: errorText(error) })
+    }
+  }
+  const subtitle =
+    state.phase === "checking" ? "Checking and downloading..."
+    : state.phase === "current" ? "This is the newest published build."
+    : state.phase === "ready" ? `Version ${state.version ?? "?"} is downloaded. Restart to install it.`
+    : state.phase === "failed" ? state.error
+    : "Checks the update feed now. It also checks on its own every six hours."
+  return (
+    <Row title="Desktop app" subtitle={subtitle}>
+      {state.phase === "ready" ? (
+        <Button size="sm" className="pointer-coarse:h-11" onClick={() => void install()}>
+          Restart to update
+        </Button>
+      ) : (
+        <Button variant="outline" size="sm" className="pointer-coarse:h-11" disabled={state.phase === "checking"} onClick={() => void check()}>
+          {state.phase === "checking" ? "Checking..." : "Check for updates"}
+        </Button>
+      )}
+    </Row>
+  )
+}
+

@@ -7,10 +7,11 @@
    the whole history. Fetched on open and on return to the window, never on a
    timer (see lib/notifications-inbox). */
 import * as React from "react"
-import { BellIcon, CheckCheckIcon, ChevronRightIcon } from "lucide-react"
+import { ArrowUpRightIcon, BellIcon, CheckCheckIcon } from "lucide-react"
 import { useNavigate } from "react-router"
 
-import { NotificationRow, UnreadCount } from "@/components/notifications/items"
+import { NOTICE_LIST, NotificationRow, UnreadCount } from "@/components/notifications/items"
+import { Segmented } from "@/components/settings/primitives"
 import { Button } from "@/components/ui/button"
 import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -52,11 +53,13 @@ export function NotificationIconButton({
   const footerSide = useFooterMenuSide()
   const side = sideProp ?? footerSide
   const [open, setOpen] = React.useState(false)
+  const [view, setView] = React.useState<"all" | "unread">("all")
 
   const unread = inbox?.unread ?? 0
   const items = inbox?.items ?? []
-  const shown = items.slice(0, GLANCE)
-  const rest = items.length - shown.length
+  const pool = view === "unread" ? items.filter((n) => !n.read) : items
+  const shown = pool.slice(0, GLANCE)
+  const rest = pool.length - shown.length
 
   const goToAll = () => {
     setOpen(false)
@@ -100,66 +103,64 @@ export function NotificationIconButton({
       <PanelContent layout="card"
         align={align}
         side={side}
-        className="w-[min(24rem,calc(var(--float-w)-1rem))] gap-0 p-0"
+        className="w-[min(25rem,calc(var(--float-w)-1rem))] gap-0 overflow-hidden bg-popover p-0 text-popover-foreground"
       >
-        {/* `overflow-hidden` is not decoration: the popup is `rounded-2xl` and
-            this column fills it edge to edge, so without it the header's rule,
-            the first row's hover fill and the footer's would all paint square
-            corners over the card's rounded ones. */}
-        <div className="flex max-h-[min(28rem,var(--available-height))] flex-col overflow-hidden rounded-2xl">
-          {/* Header: the title, the unread count as a plain phrase, and the
-              one action that belongs with a glance. The padding is the row's
-              own (`items.tsx`, the compact face) so the header, the notices
-              and the footer stand in one rhythm rather than three. */}
-          <div className="flex items-center gap-2 border-b px-3 py-2.5">
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium">Notifications</p>
+        <div className="flex max-h-[min(32rem,var(--available-height))] flex-col">
+          {/* Header: title and count on one line, then what to look at. The
+              filter is the glance's one choice — what is new, or everything —
+              and it sits where the eye starts, not as a tab strip. */}
+          <div className="flex shrink-0 flex-col gap-3 px-4 pt-4 pb-3">
+            <div className="flex items-center gap-2">
+              <p className="text-sm font-semibold">Notifications</p>
               {!inbox && isPending ? (
-                /* The summary is read, not guessed: a skeleton claims the line
-                   "Loading…" did and does not move when the count lands. */
-                <Skeleton className="mt-0.5 h-3 w-24" />
-              ) : (
-                <p className="text-xs text-muted-foreground tabular-nums">
-                  {!inbox
-                    ? "Not read"
-                    : items.length === 0
-                      ? "Nothing recorded"
-                      : unread > 0
-                        ? `${unread} unread`
-                        : "All read"}
-                </p>
-              )}
+                <Skeleton className="h-4 w-6 rounded-full" />
+              ) : unread > 0 ? (
+                <span className="rounded-full bg-primary px-1.5 text-[11px] leading-4 font-semibold text-primary-foreground tabular-nums">
+                  {unread > 99 ? "99+" : unread}
+                </span>
+              ) : null}
+              <div className="ml-auto flex items-center gap-1">
+                {unread > 0 && (
+                  <Button variant="ghost" size="icon-xs" className="text-muted-foreground" onClick={() => markRead.mutate(undefined)} title="Mark all read" aria-label="Mark all read">
+                    <CheckCheckIcon />
+                  </Button>
+                )}
+                <Button variant="ghost" size="icon-xs" className="text-muted-foreground" onClick={goToAll} title="Open the inbox" aria-label="Open the inbox">
+                  <ArrowUpRightIcon />
+                </Button>
+              </div>
             </div>
-            {unread > 0 && (
-              /* The button's own `xs` size rather than a hand-set height and
-                 padding — one scale, and it keeps the pill every other button
-                 in the app has. */
-              <Button
-                variant="ghost"
-                size="xs"
-                className="shrink-0 text-muted-foreground"
-                onClick={() => markRead.mutate(undefined)}
-                title="Mark all read"
-              >
-                <CheckCheckIcon data-icon="inline-start" />
-                Mark all read
-              </Button>
-            )}
+            <Segmented
+              label="Show"
+              value={view}
+              onChange={setView}
+              options={[
+                { value: "all", label: "All" },
+                { value: "unread", label: "Unread", count: unread || undefined },
+              ]}
+              className="w-full"
+            />
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="min-h-0 flex-1 overflow-y-auto border-t border-border/60">
             {!inbox && error ? (
-              <div className="p-2">
+              <div className="p-3">
                 <ErrorNote error={error} onRetry={refetch} />
               </div>
             ) : !inbox ? (
-              /* "You're all caught up" is a fact about a list, and it is not
-                 one yet while the list is still arriving. */
               <NotificationRowsSkeleton rows={5} />
             ) : shown.length === 0 ? (
-              <p className="px-3 py-2.5 text-xs text-muted-foreground">You&rsquo;re all caught up.</p>
+              <div className="grid place-items-center gap-2 px-6 py-10 text-center">
+                <span className="grid size-10 place-items-center rounded-xl bg-muted text-muted-foreground">
+                  <BellIcon className="size-4.5" />
+                </span>
+                <p className="text-sm font-medium">{view === "unread" ? "You're caught up" : "No notifications"}</p>
+                <p className="text-xs text-muted-foreground">
+                  {view === "unread" ? "Nothing new since you last looked." : "Turns, questions and signals land here."}
+                </p>
+              </div>
             ) : (
-              <ul className="divide-y">
+              <ul className={NOTICE_LIST}>
                 {shown.map((n) => (
                   <li key={n.id}>
                     <NotificationRow notification={n} />
@@ -169,23 +170,17 @@ export function NotificationIconButton({
             )}
           </div>
 
-          {/* Clearing the inbox is housekeeping, and it lives on the page: a
-              destructive button under a list you opened for a glance is one
-              press away from taking the history with it. The footer is one
-              line to the page, and says how much is waiting there. */}
-          <button
-            type="button"
-            onClick={goToAll}
-            /* The focus ring is `inset`, like the landing page's own full-bleed
-               rows: a ring drawn outside a row that reaches the card's edge is
-               a ring the `overflow-hidden` above clips off. */
-            className="flex shrink-0 items-center justify-between gap-2 border-t px-3 py-2.5 text-left text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset"
-          >
-            <span className="truncate">
-              {rest > 0 ? `${rest} more in the inbox` : "All notifications"}
-            </span>
-            <ChevronRightIcon className="size-4 shrink-0" />
-          </button>
+          {/* One line to the page, which is where clearing and the full
+              history live — never a destructive button under a glance. */}
+          {rest > 0 && (
+            <button
+              type="button"
+              onClick={goToAll}
+              className="shrink-0 border-t border-border/60 bg-muted/30 px-4 py-2.5 text-center text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset"
+            >
+              View all · {rest} more
+            </button>
+          )}
         </div>
       </PanelContent>
     </Panel>

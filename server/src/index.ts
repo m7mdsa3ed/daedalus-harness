@@ -12,7 +12,6 @@ import { dbAvailable, isDbConnectionError, markDbDown } from "./db/index.js";
 const DB_UNAVAILABLE = "database unavailable — reconnecting";
 import { migrateLegacyPrompts } from "./legacy-prompts.js";
 import { backfillPeakSchedules } from "./peak-schedules.js";
-import { migrateScheduledMessages } from "./scheduled-migration.js";
 import { retitleBuiltinMcp } from "./library.js";
 import { seedModelPrompts, writeModelPromptsLibrary } from "./model-prompts.js";
 import { seedDefaultModelRoles } from "./model-roles.js";
@@ -23,14 +22,13 @@ import { SessionManager, threadNotifies } from "./sessions.js";
 import { adoptAgents } from "./adopt-boot.js";
 import { mark } from "./boot-timing.js";
 import { durable, sandbox } from "./sandbox/index.js";
-import { startScheduler, stopScheduler } from "./scheduler.js";
 import { WorkflowEngine } from "./workflows/engine.js";
 import { workflowRoutes } from "./workflows/routes.js";
 import { harnessRoutes } from "./routes/harness.js";
 import { sqlRoutes } from "./routes/sql.js";
-import { routineRoutes } from "./routes/routines.js";
-import { RoutineGitTriggers } from "./routine-git-trigger.js";
-import { RoutineEngine } from "./routines.js";
+import { signalRoutes } from "./routes/signals.js";
+import { SignalService } from "./signals/service.js";
+import { agentDoorRoutes, signalsServerFor } from "./signals/agent-door.js";
 import { TaskTailer } from "./tasks.js";
 import { stopWatching } from "./workspace-watch.js";
 import { attachTerminal, killProjectTerminals } from "./terminals.js";
@@ -104,8 +102,6 @@ await migrateLegacyPrompts();
    existed, once, and only where the user has written no schedule of their own.
    See peak-schedules.ts for which families bill by the clock. */
 mark(`peak schedules: ${await backfillPeakSchedules()} model(s)`);
-// Scheduled messages become session-mode routines, once.
-await migrateScheduledMessages();
 /* Same rules again for the model-prompt library, then the file the runtime
    reads. The write is unconditional and not the seed's: the library is derived
    state, and a boot after a hand-edited `data/` — or after an import, which
@@ -150,8 +146,7 @@ const notifyBody = (...parts: (string | null | undefined)[]): string => {
   return parts.filter((part): part is string => Boolean(part)).map(one).join(" — ");
 };
 let workflows: WorkflowEngine | null = null;
-let routines: RoutineEngine | null = null;
-let routineGitTriggers: RoutineGitTriggers | null = null;
+let signals: SignalService | null = null;
 const sessions = new SessionManager(
   {
     /* A muted thread (explicitly, or hidden with no choice made) records
@@ -211,15 +206,11 @@ const sessions = new SessionManager(
         })
         .catch(console.error);
     },
-    // A thread whose process went away cannot be waiting on a workflow answer,
-    // and a routine run whose thread went away is over — its wait would
-    // otherwise reject a minute later with a bare "thread retired", or never at
-    // all if the run was waiting on a workflow rather than on a turn.
+    // A thread whose process went away cannot be waiting on a workflow answer.
     // Guarded: the manager's own boot (a purge of an expired trash row) can
-    // retire a thread before either engine below exists.
+    // retire a thread before the engine below exists.
     onProcessGone: (s) => {
       workflows?.cancelForParent(s.id, "the thread's agent process ended");
-      routines?.cancelForSession(s.id, "the run's agent process ended");
     },
   },
   config.sessionIdleMinutes,
@@ -243,25 +234,25 @@ const workflowEngine = workflows;
 sessions.setWorkflowRunner(workflows);
 await workflows.recoverAtBoot({ resume: false });
 mark("workflow recovery");
-/* The routine engine (routines.ts) — a saved thread-start that fires on its
-   own. After the workflow runner because a workflow-bodied routine hands its
-   run's thread to it, and neither can be given the other at its own
-   construction. Same recovery rule for the same reason: every run was this
-   process's child, so a row still marked running did not survive. `notify` is
-   the `push` finish action; the engine takes it as a callback rather than
-   importing Push, which is what lets a test drive it with neither. */
-routines = new RoutineEngine(sessions, {
-  port: config.port,
-  workflows,
-  notify: (title, body, data) => push.send(title, body, data).catch(console.error),
-});
-await routines.recoverAtBoot();
-mark("routine recovery");
-/* The `git` trigger kind (routine-git-trigger.ts): a project watcher that fires
-   a routine when the repository under it moves. Separate from the scheduler
-   because it has no clock — it is woken by the filesystem, not by a sweep — and
-   it watches only the projects that have an enabled git trigger, so a process
-   with none holds no handles. */
+/* The signal engine (signals/): per-subject, durable, event-driven runs on its
+   own tick. Started after adoption below, because its
+   reconcile reads the turns adopted processes are still running. */
+signals = new SignalService({ sessions });
+/* A signal notice is pushed when it is loud — warn or error — and from a live
+   run only: a dry run is rehearsal, and an info line is what the inbox is for.
+   `path` is what the worker's tap opens (the run), since there is no thread. */
+signals.store.onNotified = (n, options) => {
+  if (n.level !== "warn" && n.level !== "error" && !options.push) return;
+  if (n.ref?.dryRun) return;
+  const where = n.ref?.signalName ? `${n.ref.signalName} — ` : "";
+  const path = n.ref?.signalId
+    ? `/signals/${encodeURIComponent(n.ref.signalId)}${n.ref.runId ? `/runs/${encodeURIComponent(n.ref.runId)}` : ""}`
+    : "/inbox";
+  push.send(`${where}${n.title ?? "Signal"}`, n.body ?? "", { event: n.level === "error" ? "signalError" : "signalWarn", path, notificationId: n.id }).catch(console.error);
+};
+/* A thread an Agent turn step spawned gets the `signals` MCP server, keyed to
+   that thread: `emit_event` and `plan_job` reach only the run it belongs to. */
+sessions.extraMcp = (s) => signalsServerFor(s, config.port);
 /* Agent hosts that outlived the last server (DAEDALUS_SANDBOX=hosted; a no-op
    under direct). Reattached and their threads claimed now, before anything can
    spawn or sweep; the bridges are opened once we listen (below). */
@@ -272,16 +263,13 @@ mark(`agents adopted (${adoption.adopted})`);
 // Adopted hosts have claimed their threads: the recovered workflow runs may spawn now.
 workflows.resumeRecovered();
 mark("workflow runs resumed");
-routineGitTriggers = new RoutineGitTriggers({ engine: routines });
-routineGitTriggers.start();
+signals.start();
+mark("signals started");
 // Tails background-task journals (files an agent disclosed in a tool result)
 // and fans each new line out to the owning thread's peers — see tasks.ts.
 const tasks = new TaskTailer((sessionId, transcriptDir, event) =>
   sessions.taskEvent(sessionId, transcriptDir, event),
 );
-// Fires scheduled prompts for threads (scheduler.ts). Owns its own interval,
-// so it runs even when every browser is closed.
-startScheduler(sessions);
 
 const app = new Hono();
 app.use("*", cors());
@@ -348,14 +336,10 @@ app.use("/api/sessions/:id/replay", compress());
 
 /* The routes, by domain (src/routes/). Registered after the middleware so
    everything under /api is behind the token; /api/health exempts itself above,
-   and /gw/* + /mx/* + /wf/* + /hm/* + /cdp/* + /rt/* are outside /api with the key-in-path
+   and /gw/* + /mx/* + /wf/* + /hm/* + /sx/* + /cdp/* + /sg/* are outside /api with the key-in-path
    rule — as is /oauth/mcp/callback, which is unauthenticated by necessity
    (an authorization server redirects a browser there and no bearer survives
-   that hop; its `state` is the credential instead, see routes/library.ts)
-   instead — /rt (the routine fire door) additionally accepts a trigger's own
-   stored token in that position, because a derived loopback key is not a credential an
-   alerting tool outside this process should hold (rotating it means rotating
-   every key, and it is not scoped to one trigger). The
+   that hop; its `state` is the credential instead, see routes/library.ts). The
    backup route additionally refuses `?token=` — see routes/misc.ts. */
 miscRoutes(app, { config, sessions, push });
 fimRoutes(app);
@@ -376,7 +360,8 @@ mentionRoutes(app, { sessions });
 workflowRoutes(app, { engine: workflows, sessions });
 harnessRoutes(app, { runner: workflows });
 sqlRoutes(app);
-routineRoutes(app, { engine: routines });
+signalRoutes(app, { service: signals });
+agentDoorRoutes(app, { service: signals });
 browserRoutes(app, { runner: workflows });
 
 const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
@@ -576,7 +561,7 @@ server.on("upgrade", (req, socket, head) => {
 
 /**
  * One exit path for signals and fatal errors. The order matters: the watchers,
- * terminals and scheduler stop first, then the SessionManager retires
+ * terminals and signals stop first, then the SessionManager retires
  * every live agent child (or, over a durable sandbox, detaches them and keeps
  * their adopt state for the next server) and flushes the journal rows still buffered for the
  * next tick — a bare `process.exit()` orphaned the children and dropped that
@@ -594,18 +579,17 @@ async function shutdown(code: number): Promise<never> {
   lap("signal received");
   try {
     /* Before `stopWatching`, so the closers it fires cannot race a resubscribe:
-       `stop()` is what tells the git triggers to stay down. */
-    routineGitTriggers?.stop();
+       `stop()` is what tells the git watcher to stay down. Runs are not
+       finished: leases expire and the next boot recovers them. */
+    signals?.stop();
     stopWatching();
     killProjectTerminals();
     closeBrowserHosts();
     // Started here, awaited after the sessions: Chrome's graceful close is
     // what writes tabs.json, and it runs beside the agents' retirement.
     const browsersClosed = killProjectBrowsers();
-    stopScheduler();
     clearInterval(heartbeat);
     workflows?.shutdown();
-    routines?.shutdown();
     await sessions.shutdown();
     lap("sessions shut down");
     await browsersClosed;

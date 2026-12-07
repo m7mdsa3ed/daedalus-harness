@@ -1,5 +1,5 @@
 /* What the `@kb:` / `@run:` / `@term:` menus offer: this project's knowledge
-   entries, recent workflow and routine runs, and recent `!` commands — titles
+   entries, recent workflow runs, and recent `!` commands — titles
    and one-line facts, never the content (the resolvers read that at send). */
 import { recentKnowledge } from "./resolvers/kb.js";
 import { recentRuns } from "./resolvers/run.js";

@@ -5,7 +5,7 @@ import { ChevronDown, ChevronUp, Plus, Trash2 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/busy-button"
 import { Input } from "@/components/ui/input"
-import { ChoiceTiles, FIELD_GRID, Field, Section, Segmented } from "@/components/settings/primitives"
+import { ChoiceTiles, FIELD_GRID, Field, Section, Segmented, LINK_LIST } from "@/components/settings/primitives"
 import { Textarea } from "@/components/ui/textarea"
 import { Checkbox } from "@/components/ui/checkbox"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
@@ -324,7 +324,7 @@ export function BoardDialog({
               count={statuses.length}
               hint="Column changes save as you make them. A task entering a Done column is completed; a WIP limit is shown, never enforced."
             >
-              <ul className="grid gap-1 rounded-2xl p-2 ring-1 ring-foreground/10">
+              <ul className={LINK_LIST}>
                 {statuses.map((s, i) => (
                   <li
                     key={s.id}
@@ -400,7 +400,7 @@ export function BoardDialog({
 
           {board && (
             <Section label="Fields" count={fields.length} hint="Extra properties every task on this board can carry. Saved with the board.">
-              <ul className="grid gap-1 rounded-2xl p-2 ring-1 ring-foreground/10">
+              <ul className={LINK_LIST}>
                 {fields.map((f) => (
                   <li key={f.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg p-1 @panel-md:grid-cols-[minmax(0,1fr)_8rem_minmax(0,1fr)_auto]">
                     <Input value={f.name} onChange={(e) => setField(f.id, { name: e.target.value })} placeholder="Field name" className="h-8 pointer-coarse:h-11" aria-label="Field name" />

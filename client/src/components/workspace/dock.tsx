@@ -584,6 +584,28 @@ export function useWorkspaceDock(): DockController {
           return
         }
       }
+      /* A page is a place you visit, not a thing you keep: the dock holds one
+         browsing tab for pages. The page tab in front becomes the place; else
+         an unpinned page tab elsewhere is repointed; only then a new tab — so
+         reading settings, then schedules, then a project costs one tab, and
+         never the chat you were reading. */
+      if (target.kind === "page") {
+        const browsing = (panel: IDockviewPanel) =>
+          isNavigable(panel) && !isPanelPinned(panel.id) && descriptorOf(panel)?.kind === "page"
+        if (active && browsing(active)) {
+          replaceActive(active, path)
+          return
+        }
+        const reuse =
+          api.panels.find((panel) => browsing(panel) && panel.group === api.activeGroup) ??
+          api.panels.find((panel) => browsing(panel) && isGrid(panel.group))
+        if (reuse) {
+          replaceActive(reuse, path)?.api.setActive()
+          return
+        }
+        addTab(target)
+        return
+      }
       if (active && isNavigable(active)) {
         if (isPanelPinned(active.id)) {
           if (mode !== "newTab") flashPin(active)

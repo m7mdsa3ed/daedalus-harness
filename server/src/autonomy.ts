@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type * as acp from "./acp.js";
 
 /*
@@ -18,8 +19,8 @@ import type * as acp from "./acp.js";
  * It is an optimisation (fewer round trips), never the mechanism.
  *
  * This module holds the policy type and the two pure selectors that read it, so
- * the bridge and whatever sets a policy (a routine run, an unattended scheduled
- * delivery) share one copy and neither has to import the other.
+ * the bridge and whatever sets a policy (a signal's Agent turn step, a workflow
+ * step) share one copy and neither has to import the other.
  */
 
 /** What the harness answers with when the agent asks. `"ask"` is today's
@@ -51,7 +52,7 @@ export interface AutonomyPolicy {
       that reset with it would not be a deadline. Zero or less means none. */
   maxRunSeconds: number;
   /** Ceilings a later phase reads — a run spends more than wall-clock, and the
-      failure you discover the next morning is the overnight routine that ate a
+      failure you discover the next morning is the overnight run that ate a
       five-hour plan window. Declared here because they are one policy the form
       edits together; nothing in Phase 1 enforces them. */
   maxRunTokens?: number;
@@ -60,6 +61,19 @@ export interface AutonomyPolicy {
 
 /** The default for anything that has to name a policy, and what an ordinary
     thread has (none — an absent policy is this, without the timers). */
+const StanceSchema = z.enum(["allow", "deny", "ask"]);
+
+/** The wire shape of an `AutonomyPolicy`, as a route reads it. */
+export const AutonomySchema = z.object({
+  permissions: z.object({ default: StanceSchema }).catchall(StanceSchema),
+  elicitations: z.enum(["decline", "ask"]),
+  askTimeoutSeconds: z.number().int().min(0).max(24 * 3600),
+  askFallback: z.enum(["deny", "cancel"]),
+  maxRunSeconds: z.number().int().min(0).max(24 * 3600),
+  maxRunTokens: z.number().int().positive().optional(),
+  minQuotaPercent: z.number().min(0).max(100).optional(),
+});
+
 export const ASK_EVERYTHING: AutonomyPolicy = {
   permissions: { default: "ask" },
   elicitations: "ask",

@@ -128,6 +128,26 @@ type UpdateTaskInput = z.infer<typeof UpdateTaskSchema>;
 export type BulkUpdateInput = z.infer<typeof BulkUpdateSchema>;
 
 export type Task = typeof tasksTable.$inferSelect;
+
+/** A card created, or moved to another column (the signal engine's `board.*` events). */
+export type BoardChange =
+  | { kind: "created"; task: Task }
+  | { kind: "moved"; task: Task; fromStatusId: string };
+
+let boardListener: ((change: BoardChange) => void) | null = null;
+
+/** The one listener for board changes; set by the signal engine. */
+export function onBoardChange(fn: ((change: BoardChange) => void) | null): void {
+  boardListener = fn;
+}
+
+function sayBoard(change: BoardChange): void {
+  try {
+    boardListener?.(change);
+  } catch (err) {
+    console.error("[tasks] board listener failed", err);
+  }
+}
 export type TaskComment = typeof taskComments.$inferSelect;
 export type TaskActivity = typeof taskActivity.$inferSelect;
 export type TaskLink = typeof taskLinks.$inferSelect;
@@ -303,7 +323,9 @@ export async function createTask(input: CreateTaskInput, actor?: string): Promis
       });
     await record(id, now, "created", null, null, actor);
   });
-  return (await getTask(id))!;
+  const created = (await getTask(id))!;
+  sayBoard({ kind: "created", task: created });
+  return created;
 }
 
 /** The fields whose changes are written to the activity log, with the value
@@ -413,7 +435,9 @@ export async function updateTask(id: string, input: UpdateTaskInput, actor?: str
       await record(id, now, "description", null, null, actor);
     }
   });
-  return (await getTask(id)) ?? null;
+  const updated = (await getTask(id)) ?? null;
+  if (updated && updated.statusId !== existing.statusId) sayBoard({ kind: "moved", task: updated, fromStatusId: existing.statusId });
+  return updated;
 }
 
 /** The same patch on many tasks, one transaction, one activity row each. */

@@ -22,7 +22,7 @@ import {
   withLive,
 } from "./thread/statuses.ts"
 import { applyServerEvent, debounced } from "./server-events.ts"
-import { allAutomationRunsKey, gitSummaryKey, pendingKey, unreadAutomationRunsKey, workflowRunKey } from "./queries/keys.ts"
+import { gitSummaryKey, pendingKey, workflowRunKey } from "./queries/keys.ts"
 
 let passed = 0
 const test = async (name, fn) => {
@@ -211,7 +211,6 @@ await test("each hint invalidates its own key family; sessions asks for a refres
     ev: "invalidate",
     hints: [
       { key: "pending" },
-      { key: "automations" },
       { key: "gitSummary" },
       { key: "workflowRun", sessionId: "sess", runId: "run" },
       { key: "sessions" },
@@ -219,13 +218,10 @@ await test("each hint invalidates its own key family; sessions asks for a refres
   }, sinks)
   assert.deepStrictEqual(invalidated, [
     JSON.stringify(pendingKey(server)),
-    JSON.stringify(allAutomationRunsKey(server)),
     JSON.stringify(gitSummaryKey(server)),
     JSON.stringify(workflowRunKey(server, "sess", "run")),
   ])
   assert.strictEqual(refreshes, 1)
-  const unread = unreadAutomationRunsKey(server)
-  assert.deepStrictEqual(allAutomationRunsKey(server), unread.slice(0, -1), "the unread count is under the prefix invalidated")
   applyServerEvent(server, { ev: "hello", statuses: { a: status() } }, sinks)
   applyServerEvent(server, { ev: "thread_status", id: "a", status: status({ held: true }) }, sinks)
   applyServerEvent(server, { ev: "thread_gone", id: "a" }, sinks)

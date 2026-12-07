@@ -472,7 +472,7 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   it is the routed thread or when the caller says so (`autoFocus`, which the New tab page's is);
   never on touch.
 - **Every route is a tab, and the dock is the main area on every route.** A thread is a
-  `chat` panel; everything else — settings, a project's page, the inbox, schedules, routines,
+  `chat` panel; everything else — settings, a project's page, the inbox, schedules, signals,
   the board route, a trace, the landing console — is a `page` panel whose descriptor is its
   path, rendered through the app's one route table against *that* path
   (`workspace/page-panel.tsx`, `<Routes location>`). **The URL points the tab, and focusing a
@@ -502,7 +502,7 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   and the strip's + is the same thing said with its own strip (`openRoute("/", { group })`, the only
   tab opener that names where it lands); all of them open on the **New tab page** (`/`,
   `landing/landing-page.tsx`): the composer to
-  start a thread in that tab, and quick actions (New thread, Tasks, Automations, Inbox,
+  start a thread in that tab, and quick actions (New thread, Tasks, Signals, Inbox,
   Settings, the first projects) that each navigate *that* tab. A thread started from a project's +
   or ⌘K's ask row mints a draft and opens it in a tab of its own (`startThread`, `openInNewTab`).
   Several mounted views of one thread share its connection: exactly one holder opens it
@@ -550,7 +550,7 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   reading width; a child that must bleed reaches out with `-mx-3 @panel-sm:-mx-4`. A nested
   list or inline form wears `INSET` (a recessed ground, a lighter hairline) and never a second
   `rounded-lg border`, which on a card's own ground is two identical frames one inside the
-  other. `primitives.tsx` is shared past settings — routines, schedules, the inbox, the theme
+  other. `primitives.tsx` is shared past settings — signals, schedules, the inbox, the theme
   studio — so the look is one file's edit for all of them.
 - **Everything with a face is drawn by `components/entity-icon.tsx`.** No component draws a
   folder for a project, and **an agent's mark is the server's** (`AgentDef.icon`, `"app"` =
@@ -570,8 +570,10 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   at something.
 - **The composer has one form, the full card, on every thread.** The mini composer (a one-line
   capsule after the first message, its advanced-form toggle, `miniComposer` in View options, and
-  the `compact`/`collapsed` props `ThreadView` handed it) was removed: every control, the scope row
-  and its readings are always drawn, and scrolling off the tail changes nothing. Only a voice call
+  the `compact`/`collapsed` props `ThreadView` handed it) was removed: every control and the
+  readings are always drawn, and scrolling off the tail changes nothing. **The scope row is a
+  draft's only** (the project is still a choice there); on a started thread its readings ride
+  the send row and the shelf holds only what is about the message being typed. Only a voice call
   still takes the box away (the `composer-pill`, a clip-path morph that keeps the height it
   reserves, `--composer-dock-h`). A composer that collapsed *itself* — on a narrow panel or a short
   window — was tried and removed: it took the box away from someone who was typing, on no gesture
@@ -1006,6 +1008,31 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   draft's agent picker from `useAgentsStatus`. A turn the process ended under is "The agent
   stopped during this turn" with Continue/Retry. **A failure recorded in the thread is never
   toasted as well** — `resume` and `reconnectThread` record, their callers stay silent.
+
+## Signals → `docs/signals.md`
+
+- **Two ways to start agent work from a trigger**: a **workflow** (the `agent` tool) is an
+  agent fanning work out now; a **signal** is per-subject, durable and event-driven — a graph
+  whose runs wait on the world. Routines (Automations) were removed and became signals
+  (`signals/from-routine.ts`, also what a backup import uses).
+- **The engine is a port and keeps its vocabulary inside `server/src/signals/`** (mawared
+  `026da07`): definition, version, run (`instance`), port, wait, mailbox, resource. Runs read a
+  **published version**, never the draft. One active run per (signal, subject) is a **partial
+  unique index**, not a check. Its own tick (`SignalService`), started after adoption and
+  stopped without finishing runs — leases expire and the next boot recovers.
+- **Reserved event prefixes are the platform's** (`turn.` `thread.` `ask.` `git.`
+  `board.` `pending.` …); the API and `signals_emit` refuse them. Harness events carry ids and
+  facts, never transcript content — the server does not interpret a `session/update`.
+- **`agent.run` makes threads** (the signal row's profile, agent, links,
+  autonomy; no parent) and parks on `turn.completed` keyed by turn id, addressed to the run.
+  **Every turn holds `signal:threads`** and queues there beyond the cap. **A dry run denies
+  writes, it does not force `ask`**, and a blanket `allow` needs one completed dry run.
+  Restart = reconcile from the journal / an adopted turn / "server restarted".
+- **The `signals` MCP server is a thread's because a signal spawned it** (`sessions.extraMcp`,
+  key `derive("sx", sessionId)`); `emit_event` accepts only events the step declared.
+- **Asks are not in `/api/pending`** (which reads `bridge.pending` and nothing else).
+- **Webhooks**: `/sg/<signal>/<trigger>`, token (hashed) or HMAC (stored, never read back);
+  every refusal of identity is a 404. **Backup carries definitions, never live state.**
 
 ## Tasks → `docs/tasks.md`
 

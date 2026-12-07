@@ -11,10 +11,13 @@
    and opens back to the width it had. Branches and stashes are visited, not
    read, so they give their width back to the diff between visits.
 
-   It is the thread dock's recipe one level in: the same `.dock-nested` surface,
+   It is the thread dock's recipe one level in: the same `.dock-nested` surface
+   drawn as cards (`card-dock.css` - no ground here, every grid pane is a card;
+   the Locations rail is an edge group and keeps its own look),
    its own closed world (nothing crosses into or out of it), and on a phone-wide
    panel every pane is a tab in one group, since a split has no room there. */
 import { MENU_WIDTH } from "@/components/menu-row"
+import "@/components/workspace/card-dock.css"
 import * as React from "react"
 import {
   DockviewReact,
@@ -33,7 +36,6 @@ import { PanelContainer } from "@/components/workspace/panel-container"
 import { useIsNarrow } from "@/hooks/use-device"
 import { saveScmLayout, savedScmLayout, SCM_PANES, type ScmPaneId } from "@/lib/workspace/scm-dock"
 import { useTheme } from "@/lib/theme"
-import { cn } from "@/lib/utils"
 
 const TITLE = Object.fromEntries(SCM_PANES.map((pane) => [pane.id, pane.title])) as Record<ScmPaneId, string>
 
@@ -98,7 +100,7 @@ function Pane({ api }: IDockviewPanelProps) {
   const panes = React.useContext(PanesContext)
   return (
     <PanelContainer>
-      <div className="flex h-full min-h-0 flex-col">{panes?.[api.id as ScmPaneId]}</div>
+      <div data-dock-flush={api.id === "locations" || undefined} className="flex h-full min-h-0 flex-col">{panes?.[api.id as ScmPaneId]}</div>
     </PanelContainer>
   )
 }
@@ -177,22 +179,22 @@ function StripTab({ api }: IDockviewPanelHeaderProps) {
     () => api.isActive
   )
   return (
-    <div className="flex h-full min-w-0 flex-1 items-center py-0.5">
+    <div className="flex h-full min-w-0 items-center">
       <div
         data-active={active || undefined}
-        className={cn("dock-tab relative mx-0.5 flex h-[var(--dock-chip-h)] min-w-0 flex-1 items-center gap-1.5 py-0 pr-2 pl-2.5 text-sm", active ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
+        className="cd-tab"
         onKeyDown={(event) => {
           if (event.key === "Delete" || event.key === "Backspace") api.close()
         }}
       >
-        <span data-tab-title className="flex min-w-0 flex-1 items-center"><span className="truncate">{api.title}</span></span>
+        <span data-tab-title className="truncate pl-1">{api.title}</span>
         <button
           type="button"
           tabIndex={-1}
           data-tab-action="close"
           aria-label={`Hide ${api.title}`}
           title={`Hide ${api.title}`}
-          className="grid size-4 shrink-0 place-items-center rounded-md opacity-60 hover:bg-muted hover:opacity-100"
+          className="cd-tab-close"
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => {
             event.stopPropagation()
@@ -308,7 +310,7 @@ export function ScmDock({ panes, onControls }: { panes: Record<ScmPaneId, React.
           leaves the Locations column wearing the outer dock's tab rules. */}
       <div ref={root} style={{ "--dock-header-overlap": "0px" } as React.CSSProperties} className="dock-nested relative flex min-h-0 flex-1 flex-col">
         <DockviewReact
-          className="dock-nested h-full min-h-0 flex-1"
+          className="dock-nested card-dock h-full min-h-0 flex-1"
           components={components}
           defaultRenderer="always"
           defaultTabComponent={ScmTab}
@@ -320,7 +322,8 @@ export function ScmDock({ panes, onControls }: { panes: Record<ScmPaneId, React.
             teardown.current = onReady(event.api)
           }}
         />
-        <div className="absolute right-1 top-0 z-30 flex h-[var(--dock-chip-h)] items-center">
+        {/* Over the top-right card's strip: the card's inset (8px) plus its 1px border, centred on the 2.5rem strip. */}
+        <div className="absolute top-[calc(0.5rem+1px)] right-[calc(0.5rem+0.375rem+1px)] z-30 flex h-10 items-center">
           <Panel>
             <PanelTrigger
               render={

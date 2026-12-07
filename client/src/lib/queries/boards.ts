@@ -88,9 +88,8 @@ export function useBoards() {
   }
 }
 
-/** The board list, but only when the caller wants it — the routine form's
-    on-finish editor asks lazily, since a board list is a request and most
-    routines never add a task action. */
+/** The board list, but only when the caller wants it — a board list is a
+    request, so a caller that may never need one asks lazily. */
 export function useBoardsEnabled(enabled: boolean) {
   const settings = useServer()
   const query = useQuery({

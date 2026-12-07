@@ -29,7 +29,7 @@ import type { Action } from "@/lib/store"
 import { useDispatch } from "@/lib/store"
 import { useConnectedServers, useServer } from "@/lib/server-context"
 import type { ServerSettings } from "@/lib/settings"
-import { allAutomationRunsKey, gitSummaryKey, pendingKey, workflowRunKey } from "@/lib/queries/keys"
+import { gitSummaryKey, notificationsKey, pendingKey, signalsKey, workflowRunKey } from "@/lib/queries/keys"
 import { appMetaQuery } from "@/lib/queries/surfaces"
 import { retryWaiting } from "@/lib/thread/network-watch"
 
@@ -147,16 +147,18 @@ function applyHint(server: ServerSettings, hint: InvalidateHint, sinks: EventSin
     case "pending":
       sinks.invalidate(pendingKey(server))
       return
-    case "automations":
-      /* The runs prefix, which the unread count hangs off too: a run read on
-         another device clears its dot on an open runs list here as well. */
-      sinks.invalidate(allAutomationRunsKey(server))
-      return
     case "gitSummary":
       sinks.invalidate(gitSummaryKey(server))
       return
     case "workflowRun":
       sinks.invalidate(workflowRunKey(server, hint.sessionId, hint.runId))
+      return
+    case "signals":
+      sinks.invalidate(signalsKey(server))
+      return
+    case "notifications":
+      /* The prefix: the bell's whole inbox and the Signals tab's slice of it. */
+      sinks.invalidate(notificationsKey(server))
       return
   }
 }

@@ -41,7 +41,7 @@ import {
 import { ErrorNote } from "@/components/error-note"
 import { Empty } from "@/components/empty"
 import { useConfirm } from "@/components/confirm-dialog"
-import { Count, Section } from "@/components/settings/primitives"
+import { Count, Section, ROWS_CARD, LINK_LIST } from "@/components/settings/primitives"
 import { SkeletonText } from "@/components/ui/skeletons"
 import { captureError, inlineFromQuery, reportError, type InlineError } from "@/lib/errors"
 import { toast } from "@/lib/toast"
@@ -858,7 +858,7 @@ export function TaskDetailDialog({
 
             <Section label={task.type === "epic" ? "Child issues" : "Sub-issues"} count={children.length}>
               {children.length > 0 && (
-                <div className="@container mb-2 divide-y overflow-hidden rounded-2xl bg-card ring-1 ring-foreground/10">
+                <div className={cn(ROWS_CARD, "mb-2")}>
                   {children.map((child) => {
                     const cs = statuses.find((s) => s.id === child.statusId)
                     return (
@@ -896,7 +896,7 @@ export function TaskDetailDialog({
 
             <Section label="Threads" count={threads.length}>
               {threads.length > 0 ? (
-                <ul className="grid gap-0.5 rounded-2xl p-2 ring-1 ring-foreground/10">
+                <ul className={LINK_LIST}>
                   {threads.map((s) => (
                     <li key={s.id}>
                       <button
@@ -920,7 +920,7 @@ export function TaskDetailDialog({
             </Section>
 
             <Section label="Links" count={links.length}>
-              <ul className="grid gap-0.5 rounded-2xl p-2 ring-1 ring-foreground/10">
+              <ul className={LINK_LIST}>
                 {links.map((link) => {
                   const outbound = link.fromId === task.id
                   const otherId = outbound ? link.toId : link.fromId

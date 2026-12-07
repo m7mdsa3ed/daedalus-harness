@@ -8,7 +8,7 @@ import { dominantTextDir } from "@/lib/text-direction"
 import { useFocusedRow, useWindowedRows } from "@/lib/windowed-rows"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Count } from "@/components/settings/primitives"
+import { Count, ROWS_CARD } from "@/components/settings/primitives"
 import type { BoardStatus } from "@/lib/boards"
 import { taskKey, type Task } from "@/lib/tasks-board"
 import { checklistProgress, dueLabel } from "@/lib/tasks-view"
@@ -395,7 +395,7 @@ export function GroupSection({
         {action && <span className="ms-auto flex items-center gap-1">{action}</span>}
       </header>
       {open && (
-        <div className="divide-y overflow-hidden rounded-2xl bg-card ring-1 ring-foreground/10">{children}</div>
+        <div className={ROWS_CARD}>{children}</div>
       )}
     </section>
   )

@@ -20,10 +20,9 @@ import {
   projectSpaces as projectSpacesTable,
   projects as projectsTable,
   spaces as spacesTable,
-  routineMcpServers,
-  routineRuns as routineRunsTable,
-  routineTriggers as routineTriggersTable,
-  routines as routinesTable,
+  signals as signalsTable,
+  signalMcpServers,
+  signalVersions as signalVersionsTable,
   sessionEvents as eventsTable,
   sessionQueue as queueTable,
   sessions as sessionsTable,
@@ -47,7 +46,7 @@ async function test(name: string, fn: () => void | Promise<void>) {
 }
 
 async function wipe() {
-  for (const table of [sessionsTable, profilesTable, projectsTable, spacesTable, mcpServersTable, skillsTable, commandsTable, personasTable, routinesTable, agentsTable, tasksTable, boardStatusesTable, boardsTable]) {
+  for (const table of [sessionsTable, profilesTable, projectsTable, spacesTable, mcpServersTable, skillsTable, commandsTable, personasTable, signalsTable, agentsTable, tasksTable, boardStatusesTable, boardsTable]) {
     await db.delete(table);
   }
 }
@@ -109,45 +108,30 @@ async function seed() {
      that lacks one, so a fixture without it is numbered on the way back in and
      the export is no longer the thing that returns. */
   await db.insert(tasksTable).values({ id: "task1", number: 1, title: "Do it", createdAt: now, updatedAt: now });
-  /* A routine with all three of its tables populated, and a token on the
-     trigger — the credential the `secrets=0` rule has to reach. */
-  await db.insert(routinesTable).values({
-    id: "r1",
-    name: "Nightly review",
-    projectId: "w1",
-    profileId: "p1",
-    agentId: "fake",
-    model: "m",
-    effort: "",
-    body: { kind: "prompt", text: "Review yesterday." },
+}
+
+/** What a bundle written while routines existed carried: one routine with a
+    trigger, a run and a link. */
+function withOldRoutine(bundle: Bundle): Bundle {
+  const now = 1_700_000_000_000;
+  bundle.routines.push({
+    id: "r1abcdef00", name: "Nightly review", description: null, enabled: true, projectId: "w1", profileId: "p1", agentId: "fake",
+    model: "m", effort: "", configChoices: {}, body: { kind: "prompt", text: "Review yesterday." }, output: null, onFinish: [{ kind: "push" }],
+    overlap: "skip",
     autonomy: { permissions: { default: "ask" }, elicitations: "ask", askTimeoutSeconds: 300, askFallback: "deny", maxRunSeconds: 1800 },
-    dryRunCompleted: true,
-    createdAt: now,
-    updatedAt: now,
+    dryRunCompleted: true, runsIn: "thread", sessionId: null, continueThread: false, catchup: "once", worktree: false,
+    createdAt: now, updatedAt: now, mcpServerIds: ["m1"], skillIds: [], commandIds: [],
   });
-  await db.insert(routineMcpServers).values({ routineId: "r1", mcpServerId: "m1" });
-  await db.insert(routineTriggersTable).values({
-    id: "trg1",
-    routineId: "r1",
-    kind: "schedule",
-    cron: "30 2 * * *",
-    tz: "America/New_York",
-    nextFireAt: now + 3600_000,
-    secretHash: "deadbeef",
-    secretCreatedAt: now,
-    createdAt: now,
+  bundle.routineTriggers.push({
+    id: "trg1", routineId: "r1abcdef00", kind: "schedule", enabled: true, cron: "30 2 * * *", tz: "America/New_York",
+    nextFireAt: now + 3600_000, secretHash: "deadbeef", paths: [], debounceMs: 30_000, createdAt: now,
   });
-  await db.insert(routineRunsTable).values({
-    id: "run1",
-    routineId: "r1",
-    fireId: "f1",
-    sessionId: "t1",
-    source: "schedule",
-    status: "completed",
-    output: "nothing changed",
-    startedAt: now,
-    endedAt: now + 1000,
+  bundle.routineRuns.push({
+    id: "run1", routineId: "r1abcdef00", fireId: "f1", sessionId: "t1", source: "schedule", payload: null, dryRun: false,
+    status: "completed", error: null, output: "nothing changed", verdict: null, actions: [], headOid: null, tokens: null,
+    triggerId: null, startedAt: now, endedAt: now + 1000,
   });
+  return bundle;
 }
 
 const count = async (table: SQLiteTable) => (await db.select().from(table)).length;
@@ -188,36 +172,42 @@ await test("a legacy bundle's prompts import as slash commands with slugged name
   assert.deepEqual(personaRows.map((r) => [r.id, r.name, r.prompt]), [["pa", "Think more", "A"]]);
 });
 
-await test("a routine round-trips with its triggers, runs and links", async () => {
+await test("an old bundle's routine is imported as a published signal", async () => {
   await seed();
   const bundle = await exportBundle({ includeSecrets: true, includeJournals: true });
-  assert.equal(bundle.routines[0]!.dryRunCompleted, true, "the grant the user already made informedly");
-  assert.equal(bundle.routineTriggers[0]!.secretHash, "deadbeef");
+  assert.equal(bundle.routines.length, 0, "routines are never exported");
+  assert.equal(bundle.routineTriggers.length, 0);
+  assert.equal(bundle.routineRuns.length, 0);
   await wipe();
-  const summary = await importBundle(BundleSchema.parse(JSON.parse(JSON.stringify(bundle))), "replace");
+  const summary = await importBundle(withOldRoutine(BundleSchema.parse(JSON.parse(JSON.stringify(bundle)))), "replace");
   assert.equal(summary.routines, 1);
-  assert.equal(summary.routineTriggers, 1);
-  assert.equal(summary.routineRuns, 1);
-  assert.equal(await count(routineMcpServers), 1);
-  const routine = (await db.select().from(routinesTable).where(eq(routinesTable.id, "r1")))[0]!;
-  assert.deepEqual(routine.body, { kind: "prompt", text: "Review yesterday." });
-  assert.equal(routine.autonomy.permissions.default, "ask");
-  assert.equal(routine.dryRunCompleted, true);
-  assert.equal((await db.select().from(routineTriggersTable))[0]!.tz, "America/New_York");
-  assert.equal((await db.select().from(routineRunsTable))[0]!.output, "nothing changed");
+  const signal = (await db.select().from(signalsTable).where(eq(signalsTable.slug, "routine-r1abcdef")))[0]!;
+  assert.ok(signal, "the routine became a signal");
+  assert.equal(signal.name, "Nightly review");
+  assert.equal(signal.status, "active");
+  assert.equal(signal.projectId, "w1");
+  assert.equal(signal.autonomy.permissions.default, "ask");
+  assert.equal(signal.dryRunCompleted, true, "the grant the user already made informedly");
+  assert.equal(await count(signalMcpServers), 1);
+  const version = (await db.select().from(signalVersionsTable).where(eq(signalVersionsTable.signalId, signal.id)))[0]!;
+  assert.equal(signal.activeVersionId, version.id);
+  const def = version.definition as { triggers: { type: string; cron?: string; tz?: string }[]; nodes: { type: string }[] };
+  assert.ok(def.triggers.some((t) => t.type === "schedule" && t.cron === "30 2 * * *" && t.tz === "America/New_York"));
+  assert.deepEqual(def.nodes.map((n) => n.type), ["agent.run", "notify"]);
 });
 
-await test("a trigger deleted after the export does not come back on a merge", async () => {
-  // Both children are replaced per routine, not upserted by id: a merge that
-  // only added rows would resurrect a trigger the user deliberately removed,
-  // and leave a run history whose NEWEST row came from another install — which
-  // is the row `lastRunHeadOid` reads to decide whether anything has changed.
+await test("a routine that cannot be converted is skipped with a note, and the import goes on", async () => {
   await seed();
-  const bundle = await exportBundle({ includeSecrets: true, includeJournals: true });
-  await db.insert(routineTriggersTable).values({ id: "trg2", routineId: "r1", kind: "api", createdAt: 1 });
-  await importBundle(BundleSchema.parse(JSON.parse(JSON.stringify(bundle))), "merge");
-  assert.equal(await count(routineTriggersTable), 1);
-  assert.equal((await db.select().from(routineTriggersTable))[0]!.id, "trg1");
+  const bundle = withOldRoutine(BundleSchema.parse(JSON.parse(JSON.stringify(await exportBundle({ includeSecrets: true, includeJournals: true })))));
+  bundle.routines.push({ ...bundle.routines[0]!, id: "wf-routine", name: "Workflow one", body: { kind: "workflow", ref: { name: "x" } } });
+  // A slug already taken on a merge is skipped too, rather than failing the unique index.
+  const summary = await importBundle(bundle, "merge");
+  assert.equal(summary.routines, 1);
+  assert.ok(summary.notes.some((n) => n.includes("wf-routine") && n.includes("workflow body")), summary.notes.join("\n"));
+  const again = await importBundle(withOldRoutine(BundleSchema.parse(JSON.parse(JSON.stringify(await exportBundle({ includeSecrets: true, includeJournals: true }))))), "merge");
+  assert.equal(again.routines, 0);
+  assert.ok(again.notes.some((n) => n.includes("already exists")), again.notes.join("\n"));
+  assert.equal(await count(knowledgeTable), 1, "the rest of the bundle still restored");
 });
 
 await test("a redacted export carries no secrets", async () => {
@@ -225,10 +215,6 @@ await test("a redacted export carries no secrets", async () => {
   const bundle = await exportBundle({ includeSecrets: false, includeJournals: false });
   assert.equal("apiKey" in bundle.profiles[0]!, false);
   assert.deepEqual(bundle.mcpServers[0]!.headers, [{ name: "Authorization", value: "" }]);
-  // Absent, not blanked — absent is what the import reads as "keep what this
-  // install already holds". The stored value is only a hash, but it is the one
-  // credential that starts a process on this machine.
-  assert.equal("secretHash" in bundle.routineTriggers[0]!, false);
   assert.equal(bundle.events.length, 0);
   assert.deepEqual(bundle.redacted, { secrets: true, journals: true });
 });
@@ -410,11 +396,6 @@ await test("a redacted bundle merged over its own install keeps the install's se
   assert.deepEqual((await db.select().from(mcpServersTable).where(eq(mcpServersTable.id, "m1")))[0]?.headers, [
     { name: "Authorization", value: "Bearer s3cret" },
   ]);
-  assert.equal(
-    (await db.select().from(routineTriggersTable).where(eq(routineTriggersTable.id, "trg1")))[0]?.secretHash,
-    "deadbeef",
-    "a redacted trigger token keeps working after a merge over its own install",
-  );
 });
 
 await test("a redacted bundle on a fresh install says so", async () => {
@@ -438,20 +419,15 @@ await test("rows whose parent exists nowhere are dropped, not fatal", async () =
   const bundle = await exportBundle({ includeSecrets: true, includeJournals: true });
   (await bundle).knowledge.push({ id: "k-orphan", projectId: "nope", title: "t", content: "c", tags: null, createdAt: 1, updatedAt: 1 });
   (await bundle).queue.push({ id: "q-orphan", sessionId: "nope", position: 0, text: "x", createdAt: 1 });
-  bundle.routineRuns.push({
-    id: "run-orphan", routineId: "nope", fireId: "f", sessionId: null, source: "manual",
-    payload: null, dryRun: false, status: "completed", error: null, output: null, verdict: null,
-    actions: [], headOid: null, tokens: null, triggerId: null, startedAt: 1, endedAt: null,
-  });
   const summary = await importBundle(bundle, "replace");
-  assert.equal(summary.orphaned, 3);
+  assert.equal(summary.orphaned, 2);
   assert.equal(await count(knowledgeTable), 1);
 });
 
-await test("an old bundle's scheduled rows are restored as session-mode routines", async () => {
+await test("an old bundle's scheduled rows are imported as signals delivering into their thread", async () => {
   await seed();
   const bundle = await exportBundle({ includeSecrets: true, includeJournals: true });
-  assert.equal(bundle.scheduled.length, 0, "new bundles carry scheduled messages as routines");
+  assert.equal(bundle.scheduled.length, 0, "new bundles carry no scheduled messages");
   bundle.scheduled.push(
     { id: "old-sched", sessionId: "t1", text: "remind me", nextAt: 5_000, everyMs: 600_000, createdAt: 1 },
     { id: "old-orphan", sessionId: "nope", text: "x", nextAt: 5_000, createdAt: 1 },
@@ -459,13 +435,14 @@ await test("an old bundle's scheduled rows are restored as session-mode routines
   const summary = await importBundle(BundleSchema.parse(JSON.parse(JSON.stringify(bundle))), "replace");
   assert.equal(summary.scheduled, 1);
   assert.equal(summary.orphaned, 1);
-  const restored = (await db.select().from(routinesTable).where(eq(routinesTable.id, "old-sched")))[0]!;
-  assert.equal(restored.runsIn, "session");
-  assert.equal(restored.sessionId, "t1");
-  assert.equal(restored.projectId, "w1");
-  const trigger = (await db.select().from(routineTriggersTable).where(eq(routineTriggersTable.routineId, "old-sched")))[0]!;
-  assert.equal(trigger.intervalMs, 600_000);
-  assert.equal(trigger.nextFireAt, 5_000);
+  const signal = (await db.select().from(signalsTable).where(eq(signalsTable.slug, "routine-old-sche")))[0]!;
+  assert.equal(signal.projectId, "w1");
+  const version = (await db.select().from(signalVersionsTable).where(eq(signalVersionsTable.signalId, signal.id)))[0]!;
+  const def = version.definition as { triggers: { type: string; everyMinutes?: number }[]; nodes: { type: string; config: Record<string, unknown> }[] };
+  assert.ok(def.triggers.some((t) => t.type === "schedule" && t.everyMinutes === 10));
+  const agent = def.nodes.find((n) => n.type === "agent.run")!;
+  assert.equal(agent.config.thread, "session");
+  assert.equal(agent.config.sessionId, "t1");
 });
 
 await test("a bundle in the wrong format is refused", () => {

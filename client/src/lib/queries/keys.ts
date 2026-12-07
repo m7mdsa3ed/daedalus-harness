@@ -71,26 +71,6 @@ export const appMetaKey = (s: ServerSettings) => scope(s).concat(["app-meta"])
 export const linkPreviewKey = (s: ServerSettings, url: string) =>
   scope(s).concat(["link-preview", url])
 
-/* Automations: one family. A routine is the row; the UI calls it an automation. */
-export const automationsKey = (s: ServerSettings) => scope(s).concat(["automations"])
-export const automationRunsKey = (s: ServerSettings, routineId: string, limit?: number) =>
-  scope(s).concat(["automation-runs", routineId, limit ?? "all"])
-/** Every read of one routine's runs whatever its `limit` — the list page reads
-    the newest run alone, the detail page reads them all, and a fire or a stop
-    goes stale for both. Mutations invalidate this, never one limit's key. */
-export const automationRunsFamilyKey = (s: ServerSettings, routineId: string) =>
-  scope(s).concat(["automation-runs", routineId])
-/** The prefix every runs key hangs off — for invalidating a routine's runs
-    without naming the routine (a delete cascades them all). */
-export const allAutomationRunsKey = (s: ServerSettings) => scope(s).concat(["automation-runs"])
-/** How many runs nobody has read (`GET /api/routines/runs/unread`) — under the
-    runs prefix, so a routine's delete (which cascades its runs) takes it too.
-    "unread" can never be a routine id: those are UUIDs. */
-export const unreadAutomationRunsKey = (s: ServerSettings) =>
-  scope(s).concat(["automation-runs", "unread"])
-export const automationTriggersKey = (s: ServerSettings, routineId: string) =>
-  scope(s).concat(["automation-triggers", routineId])
-
 /* Ad-hoc read surfaces (Phase 2). */
 export const projectStatsKey = (s: ServerSettings, projectId: string) =>
   scope(s).concat(["project-stats", projectId])
@@ -138,6 +118,9 @@ export const taskDetailKey = (s: ServerSettings, taskId?: string) =>
 export const notificationsKey = (s: ServerSettings) => scope(s).concat(["notifications"])
 /** Every question a live agent is blocked on, across threads (`GET /api/pending`). */
 export const pendingKey = (s: ServerSettings) => scope(s).concat(["pending"])
+/** Everything the signal engine draws hangs off this prefix, so one
+    `signals` invalidate hint refreshes the open page whatever tab it shows. */
+export const signalsKey = (s: ServerSettings) => scope(s).concat(["signals"])
 /** Branch and uncommitted line counts per thread (`GET /api/sessions/git-summary`). */
 export const gitSummaryKey = (s: ServerSettings) => scope(s).concat(["git-summary"])
 /** Every prompt this server has been sent, newest first — global across

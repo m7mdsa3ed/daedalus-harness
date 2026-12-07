@@ -7,6 +7,9 @@ import {
   sessionCommands,
   sessionMcpServers,
   sessionSkills,
+  signalCommands,
+  signalMcpServers,
+  signalSkills,
   skills as skillsTable,
 } from "./index.js";
 
@@ -20,9 +23,7 @@ import {
  * tables with `ON DELETE CASCADE` now, so a dangling id is not a thing that
  * can exist — which is why nothing downstream filters any more. All owners
  * share one shape and one reader/writer here. (Projects were a third owner
- * once; a project is a directory now and links nothing. Routines carry MCP
- * links too, but only the one kind, so theirs live beside the routines code
- * as `ROUTINE_LINKS`, built on these same helpers.)
+ * once; a project is a directory now and links nothing.)
  */
 export interface LinkSet {
   mcpServerIds: string[];
@@ -52,6 +53,14 @@ export const SESSION_LINKS: LinkTables = {
   mcp: { table: sessionMcpServers, owner: sessionMcpServers.sessionId, target: sessionMcpServers.mcpServerId, ownerKey: "sessionId", targetKey: "mcpServerId" },
   skill: { table: sessionSkills, owner: sessionSkills.sessionId, target: sessionSkills.skillId, ownerKey: "sessionId", targetKey: "skillId" },
   command: { table: sessionCommands, owner: sessionCommands.sessionId, target: sessionCommands.commandId, ownerKey: "sessionId", targetKey: "commandId" },
+};
+
+/** A signal's links: what every thread its `agent.run` steps spawn carries,
+    each one a thread's own picks on top of its profile's. */
+export const SIGNAL_LINKS: LinkTables = {
+  mcp: { table: signalMcpServers, owner: signalMcpServers.signalId, target: signalMcpServers.mcpServerId, ownerKey: "signalId", targetKey: "mcpServerId" },
+  skill: { table: signalSkills, owner: signalSkills.signalId, target: signalSkills.skillId, ownerKey: "signalId", targetKey: "skillId" },
+  command: { table: signalCommands, owner: signalCommands.signalId, target: signalCommands.commandId, ownerKey: "signalId", targetKey: "commandId" },
 };
 
 /** The database handle inside `db.transaction` — the same query surface, minus

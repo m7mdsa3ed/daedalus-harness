@@ -61,8 +61,8 @@ import { useStartThreadIn } from "@/components/thread-sidebar"
 import type { Actions } from "@/lib/actions"
 import { inlineFromQuery, reportError } from "@/lib/errors"
 import { toast } from "@/lib/toast"
-import { automationPath, automationsPath, navigateTo, settingsFormPath, settingsPath, threadPath } from "@/lib/router"
-import { activityAt, isListed, type HelperCommand, type Project, type Routine, type SessionMeta } from "@/lib/settings"
+import { navigateTo, settingsFormPath, settingsPath, threadPath } from "@/lib/router"
+import { activityAt, isListed, type HelperCommand, type Project, type SessionMeta } from "@/lib/settings"
 import { useAgents, useAllProjects, useCatalogLoaded, useProfiles } from "@/lib/queries/catalog"
 import { ProjectServerProvider, useServer } from "@/lib/server-context"
 import { StatusDot } from "@/components/status-dot"
@@ -73,9 +73,7 @@ import { cn } from "@/lib/utils"
 import { activityDays, type ProjectStats } from "@/lib/workspace/project-stats"
 import { useProjectRepos, useProjectStats } from "@/lib/queries/surfaces"
 import { useRunHelper } from "@/lib/workspace/use-run-helper"
-import { useAutomationReads, useAutomations } from "@/lib/queries/automations"
 import { SavedWorkflows } from "@/components/workflow/saved-workflows"
-import { nextFireOf, triggersLine, untilLabel } from "@/components/automations/trigger-summary"
 
 /** Matches the server's `ACTIVITY_DAYS`. The strip is drawn as a fixed run of
     days whatever came back, so a shorter answer simply leaves empty bars. */
@@ -94,7 +92,7 @@ export function ProjectPage({ actions }: { actions: Actions }) {
   const { projectId = "" } = useParams()
   /* Looked for on every connected server — a project page is a place, and the
      place may be on any of them — and then drawn against that server, so its
-     stats, repos, automations and catalog reads all ask the one that holds it. */
+     stats, repos and catalog reads all ask the one that holds it. */
   const all = useAllProjects()
   /* The primary's catalog answering is what "not found" waits on; another
      server's list answers on its own clock and its project page simply
@@ -116,9 +114,8 @@ function ProjectOverview({ project, actions }: { project: Project; actions: Acti
   /* The live half of the page, split by what moves it. `threads` is the one
      slice a streamed token replaces, and this page genuinely draws from it
      (the running/waiting dots), so it is subscribed to — but on its own, so a
-     `automations` or `sessions` refresh no longer drags the rest in with it. */
+     `sessions` refresh no longer drags the rest in with it. */
   const sessions = useLiveSessions()
-  const allAutomations = useAutomations().data
   /* The readings, not `state.threads`: that is replaced on every streamed
      token of every thread, and this page re-rendered on each one. */
   const statuses = useThreadStatuses()
@@ -173,10 +170,6 @@ function ProjectOverview({ project, actions }: { project: Project; actions: Acti
      knowledge base; here it is a file the agent already reads every turn, so
      the honest surface is the editor open on it rather than a second store
      that would have to be kept in step with the file. */
-  const automations = React.useMemo(
-    () => (allAutomations ?? []).filter((row) => row.projectId === project.id),
-    [allAutomations, project.id]
-  )
 
   return (
     <PageFrame width="wide">
@@ -274,12 +267,6 @@ function ProjectOverview({ project, actions }: { project: Project; actions: Acti
           />
           <div className="min-w-0">
             <RuntimesCard stats={stats} failed={!!error} />
-            <AutomationsCard
-              automations={automations}
-              sessions={sessions}
-              onOpen={(id) => void navigate(automationPath(id))}
-              onManage={() => void navigate(automationsPath())}
-            />
             {/* A run hangs on a thread, so the Run button names the project's newest. */}
             <SavedWorkflows
               projectId={project.id}
@@ -869,57 +856,6 @@ function RuntimesCard({ stats, failed }: { stats: ProjectStats | null; failed: b
             />
           )
         })}
-    </Group>
-  )
-}
-
-function AutomationsCard({
-  automations,
-  sessions,
-  onOpen,
-  onManage,
-}: {
-  automations: Routine[]
-  sessions: SessionMeta[]
-  onOpen: (id: string) => void
-  onManage: () => void
-}) {
-  const { triggers } = useAutomationReads(automations)
-  if (automations.length === 0) return null
-  return (
-    <Group
-      label="Automations"
-      count={automations.length}
-      action={
-        <Button variant="ghost" size="sm" onClick={onManage}>
-          Manage
-        </Button>
-      }
-    >
-      <ul className="divide-y">
-        {automations.slice(0, 4).map((row) => {
-          const next = row.enabled ? nextFireOf(triggers[row.id]) : null
-          return (
-            <li key={row.id} className="-mx-3 @panel-sm:-mx-4">
-              <button
-                type="button"
-                className="block min-h-12 w-full px-3 py-3 text-left outline-none transition-colors hover:bg-muted/50 focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-ring/50 @panel-sm:px-4"
-                onClick={() => onOpen(row.id)}
-              >
-                <p className="truncate text-sm font-medium" title={row.name}>
-                  {row.name}
-                </p>
-                <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                  {!row.enabled ? "Paused" : next !== null ? `Next ${untilLabel(next)}` : triggersLine(triggers[row.id]) || "…"} ·{" "}
-                  {row.runsIn === "session"
-                    ? (sessions.find((s) => s.id === row.sessionId)?.title ?? "thread")
-                    : "new thread each time"}
-                </p>
-              </button>
-            </li>
-          )
-        })}
-      </ul>
     </Group>
   )
 }

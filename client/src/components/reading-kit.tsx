@@ -213,14 +213,16 @@ export function ReadingHero({
       </div>
       {cache !== null && (
         <div
-          className={cn("relative grid size-12 shrink-0 place-items-center", cacheTone(cache))}
+          className="flex shrink-0 flex-col items-center gap-1"
           title={`${cache}% of the prompt was read from cache`}
         >
-          <Ring percent={cache} className="absolute inset-0 size-12" />
-          <span className="flex flex-col items-center leading-none">
-            <span className="text-xs font-semibold tabular-nums">{cache}%</span>
-            <span className="mt-0.5 text-3xs text-muted-foreground">cached</span>
-          </span>
+          {/* The figure inside, its word under the ring: "cached" never fit
+              the hole of a 48px ring and ran over the arc. */}
+          <div className={cn("relative grid size-12 place-items-center", cacheTone(cache))}>
+            <Ring percent={cache} thin className="absolute inset-0 size-12" />
+            <span className="text-xs leading-none font-semibold tabular-nums">{cache}%</span>
+          </div>
+          <span className="text-3xs leading-none text-muted-foreground">cached</span>
         </div>
       )}
     </div>

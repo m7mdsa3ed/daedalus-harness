@@ -8,13 +8,13 @@
    card's buttons open the thread here, in a new tab or to the side. Lazy, like
    every page: `@xyflow/react` rides it. */
 import * as React from "react"
-import { ArrowDown, ArrowRight, Columns2, NetworkIcon, Search, SquareArrowOutUpRight, X } from "lucide-react"
+import { Activity, ArrowDown, ArrowRight, BellRing, Columns2, FolderTree, Layers, NetworkIcon, Search, SquareArrowOutUpRight, X } from "lucide-react"
 import { useNavigate } from "react-router"
 
 import { Empty } from "@/components/empty"
+import { AgentIcon, ProjectIcon } from "@/components/entity-icon"
 import { ErrorNote } from "@/components/error-note"
-import { SurfaceHeader } from "@/components/page-primitives"
-import { Segmented } from "@/components/settings/primitives"
+import { CanvasIconButton, CanvasIsland, CanvasIslandSeparator, CanvasTopBar, canvasHeaderButtonClass } from "@/components/canvas-toolbar"
 import { HoldThreads } from "@/components/threads-graph/hold-threads"
 import { useGraphSnapshot } from "@/components/threads-graph/use-graph-snapshot"
 import { Button } from "@/components/ui/button"
@@ -42,6 +42,12 @@ import { openBeside, openInNewTab } from "@/lib/workspace/open-threads"
     one replays a window of its journal, so the cost is bounded here. */
 const HOLD_LIMIT = 12
 const ALL_PROJECTS = "__all__"
+
+const SCOPES: { value: GraphScope; label: string; icon: typeof Activity }[] = [
+  { value: "active", label: "Active", icon: Activity },
+  { value: "needs-you", label: "Needs you", icon: BellRing },
+  { value: "all", label: "All", icon: Layers },
+]
 
 type Direction = "down" | "right"
 
@@ -94,6 +100,45 @@ export function ThreadsGraphPage({ actions, loading }: { actions: Actions; loadi
     [live, states]
   )
 
+  /* Faces and facts for the drawing: a project wears its logo and says its
+     description, a thread its agent's mark and what it is running on. Added
+     here because the graph builder stays free of React. */
+  const drawn = React.useMemo(() => {
+    const sessionById = new Map(state.sessions.map((s) => [s.id, s]))
+    return graph.nodes.map((node): ThreadGraphNode => {
+      if (node.kind === "project") {
+        const project = projects.find((p) => p.id === node.projectId)
+        const threads = live.filter((s) => s.projectId === node.projectId)
+        const busy = threads.filter((s) => isActiveState(states.get(s.id) ?? "idle")).length
+        return {
+          ...node,
+          glyph: <ProjectIcon project={project} className="size-8 text-base" />,
+          text: project?.description?.trim() || undefined,
+          facts: [`${busy} active`, `${threads.length} threads`],
+        }
+      }
+      if (node.kind !== "thread" || !node.open) return node
+      const s = sessionById.get(node.open)
+      if (!s) return node
+      const st = states.get(s.id) ?? "idle"
+      const facts = [
+        agents.find((a) => a.id === s.agentId)?.name ?? s.agentId,
+        s.model || null,
+        s.effort ? `effort ${s.effort}` : null,
+        s.context && s.context.size > 0 ? `ctx ${Math.round((s.context.used / s.context.size) * 100)}%` : null,
+        ((age) => (age === "now" ? "active now" : `${age} ago`))(relativeAge(activityAt(s))),
+        s.peerCount ? `${s.peerCount} viewing` : null,
+      ].filter((f): f is string => Boolean(f))
+      return {
+        ...node,
+        glyph: <AgentIcon agentId={s.agentId} className="size-8" />,
+        text: s.lastTurnError ? s.lastTurnError : node.hint,
+        accent: st === "failed" || st === "held" ? "error" : st === "waiting" ? "warn" : st === "running" ? "info" : "neutral",
+        facts,
+      }
+    })
+  }, [graph, projects, live, states, state.sessions, agents])
+
   const byNode = React.useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph])
   const selected = selectedId ? byNode.get(selectedId) : undefined
   // A pick that left the drawing (filtered out, finished) is no pick.
@@ -107,123 +152,163 @@ export function ThreadsGraphPage({ actions, loading }: { actions: Actions; loadi
   const filtered = query.trim() !== "" || projectId !== null
   const projectName = projectId ? (projects.find((p) => p.id === projectId)?.name ?? "Project") : "All projects"
 
+  const empty = !(loading && state.sessions.length === 0) && graph.nodes.length === 0
+
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col pt-[var(--app-header-h)]">
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <HoldThreads ids={held} />
-      <div className="flex min-h-0 flex-1 flex-col px-4 pt-6 pb-4 @panel-sm:px-8">
-        <SurfaceHeader
-          className="mb-4"
-          icon={NetworkIcon}
-          title="Thread graph"
-          description="Every thread at work across your projects, the asks and workflow runs it started, and the subagents inside it. Select a node to see it; double-click to open its thread."
-          actions={
-            <Segmented
-              label="Which threads"
-              value={scope}
-              onChange={setScope}
-              options={[
-                { value: "active", label: "Active", count: counts.active },
-                { value: "needs-you", label: "Needs you", count: counts.needsYou },
-                { value: "all", label: "All" },
-              ]}
-            />
-          }
-        />
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <div className="relative min-w-40 flex-1 @panel-sm:max-w-72">
-            <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter by title…"
-              aria-label="Filter threads by title"
-              className="ps-9"
-            />
-          </div>
-          <Select value={projectId ?? ALL_PROJECTS} onValueChange={(v) => setProjectId(!v || v === ALL_PROJECTS ? null : v)}>
-            <SelectTrigger className="w-44" aria-label="Project">
-              <SelectValue>{projectName}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL_PROJECTS}>All projects</SelectItem>
-              {projects.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {filtered && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setQuery("")
-                setProjectId(null)
-              }}
-            >
-              <X data-icon="inline-start" /> Clear
-            </Button>
-          )}
-          <div className="ms-auto">
-            <Segmented
-              label="Layout"
-              value={direction}
-              onChange={setDirection}
-              options={[
-                { value: "down", label: "Down", icon: ArrowDown },
-                { value: "right", label: "Across", icon: ArrowRight },
-              ]}
-            />
-          </div>
-        </div>
-        <ErrorNote error={error} onRetry={retry} className="mb-4" />
-        {loading && state.sessions.length === 0 ? (
-          <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground" role="status">
-            <Spinner /> Loading threads…
-          </div>
-        ) : graph.nodes.length === 0 ? (
-          <Empty size="lg" icon={NetworkIcon}>
-            {filtered
-              ? "No thread matches this filter."
-              : scope === "active"
-                ? "Nothing is running right now. Switch to All to see every thread with a live agent."
-                : scope === "needs-you"
-                  ? "Nothing is waiting on you."
-                  : "No thread has a live agent right now."}
-          </Empty>
-        ) : (
-          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border">
-            <InteractiveFlowchart
-              nodes={graph.nodes}
-              edges={graph.edges}
-              direction={direction}
-              fill
-              readOnly
-              selectedId={selectedId}
-              onNodeClick={(id) => setSelectedId((current) => (current === id ? null : id))}
-              onNodeDoubleClick={(id) => {
-                const path = pathOf(byNode.get(id))
-                if (path) void navigate(path)
-              }}
-              onPaneClick={() => setSelectedId(null)}
-            />
-            {selected && (
-              <NodeCard
-                node={selected}
-                session={selected.open ? state.sessions.find((s) => s.id === selected.open) : undefined}
-                state={selected.open ? (states.get(selected.open) ?? "idle") : undefined}
-                agentName={(id) => agents.find((a) => a.id === id)?.name ?? id}
-                childCount={graph.edges.filter((e) => e.from === selected.id).length}
-                path={pathOf(selected)}
-                beside={!mobile}
-                onOpen={(path) => void navigate(path)}
-                onClose={() => setSelectedId(null)}
-              />
-            )}
-          </div>
+      {/* The canvas is the page; everything else floats over it. */}
+      <div className="absolute inset-0 flex flex-col">
+        {graph.nodes.length > 0 && (
+          <InteractiveFlowchart
+            nodes={drawn}
+            edges={graph.edges}
+            direction={direction}
+            fill
+            readOnly
+            selectedId={selectedId}
+            onNodeClick={(id) => setSelectedId((current) => (current === id ? null : id))}
+            onNodeDoubleClick={(id) => {
+              const path = pathOf(byNode.get(id))
+              if (path) void navigate(path)
+            }}
+            onPaneClick={() => setSelectedId(null)}
+          />
         )}
       </div>
+
+      {(loading && state.sessions.length === 0) || empty ? (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 pt-[var(--app-header-h)]">
+          {loading && state.sessions.length === 0 ? (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+              <Spinner /> Loading threads…
+            </div>
+          ) : (
+            <Empty size="lg" icon={NetworkIcon}>
+              {filtered
+                ? "No thread matches this filter."
+                : scope === "active"
+                  ? "Nothing is running right now. Switch to All to see every thread with a live agent."
+                  : scope === "needs-you"
+                    ? "Nothing is waiting on you."
+                    : "No thread has a live agent right now."}
+            </Empty>
+          )}
+        </div>
+      ) : null}
+
+      <CanvasTopBar className="top-[var(--app-header-h)] flex-wrap @panel-sm:flex-nowrap">
+        <CanvasIsland className="max-w-full pe-3 @panel-sm:max-w-[min(24rem,40%)]">
+          <span className="grid size-8 shrink-0 place-items-center text-muted-foreground" aria-hidden>
+            <NetworkIcon className="size-4" />
+          </span>
+          <div className="min-w-0">
+            <h1 className="truncate text-sm font-semibold tracking-tight">Thread graph</h1>
+            <p className="hidden truncate font-mono text-[10.5px] leading-tight text-muted-foreground @panel-sm:block">
+              {graph.nodes.length} nodes · {counts.active} active · {counts.needsYou} need you
+            </p>
+          </div>
+        </CanvasIsland>
+
+        <div role="toolbar" aria-label="Thread graph filters" className="pointer-events-none flex min-w-0 flex-wrap items-start justify-end gap-2 @panel-sm:ms-auto">
+          <CanvasIsland aria-label="Which threads" role="group">
+            {SCOPES.map((s) => (
+              <Button
+                key={s.value}
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-pressed={scope === s.value}
+                onClick={() => setScope(s.value)}
+                className={canvasHeaderButtonClass(scope === s.value)}
+              >
+                <s.icon className="size-3.5" />
+                <span className={scope === s.value ? "" : "hidden @panel-md:inline"}>{s.label}</span>
+                {s.value !== "all" && (
+                  <span className="font-mono text-[11px] text-muted-foreground">{s.value === "active" ? counts.active : counts.needsYou}</span>
+                )}
+              </Button>
+            ))}
+          </CanvasIsland>
+
+          <CanvasIsland role="group" aria-label="Filter" className="gap-1">
+            <div className="relative w-40 @panel-md:w-52">
+              <Search className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filter by title…"
+                aria-label="Filter threads by title"
+                className="h-8 border-transparent bg-transparent ps-8 shadow-none focus-visible:border-border"
+              />
+            </div>
+            <CanvasIslandSeparator />
+            <Select value={projectId ?? ALL_PROJECTS} onValueChange={(v) => setProjectId(!v || v === ALL_PROJECTS ? null : v)}>
+              <SelectTrigger size="sm" className="h-8 w-40 border-transparent bg-transparent shadow-none" aria-label="Project">
+                <SelectValue>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    {projectId ? <ProjectIcon project={projects.find((p) => p.id === projectId)} className="size-4" /> : <FolderTree className="size-3.5 text-muted-foreground" />}
+                    <span className="truncate">{projectName}</span>
+                  </span>
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_PROJECTS}>All projects</SelectItem>
+                {projects.map((p) => (
+                  <SelectItem key={p.id} value={p.id}>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <ProjectIcon project={p} className="size-4" />
+                      <span className="truncate">{p.name}</span>
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {filtered && (
+              <CanvasIconButton
+                label="Clear filters"
+                onClick={() => {
+                  setQuery("")
+                  setProjectId(null)
+                }}
+              >
+                <X className="size-4" />
+              </CanvasIconButton>
+            )}
+          </CanvasIsland>
+
+          <CanvasIsland role="group" aria-label="Layout">
+            <CanvasIconButton label="Flow top to bottom" active={direction === "down"} onClick={() => setDirection("down")}>
+              <ArrowDown className="size-4" />
+            </CanvasIconButton>
+            <CanvasIconButton label="Flow left to right" active={direction === "right"} onClick={() => setDirection("right")}>
+              <ArrowRight className="size-4" />
+            </CanvasIconButton>
+          </CanvasIsland>
+        </div>
+      </CanvasTopBar>
+
+      {error ? (
+        <div className="absolute inset-x-3 top-[calc(var(--app-header-h)+4rem)] z-20 @panel-sm:start-auto @panel-sm:w-96">
+          <CanvasIsland className="block p-0">
+            <ErrorNote error={error} onRetry={retry} />
+          </CanvasIsland>
+        </div>
+      ) : null}
+
+      {selected && (
+        <NodeCard
+          node={selected}
+          session={selected.open ? state.sessions.find((s) => s.id === selected.open) : undefined}
+          state={selected.open ? (states.get(selected.open) ?? "idle") : undefined}
+          agentName={(id) => agents.find((a) => a.id === id)?.name ?? id}
+          childCount={graph.edges.filter((e) => e.from === selected.id).length}
+          path={pathOf(selected)}
+          beside={!mobile}
+          onOpen={(path) => void navigate(path)}
+          onClose={() => setSelectedId(null)}
+        />
+      )}
     </div>
   )
 }
@@ -276,7 +361,7 @@ function NodeCard({
 
   return (
     <aside
-      className="absolute inset-x-3 bottom-3 z-10 grid gap-3 rounded-lg border bg-card p-4 text-sm shadow-md @panel-sm:inset-x-auto @panel-sm:end-3 @panel-sm:top-3 @panel-sm:bottom-auto @panel-sm:w-72"
+      className="absolute inset-x-3 bottom-3 z-20 grid max-h-[60%] gap-3 overflow-y-auto rounded-xl border bg-card/95 p-4 text-sm shadow-lg backdrop-blur @panel-sm:inset-x-auto @panel-sm:end-3 @panel-sm:top-[calc(var(--app-header-h)+4rem)] @panel-sm:bottom-auto @panel-sm:max-h-[calc(100%-var(--app-header-h)-5rem)] @panel-sm:w-72"
       aria-label="Selected node"
     >
       <div className="flex items-start gap-2">

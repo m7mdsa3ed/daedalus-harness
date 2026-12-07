@@ -12,7 +12,7 @@ import {
   SquareKanbanIcon,
   SquarePenIcon,
   SquareTerminalIcon,
-  RepeatIcon,
+  RadioTowerIcon,
   type LucideIcon,
 } from "lucide-react"
 
@@ -41,7 +41,7 @@ export const PANEL_ICONS: Record<PanelKind, LucideIcon> = {
 const PAGE_ICONS: Record<string, LucideIcon> = {
   home: SquarePenIcon,
   board: SquareKanbanIcon,
-  automations: RepeatIcon,
+  signals: RadioTowerIcon,
   notifications: BellIcon,
   agents: BotIcon,
   graph: NetworkIcon,

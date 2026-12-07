@@ -16,7 +16,7 @@
 import {
   BellIcon,
   NetworkIcon,
-  RepeatIcon,
+  RadioTowerIcon,
   SettingsIcon,
   SquareKanbanIcon,
   type LucideIcon,
@@ -26,8 +26,8 @@ import { useNavigate } from "react-router"
 import { ProjectIcon } from "@/components/entity-icon"
 import { Shortcut } from "@/components/shortcut"
 import {
-  automationsPath,
   boardPath,
+  signalsRootPath,
   graphPath,
   notificationsPath,
   projectPath,
@@ -43,7 +43,7 @@ const PROJECT_LIMIT = 4
     them. */
 const DESTINATIONS: { id: string; label: string; icon: LucideIcon; path: () => string }[] = [
   { id: "tasks", label: "Tasks", icon: SquareKanbanIcon, path: () => boardPath() },
-  { id: "automations", label: "Automations", icon: RepeatIcon, path: () => automationsPath() },
+  { id: "signals", label: "Signals", icon: RadioTowerIcon, path: () => signalsRootPath() },
   { id: "graph", label: "Graph", icon: NetworkIcon, path: () => graphPath() },
   { id: "inbox", label: "Inbox", icon: BellIcon, path: () => notificationsPath() },
   { id: "settings", label: "Settings", icon: SettingsIcon, path: () => settingsRootPath() },

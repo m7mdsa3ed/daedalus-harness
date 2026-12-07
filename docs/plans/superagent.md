@@ -60,7 +60,7 @@ Source (GitHub poll / webhook) ──> Trigger ──> Gate ──> Ticket ─�
 | an ask for a person | `GET /api/pending` + `notifications` | the cross-thread inbox already reads parked permissions |
 | "what needs a person" | the task board | a ticket *is* a card; the column is its stage |
 | the gate's judgement | `decide.ts` | a probability per label, no session, no transcript, 5s |
-| the git work | `git.ts`, `workspace-watch.ts`, `routine-git-trigger.ts` | ref moves and `createWorktree` are already read |
+| the git work | `git.ts`, `workspace-watch.ts`, `signals/git-watch.ts` | ref moves and `createWorktree` are already read |
 | the clock | `scheduler.ts` | one sweep for due work; a poller joins it |
 | the run journal | `wf_events` shape (not the table) | a restart resumes a ticket the way it resumes a run |
 

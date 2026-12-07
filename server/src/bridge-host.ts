@@ -5,7 +5,7 @@ import { listQueue } from "./queue.js";
 import { getProfile } from "./profiles.js";
 import { bareModelId } from "./registry.js";
 import { enrichError, markTurnStderr } from "./stderr-ring.js";
-import { threadCwd, watchers, type Peer, type Session, type SessionEvents, type TurnOutcome } from "./sessions.js";
+import { threadCwd, watchers, type HarnessThreadEvent, type Peer, type Session, type SessionEvents, type TurnOutcome } from "./sessions.js";
 
 /**
  * What the bridge-callback adapter needs from the SessionManager — a port,
@@ -22,6 +22,7 @@ export interface BridgeHostOwner {
   emitQueue(session: Session): void;
   persist(session: Session): Promise<void>;
   events: SessionEvents;
+  sayHarness(event: HarnessThreadEvent): void;
 }
 
 /** What the bridge calls back into. One per session, reused across respawns —
@@ -81,8 +82,10 @@ export function makeBridgeHost(session: Session, owner: BridgeHostOwner): Bridge
     /* The drain runs here, synchronously after `turn_ended` was journaled,
        so the log reads turn_ended(continued) → turn_started(combined). The
        push says "turn finished" only for a turn nothing follows. */
-    onTurnSettled: ({ error, interrupted, continued, turnId, promptText, reply }) => {
+    onParked: (kind, requestId) => owner.sayHarness({ kind: "pending", session, request: kind, requestId }),
+    onTurnSettled: ({ error, interrupted, continued, turnId, promptText, reply, tokens }) => {
       owner.settleWaiters(session, turnId, { error, interrupted });
+      owner.sayHarness({ kind: "turn_ended", session, turnId, error: error?.message ?? null, interrupted, tokens: tokens ?? null });
       /* A turn is what spends the plan, so it is also what dates the reading.
          Before the `continued` return: a queue draining into the next turn is
          still a turn that just ended, and skipping it would leave a long drain

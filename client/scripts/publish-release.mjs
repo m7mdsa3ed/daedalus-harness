@@ -16,6 +16,9 @@ const releaseDir = new URL("../release/", import.meta.url).pathname
 const distDir = new URL("../dist/", import.meta.url).pathname
 const manifest = join(releaseDir, "latest.yml")
 
+/* `--if-present` is the build's call: a checkout that never built a desktop
+   release has nothing to restore, and that is not a failed build. */
+if (!existsSync(manifest) && process.argv.includes("--if-present")) process.exit(0)
 if (!existsSync(manifest)) {
   console.error(`No feed manifest at ${manifest}. Run \`pnpm electron:dist:win\` first.`)
   process.exit(1)

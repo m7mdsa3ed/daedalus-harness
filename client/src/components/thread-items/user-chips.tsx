@@ -135,6 +135,34 @@ const PastesContext = React.createContext<ReadonlyMap<string, string>>(new Map()
 const PASTE_FENCE = /(?:^|\n)(`{3,})pasted-text(?: #?(\d+))?[^\n]*\n([\s\S]*?)\n\1(?:\n|$)/g
 
 /** The sent text with each pasted fence folded back into its token. */
+/* A line that is a whole JSON object or array (a schema pasted into a brief)
+   is drawn as a highlighted `json` fence, pretty-printed. Lines already inside
+   a fence are left alone; a line that does not parse stays prose. */
+export function fenceJsonLines(text: string): string {
+  let fence: string | null = null
+  return text
+    .split("\n")
+    .map((line) => {
+      const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1]
+      if (marker) {
+        if (fence === null) fence = marker
+        else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null
+        return line
+      }
+      if (fence !== null) return line
+      const trimmed = line.trim()
+      if (!/^[[{][\s\S]*[\]}]$/.test(trimmed)) return line
+      try {
+        const value: unknown = JSON.parse(trimmed)
+        if (typeof value !== "object" || value === null) return line
+        return `\n\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\`\n`
+      } catch {
+        return line
+      }
+    })
+    .join("\n")
+}
+
 export function collapsePastes(text: string): { text: string; pastes: Map<string, string> } {
   const pastes = new Map<string, string>()
   let unnamed = 0

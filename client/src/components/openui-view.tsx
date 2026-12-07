@@ -121,6 +121,12 @@ export function OpenuiView({ code, streaming }: { code: string; streaming: boole
      frame, and swapping the view for its source then (and back on the next
      chunk) was a flicker. The settle effect above reads it. */
   const unreadable = React.useRef(false)
+  /* Names the program uses but never defines. The parser draws each as null,
+     so a Card whose body was one of them is a header over nothing — the model
+     forgot a statement, and that is said rather than left looking like an
+     answer that never came. Held until the row settles: mid-stream a forward
+     reference is legitimately unresolved. */
+  const [unresolved, setUnresolved] = React.useState<string[]>([])
   const actions = useOpenuiActions()
 
   /* A new program is a new verdict; without this the previous fence's failure
@@ -213,6 +219,10 @@ export function OpenuiView({ code, streaming }: { code: string; streaming: boole
            arriving: the renderer disables it, and a form's fields do not
            invent defaults while the props are still moving. */
         isStreaming={streaming}
+        onParseResult={(result) => {
+          const names = result?.meta.unresolved ?? []
+          setUnresolved((prev) => (prev.join() === names.join() ? prev : names))
+        }}
         onAction={(event) => {
           if (event.type === "continue_conversation") {
             if (actions) actions.fill(messageOf(event))
@@ -245,6 +255,18 @@ export function OpenuiView({ code, streaming }: { code: string; streaming: boole
           if (unreadable.current && !streaming) setVerdict("parse")
         }}
       />
+      {!streaming && unresolved.length > 0 && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          Part of this view is missing: the program uses{" "}
+          {unresolved.map((name, i) => (
+            <React.Fragment key={name}>
+              {i > 0 && ", "}
+              <code className="rounded-md bg-muted px-1 font-mono">{name}</code>
+            </React.Fragment>
+          ))}{" "}
+          without defining {unresolved.length === 1 ? "it" : "them"}.
+        </p>
+      )}
     </div>
   )
 }

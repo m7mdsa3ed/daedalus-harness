@@ -1,9 +1,10 @@
 /* ── The streaming reveal ──
    The pacer (`hooks/use-streamed-text`) decides *when* each word of a live turn
-   appears; this decides what appearing looks like: the sweep, a soft edge over
-   the newest words that travels forward as they arrive. It is the one effect —
-   there is no picker — and calm motion is its only off switch
-   (`resolveStreamEffect`).
+   appears; this decides what appearing looks like. The reader picks the effect
+   in View options (`streamEffect`) — the sweep, a soft edge over the newest
+   words that travels forward as they arrive, by default — and calm motion
+   overrides any of them to `none` (`resolveStreamEffect`). Every effect
+   but `none` wraps the same tail; only the CSS that draws it differs.
 
    The softness is a property of *position*, not of arrival, so only the last
    `TAIL_WORDS` words are wrapped, `--tail` (0 = newest) is stamped on them, the
@@ -19,12 +20,12 @@
    one — and rehype-highlight has already split it into spans that mean
    something else. */
 
-/** `none` is the reveal under calm motion: prose painted as it arrives. */
-export type StreamEffect = "sweep" | "none"
+/** `none` is prose painted as it arrives (and the reveal under calm motion). */
+export type StreamEffect = "sweep" | "fade" | "typewriter" | "shimmer" | "none"
 
-/** Does this effect wrap the tail? Only the sweep does. */
+/** Does this effect wrap the tail? Every one but `none`. */
 export function needsTail(effect: StreamEffect | undefined): boolean {
-  return effect === "sweep"
+  return effect !== undefined && effect !== "none"
 }
 
 /** The sweep's gradient length, in words. Mirrored by `--stream-ramp` in

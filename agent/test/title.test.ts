@@ -12,13 +12,8 @@ const env = testEnv({ autoTitle: true });
 /* test-small names the thread; test-model answers the turn. */
 const makeModel = (_env: unknown, id: string) =>
   new MockLanguageModelV4({
-    doGenerate: async () => ({
-      content: [{ type: "text", text: '"Fix the login redirect."\nextra' }],
-      finishReason: { unified: "stop", raw: "stop" } as never,
-      usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } } as never,
-      warnings: [],
-    }),
     doStream: async () => {
+      if (id === "test-small") return { stream: convertArrayToReadableStream(textScript('"Fix the login redirect."\nextra')) };
       assert.equal(id, "test-model");
       return { stream: convertArrayToReadableStream(textScript("done")) };
     },
@@ -40,14 +35,8 @@ await connectPair(agent, client, async (ctx) => {
 const shortTitleEnv = testEnv({ autoTitle: true });
 const shortTitleAgent = buildAgentApp({
   env: shortTitleEnv,
-  makeModel: () => new MockLanguageModelV4({
-    doGenerate: async () => ({
-      content: [{ type: "text", text: "Redirect" }],
-      finishReason: { unified: "stop", raw: "stop" } as never,
-      usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } } as never,
-      warnings: [],
-    }),
-    doStream: async () => ({ stream: convertArrayToReadableStream(textScript("done")) }),
+  makeModel: (_env: unknown, id: string) => new MockLanguageModelV4({
+    doStream: async () => ({ stream: convertArrayToReadableStream(textScript(id === "test-small" ? "Redirect" : "done")) }),
   }),
 });
 const { app: shortClient, harness: shortHarness } = makeClient();

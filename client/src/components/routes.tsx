@@ -1,7 +1,7 @@
 /* ── Every route that is not the transcript, in one file ──
    The whole route tree plus the lazy bindings it is made of. A thread is a
    chat panel and never a route; everything else — settings, the board, the
-   routines, the schedules, the inbox, a project's page and
+   signals, the inbox, a project's page and
    the landing console — is here, and adding a page is one edit in this file.
 
    `pageRoutes` returns a *fragment of `<Route>`*, not a component: the dock is
@@ -38,16 +38,9 @@ import {
   type SettingsSectionId,
 } from "@/components/settings/sections"
 import { lazyPage } from "@/lib/lazy-page"
-import {
-  automationPath,
-  automationRunPath,
-  automationsPath,
-  newAutomationPath,
-  settingsRootPath,
-} from "@/lib/router"
+import { settingsRootPath, signalsRootPath } from "@/lib/router"
 import type { Actions } from "@/lib/actions"
 import { useAllProjects } from "@/lib/queries/catalog"
-import { useAutomations } from "@/lib/queries/automations"
 import type { ServerSettings } from "@/lib/settings"
 
 export interface PageHeading {
@@ -64,7 +57,7 @@ const SettingsOverviewPage = lazyPage(
 )
 
 const ProjectPage = lazyPage(() => import("@/components/project-page"), "ProjectPage")
-const AutomationsPage = lazyPage(() => import("@/components/automations/page"), "AutomationsPage")
+const SignalsPage = lazyPage(() => import("@/components/signals/page"), "SignalsPage")
 const NotificationsInboxPage = lazyPage(
   () => import("@/components/notifications/page"),
   "NotificationsInboxPage"
@@ -96,26 +89,19 @@ const SETTINGS_ROUTES = (
   </React.Fragment>
 ))
 
-/** A path that moved: /routines* and /schedules* are /automations* now. */
-function LegacyRedirect({ to }: { to: (params: Readonly<Params>, search: string) => string }) {
-  const params = useParams()
-  const { search } = useLocation()
-  return <Navigate to={to(params, search)} replace />
-}
 
 /** What a page route is called — a page tab's title. Beside the route table
     because adding a page is adding a name for it: the section over the page's
     own name. `null` only for a path that is a thread's (the chat panel names
-    itself); before the catalogs load a project or a routine is named by its
+    itself); before the catalogs load a project is named by its
     kind, and the tab is renamed when the name arrives — never "Page".
 
     The crumb is dropped where it would only repeat the title — the settings
-    overview *is* "Settings", the automation list *is* "Automations" — so a page
+    overview *is* "Settings" — so a page
     that is its own section stays one line rather than saying its name twice
     in two sizes. */
 export function usePageHeading(): (path: string) => PageHeading | null {
   const projects = useAllProjects()
-  const automations = useAutomations().data ?? []
   return (path) => {
     const pathname = path.split("?")[0]
     const [, first = "", seg = ""] = pathname.split("/")
@@ -126,17 +112,6 @@ export function usePageHeading(): (path: string) => PageHeading | null {
         title: which ? sectionMeta(which).label : "Settings",
       }
     }
-    if (first === "automations")
-      return {
-        crumb: seg ? "Automations" : undefined,
-        title: pathname.endsWith("/new")
-          ? "New automation"
-          : seg
-            ? pathname.includes("/runs/")
-              ? `${automations.find((r) => r.id === seg)?.name ?? "Automation"} run`
-              : (automations.find((r) => r.id === seg)?.name ?? "Automation")
-            : "Automations",
-      }
     if (first === "board") return { crumb: "Workspace", title: "Tasks" }
     if (first === "notifications") return { crumb: "Workspace", title: "Inbox" }
     if (first === "graph") return { crumb: "Workspace", title: "Thread graph" }
@@ -189,38 +164,28 @@ export function pageRoutes({
         {/* /settings/<unknown> — back to the overview, which lists what exists. */}
         <Route path="*" element={<Navigate to={settingsRootPath()} replace />} />
       </Route>
-      {/* /automations is the list, /automations/new the gallery and form,
-          /automations/<id> one automation and .../runs/<runId> one run — one
-          component reads the path (see AutomationsPage). Every one of them is
-          `wide`, the form included: the autonomy control is ten labelled rows
-          each with a three-way choice trailing it, and at a form's measure the
-          label wraps under the control it belongs to. */}
-      {["/automations", "/automations/new", "/automations/:automationId", "/automations/:automationId/runs/:runId"].map((path) => (
+      {/* /signals is the list (six tabs), /signals/<id> the builder and
+          .../runs/<runId> one run — one component reads the path. The builder
+          is wide: a canvas beside its rail. */}
+      {/* The builder fills the panel edge to edge, like /graph: no page frame. */}
+      <Route path="/signals/:signalId" element={<SignalsPage actions={actions} />} />
+      {["/signals", "/signals/:signalId/runs/:runId"].map((path) => (
         <Route
           key={path}
           path={path}
           element={
             <PageFrame width="wide">
-              <AutomationsPage actions={actions} />
+              <SignalsPage actions={actions} />
             </PageFrame>
           }
         />
       ))}
-      {/* The old places, kept as redirects: bookmarks, notifications and
-          pushes already out in the world point at them. */}
-      <Route path="/routines" element={<LegacyRedirect to={() => automationsPath()} />} />
-      <Route path="/routines/new" element={<LegacyRedirect to={() => newAutomationPath()} />} />
-      <Route path="/routines/:routineId" element={<LegacyRedirect to={(p) => automationPath(p.routineId!)} />} />
-      <Route
-        path="/routines/:routineId/runs/:runId"
-        element={<LegacyRedirect to={(p) => automationRunPath(p.routineId!, p.runId!)} />}
-      />
-      <Route path="/schedules" element={<LegacyRedirect to={() => automationsPath()} />} />
-      <Route
-        path="/schedules/new"
-        element={<LegacyRedirect to={(_p, search) => newAutomationPath(new URLSearchParams(search).get("session") ?? undefined)} />}
-      />
-      <Route path="/schedules/*" element={<LegacyRedirect to={() => automationsPath()} />} />
+      {/* Automations (and the routines and schedules before them) were removed
+          for signals; bookmarks, notifications and pushes already out in the
+          world point at them, so every old place lands on /signals. */}
+      {["/automations/*", "/routines/*", "/schedules/*"].map((path) => (
+        <Route key={path} path={path} element={<Navigate to={signalsRootPath()} replace />} />
+      ))}
       {/* The inbox as a place — the header's bell is the glance at it. */}
       <Route
         path="/notifications"

@@ -1101,12 +1101,12 @@ export function ThreadView({
                   scroller is pinned to the bottom. The failure-held card, the
                   approvals and the queue below keep their own rows. */}
               {/* `-ms-3 ps-3` on the status item: `.harness-status` hangs its
-                  tone rule 10px left of its box, and the item's paint
+                  tinted panel 10px past its box, and the item's paint
                   containment would clip it. No `mt-auto`: the line is the
                   newest of the thread's events and follows them, rather than
                   resting on the composer with blank paper above it. */}
               {status && (
-                <MessageScrollerItem messageId="status" className="-ms-3 ps-3">
+                <MessageScrollerItem messageId="status" className="-mx-3 px-3">
                   <div
                     className={status.tone === "progress" && status.opening ? undefined : "harness-item-in"}
                     style={stagger(0)}

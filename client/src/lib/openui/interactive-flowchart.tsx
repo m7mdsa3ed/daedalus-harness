@@ -4,12 +4,14 @@ import {
   applyEdgeChanges,
   applyNodeChanges,
   Background,
+  BackgroundVariant,
   ControlButton,
   Controls,
   Handle,
   MarkerType,
   Position,
   ReactFlow,
+  ReactFlowProvider,
   type Connection,
   type Edge,
   type EdgeChange,
@@ -48,6 +50,11 @@ export type FlowchartNode = {
   text?: string
   items?: string[]
   accent?: FlowAccent
+  /** In-app callers only: a rendered mark for the card's tile (a logo, an
+      agent's icon) in place of `icon`'s glyph, and short facts drawn as a row
+      of chips under the text. Generated views never set these. */
+  glyph?: React.ReactNode
+  facts?: string[]
 }
 
 export type FlowchartEdge = {
@@ -72,10 +79,12 @@ type FlowNodeData = {
   text?: string
   items?: string[]
   accent?: FlowAccent
+  glyph?: React.ReactNode
+  facts?: string[]
 }
 
-const isCard = (node: Pick<FlowchartNode, "icon" | "text" | "items" | "accent">) =>
-  Boolean(node.icon || node.text || node.items?.length || node.accent)
+const isCard = (node: Pick<FlowchartNode, "icon" | "text" | "items" | "accent" | "glyph" | "facts">) =>
+  Boolean(node.icon || node.text || node.items?.length || node.accent || node.glyph || node.facts?.length)
 type FlowNode = Node<FlowNodeData, "flowNode">
 type Size = { width: number; height: number }
 
@@ -95,7 +104,8 @@ function estimate(node: FlowchartNode): Size {
     const lines = (s?: string) => (s ? Math.ceil(s.length / 30) : 0)
     const head = Math.max(40, lines(node.label ?? node.id) * 20 + lines(node.text) * 18)
     const list = node.items?.length ? 17 + node.items.reduce((t, item) => t + Math.max(1, Math.ceil(item.length / 34)) * 20 + 6, 0) : 0
-    return { width: 288, height: head + list + 32 }
+    const facts = node.facts?.length ? Math.ceil(node.facts.length / 3) * 22 + 6 : 0
+    return { width: 288, height: head + list + facts + 32 }
   }
   const text = (node.label ?? node.id).length * 6.6
   const width = Math.min(208, Math.max(112, text + 34))
@@ -105,6 +115,17 @@ function estimate(node: FlowchartNode): Size {
   if (node.shape === "diamond") return { width: Math.min(240, width * 1.4), height: Math.max(80, height * 1.6) }
   if (node.shape === "circle") return { width: Math.max(96, width), height: Math.max(96, width) }
   return { width, height }
+}
+
+/** JSON.stringify replacer: a React element stands for its type and plain props. */
+function glyphSafe(_key: string, value: unknown): unknown {
+  if (!React.isValidElement(value)) return value
+  const type = value.type as string | { displayName?: string; name?: string }
+  const name = typeof type === "string" ? type : (type.displayName ?? type.name ?? "component")
+  const props = Object.fromEntries(
+    Object.entries((value.props ?? {}) as Record<string, unknown>).filter(([k, v]) => k !== "children" && (v === null || ["string", "number", "boolean"].includes(typeof v)))
+  )
+  return { $el: name, key: value.key, props }
 }
 
 function uniqueNodes(nodes: FlowchartNode[]) {
@@ -128,6 +149,8 @@ function toNodes(nodes: FlowchartNode[], positions: Map<string, { x: number; y: 
       text: node.text,
       items: node.items,
       accent: node.accent,
+      glyph: node.glyph,
+      facts: node.facts,
     },
   }))
 }
@@ -166,7 +189,7 @@ function toEdges(nodes: FlowchartNode[], edges: FlowchartEdge[], back: Set<numbe
             target: edge.to,
             ...(back.has(index) || edge.from === edge.to ? { sourceHandle: BACK.source, targetHandle: BACK.target } : {}),
             type: "smoothstep" as const,
-            pathOptions: { borderRadius: 10, offset: 20 },
+            pathOptions: { borderRadius: 12, offset: 20 },
             label: edge.label,
             ...labelLook(edge),
             style: edge.dashed ? { strokeDasharray: "5 4" } : undefined,
@@ -176,14 +199,6 @@ function toEdges(nodes: FlowchartNode[], edges: FlowchartEdge[], back: Set<numbe
   )
 }
 
-const TONE_FRAME = {
-  plain: "border-border",
-  done: "border-success",
-  running: "border-primary ring-2 ring-primary/20",
-  failed: "border-destructive bg-destructive/5",
-  pending: "border-dashed border-border text-muted-foreground",
-  selected: "border-primary ring-2 ring-primary/25",
-}
 const TONE_STROKE = {
   plain: "stroke-border",
   done: "stroke-success",
@@ -209,6 +224,8 @@ function FlowNodeView({ data, selected, isConnectable }: NodeProps<FlowNode>) {
       <Handle id={BACK.source} type="source" position={horizontal ? Position.Bottom : Position.Right} isConnectable={false} className="!opacity-0" />
     </>
   )
+
+  if (isCard(data)) return <FlowCardView data={data} selected={selected} handles={handles} />
 
   if (data.shape === "dot") {
     return (
@@ -248,14 +265,18 @@ function FlowNodeView({ data, selected, isConnectable }: NodeProps<FlowNode>) {
   /* A diamond is drawn, not clipped: clip-path cut the border off with the corners. */
   if (data.shape === "diamond") {
     return (
-      <div className="group relative flex min-h-20 min-w-36 max-w-60 items-center justify-center px-10 py-6 text-center text-xs leading-snug text-card-foreground">
+      <div
+        data-tone={data.tone}
+        data-selected={selected || undefined}
+        className="fx-diamond group relative flex min-h-20 min-w-36 max-w-60 items-center justify-center px-10 py-6 text-center text-xs leading-snug text-card-foreground"
+      >
         <svg className="absolute inset-0 size-full overflow-visible" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
           <polygon
             points="50,0 100,50 50,100 0,50"
             vectorEffect="non-scaling-stroke"
             strokeWidth={selected || data.tone === "running" ? 2 : 1}
             strokeDasharray={tone === "pending" ? "4 3" : undefined}
-            className={`fill-card ${TONE_STROKE[tone]}`}
+            className={TONE_STROKE[tone]}
           />
         </svg>
         {body}
@@ -264,14 +285,50 @@ function FlowNodeView({ data, selected, isConnectable }: NodeProps<FlowNode>) {
     )
   }
 
+  /* The builder's node card (`flowchart.css`): a tinted header band with a
+     tone chip, the label in it, and what the step did under a dashed rule. */
+  if (data.shape === "box") {
+    const extra = data.hint || (data.updates && data.updates.length > 0) || data.result
+    return (
+      <div data-tone={data.tone} data-selected={selected || undefined} className="fx-node group min-w-36 max-w-56 text-xs leading-snug text-card-foreground">
+        <div className="fx-node-head flex items-center gap-2 px-2.5 py-2">
+          <span className="fx-node-chip size-5 shrink-0">
+            <span className="size-1.5 rounded-full bg-current" />
+          </span>
+          <span className="min-w-0 flex-1 text-[12.5px] font-semibold [overflow-wrap:anywhere]">{data.label}</span>
+        </div>
+        {extra ? (
+          <div className="fx-node-body px-2.5 py-1.5">
+            {data.hint && <span className="block text-[11px] text-muted-foreground">{data.hint}</span>}
+            {data.updates && data.updates.length > 0 && (
+              <span className="block space-y-px text-[11px] text-muted-foreground">
+                {data.updates.map((update, i) => (
+                  <span key={i} className={`block truncate ${i === data.updates!.length - 1 ? "text-foreground/80 harness-shimmer" : "opacity-70"}`}>
+                    {update}
+                  </span>
+                ))}
+              </span>
+            )}
+            {data.result && (
+              <span className={`line-clamp-3 text-[11px] ${data.tone === "failed" ? "text-destructive" : "text-muted-foreground"}`} title={data.result}>
+                {data.result}
+              </span>
+            )}
+          </div>
+        ) : null}
+        {handles}
+      </div>
+    )
+  }
   const shape = {
-    box: "rounded-lg min-w-28 max-w-52",
     round: "rounded-full min-w-28 max-w-52 px-5",
     circle: "aspect-square min-w-24 max-w-40 rounded-full",
   }[data.shape]
   return (
     <div
-      className={`group relative flex min-h-12 items-center justify-center border bg-card px-4 py-2 text-center text-xs leading-snug text-card-foreground ${shape} ${TONE_FRAME[tone]}`}
+      data-tone={data.tone}
+      data-selected={selected || undefined}
+      className={`fx-node fx-node-head group relative flex min-h-12 items-center justify-center px-4 py-2 text-center text-xs leading-snug font-medium text-card-foreground ${shape}`}
     >
       {body}
       {handles}
@@ -280,44 +337,37 @@ function FlowNodeView({ data, selected, isConnectable }: NodeProps<FlowNode>) {
 }
 
 /* A decision chart's card: a question or an outcome as a titled tile rather
-   than a shape. Class names are whole so Tailwind can see them. */
-const CARD_FRAME: Record<FlowAccent, string> = {
-  neutral: "border-border bg-card",
-  info: "border-primary/20 bg-[color-mix(in_oklab,var(--primary)_4%,var(--card))]",
-  success: "border-success/25 bg-[color-mix(in_oklab,var(--success)_6%,var(--card))]",
-  warn: "border-warning/30 bg-[color-mix(in_oklab,var(--warning)_6%,var(--card))]",
-  error: "border-destructive/20 bg-[color-mix(in_oklab,var(--destructive)_4%,var(--card))]",
-}
-const CARD_TILE: Record<FlowAccent, string> = {
-  neutral: "bg-muted text-foreground",
-  info: "bg-primary/10 text-primary",
-  success: "bg-success/15 text-success",
-  warn: "bg-warning/15 text-warning",
-  error: "bg-destructive/10 text-destructive",
-}
+   than a shape, tinted by its accent (`flowchart.css`). */
 
 function FlowCardView({ data, selected, handles }: { data: FlowNodeData; selected: boolean; handles: React.ReactNode }) {
   const accent = data.accent ?? "neutral"
   const Glyph = data.icon ? FLOW_ICONS[data.icon] : undefined
   return (
-    <div
-      className={`group relative w-72 rounded-xl border p-4 text-start shadow-xs ${CARD_FRAME[accent]} ${
-        selected ? "ring-2 ring-primary/25" : ""
-      }`}
-    >
-      <div className="flex items-start gap-3">
-        {Glyph && (
-          <span className={`flex size-10 shrink-0 items-center justify-center rounded-full ${CARD_TILE[accent]}`}>
-            <Glyph aria-hidden className="size-5" />
+    <div data-accent={accent} data-selected={selected || undefined} className="fx-node group w-72 text-start">
+      <div className="fx-node-head flex items-start gap-3 p-3">
+        {data.glyph ? (
+          <span className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-lg [&>*]:size-8">{data.glyph}</span>
+        ) : Glyph ? (
+          <span className="fx-node-chip size-8 shrink-0">
+            <Glyph aria-hidden className="size-4" />
           </span>
-        )}
+        ) : null}
         <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
           <div className="text-sm leading-snug font-semibold text-card-foreground">{data.label}</div>
-          {data.text && <div className="mt-1 text-xs leading-snug text-muted-foreground">{data.text}</div>}
+          {data.text && <div className="mt-1 line-clamp-3 text-xs leading-snug text-muted-foreground">{data.text}</div>}
+          {data.facts && data.facts.length > 0 && (
+            <ul className="mt-2 flex flex-wrap gap-1" aria-label="Details">
+              {data.facts.map((fact, i) => (
+                <li key={i} className="max-w-full truncate rounded-md bg-muted px-1.5 py-0.5 text-[11px] leading-4 text-muted-foreground">
+                  {fact}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </div>
       {data.items && data.items.length > 0 && (
-        <ul className="mt-3 space-y-1.5 border-t border-border/70 pt-3">
+        <ul className="fx-node-body space-y-1.5 p-3">
           {data.items.map((item, i) => (
             <li key={i} className="flex items-start gap-2 text-xs leading-5 text-card-foreground [overflow-wrap:anywhere]">
               <CircleCheck aria-hidden className="mt-0.5 size-4 shrink-0 text-success" />
@@ -333,16 +383,22 @@ function FlowCardView({ data, selected, handles }: { data: FlowNodeData; selecte
 
 const nodeTypes = { flowNode: FlowNodeView }
 
-/* React Flow's own palette is light-only; point it at the theme's tokens. */
-const THEME = {
-  "--xy-edge-stroke": "var(--muted-foreground)",
-  "--xy-edge-stroke-selected": "var(--primary)",
-  "--xy-edge-label-background-color": "var(--background)",
-  "--xy-edge-label-color": "var(--muted-foreground)",
-  "--xy-connectionline-stroke": "var(--primary)",
-} as React.CSSProperties
 
-export function InteractiveFlowchart({
+/** Every chart owns its store. `<ReactFlow>` silently adopts an ancestor
+    `ReactFlowProvider`, so a chart drawn in the workflow builder's Assistant
+    panel used to share — and overwrite — the builder canvas's nodes and
+    viewport. `id` scopes the marker and background-pattern SVG ids, which
+    otherwise collide (`rfId` defaults to "1") between every flow on a page. */
+export function InteractiveFlowchart(props: Omit<React.ComponentProps<typeof FlowchartCanvas>, "flowId">) {
+  const id = React.useId()
+  return (
+    <ReactFlowProvider>
+      <FlowchartCanvas {...props} flowId={`fx${id.replace(/[^a-zA-Z0-9_-]/g, "")}`} />
+    </ReactFlowProvider>
+  )
+}
+
+function FlowchartCanvas({
   nodes: inputNodes,
   edges: inputEdges,
   direction = "down",
@@ -352,7 +408,9 @@ export function InteractiveFlowchart({
   onPaneClick,
   selectedId,
   fill = false,
+  flowId,
 }: {
+  flowId: string
   nodes: FlowchartNode[]
   edges: FlowchartEdge[]
   direction?: FlowDirection
@@ -391,8 +449,11 @@ export function InteractiveFlowchart({
   }, [])
   const layoutDirection: FlowDirection = direction === "right" && width > 0 && width < PANEL_SM ? "down" : direction
 
-  /* The inputs by content, not identity: a parse makes new arrays every chunk. */
-  const signature = JSON.stringify([inputNodes, inputEdges])
+  /* The inputs by content, not identity: a parse makes new arrays every chunk.
+     A node's `glyph` is a React element, whose `_owner` points back into the
+     fiber tree (a circle JSON.stringify throws on): it is compared by what it
+     draws - its type and its plain props - instead. */
+  const signature = JSON.stringify([inputNodes, inputEdges], glyphSafe)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const graph = React.useMemo(() => ({ nodes: uniqueNodes(inputNodes), edges: inputEdges }), [signature])
 
@@ -511,13 +572,14 @@ export function InteractiveFlowchart({
   return (
     <div
       ref={boxRef}
-      className={`relative w-full min-w-0 self-stretch overflow-hidden bg-background ${fill ? "min-h-0 flex-1" : "rounded-md"}`}
-      style={fill ? THEME : { ...THEME, height }}
+      className={`fx-scope relative w-full min-w-0 self-stretch overflow-hidden ${fill ? "min-h-0 flex-1" : "rounded-md border"}`}
+      style={fill ? undefined : { height }}
       aria-label="Interactive flowchart"
     >
       {/* Absolute, so the canvas has a definite size whichever way the box got its own. */}
       <div className={`absolute inset-0 ${still ? "[&_.react-flow__pane]:touch-pan-y" : ""}`}>
         <ReactFlow
+          id={flowId}
           nodes={liveNodes ?? nodes}
           edges={liveEdges ?? edges}
           nodeTypes={nodeTypes}
@@ -546,16 +608,17 @@ export function InteractiveFlowchart({
           defaultMarkerColor="var(--muted-foreground)"
           defaultEdgeOptions={{
             type: "smoothstep",
-            markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
+            markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14 },
           }}
           className="text-foreground"
         >
-          <Background color="var(--border)" gap={18} size={1} />
+          <Background id="fx-minor" variant={BackgroundVariant.Dots} gap={20} size={1.1} />
+          <Background id="fx-major" variant={BackgroundVariant.Cross} gap={160} size={6} className="fx-bg-major" />
           {!still && (
             <Controls
               showInteractive={false}
               fitViewOptions={FIT}
-              className="!overflow-hidden !rounded-md !border !border-border !bg-card !shadow-none [&>button]:!border-border [&>button]:!bg-card [&>button]:!fill-foreground [&>button:hover]:!bg-muted"
+              className="[&>button]:!border-border [&>button]:!bg-card [&>button]:!fill-foreground [&>button:hover]:!bg-muted"
             >
               {editable && (
                 <ControlButton onClick={() => setResetTick((tick) => tick + 1)} title="Reset layout">

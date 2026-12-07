@@ -21,7 +21,7 @@
  * `hasApiKey`.
  */
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { convertToModelMessages, generateText, jsonSchema, streamText, type JSONSchema7, type ModelMessage, type UIMessage } from "ai";
+import { convertToModelMessages, generateText, jsonSchema, Output, streamText, type JSONSchema7, type ModelMessage, type UIMessage } from "ai";
 
 import { HttpError } from "./http-error.js";
 import type { Profile } from "./profiles.js";
@@ -137,4 +137,30 @@ export async function generate(profile: Profile, call: ModelCall): Promise<strin
   }
   if (!text) throw new HttpError(`the ${label} came back empty`, 502);
   return text;
+}
+
+/**
+ * One completion constrained to a JSON schema (`Output.object`), answered as
+ * the parsed object. Same endpoint, timeout and error shape as `generate`; an
+ * answer that does not match the schema is a 502 like any other upstream fault.
+ */
+export async function generateObject(profile: Profile, call: ModelCall & { schema: Record<string, unknown> }): Promise<unknown> {
+  const label = call.label ?? "request";
+  const timeout = AbortSignal.timeout(TIMEOUT_MS);
+  const signal = call.signal ? AbortSignal.any([call.signal, timeout]) : timeout;
+  try {
+    const result = await generateText({
+      model: providerModel(profile, call.model, label),
+      system: call.system,
+      prompt: call.prompt,
+      maxOutputTokens: call.maxOutputTokens ?? MAX_OUTPUT_TOKENS,
+      abortSignal: signal,
+      output: Output.object({ schema: jsonSchema(call.schema as JSONSchema7) }),
+    });
+    return result.output;
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError" && call.signal?.aborted) throw err;
+    if (err instanceof Error && err.name === "TimeoutError") throw new HttpError(`the ${label} timed out`, 502);
+    throw new HttpError(err instanceof Error ? err.message : `the ${label} failed`, 502);
+  }
 }

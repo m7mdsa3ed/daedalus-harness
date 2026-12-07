@@ -317,7 +317,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
 **A thread nobody has open learns its status from `/events`, not from a refetched row.** A
 thread's own `/ws` was the only thing that said it was running, so every other thread was read
 off the `SessionMeta` row of `GET /api/sessions` — a snapshot refetched on bootstrap, focus and
-mutations. A turn started from another device, a schedule, a routine or a workflow step read
+mutations. A turn started from another device, a schedule, a signal or a workflow step read
 idle in the sidebar until something happened to refresh the list, and everything else that had
 to notice server-side change without a socket polled instead. `/events` is one socket per
 device for the whole server, beside the per-thread ones (`server/src/server-events.ts`, wire
@@ -349,7 +349,7 @@ feature `serverEvents` in `server/src/compat.ts`). Design and history: `docs/pla
   straight over a `SessionMeta`. `exited` is true mid-respawn too (`!s.bridge`), because
   neither can take a prompt.
 - **Everything else is a hint, never data.** `invalidate { hints }` names query families to
-  re-ask: `sessions`, `pending`, `automations`, `gitSummary`, and `workflowRun {sessionId,
+  re-ask: `sessions`, `pending`, `gitSummary`, and `workflowRun {sessionId,
   runId}`. The GET routes stay the owners of what they answer, so there is still one owner per
   slice, and a frame lost to a reconnect costs a late refresh, never a wrong one.
 - **What marks a thread dirty is a short list, and the token stream is not on it.** The hook
@@ -364,8 +364,7 @@ feature `serverEvents` in `server/src/compat.ts`). Design and history: `docs/pla
 - **Hints are published from the manager's methods, not the routes**, so an MCP tool, a
   workflow child or a scheduled run publishes exactly what an HTTP caller does: `sessions` on
   create, import, fork, the first-prompt title, an agent's `session_title`, rename, pin, hide,
-  mute, restore; trash and purge add `thread_gone`. `automations` comes from `markRunRead`,
-  `markRunsRead` and a run closing unread (`routines.ts`); `workflowRun` from inside
+  mute, restore; trash and purge add `thread_gone`. `workflowRun` from inside
   `journalStore()` on every `createRun`, `append` and `setStatus` (`workflows/engine.ts:192`),
   which caches each run's parent until its status is terminal.
 - **One reading per tick, said on change only.** Dirty ids, gone ids and hints collect in
@@ -1182,7 +1181,7 @@ browser and events traffic into one multiplexed socket was considered and refuse
   Play button is the Continue. An `ErrorRow` would be the wrong offer: re-sending the prompt
   is exactly what the hold exists to avoid.
 - **Nobody in front of the thread means no hold.** `whenTurnSettled` is what workflows
-  (`workflows.ts`) and routines (`routines.ts`) await, and a held turn never settles — a
+  (`workflows.ts`) and signals (`signals/threads.ts`) await, and a held turn never settles — a
   scheduled run would block forever where it used to fail and report. `spawnAgent` passes
   `DAEDALUS_AGENT_HOLD_ON_ERROR=0` for a session with a `parentSessionId` or an autonomy
   policy, which is exactly the set with no human at a config menu. The idle sweep is the

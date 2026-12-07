@@ -6,7 +6,7 @@
    Deliberately only the rows that start something. Plan usage is not here (nor
    anywhere in the sidebar): it lives on Settings › Usage. */
 import * as React from "react"
-import { MessageSquarePlus, Network, Repeat, SquareKanban } from "lucide-react"
+import { MessageSquarePlus, Network, RadioTower, SquareKanban } from "lucide-react"
 import { useLocation, useNavigate } from "react-router"
 import {
   SidebarGroup,
@@ -24,10 +24,11 @@ import { Shortcut } from "@/components/shortcut"
 import { Badge } from "@/components/ui/badge"
 import { useChord } from "@/lib/keybindings"
 import { formatChord, type ShortcutId } from "@/lib/shortcuts"
-import { automationsPath, boardPath, graphPath } from "@/lib/router"
+import { boardPath, graphPath, signalsRootPath } from "@/lib/router"
+import { useFeature } from "@/lib/queries/surfaces"
+import { useSignalAsks } from "@/lib/queries/signals"
 import { useActiveThreadCount } from "@/lib/thread/statuses"
 import { useLayoutOptions } from "@/lib/layout-options"
-import { useAutomations, useUnreadAutomationRuns } from "@/lib/queries/automations"
 
 /** One nav row. Data rather than four copies of the same JSX: every row is the
     same three primitives — a menu item, a button, an icon and a label — and
@@ -62,16 +63,13 @@ export function SidebarNav({ onNewThread }: { onNewThread?: () => void } = {}) {
   const location = useLocation()
   const navigate = useNavigate()
   const inBoard = location.pathname.startsWith("/board")
-  const inAutomations = location.pathname.startsWith("/automations")
   const inGraph = location.pathname.startsWith("/graph")
+  const inSignals = location.pathname.startsWith("/signals")
+  const signalsOn = useFeature("signals")
+  /* Asks are runs stopped on a person: the row's alert. Only asked of a
+     server that has signals. */
+  const openAsks = useSignalAsks("open", { enabled: signalsOn }).data?.asks.length ?? 0
   const activeThreads = useActiveThreadCount()
-  // The list is loaded at boot (the palette and the page read the same query),
-  // so the row can say how much is armed without asking again.
-  const automationCount = useAutomations().data?.filter((a) => a.enabled).length ?? 0
-  /* The other half of that row: how many runs finished with nobody looking.
-     An automation's whole point is that nobody is there, so this is the only
-     place in the chrome that can tell you one has been. */
-  const unreadRuns = useUnreadAutomationRuns().data?.count ?? 0
   const newThreadChord = useChord("newThread") ?? ""
   const { sidebarShowPlaces } = useLayoutOptions()
   /* A place row is clicked to go there in the tab in front; the menu is where
@@ -106,24 +104,24 @@ export function SidebarNav({ onNewThread }: { onNewThread?: () => void } = {}) {
       menu: openInItems(boardPath(), { beside: !isMobile }),
       path: boardPath(),
     },
-    /* One page for what happens with nobody watching: a prompt that runs on a
-       clock, a webhook or a commit, in a new thread each time or in one that
-       already exists. The count is how much is armed — the number you are
-       asking about before you open it. */
-    {
-      key: "automations",
-      /* A lightning bolt says "instant" — the opposite of this. Recurrence is
-         what the row is: the same thing, on its own clock, again. */
-      icon: <Repeat />,
-      label: "Automations",
-      tooltip: "Automations — prompts that run on their own",
-      isActive: inAutomations,
-      count: automationCount,
-      alert: unreadRuns,
-      onClick: () => void navigate(automationsPath()),
-      menu: openInItems(automationsPath(), { beside: !isMobile }),
-      path: automationsPath(),
-    },
+    /* Durable flows per subject: a pull request, an issue, a mail thread,
+       each a run that waits as long as the work takes. The alert is how many
+       of them are stopped on you. */
+    ...(signalsOn
+      ? [
+          {
+            key: "signals",
+            icon: <RadioTower />,
+            label: "Signals",
+            tooltip: "Signals — durable flows started by events, webhooks and schedules",
+            isActive: inSignals,
+            alert: openAsks,
+            onClick: () => void navigate(signalsRootPath()),
+            menu: openInItems(signalsRootPath(), { beside: !isMobile }),
+            path: signalsRootPath(),
+          } satisfies NavItem,
+        ]
+      : []),
     /* Everything at work at once, as a graph: the count is how many threads
        are running, waiting on you or held right now. */
     {

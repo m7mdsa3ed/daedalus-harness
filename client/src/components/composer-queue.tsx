@@ -30,6 +30,9 @@ import type { ThreadState } from "@/lib/store"
 import { formatBytes } from "@/lib/attachments"
 import { useAttachmentUrl } from "@/components/composer-attachments"
 import { Badge } from "@/components/ui/badge"
+import { SmokeGlow } from "@/components/ui/smoke-glow"
+
+const STEER_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)"]
 import { Button } from "@/components/ui/busy-button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -66,6 +69,11 @@ export function ComposerQueue({
       : queued
   const items = [...steers, ...editable]
   const count = items.length
+  const settings = steers.filter((item) => item.setting).length
+  const tally = [
+    count - settings > 0 && `${count - settings} ${count - settings === 1 ? "message" : "messages"}`,
+    settings > 0 && `${settings} ${settings === 1 ? "setting" : "settings"}`,
+  ].filter(Boolean).join(", ")
   /* The grip is its own target (as on Settings › Projects), so one pointer
      sensor covers mouse and touch with no swipe-versus-drag question. */
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }))
@@ -163,9 +171,7 @@ export function ComposerQueue({
               {pickedIds.length > 0 ? `Send ${pickedIds.length} selected` : "Send all"}
             </Button>
           )}
-          <span className="text-xs tabular-nums text-muted-foreground">
-            {count} {count === 1 ? "message" : "messages"}
-          </span>
+          <span className="text-xs tabular-nums text-muted-foreground">{tally}</span>
         </div>
       </header>
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
@@ -278,18 +284,21 @@ function QueuedMessageRow({
       aria-busy={busy || undefined}
       data-open={open ? "" : undefined}
       className={cn(
-        /* Every row is waiting on the agent — a steer for the next step
-           boundary, a queued one for the turn's end — so each wears the busy
-           ring a loading Button does (push/pull), slower: a wait measured in
-           steps, not a click. A steer, the one already on the wire, can wear
-           it in the chart colours when the reader asked for that. */
-        "group/queued harness-busy-ring harness-busy-ring-slow relative flex min-w-0 flex-col gap-1 rounded-2xl border border-dashed bg-muted/50 p-2",
-        steering && steerRingGradient && "harness-busy-ring-gradient",
+        "group/queued relative flex min-w-0 flex-col gap-1 rounded-2xl border border-dashed bg-muted/50 p-2",
         "transition-colors hover:bg-muted",
         busy && "opacity-50",
         isDragging && "z-10 bg-muted"
       )}
     >
+      {/* Every row is waiting on the agent — a steer for the next step
+          boundary, a queued one for the turn's end — so each wears the smoke
+          the composer wears while that turn runs. A steer, the one already on
+          the wire, can wear it in the chart colours when the reader asked. */}
+      <SmokeGlow
+        colors={steering && steerRingGradient ? STEER_COLORS : undefined}
+        puffs={2}
+        className="-top-3 h-6"
+      />
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <div className="flex min-w-0 items-center gap-2 px-1">
           {sortable && (
@@ -319,16 +328,26 @@ function QueuedMessageRow({
             aria-label={
               steerIn !== null
                 ? `Steering this turn in ${steerIn} seconds`
-                : item.steer
-                  ? "Steering this turn"
-                  : next
-                    ? "Up next"
-                    : "Queued"
+                : item.setting
+                  ? "Setting change, shown at the next step"
+                  : item.steer
+                    ? "Steering this turn"
+                    : next
+                      ? "Up next"
+                      : "Queued"
             }
           >
-            {steerIn !== null ? `Steering in ${steerIn}s` : item.steer ? "Steering" : next ? "Next" : "Queued"}
+            {steerIn !== null
+              ? `Steering in ${steerIn}s`
+              : item.setting
+                ? "Setting"
+                : item.steer
+                  ? "Steering"
+                  : next
+                    ? "Next"
+                    : "Queued"}
           </span>
-          {item.steer && <SentSteerWarning />}
+          {item.steer && !item.setting && <SentSteerWarning />}
           <span aria-hidden className="size-0.5 shrink-0 rounded-full bg-muted-foreground/40" />
           <Timestamp at={item.createdAt} className="shrink-0 text-xs text-muted-foreground" />
           {/* The fold. In the head, at the end of the words it opens, so the

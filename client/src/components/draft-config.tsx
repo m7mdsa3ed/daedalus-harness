@@ -112,9 +112,9 @@ function useDraft(meta: SessionMeta, actions: Actions, remember = true) {
 
      Not always, though. `remember: false` is for a caller that reuses these
      controls to configure something that is NOT the thread you are about to
-     start (a routine's saved thread-start). Picking a profile there is a
-     statement about that routine, and publishing it would mean editing a
-     nightly job silently rewrote what the next thread in that project opens
+     start (a saved thread-start). Picking a profile there is a statement
+     about that saved start, and publishing it would mean editing it silently
+     rewrote what the next thread in that project opens
      on — so the pick moves the draft/form and stops there. */
   const configure = (next: Parameters<Actions["configureDraft"]>[1]) => {
     /* The draft's own fields always move; only the *publication* is gated. */

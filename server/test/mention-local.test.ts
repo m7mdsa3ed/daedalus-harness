@@ -1,6 +1,6 @@
 // Self-check for the local mention kinds (src/mentions/resolvers/{kb,run,term,file-range}.ts
 // and local-search.ts): a knowledge entry by unique id prefix and only inside its own
-// project, a workflow run's status and step outcomes, a routine run, the output of a `!`
+// project, a workflow run's status and step outcomes, the output of a `!`
 // command (last, or by id) with its tail kept when long, line ranges numbered and bounded,
 // and the search lists. Run: pnpm test:mention-local
 import "./require-temp-data.js";

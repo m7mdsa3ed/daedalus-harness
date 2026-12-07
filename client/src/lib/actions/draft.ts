@@ -470,9 +470,9 @@ export function draftActions(core: ActionsCore) {
       >,
       /** Whether the pick is also published onto the project (`publish`).
           False for a caller whose controls are configuring something that is
-          not the thread you are about to start — a routine's saved
-          thread-start — where "the model this routine runs on" is a statement
-          about the routine and must not rewrite what the next thread in that
+          not the thread you are about to start — a saved thread-start —
+          where "the model it runs on" is a statement about that start and
+          must not rewrite what the next thread in that
           project opens on. Default on, which is the composer. */
       remember = true,
       /** The move came from the composer's project suggestion

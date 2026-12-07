@@ -54,14 +54,26 @@ export interface GroupTreatment {
    needs no room. `kit.tsx`'s `PAGE_FRAME` states the same rule for the drawn
    answers' frames, for the same reason. The transition names the border colour
    for the live flip, and the wash — an inset shadow — comes with it. */
-export function groupTreatment(live: boolean): GroupTreatment {
+export function groupTreatment(live: boolean, nested = false): GroupTreatment {
   return {
     frame: cn(
-      "w-full rounded-xl border border-foreground/10 bg-muted/30 px-2 py-1 transition-[border-color,background-color] duration-300",
-      live && "border-primary/30 bg-primary/[0.04]"
+      /* `pb-1` against `px-2`: the last step row carries its own vertical
+         padding and line box, so a matching `pb-2` read as twice the side
+         inset. This makes the visible gap even on all sides. */
+      "w-full rounded-xl border px-2 pt-2 pb-1 transition-[border-color,background-color] duration-300",
+      /* A group inside another group's frame keeps the edge but not the wash:
+         two tinted grounds stacked read as two different surfaces, when it is
+         one kind of thing one level down. */
+      nested ? "border-foreground/[0.08] bg-transparent" : "border-foreground/10 bg-muted/30",
+      live && (nested ? "border-primary/25" : "border-primary/30 bg-primary/[0.04]")
     ),
   }
 }
+
+/** The strip's box under a group header — lanes and ribbon share it, so both
+    start on the rail's indent (`ps-7`, `RUN_RAIL_CLASS`) and end before the
+    header's chevron column. */
+const STRIP = "pe-6 ps-7 pb-1.5 pt-1"
 
 /** The bar colour for one call: its kind's hue, a web search filed with the
     searches it is. */
@@ -111,7 +123,7 @@ export function BatchLanes({ tools, now }: { tools: ToolItem[]; now: number | nu
        the same edge as the call titles it summarises and ends before the
        header's chevron column. Decorative to a screen reader: the header
        already says how many ran and how long, and each row says its own. */
-    <div aria-hidden className="pe-6 ps-7 pb-1.5 pt-1">
+    <div aria-hidden className={STRIP}>
       <div className={cn("flex flex-col", thin ? "gap-[3px]" : "gap-1")}>
         {lanes.map((lane) => (
           <div
@@ -148,8 +160,9 @@ export function ScriptRibbon({ tools }: { tools: ToolItem[] }) {
   if (tools.length < 2) return null
   const dense = tools.length > RIBBON_WIDE
   return (
-    <div aria-hidden className="pe-6 ps-7 pb-1.5 pt-1">
-      <div className={cn("flex h-1.5 w-full", dense ? "gap-px" : "gap-[3px]")}>
+    <div aria-hidden className={STRIP}>
+      {/* The lanes' bar height, so a ribbon and a batch read as one family. */}
+      <div className={cn("flex h-1 w-full", dense ? "gap-px" : "gap-[3px]")}>
         {tools.map((tool, index) => {
           const running = tool.status === "in_progress" || tool.status === "pending"
           return (

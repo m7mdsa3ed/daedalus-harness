@@ -8,7 +8,7 @@ import * as React from "react"
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react"
 
 import { Prose } from "@/components/prose"
-import { UserMentions, UserPastes, UserTasks, collapsePastes } from "@/components/thread-items/user-chips"
+import { UserMentions, UserPastes, UserTasks, collapsePastes, fenceJsonLines } from "@/components/thread-items/user-chips"
 import { useFollowRelease } from "@/components/thread-view/dormant"
 import { splitSentContext } from "@/lib/mentions/context"
 import { cn } from "cn"
@@ -18,7 +18,7 @@ export function UserMessageText({ text }: { text: string }) {
      order; both are folded out before the pastes are. */
   const { collapsed, tasks, mentions } = React.useMemo(() => {
     const split = splitSentContext(text)
-    return { collapsed: collapsePastes(split.text), tasks: split.tasks, mentions: split.mentions }
+    return { collapsed: collapsePastes(fenceJsonLines(split.text)), tasks: split.tasks, mentions: split.mentions }
   }, [text])
   return (
     <UserTasks tasks={tasks}>

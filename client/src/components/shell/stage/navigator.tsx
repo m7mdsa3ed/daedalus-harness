@@ -63,7 +63,7 @@ export function StageNavigator({
         data-mobile={isMobile ? "true" : undefined}
         style={{ "--stage-nav-w": WIDTHS[width] } as React.CSSProperties}
         className={cn(
-          "gap-0 border-sidebar-border bg-composer p-0 pl-[var(--safe-left)] text-sidebar-foreground",
+          "gap-0 border-sidebar-border bg-chrome p-0 pl-[var(--safe-left)] text-sidebar-foreground",
           "data-[side=left]:w-[min(var(--stage-nav-w),calc(100vw-3rem))]",
           "duration-(--dur-slow) ease-(--ease) [--stage-drawer-from:-100%] motion-reduce:[--stage-drawer-from:0px]",
           "data-[side=left]:data-starting-style:translate-x-(--stage-drawer-from) data-[side=left]:data-ending-style:translate-x-(--stage-drawer-from)"

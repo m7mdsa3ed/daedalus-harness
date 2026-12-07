@@ -1,0 +1,1050 @@
+/*
+ * Signals over HTTP: definitions, runs, asks, events, resources and the public
+ * webhook door. Ported from mawared `routes/workflows.ts` onto Hono and text
+ * ids. Every route under `/api/signals` is behind the bearer check; `/sg` is
+ * not, and authenticates per trigger (token or HMAC, signals/webhooks.ts).
+ *
+ * Static paths are registered before `/api/signals/:id`, which would otherwise
+ * take them.
+ */
+import { randomBytes } from "node:crypto";
+import type { Context, Hono } from "hono";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, like, lt, ne, sql, type SQL } from "drizzle-orm";
+import { z } from "zod";
+import {
+  db,
+  signalAsks,
+  signalEventLog,
+  signalEvents,
+  signalInstances,
+  signalResourceHolders,
+  signalResources,
+  signalSchedule,
+  signals as signalsTable,
+  signalTriggerState,
+  signalVersions,
+  type SignalRow,
+} from "../db/index.js";
+import { emptyLinks, readLinks, SIGNAL_LINKS, writeLinks, type LinkSet } from "../db/links.js";
+import { ASK_EVERYTHING, AutonomySchema, type AutonomyPolicy } from "../autonomy.js";
+import { applyEdits, EditError, editOpSchema } from "../signals/edits.js";
+import { externalEmitProblem, listEvents } from "../signals/events.js";
+import { EXPRESSION_ROOTS, FIELD_LOCALS, FUNCTION_DOCS } from "../signals/functionDocs.js";
+import { BUILDER_SCHEMAS, EVENT_PAYLOADS } from "../signals/schemas.js";
+import { handlerStepTypes, listNodeTypes } from "../signals/nodes/registry.js";
+import { generate as generateCompletion } from "../ai.js";
+import { sideTarget } from "../side-models.js";
+import { getProfile } from "../profiles.js";
+import { getProject } from "../projects.js";
+import { deleteSignalNotifications, notificationsOfRun } from "../notifications.js";
+import { describeNodeTypes, getNodeType } from "../signals/nodes/registry.js";
+import { toSignalRecord } from "../signals/pgStore.js";
+import { signalSlugsUsed } from "../signals/references.js";
+import { newId, type SignalService } from "../signals/service.js";
+import { schemaProblems, validateSettings } from "../signals/settingsSchema.js";
+import { simulate } from "../signals/simulate.js";
+import { SignalThreads } from "../signals/threads.js";
+import { DEFINITION_SCHEMA_VERSION, readDefinition, type SignalDefinition } from "../signals/types.js";
+import { validateDefinition } from "../signals/validate.js";
+import { handleWebhook, hashToken, WebhookError, WEBHOOK_MAX_BYTES } from "../signals/webhooks.js";
+import { serverEvents } from "../server-events.js";
+import { SIGNAL_TEMPLATES, templateSteps } from "../signals/templates.js";
+import { copilot } from "../signals/copilot.js";
+
+const definitionSchema = z.object({
+  schemaVersion: z.number().int().positive().max(DEFINITION_SCHEMA_VERSION).optional(),
+  settingsSchema: z.record(z.string(), z.unknown()).nullish(),
+  nodes: z.array(z.record(z.string(), z.unknown())),
+  edges: z.array(z.record(z.string(), z.unknown())),
+  triggers: z.array(z.record(z.string(), z.unknown())),
+  interrupts: z.array(z.record(z.string(), z.unknown())).optional(),
+  // Event handlers (SignalDefinition.on). Listed so a save keeps them: zod drops unknown keys.
+  on: z.array(z.record(z.string(), z.unknown())).optional(),
+  onFailure: z.array(z.record(z.string(), z.unknown())).optional(),
+  layout: z.object({ direction: z.enum(["right", "down"]) }).optional(),
+});
+
+const statusSchema = z.enum(["draft", "active", "paused", "dry_run", "draining"]);
+const subjectSchema = z.object({ type: z.string().min(1), id: z.union([z.string(), z.number()]).transform(String) });
+const linksSchema = { mcpServerIds: z.array(z.string()).optional(), skillIds: z.array(z.string()).optional(), commandIds: z.array(z.string()).optional() };
+
+const EMPTY_DEFINITION: SignalDefinition = { schemaVersion: DEFINITION_SCHEMA_VERSION, nodes: [], edges: [], triggers: [{ id: "manual", type: "manual" }] };
+
+const createSchema = z.object({
+  slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/, "lowercase letters, digits and dashes"),
+  name: z.string().trim().min(1).max(200),
+  description: z.string().max(2000).optional(),
+  details: z.string().optional(),
+  definition: definitionSchema.optional(),
+  settings: z.record(z.string(), z.unknown()).optional(),
+  projectId: z.string().min(1),
+  autonomy: AutonomySchema.optional(),
+  ...linksSchema,
+});
+
+const updateSchema = createSchema.omit({ slug: true }).partial().extend({ draft: definitionSchema.optional() });
+
+const json = (c: Context, status: number, error: string, details?: unknown) =>
+  c.json({ error, ...(details !== undefined ? { details } : {}) }, status as 400);
+
+async function signalByParam(c: Context): Promise<SignalRow | null> {
+  const ref = c.req.param("id") ?? "";
+  const [byId] = await db.select().from(signalsTable).where(eq(signalsTable.id, ref)).limit(1);
+  if (byId) return byId;
+  const [bySlug] = await db.select().from(signalsTable).where(eq(signalsTable.slug, ref)).limit(1);
+  return bySlug ?? null;
+}
+
+function linksOf(input: { mcpServerIds?: string[]; skillIds?: string[]; commandIds?: string[] }): LinkSet {
+  return { ...emptyLinks(), mcpServerIds: input.mcpServerIds ?? [], skillIds: input.skillIds ?? [], commandIds: input.commandIds ?? [] };
+}
+
+/** A signal as the client reads it: the row, its links, the draft read through the format. */
+async function signalView(row: SignalRow) {
+  const links = (await readLinks(SIGNAL_LINKS, [row.id])).get(row.id) ?? emptyLinks();
+  return { ...row, draft: readDefinition(row.draft), ...links };
+}
+
+function issuesOf(definition: SignalDefinition, settings: Record<string, unknown>) {
+  return [...validateDefinition(definition), ...validateSettings(definition.settingsSchema, settings)];
+}
+
+/** The next version of a signal (definition and the settings published with it). */
+async function publishVersion(signalId: string, definition: SignalDefinition, settings: Record<string, unknown>, note: string) {
+  const [last] = await db
+    .select({ version: signalVersions.version })
+    .from(signalVersions)
+    .where(eq(signalVersions.signalId, signalId))
+    .orderBy(desc(signalVersions.version))
+    .limit(1);
+  const id = newId("v");
+  const version = (last?.version ?? 0) + 1;
+  await db.insert(signalVersions).values({ id, signalId, version, definition: definition as unknown as Record<string, unknown>, settings, note, createdAt: Date.now() });
+  return { id, version };
+}
+
+/** Drafts of the signals a definition runs as subflows, so a simulation runs them too. */
+async function subflowDrafts(definition: SignalDefinition) {
+  const slugs = new Set(definition.nodes.flatMap((n) => getNodeType(n.type)?.signalsUsed?.(n.config ?? {}) ?? []));
+  const out: Array<{ slug: string; definition: SignalDefinition; settings: Record<string, unknown> }> = [];
+  for (const slug of slugs) {
+    const [sub] = await db.select().from(signalsTable).where(eq(signalsTable.slug, slug)).limit(1);
+    if (sub) out.push({ slug, definition: readDefinition(sub.draft), settings: sub.settings });
+  }
+  return out;
+}
+
+/** Names the builder offers in pickers: signals, resources, known events and who listens for them. */
+async function catalog() {
+  const rows = await db.select({ id: signalsTable.id, slug: signalsTable.slug, name: signalsTable.name, status: signalsTable.status, activeVersionId: signalsTable.activeVersionId, draft: signalsTable.draft }).from(signalsTable);
+  const resources = await db.select({ name: signalResources.name, capacity: signalResources.capacity, description: signalResources.description }).from(signalResources);
+  const events = new Map<string, string>(listEvents().map((e) => [e.name, e.description]));
+  const listeners: Record<string, Array<{ slug: string; name: string; kind: "trigger" | "wait" | "interrupt"; detail: string | null }>> = {};
+  const listen = (event: string, l: (typeof listeners)[string][number]) => {
+    if (!event.startsWith("=")) (listeners[event] ??= []).push(l);
+  };
+  for (const s of rows) {
+    const def = readDefinition(s.draft);
+    for (const n of def.nodes ?? []) {
+      for (const used of getNodeType(n.type)?.eventsUsed?.(n.config ?? {}) ?? []) {
+        if (!events.has(used.name)) events.set(used.name, `Used by ${s.slug}`);
+        if (used.kind === "wait") listen(used.name, { slug: s.slug, name: s.name, kind: "wait", detail: n.name ?? n.id });
+      }
+    }
+    for (const t of def.triggers ?? []) {
+      if (t.type !== "event") continue;
+      if (!events.has(t.event)) events.set(t.event, `Triggers ${s.slug}`);
+      listen(t.event, { slug: s.slug, name: s.name, kind: "trigger", detail: t.when ?? null });
+    }
+    for (const i of def.interrupts ?? []) {
+      if (!events.has(i.event)) events.set(i.event, `Interrupts ${s.slug}`);
+      listen(i.event, { slug: s.slug, name: s.name, kind: "interrupt", detail: i.action === "goto" && i.goto ? `goto ${i.goto}` : i.action });
+    }
+  }
+  return {
+    signals: rows.map((s) => ({ id: s.id, slug: s.slug, name: s.name, status: s.status, published: s.activeVersionId !== null })),
+    resources,
+    events: [...events].map(([name, description]) => ({ name, description })),
+    listeners,
+  };
+}
+
+const scheduleTimeSchema = z.object({ at: z.union([z.string().min(1), z.number()]).optional(), in: z.number().min(0).optional() });
+const scheduleAddSchema = scheduleTimeSchema.extend({
+  action: z.string().min(1),
+  data: z.unknown().optional(),
+  key: z.string().min(1).nullish(),
+  cancelOn: z.array(z.string().min(1)).default([]),
+});
+function scheduleAt(body: z.infer<typeof scheduleTimeSchema>, now: number): number | null {
+  if (body.in !== undefined) return now + body.in * 60_000;
+  if (body.at === undefined) return null;
+  const ms = typeof body.at === "number" ? body.at : Date.parse(body.at);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+const eventSchema = z.object({
+  name: z.string().min(1),
+  key: z.string().nullish(),
+  subject: subjectSchema.nullish(),
+  instanceId: z.string().nullish(),
+  payload: z.unknown().optional(),
+});
+
+const simulateSchema = z.object({
+  definition: definitionSchema.optional(),
+  settings: z.record(z.string(), z.unknown()).optional(),
+  subject: subjectSchema.default({ type: "test", id: "1" }),
+  input: z.unknown().optional(),
+  startAt: z.string().optional(),
+  maxDays: z.number().positive().max(120).optional(),
+  script: z.record(z.string(), z.unknown()).default({}),
+  entry: z.string().optional(),
+  startEvent: z.object({ name: z.string().min(1), key: z.string().nullish(), subject: subjectSchema.nullish(), payload: z.unknown().optional() }).optional(),
+});
+
+export function signalRoutes(app: Hono, deps: { service: SignalService }): void {
+  const { service } = deps;
+  const { runtime, store } = service;
+  const changed = () => {
+    service.kick();
+    serverEvents.invalidate({ key: "signals" });
+  };
+
+  // ─── Catalogue ─────────────────────────────────────────────────────────────
+
+  app.get("/api/signals/node-types", (c) => c.json({ nodeTypes: describeNodeTypes(), functions: FUNCTION_DOCS, roots: EXPRESSION_ROOTS, schemas: BUILDER_SCHEMAS, events: listEvents().map(({ payload: _p, ...e }) => e) }));
+  app.get("/api/signals/catalog", async (c) => c.json(await catalog()));
+
+  /** The expression editor's metadata (mawared workflowsMeta): functions, roots, per-field locals, step outputs, event payloads, value schemas. */
+  app.get("/api/signals/meta", (c) =>
+    c.json({
+      functions: FUNCTION_DOCS,
+      roots: EXPRESSION_ROOTS,
+      locals: FIELD_LOCALS,
+      outputs: Object.fromEntries(listNodeTypes().filter((s) => s.outputs).map((s) => [s.type, s.outputs])),
+      events: EVENT_PAYLOADS,
+      eventDefs: listEvents().map((e) => ({ name: e.name, description: e.description, delivery: e.delivery, owner: e.owner })),
+      schemas: BUILDER_SCHEMAS,
+      handlerStepTypes: handlerStepTypes(),
+      builtinMcp: [],
+    }),
+  );
+  app.get("/api/signals/health", async (c) => c.json(await service.health()));
+
+  app.post("/api/signals/edits/apply", async (c) => {
+    const parsed = z
+      .object({ definition: definitionSchema, settings: z.record(z.string(), z.unknown()).default({}), ops: z.array(editOpSchema).min(1) })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    try {
+      const result = applyEdits(parsed.data.definition as unknown as SignalDefinition, parsed.data.settings, parsed.data.ops);
+      return c.json({ ...result, issues: validateDefinition(result.definition) });
+    } catch (err) {
+      if (err instanceof EditError) return json(c, 422, err.message);
+      throw err;
+    }
+  });
+
+  app.get("/api/signals/templates", async (c) => {
+    const slugs = SIGNAL_TEMPLATES.map((t) => t.slug);
+    const existing = slugs.length ? await db.select({ id: signalsTable.id, slug: signalsTable.slug }).from(signalsTable).where(inArray(signalsTable.slug, slugs)) : [];
+    return c.json({
+      templates: SIGNAL_TEMPLATES.map((t) => {
+        const { definition, ...rest } = t;
+        return {
+          ...rest,
+          trigger: definition.triggers[0]?.type ?? "manual",
+          steps: templateSteps(t),
+          existing: existing.find((e) => e.slug === t.slug)?.id ?? null,
+        };
+      }),
+    });
+  });
+
+  /** Install a template as a draft signal on the given owner. A slug that exists is a 409: nothing is overwritten. */
+  app.post("/api/signals/templates/:slug/install", async (c) => {
+    const template = SIGNAL_TEMPLATES.find((t) => t.slug === c.req.param("slug"));
+    if (!template) return json(c, 404, "Template not found");
+    const parsed = z
+      .object({ projectId: z.string().min(1), slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/).optional() })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    const slug = parsed.data.slug ?? template.slug;
+    const [exists] = await db.select({ id: signalsTable.id }).from(signalsTable).where(eq(signalsTable.slug, slug)).limit(1);
+    if (exists) return json(c, 409, `A signal "${slug}" already exists`, { id: exists.id });
+    const now = Date.now();
+    const id = newId("sg");
+    await db.insert(signalsTable).values({
+      id,
+      slug,
+      name: template.name,
+      description: template.description,
+      details: template.details,
+      draft: template.definition as unknown as Record<string, unknown>,
+      settings: template.settings ?? {},
+      projectId: parsed.data.projectId,
+      autonomy: ASK_EVERYTHING,
+      createdAt: now,
+      updatedAt: now,
+    });
+    changed();
+    const [row] = await db.select().from(signalsTable).where(eq(signalsTable.id, id)).limit(1);
+    return c.json({ signal: await signalView(row!) }, 201);
+  });
+
+  // ─── Runs ──────────────────────────────────────────────────────────────────
+
+  /** Runs across every signal (or one), newest activity first. */
+  app.get("/api/signals/runs", async (c) => {
+    const q = c.req.query();
+    const status = q.status ? q.status.split(",") : null;
+    const limit = Math.min(Number(q.limit ?? 100) || 100, 500);
+    const where: SQL[] = [];
+    if (status) where.push(inArray(signalInstances.status, status));
+    if (q.signalId) where.push(eq(signalInstances.signalId, q.signalId));
+    if (q.subject) where.push(eq(signalInstances.subjectId, q.subject));
+    const rows = await db
+      .select({
+        id: signalInstances.id,
+        signalId: signalInstances.signalId,
+        slug: signalsTable.slug,
+        signalName: signalsTable.name,
+        subjectType: signalInstances.subjectType,
+        subjectId: signalInstances.subjectId,
+        status: signalInstances.status,
+        currentNode: signalInstances.currentNode,
+        waitKind: signalInstances.waitKind,
+        waitEvent: signalInstances.waitEvent,
+        nextRunAt: signalInstances.nextRunAt,
+        resource: signalInstances.resource,
+        error: signalInstances.error,
+        parentId: signalInstances.parentId,
+        versionId: signalInstances.versionId,
+        dryRun: sql<boolean>`coalesce((${signalInstances.context}->>'dryRun')::boolean, false)`,
+        createdAt: signalInstances.createdAt,
+        updatedAt: signalInstances.updatedAt,
+      })
+      .from(signalInstances)
+      .innerJoin(signalsTable, eq(signalsTable.id, signalInstances.signalId))
+      .where(where.length ? and(...where) : undefined)
+      .orderBy(desc(signalInstances.updatedAt))
+      .limit(limit);
+    return c.json({ runs: rows });
+  });
+
+  app.get("/api/signals/runs/:runId", async (c) => {
+    const inst = await store.getInstance(c.req.param("runId"));
+    if (!inst) return json(c, 404, "Run not found");
+    const [timeline, held, jobs, threads, asks, notifications] = await Promise.all([
+      db.select().from(signalEvents).where(eq(signalEvents.instanceId, inst.id)).orderBy(asc(signalEvents.id)).limit(2000),
+      store.heldBy(inst.id),
+      store.listScheduleJobs(inst.id),
+      SignalThreads.ofRun(inst.id),
+      db.select().from(signalAsks).where(eq(signalAsks.instanceId, inst.id)).orderBy(desc(signalAsks.createdAt)),
+      notificationsOfRun(inst.id),
+    ]);
+    const version = await store.getVersion(inst.versionId);
+    return c.json({ run: inst, timeline, held, jobs, threads, asks, notifications, definition: version?.definition ?? null, version: version?.version ?? null });
+  });
+
+  app.post("/api/signals/runs/:runId/cancel", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { reason?: string };
+    await runtime.cancel(c.req.param("runId"), String(body.reason ?? "cancelled by user"));
+    changed();
+    return c.json({ cancelled: true });
+  });
+
+  /** Wake a waiting run now (skips its timer, or times its event wait out). */
+  app.post("/api/signals/runs/:runId/wake", async (c) => {
+    const inst = await store.getInstance(c.req.param("runId"));
+    if (!inst) return json(c, 404, "Run not found");
+    if (inst.status !== "waiting" || !inst.wait) return json(c, 409, "Run is not waiting");
+    if (inst.wait.kind !== "timer" && inst.wait.kind !== "event") return json(c, 409, `Cannot wake a run waiting for a ${inst.wait.kind}`);
+    await runtime.resume(inst.id, { kind: inst.wait.kind === "timer" ? "timer" : "timeout", data: inst.wait.data, forced: true });
+    changed();
+    return c.json({ run: await store.getInstance(inst.id) });
+  });
+
+  /** Jump a run to a node of its version (operator override). */
+  app.post("/api/signals/runs/:runId/goto", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { node?: string };
+    const node = String(body.node ?? "");
+    if (!node) return json(c, 400, "node is required");
+    const inst = await store.getInstance(c.req.param("runId"));
+    if (!inst) return json(c, 404, "Run not found");
+    if (inst.status !== "running" && inst.status !== "waiting") return json(c, 409, `Run is ${inst.status}`);
+    try {
+      await runtime.interrupt(inst.id, "goto", node, { name: "manual.goto", payload: { by: "user" } });
+    } catch (err) {
+      return json(c, 422, err instanceof Error ? err.message : String(err));
+    }
+    changed();
+    return c.json({ run: await store.getInstance(inst.id) });
+  });
+
+  app.get("/api/signals/runs/:runId/jobs", async (c) => c.json({ jobs: await store.listScheduleJobs(c.req.param("runId")) }));
+
+  app.post("/api/signals/runs/:runId/jobs", async (c) => {
+    const parsed = scheduleAddSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    const inst = await store.getInstance(c.req.param("runId"));
+    if (!inst) return json(c, 404, "Run not found");
+    if (inst.status !== "running" && inst.status !== "waiting") return json(c, 409, "Run is not live");
+    const now = Date.now();
+    const at = scheduleAt(parsed.data, now);
+    if (at === null) return json(c, 400, "at (date) or in (minutes) is required");
+    const added = await store.addScheduleJob({
+      id: newId("job"),
+      instanceId: inst.id,
+      signalId: inst.signalId,
+      at,
+      action: parsed.data.action,
+      data: parsed.data.data ?? null,
+      key: parsed.data.key ?? null,
+      cancelOn: parsed.data.cancelOn,
+      source: "user",
+      nodeId: null,
+      status: "pending",
+      createdAt: now,
+      firedAt: null,
+      cancelledAt: null,
+      error: null,
+    });
+    await runtime.timeline(inst, null, "schedule.added", { id: added.job.id, action: added.job.action, at: new Date(at).toISOString(), key: added.job.key, replaced: added.replaced.map((j) => j.id), source: "user" });
+    changed();
+    return c.json(added, 201);
+  });
+
+  app.delete("/api/signals/runs/:runId/jobs/:jobId", async (c) => {
+    const runId = c.req.param("runId");
+    const job = await store.getScheduleJob(c.req.param("jobId"));
+    if (!job || job.instanceId !== runId) return json(c, 404, "Job not found");
+    if (job.status !== "pending") return json(c, 409, `Job is ${job.status}`);
+    const [cancelled] = await store.cancelScheduleJobs(runId, { id: job.id }, "cancelled by user", Date.now());
+    changed();
+    return c.json({ job: cancelled ?? (await store.getScheduleJob(job.id)) });
+  });
+
+  /** Pending jobs of every live run, soonest first (the Scheduled tab). */
+  app.get("/api/signals/jobs/pending", async (c) => {
+    const q = c.req.query();
+    const where: SQL[] = [eq(signalSchedule.status, "pending"), inArray(signalInstances.status, ["running", "waiting"])];
+    if (q.signalId) where.push(eq(signalSchedule.signalId, q.signalId));
+    if (q.action) where.push(eq(signalSchedule.action, q.action));
+    if (q.withinHours) where.push(lt(signalSchedule.at, Date.now() + Number(q.withinHours) * 3_600_000));
+    const rows = await db
+      .select({
+        id: signalSchedule.id,
+        instanceId: signalSchedule.instanceId,
+        signalId: signalSchedule.signalId,
+        at: signalSchedule.at,
+        action: signalSchedule.action,
+        data: signalSchedule.data,
+        key: signalSchedule.key,
+        source: signalSchedule.source,
+        createdAt: signalSchedule.createdAt,
+        slug: signalsTable.slug,
+        signalName: signalsTable.name,
+        subjectType: signalInstances.subjectType,
+        subjectId: signalInstances.subjectId,
+      })
+      .from(signalSchedule)
+      .innerJoin(signalInstances, eq(signalInstances.id, signalSchedule.instanceId))
+      .innerJoin(signalsTable, eq(signalsTable.id, signalSchedule.signalId))
+      .where(and(...where))
+      .orderBy(asc(signalSchedule.at))
+      .limit(Math.min(Number(q.limit ?? 500) || 500, 1000));
+    return c.json({ jobs: rows });
+  });
+
+  // ─── Asks ──────────────────────────────────────────────────────────────────
+
+  app.get("/api/signals/asks", async (c) => {
+    const status = c.req.query("status") ?? "open";
+    const rows = await db
+      .select({ ask: signalAsks, slug: signalsTable.slug, signalName: signalsTable.name })
+      .from(signalAsks)
+      .leftJoin(signalsTable, eq(signalsTable.id, signalAsks.signalId))
+      .where(status === "all" ? undefined : eq(signalAsks.status, status as "open"))
+      .orderBy(desc(signalAsks.createdAt))
+      .limit(200);
+    return c.json({ asks: rows.map((r) => ({ ...r.ask, slug: r.slug, signalName: r.signalName })) });
+  });
+
+  /** Answer an ask: the waiting step continues on the outcome's port. */
+  app.post("/api/signals/asks/:askId/answer", async (c) => {
+    const parsed = z.object({ outcome: z.string().min(1), values: z.record(z.string(), z.unknown()).optional() }).safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    const ask = await store.getAsk(c.req.param("askId"));
+    if (!ask) return json(c, 404, "Ask not found");
+    if (!ask.outcomes.includes(parsed.data.outcome)) return json(c, 422, `Outcome must be one of ${ask.outcomes.join(", ")}`);
+    const missing = (ask.fields as Array<{ key?: string; required?: boolean }>).filter((f) => f.required && f.key && (parsed.data.values?.[f.key] ?? "") === "").map((f) => f.key);
+    if (missing.length) return json(c, 422, `Required: ${missing.join(", ")}`);
+    const done = await store.answerAsk(ask.id, parsed.data.outcome, parsed.data.values ?? null, "user", Date.now());
+    if (!done) return json(c, 409, `Ask is ${ask.status}`);
+    const result = await runtime.emit(
+      { name: "ask.answered", key: ask.id, instanceId: ask.instanceId, payload: { askId: ask.id, outcome: parsed.data.outcome, values: parsed.data.values ?? null, by: "user", at: new Date().toISOString() } },
+      { kind: "system", origin: "ask:user" },
+    );
+    changed();
+    return c.json({ ask: done, delivered: result.delivered });
+  });
+
+  // ─── Events ────────────────────────────────────────────────────────────────
+
+  /** Raise an event from outside (an integration, a script, the UI). Platform names are refused. */
+  app.post("/api/signals/events", async (c) => {
+    const parsed = eventSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid event", parsed.error.issues);
+    const problem = externalEmitProblem(parsed.data.name, parsed.data.payload);
+    if (problem) return json(c, 422, problem);
+    const result = await runtime.emit(parsed.data, { kind: "api", origin: "api" });
+    changed();
+    return c.json(result);
+  });
+
+  /** Report that an async operation finished. 404 when no run waits for it. */
+  app.post("/api/signals/operations/:operationId/complete", async (c) => {
+    const parsed = z
+      .object({ status: z.enum(["completed", "failed", "cancelled"]).default("completed"), port: z.string().min(1).optional(), output: z.unknown().optional(), error: z.string().nullish() })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    const operationId = c.req.param("operationId");
+    const waiting = await store.instancesWaitingFor({ name: "operation.completed", key: operationId });
+    if (waiting.length === 0) return json(c, 404, `No run is waiting for operation ${operationId}`);
+    const result = await runtime.emit({ name: "operation.completed", key: operationId, payload: { operationId, ...parsed.data, error: parsed.data.error ?? null } }, { kind: "system", origin: "operation-api" });
+    changed();
+    return c.json(result);
+  });
+
+  /** The event log, newest first: every event with its source and what it reached. */
+  app.get("/api/signals/events/log", async (c) => {
+    const parsed = z
+      .object({
+        name: z.string().trim().min(1).optional(),
+        source: z.enum(["system", "signal", "api"]).optional(),
+        subject: z.string().trim().min(1).optional(),
+        signalId: z.string().optional(),
+        unmatched: z.enum(["1", "true"]).optional(),
+        errors: z.enum(["1", "true"]).optional(),
+        before: z.coerce.number().int().optional(),
+        limit: z.coerce.number().int().min(1).max(500).default(100),
+      })
+      .safeParse(c.req.query());
+    if (!parsed.success) return json(c, 400, "Invalid query", parsed.error.issues);
+    const q = parsed.data;
+    const conditions: SQL[] = [];
+    if (q.name) conditions.push(q.name.includes("*") ? like(signalEventLog.name, q.name.replaceAll("*", "%")) : eq(signalEventLog.name, q.name));
+    if (q.source) conditions.push(eq(signalEventLog.source, q.source));
+    if (q.subject) {
+      const sep = q.subject.indexOf(":");
+      conditions.push(sep > 0 ? and(eq(signalEventLog.subjectType, q.subject.slice(0, sep)), eq(signalEventLog.subjectId, q.subject.slice(sep + 1)))! : eq(signalEventLog.subjectId, q.subject));
+    }
+    if (q.signalId) conditions.push(eq(signalEventLog.signalId, q.signalId));
+    if (q.unmatched) conditions.push(sql`jsonb_array_length(${signalEventLog.delivered}) = 0 and jsonb_array_length(${signalEventLog.started}) = 0`);
+    if (q.errors) conditions.push(isNotNull(signalEventLog.error));
+    if (q.before !== undefined) conditions.push(lt(signalEventLog.id, q.before));
+    const rows = await db
+      .select()
+      .from(signalEventLog)
+      .where(conditions.length ? and(...conditions) : undefined)
+      .orderBy(desc(signalEventLog.id))
+      .limit(q.limit + 1);
+    const events = rows.slice(0, q.limit);
+    const runIds = [...new Set(events.flatMap((e) => [...e.delivered, ...e.started, ...(e.instanceId ? [e.instanceId] : [])]))];
+    const runs = runIds.length
+      ? await db
+          .select({ id: signalInstances.id, signalId: signalInstances.signalId, slug: signalsTable.slug, subjectType: signalInstances.subjectType, subjectId: signalInstances.subjectId, status: signalInstances.status })
+          .from(signalInstances)
+          .innerJoin(signalsTable, eq(signalsTable.id, signalInstances.signalId))
+          .where(inArray(signalInstances.id, runIds))
+      : [];
+    return c.json({ events, hasMore: rows.length > q.limit, runs: Object.fromEntries(runs.map(({ id, ...r }) => [id, r])) });
+  });
+
+  // ─── Resources and notifications ───────────────────────────────────────────
+
+  app.get("/api/signals/resources", async (c) => {
+    const rows = await db.select().from(signalResources).orderBy(asc(signalResources.name));
+    const holders = await db.select().from(signalResourceHolders);
+    const queued = await db
+      .select({ resource: signalInstances.resource, n: sql<number>`count(*)::int` })
+      .from(signalInstances)
+      .where(and(eq(signalInstances.status, "waiting"), isNotNull(signalInstances.resource)))
+      .groupBy(signalInstances.resource);
+    return c.json({
+      resources: rows.map((r) => ({ ...r, holders: holders.filter((h) => h.resource === r.name), queued: queued.find((q) => q.resource === r.name)?.n ?? 0 })),
+    });
+  });
+
+  app.put("/api/signals/resources/:name", async (c) => {
+    const parsed = z
+      .object({ capacity: z.number().int().min(0), paused: z.boolean().optional(), description: z.string().nullish() })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid resource", parsed.error.issues);
+    const name = c.req.param("name");
+    const { capacity, paused, description } = parsed.data;
+    const [row] = await db
+      .insert(signalResources)
+      .values({ name, capacity, paused: paused ?? false, description: description ?? null })
+      .onConflictDoUpdate({ target: signalResources.name, set: { capacity, ...(paused !== undefined ? { paused } : {}), ...(description !== undefined ? { description } : {}) } })
+      .returning();
+    changed();
+    return c.json({ resource: row });
+  });
+
+
+  // ─── Signals ───────────────────────────────────────────────────────────────
+
+  app.get("/api/signals", async (c) => {
+    const rows = await db.select().from(signalsTable).orderBy(asc(signalsTable.name));
+    const counts = await db
+      .select({ signalId: signalInstances.signalId, status: signalInstances.status, n: sql<number>`count(*)::int` })
+      .from(signalInstances)
+      .groupBy(signalInstances.signalId, signalInstances.status);
+    const versionIds = rows.map((r) => r.activeVersionId).filter((v): v is string => v !== null);
+    const versions = versionIds.length ? await db.select({ id: signalVersions.id, version: signalVersions.version }).from(signalVersions).where(inArray(signalVersions.id, versionIds)) : [];
+    return c.json({
+      signals: rows.map((s) => ({
+        id: s.id,
+        slug: s.slug,
+        name: s.name,
+        description: s.description,
+        status: s.status,
+        projectId: s.projectId,
+        activeVersion: versions.find((v) => v.id === s.activeVersionId)?.version ?? null,
+        updatedAt: s.updatedAt,
+        runs: Object.fromEntries(counts.filter((x) => x.signalId === s.id).map((x) => [x.status, x.n])),
+      })),
+    });
+  });
+
+  app.post("/api/signals", async (c) => {
+    const parsed = createSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    const d = parsed.data;
+    const [exists] = await db.select({ id: signalsTable.id }).from(signalsTable).where(eq(signalsTable.slug, d.slug)).limit(1);
+    if (exists) return json(c, 409, `A signal "${d.slug}" already exists`);
+    const now = Date.now();
+    const id = newId("sg");
+    await db.transaction(async (tx) => {
+      await tx.insert(signalsTable).values({
+        id,
+        slug: d.slug,
+        name: d.name,
+        description: d.description ?? "",
+        details: d.details ?? "",
+        draft: { ...((d.definition ?? EMPTY_DEFINITION) as Record<string, unknown>), schemaVersion: DEFINITION_SCHEMA_VERSION },
+        settings: d.settings ?? {},
+        projectId: d.projectId,
+        autonomy: (d.autonomy as AutonomyPolicy | undefined) ?? ASK_EVERYTHING,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await writeLinks(tx, SIGNAL_LINKS, id, linksOf(d));
+    });
+    changed();
+    const [row] = await db.select().from(signalsTable).where(eq(signalsTable.id, id)).limit(1);
+    return c.json({ signal: await signalView(row!) }, 201);
+  });
+
+  app.get("/api/signals/:id", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const [versions, triggers] = await Promise.all([
+      db
+        .select({ id: signalVersions.id, version: signalVersions.version, note: signalVersions.note, createdAt: signalVersions.createdAt })
+        .from(signalVersions)
+        .where(eq(signalVersions.signalId, row.id))
+        .orderBy(desc(signalVersions.version)),
+      db.select().from(signalTriggerState).where(eq(signalTriggerState.signalId, row.id)),
+    ]);
+    const [live] = row.activeVersionId ? await db.select({ settings: signalVersions.settings }).from(signalVersions).where(eq(signalVersions.id, row.activeVersionId)).limit(1) : [];
+    const view = await signalView(row);
+    return c.json({
+      signal: view,
+      versions,
+      // Credentials never leave: only whether a trigger has one, and since when.
+      triggerState: triggers.map(({ tokenHash, hmacSecret, seen: _s, ...t }) => ({ ...t, hasToken: Boolean(tokenHash), hasSecret: Boolean(hmacSecret) })),
+      liveSettings: live?.settings ?? null,
+      issues: issuesOf(view.draft, row.settings),
+    });
+  });
+
+  app.patch("/api/signals/:id", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const parsed = updateSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    const d = parsed.data;
+    const draft = d.draft ?? d.definition;
+    await db.transaction(async (tx) => {
+      await tx
+        .update(signalsTable)
+        .set({
+          ...(d.name ? { name: d.name } : {}),
+          ...(d.description !== undefined ? { description: d.description } : {}),
+          ...(d.details !== undefined ? { details: d.details } : {}),
+          ...(draft ? { draft: { ...(draft as Record<string, unknown>), schemaVersion: DEFINITION_SCHEMA_VERSION } } : {}),
+          ...(d.settings ? { settings: d.settings } : {}),
+          ...(d.projectId ? { projectId: d.projectId } : {}),
+          ...(d.autonomy ? { autonomy: d.autonomy as AutonomyPolicy } : {}),
+          updatedAt: Date.now(),
+        })
+        .where(eq(signalsTable.id, row.id));
+      if (d.mcpServerIds || d.skillIds || d.commandIds) {
+        const current = (await readLinks(SIGNAL_LINKS, [row.id])).get(row.id) ?? emptyLinks();
+        await writeLinks(tx, SIGNAL_LINKS, row.id, {
+          ...current,
+          ...(d.mcpServerIds ? { mcpServerIds: d.mcpServerIds } : {}),
+          ...(d.skillIds ? { skillIds: d.skillIds } : {}),
+          ...(d.commandIds ? { commandIds: d.commandIds } : {}),
+        });
+      }
+    });
+    serverEvents.invalidate({ key: "signals" });
+    const [updated] = await db.select().from(signalsTable).where(eq(signalsTable.id, row.id)).limit(1);
+    const view = await signalView(updated!);
+    return c.json({ signal: view, issues: issuesOf(view.draft, updated!.settings) });
+  });
+
+  /**
+   * Delete a signal with its versions, runs and history. Refused (409) while it
+   * has live runs or another signal runs it as a subflow, unless `?force=1`:
+   * then live runs are cancelled through the runtime first.
+   */
+  app.delete("/api/signals/:id", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const force = c.req.query("force") === "1" || c.req.query("force") === "true";
+    const live = await store.listActiveInstances(row.id);
+    const others = await db.select({ id: signalsTable.id, slug: signalsTable.slug, draft: signalsTable.draft, settings: signalsTable.settings }).from(signalsTable).where(ne(signalsTable.id, row.id));
+    const referencedBy = others.filter((o) => signalSlugsUsed(readDefinition(o.draft), o.settings).has(row.slug)).map((o) => o.slug);
+    if (!force && (live.length > 0 || referencedBy.length > 0)) {
+      const reasons: string[] = [];
+      if (live.length) reasons.push(`it has ${live.length} live run${live.length === 1 ? "" : "s"}`);
+      if (referencedBy.length) reasons.push(`it is run by ${referencedBy.join(", ")}`);
+      return json(c, 409, `"${row.slug}" cannot be deleted yet: ${reasons.join(" and ")}.`, { liveRuns: live.length, referencedBy });
+    }
+    if (row.status !== "draft" && row.status !== "paused") await db.update(signalsTable).set({ status: "paused" }).where(eq(signalsTable.id, row.id));
+    for (const inst of live) await runtime.cancel(inst.id, `signal ${row.slug} deleted`);
+    const instanceIds = db.select({ id: signalInstances.id }).from(signalInstances).where(eq(signalInstances.signalId, row.id));
+    await db.transaction(async (tx) => {
+      await tx.delete(signalResourceHolders).where(inArray(signalResourceHolders.instanceId, instanceIds));
+      await tx.delete(signalEvents).where(eq(signalEvents.signalId, row.id));
+      await tx.delete(signalAsks).where(eq(signalAsks.signalId, row.id));
+      await tx.delete(signalsTable).where(eq(signalsTable.id, row.id));
+    });
+    await deleteSignalNotifications({ signalId: row.id });
+    changed();
+    return c.json({ deleted: true, cancelled: live.length, referencedBy });
+  });
+
+  app.post("/api/signals/:id/validate", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { definition?: unknown };
+    const parsed = definitionSchema.safeParse(body.definition ?? body);
+    if (!parsed.success) return json(c, 400, "Invalid definition", parsed.error.issues);
+    return c.json({ issues: validateDefinition(parsed.data as unknown as SignalDefinition) });
+  });
+
+  /**
+   * Publish the draft and its settings as a new immutable version. Runs keep
+   * theirs unless `migrate`: then each moves at its next safe point when the
+   * step it is at still exists with the same type.
+   */
+  app.post("/api/signals/:id/publish", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const body = (await c.req.json().catch(() => ({}))) as { note?: string; status?: string; migrate?: boolean };
+    const definition = readDefinition(row.draft);
+    const issues = issuesOf(definition, row.settings);
+    const errors = issues.filter((i) => i.level === "error");
+    if (errors.length > 0) return json(c, 422, "Fix the errors before publishing", errors);
+    const status = statusSchema.safeParse(body.status);
+    if (status.success && status.data === "active" && !row.dryRunCompleted && row.autonomy.permissions.default === "allow") {
+      return json(c, 409, "This signal grants blanket `allow`: complete one dry run before activating it");
+    }
+    const version = await publishVersion(row.id, definition, row.settings, String(body.note ?? ""));
+    await db
+      .update(signalsTable)
+      .set({ activeVersionId: version.id, draft: definition as unknown as Record<string, unknown>, ...(status.success ? { status: status.data } : {}), updatedAt: Date.now() })
+      .where(eq(signalsTable.id, row.id));
+    const migrating = body.migrate === true ? await runtime.migrateRuns(row.id, version.id) : 0;
+    changed();
+    const [updated] = await db.select().from(signalsTable).where(eq(signalsTable.id, row.id)).limit(1);
+    return c.json({ signal: await signalView(updated!), version, migrating, warnings: issues.filter((i) => i.level === "warning") });
+  });
+
+  app.get("/api/signals/:id/versions/:versionId", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const [version] = await db.select().from(signalVersions).where(and(eq(signalVersions.signalId, row.id), eq(signalVersions.id, c.req.param("versionId")))).limit(1);
+    if (!version) return json(c, 404, "Version not found");
+    return c.json({ version: { ...version, definition: readDefinition(version.definition) } });
+  });
+
+  /** Copy a published version back into the draft. */
+  app.post("/api/signals/:id/versions/:versionId/restore", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const [version] = await db.select().from(signalVersions).where(and(eq(signalVersions.signalId, row.id), eq(signalVersions.id, c.req.param("versionId")))).limit(1);
+    if (!version) return json(c, 404, "Version not found");
+    await db.update(signalsTable).set({ draft: readDefinition(version.definition) as unknown as Record<string, unknown>, settings: version.settings, updatedAt: Date.now() }).where(eq(signalsTable.id, row.id));
+    serverEvents.invalidate({ key: "signals" });
+    const [updated] = await db.select().from(signalsTable).where(eq(signalsTable.id, row.id)).limit(1);
+    return c.json({ signal: await signalView(updated!) });
+  });
+
+  app.post("/api/signals/:id/status", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const body = (await c.req.json().catch(() => ({}))) as { status?: string };
+    const parsed = statusSchema.safeParse(body.status);
+    if (!parsed.success) return json(c, 400, "status must be draft, active, paused, dry_run or draining");
+    if (parsed.data !== "draft" && !row.activeVersionId) return json(c, 422, "Publish the signal first");
+    if (parsed.data === "active" && !row.dryRunCompleted && row.autonomy.permissions.default === "allow") {
+      return json(c, 409, "This signal grants blanket `allow`: complete one dry run before activating it");
+    }
+    await db.update(signalsTable).set({ status: parsed.data, updatedAt: Date.now() }).where(eq(signalsTable.id, row.id));
+    changed();
+    const [updated] = await db.select().from(signalsTable).where(eq(signalsTable.id, row.id)).limit(1);
+    return c.json({ signal: await signalView(updated!) });
+  });
+
+  app.post("/api/signals/:id/start", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const parsed = z.object({ subject: subjectSchema, input: z.unknown().optional(), entry: z.string().optional(), dryRun: z.boolean().optional() }).safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    if (!row.activeVersionId) return json(c, 422, "Publish the signal first");
+    const version = await runtime.version(row.activeVersionId);
+    const manual = version.definition.triggers.filter((t): t is Extract<typeof t, { type: "manual" }> => t.type === "manual");
+    const trigger = manual.find((t) => !parsed.data.entry || (t.entry ?? null) === parsed.data.entry) ?? manual[0];
+    if (trigger?.inputSchema) {
+      const problems = schemaProblems(trigger.inputSchema, parsed.data.input ?? {}, "inputSchema");
+      if (problems.length) return json(c, 422, "Invalid input", problems);
+    }
+    try {
+      const inst = await runtime.start({ signal: toSignalRecord(row), subject: parsed.data.subject, input: parsed.data.input ?? null, entry: parsed.data.entry, dryRun: parsed.data.dryRun });
+      changed();
+      return c.json({ run: inst }, 201);
+    } catch (err) {
+      return json(c, 422, err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  app.post("/api/signals/:id/triggers/:triggerId/run", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    if (!row.activeVersionId) return json(c, 422, "Publish the signal first");
+    const version = await runtime.version(row.activeVersionId);
+    const trigger = version.definition.triggers.find((t) => t.id === c.req.param("triggerId"));
+    if (!trigger) return json(c, 404, "Trigger not found");
+    try {
+      const res = await service.runTrigger(toSignalRecord(row), trigger);
+      changed();
+      return c.json(res);
+    } catch (err) {
+      return json(c, 502, err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  /**
+   * Mint a webhook trigger's credential, shown once. `token` (the default)
+   * stores only its hash; `hmac` stores the secret, because verifying a
+   * signature needs it, and never reads it back. Minting again replaces it.
+   */
+  app.post("/api/signals/:id/triggers/:triggerId/secret", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const body = (await c.req.json().catch(() => ({}))) as { kind?: string };
+    const kind = body.kind === "hmac" ? "hmac" : "token";
+    const triggerId = c.req.param("triggerId");
+    const secret = randomBytes(24).toString("base64url");
+    const now = Date.now();
+    const set = kind === "token" ? { tokenHash: hashToken(secret), secretCreatedAt: now } : { hmacSecret: secret, secretCreatedAt: now };
+    await db
+      .insert(signalTriggerState)
+      .values({ signalId: row.id, triggerId, ...set })
+      .onConflictDoUpdate({ target: [signalTriggerState.signalId, signalTriggerState.triggerId], set });
+    return c.json({ kind, secret, url: `/sg/${row.slug}/${triggerId}` }, 201);
+  });
+
+  app.delete("/api/signals/:id/triggers/:triggerId/secret", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    await db
+      .update(signalTriggerState)
+      .set({ tokenHash: null, hmacSecret: null, secretCreatedAt: null })
+      .where(and(eq(signalTriggerState.signalId, row.id), eq(signalTriggerState.triggerId, c.req.param("triggerId"))));
+    return c.json({ ok: true });
+  });
+
+  /** A model for the builder's AI helpers: the project's default profile, else the decision lane's default. */
+  async function helperModel(row: SignalRow) {
+    const defaults = (await getProject(row.projectId))?.defaults;
+    const profile = defaults?.profileId ? await getProfile(defaults.profileId) : undefined;
+    const model = defaults?.model || undefined;
+    if (profile?.baseUrl && (model || profile.defaultModel || profile.models[0])) return { profile, model };
+    const target = await sideTarget("decision", {});
+    return { profile: target.profile, model: target.model };
+  }
+
+  /** Draft a version note from what changed since the live version. */
+  app.post("/api/signals/:id/version-note", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const body = (await c.req.json().catch(() => ({}))) as { draft?: unknown };
+    const draft = body.draft ? readDefinition(body.draft) : readDefinition(row.draft);
+    const [live] = row.activeVersionId ? await db.select({ definition: signalVersions.definition }).from(signalVersions).where(eq(signalVersions.id, row.activeVersionId)).limit(1) : [];
+    const before = live ? readDefinition(live.definition) : null;
+    const changes: string[] = [];
+    const byId = <T extends { id: string }>(kind: string, a: T[], b: T[]) => {
+      const old = new Map(a.map((x) => [x.id, x]));
+      const next = new Map(b.map((x) => [x.id, x]));
+      for (const [id, x] of next) {
+        const prev = old.get(id);
+        if (!prev) changes.push(`added ${kind} ${id}: ${JSON.stringify(x).slice(0, 400)}`);
+        else if (JSON.stringify(prev) !== JSON.stringify(x)) changes.push(`changed ${kind} ${id}: ${JSON.stringify(x).slice(0, 400)}`);
+      }
+      for (const id of old.keys()) if (!next.has(id)) changes.push(`removed ${kind} ${id}`);
+    };
+    byId("step", before?.nodes ?? [], draft.nodes);
+    byId("trigger", before?.triggers ?? [], draft.triggers);
+    byId("interrupt", before?.interrupts ?? [], draft.interrupts ?? []);
+    byId("handler", before?.on ?? [], draft.on ?? []);
+    const edges = (d: SignalDefinition | null) => new Set((d?.edges ?? []).map((e) => `${e.source}${e.sourcePort ? "." + e.sourcePort : ""} -> ${e.target}`));
+    const [ea, eb] = [edges(before), edges(draft)];
+    for (const e of eb) if (!ea.has(e)) changes.push(`added connection ${e}`);
+    for (const e of ea) if (!eb.has(e)) changes.push(`removed connection ${e}`);
+    if (before && changes.length === 0) return c.json({ note: "No changes since the live version.", changes: 0 });
+    try {
+      const { profile, model } = await helperModel(row);
+      const note = await generateCompletion(profile, {
+        system: "You write the release note for a new version of an automation. Write 1-3 short sentences (max ~300 characters) in plain language saying what changed and why it matters. Name steps by their names. No markdown, no preamble, no quotes.",
+        prompt: [`Signal: ${row.name} (${row.slug})`, before ? "Changes since the live version:" : "First version. Contents:", changes.slice(0, 60).join("\n").slice(0, 12000)].join("\n"),
+        model,
+        label: "version note",
+      });
+      return c.json({ note, changes: changes.length });
+    } catch (err) {
+      return json(c, 502, `Could not write the note: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+
+  /** Run the draft (or a given definition) on a fake clock with dummy outside effects (overridable per node). */
+  app.post("/api/signals/:id/simulate", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const parsed = simulateSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    const definition = parsed.data.definition ? readDefinition(parsed.data.definition) : readDefinition(row.draft);
+    const errors = validateDefinition(definition).filter((i) => i.level === "error");
+    if (errors.length > 0) return json(c, 422, "Fix the errors before simulating", errors);
+    try {
+      const result = await simulate({
+        definition,
+        settings: parsed.data.settings ?? row.settings,
+        subflows: await subflowDrafts(definition),
+        subject: parsed.data.subject,
+        input: parsed.data.input ?? null,
+        startAt: parsed.data.startAt ?? new Date().toISOString(),
+        maxDays: parsed.data.maxDays,
+        script: parsed.data.script as never,
+        entry: parsed.data.entry,
+        startEvent: parsed.data.startEvent,
+      });
+      return c.json(result);
+    } catch (err) {
+      return json(c, 422, err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  // ─── Copilot ───────────────────────────────────────────────────────────────
+
+  /** The builder names its copilot thread (minted by the client, before its first message) for this signal. */
+  app.post("/api/signals/:id/copilot", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const body = (await c.req.json().catch(() => ({}))) as { sessionId?: string };
+    if (!body.sessionId) return json(c, 400, "sessionId is required");
+    copilot.register(body.sessionId, row.id);
+    return c.json({ ok: true });
+  });
+
+  /** The builder's live draft, saved or not: what the copilot reads and proposes against. */
+  app.put("/api/signals/:id/copilot/draft", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const parsed = z.object({ definition: definitionSchema, settings: z.record(z.string(), z.unknown()).default({}) }).safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid draft", parsed.error.issues);
+    copilot.setDraft(row.id, { definition: readDefinition(parsed.data.definition), settings: parsed.data.settings });
+    return c.json({ ok: true });
+  });
+
+  app.get("/api/signals/:id/copilot/proposals", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    return c.json({ proposals: copilot.list(row.id) });
+  });
+
+  app.post("/api/signals/:id/copilot/proposals/:proposalId", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const body = (await c.req.json().catch(() => ({}))) as { status?: string };
+    if (body.status !== "applied" && body.status !== "dismissed") return json(c, 400, "status must be applied or dismissed");
+    const p = copilot.mark(row.id, c.req.param("proposalId"), body.status);
+    return p ? c.json({ proposal: p }) : json(c, 404, "Proposal not found");
+  });
+
+  // ─── The webhook door ──────────────────────────────────────────────────────
+
+  /**
+   * `/sg/<signal>/<trigger>`, outside the bearer check like `/rt`. The trigger
+   * authenticates the caller: its token (`Authorization: Bearer`, or `?token=`
+   * for a sender that cannot set headers) or an HMAC over the raw body
+   * (`X-Signature: sha256=...` or GitHub's `X-Hub-Signature-256`). A bad
+   * credential, an unknown signal and an unknown trigger all answer 404.
+   */
+  app.post("/sg/:signal/:trigger", async (c) => {
+    const declared = Number(c.req.header("content-length") ?? 0);
+    if (declared > WEBHOOK_MAX_BYTES) return c.json({ error: "Body too large" }, 413);
+    const rawBody = Buffer.from(await c.req.arrayBuffer());
+    const ref = c.req.param("signal");
+    const [row] = await db.select().from(signalsTable).where(eq(signalsTable.slug, ref)).limit(1);
+    const signal = row ?? (await db.select().from(signalsTable).where(eq(signalsTable.id, ref)).limit(1))[0];
+    if (!signal?.activeVersionId) return c.json({ error: "No such webhook" }, 404);
+    const triggerId = c.req.param("trigger");
+    const [state] = await db
+      .select()
+      .from(signalTriggerState)
+      .where(and(eq(signalTriggerState.signalId, signal.id), eq(signalTriggerState.triggerId, triggerId)))
+      .limit(1);
+    const header = c.req.header("authorization");
+    const headers: Record<string, string> = {};
+    c.req.raw.headers.forEach((value, key) => {
+      if (key !== "authorization" && key !== "cookie") headers[key] = value;
+    });
+    try {
+      const res = await handleWebhook({
+        runtime,
+        signal: toSignalRecord(signal),
+        version: await runtime.version(signal.activeVersionId),
+        triggerId,
+        rawBody,
+        headers,
+        credential: {
+          token: header?.startsWith("Bearer ") ? header.slice(7) : (c.req.query("token") ?? null),
+          signature: c.req.header("x-signature") ?? c.req.header("x-hub-signature-256") ?? null,
+          stored: { tokenHash: state?.tokenHash ?? null, hmacSecret: state?.hmacSecret ?? null },
+        },
+      });
+      changed();
+      return c.json(res, res.status === "started" ? 201 : 200);
+    } catch (err) {
+      if (err instanceof WebhookError) return json(c, err.status, err.message);
+      throw err;
+    }
+  });
+}

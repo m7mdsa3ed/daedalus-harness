@@ -14,8 +14,8 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   the `sessions` list and every per-thread `ThreadState` (transcript, phase, usage, queue,
   drafts) — because that is state a stream replaces token by token and a replay rebuilds.
   Everything a *route* answers is TanStack Query (`src/lib/queries/`): the catalog
-  (profiles, agents, projects, MCP servers, skills, commands, personas), the automations
-  (scheduled, routines, their runs and triggers), and the read surfaces (project stats,
+  (profiles, agents, projects, MCP servers, skills, commands, personas), scheduled messages,
+  signals and their runs, and the read surfaces (project stats,
   quota, knowledge, boards, tasks, the notification inbox). One owner per slice,
   permanent, and nothing is mirrored between them — a slice held in both is two answers
   that drift, and mirroring a query into the reducer would break the identity contract
@@ -314,7 +314,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   `CommandItem` drew an invisible tick at the end of every row — which is why
   nothing lined up. `Row` is cmdk's primitive directly, and `index.tsx`
   turns the dialog's roomier `[cmdk-item]` spacing back off, so one row is one
-  shape on the root, the choice pages, search and the routine digest alike.
+  shape on the root, the choice pages, search and the digest pages alike.
   Reading a tool call — inferring its kind, target, language and diff out of
   ACP's opaque `rawInput`/`rawOutput` — is quarantined in `lib/tools.ts`, and
   **drawing** one is `components/tool-views/` on top of the primitives in
@@ -913,7 +913,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   the menu counts with, so neither can drift. **Which way its popup opens is the caller's**
   (`side`), not read off `editable` — that was only ever a proxy for where the trigger stood,
   and it pointed the draft's menu off the bottom of the screen the moment the row moved into
-  the composer. The routine form passes `side="bottom"`; the composer takes the default.
+  the composer. A form below its trigger passes `side="bottom"`; the composer takes the default.
   **The connection is not on this row, or anywhere on the shelf.** It spent time as a lead
   reading beside the project, with the shelf's own ground wearing its tone (`--shelf-info`/
   `-warn`/`-error`); that made the composer wear the state of the *thread*, and it reported a
@@ -2467,57 +2467,12 @@ The rest of this section is the streamed panel.
   `tool-views/browser.tsx` draws `act`/`navigate` as one line (verb, element, resulting URL),
   folds a snapshot to its first lines and draws a screenshot's image.
 
-## Automations pages
+## Signals pages (formerly Automations)
 
-`/automations` is one place for what used to be two (routines, which start a thread per
-fire, and scheduled messages, which speak into a thread that exists). The server's model is
-the routine row with `runsIn: "thread" | "session"`; the UI says **automation** everywhere
-and the types in `lib/settings.ts` keep the server's `Routine*` names. `/routines*` and
-`/schedules*` are redirects (`LegacyRedirect` in `routes.tsx`; `/schedules/new?session=ID`
-lands on `/automations/new?session=ID`). The page is drawn the way the project page is: a
-`SurfaceHeader`, `StatStrip`, then the list; **every scrolling page route sits in its
-`PageFrame`**. The sidebar has **one fixed row** (Automations, carrying the count of
-enabled ones), the landing chips and the palette name the same noun. Code is
-`components/automations/` (`page.tsx` reads the path and picks a face), one query file
-(`lib/queries/automations.ts`, keys `automationsKey` / `automationRunsKey` /
-`automationTriggersKey`), and the schedule model in `lib/automation-schedule.ts`.
-
-- **The list reads two extra things per automation** — the newest run and the triggers —
-  through `useAutomationReads` (`useQueries`, on the visit, never on a timer), so a row can
-  say how it fires, when it fires next and what happened last, and the tiles can count
-  across all of them. Mutations invalidate `automationRunsFamilyKey`/`automationTriggersKey`,
-  never one limit's key. Filters are the `DataTable`'s: State (Active / Paused / Needs you —
-  last run blocked or failed) and Project. A row's switch pauses; a row action is Run now.
-- **Runs in is the first decision.** `New thread` mints a thread per fire; `This thread`
-  delivers into `sessionId` and derives project, agent and permissions from it — so for
-  `This thread` the Where, Agent and Access sections are not drawn at all, rather than drawn
-  and ignored. It cannot be switched on an existing automation.
-- **New is a template gallery first** (`ChoiceTiles`, `templates.ts` — plain data), then the
-  form prefilled; Blank is one tile. A template never saves anything. The gallery is
-  skipped when the caller already knows: a `?session=` (the composer's `/automate`, the
-  thread footer) opens the form pinned to that thread, and the text typed into the composer
-  rides in the route state. `/automate` replaces `/schedule`; `actions.createSchedule` now
-  creates a session-mode routine (materialising a draft thread first) and the caller writes
-  its triggers.
-- **When is a preset, never a second representation.** `lib/automation-schedule.ts` compiles
-  Manual / Every N min-hours / Hourly / Daily / Weekdays / Weekly / Monthly / Once / Custom
-  into a cron (+ tz), `intervalMs` or `atMs`, and `readPlan` reads a stored trigger back
-  (anything matching no preset reads as Custom). `SchedulePicker` prints the sentence
-  ("Weekdays at 09:07 Cairo time") and the next three fire times (`croner`, the server's
-  own library, minus the stagger) and nudges an on-the-hour time to :07 with a button.
-  On create the plan becomes trigger rows right after the automation; on an existing one
-  the Triggers tab edits them, and the form says so.
-- **The detail page is one URL with five tabs** (`?tab=overview|runs|triggers|access|settings`).
-  Runs include the skipped ones with `skipReason` in words (`status.ts` `SKIP_REASON`).
-  Access lists what is *always allowed*, revocable per row, and warns on a blanket allow;
-  the full per-kind editor is Settings' Access section. `problemOf` is the one validator and
-  names a section; the Settings tab and the create page are the same `AutomationForm`.
-- **The thread footer reads its automations** (`composer/automations-indicator.tsx`, a
-  24px trigger over a popover in the end cluster, draws nothing at zero) — those with
-  `runsIn: "session"` and this `sessionId`, each linking to its page, plus Add and Manage.
-- **Deferred:** the "also archive its threads?" question on delete (the DELETE route takes
-  no such option yet), the inbox's `run` rows and unread badge (phase 4), and a `needs-you`
-  run status (the server's statuses are still five).
+The Automations pages (`components/automations/`, `/automations`, the composer's automations
+indicator and the palette's automation pages) are removed with routines. Starting work from
+a trigger is a signal now: the Signals page (`components/signals/`) is the surface, and the
+landing chips, sidebar and palette name it. See `docs/signals.md`.
 
 ## The thread inspector and the agents dashboard
 

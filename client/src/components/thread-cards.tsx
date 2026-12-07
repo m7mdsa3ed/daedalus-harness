@@ -616,8 +616,8 @@ export const ErrorRow = React.memo(function ErrorRow({
         <CopyButton text={full} size="icon-xs" className="text-muted-foreground hover:text-foreground" />
       </div>
     )
-  /* Drawn as the foot's status line is (`thread-status.tsx`): a tone rule
-     down the left, the glyph in the step rows' mark column, the headline on
+  /* Drawn as the foot's status line is (`thread-status.tsx`): a soft tinted
+     panel in the tone, the glyph in the step rows' mark column, the headline on
      one 24px line, and everything under it — the reason, the fold, the
      actions — indented to the text. A boxed card here sat beside that line
      saying the same kind of thing in a different voice. The agent's own

@@ -7,7 +7,7 @@ import { db, spaces as spacesTable } from "./db/index.js";
  * Spaces — a named scope above projects ("Personal", "Work").
  *
  * The row is a name and an order and nothing else: there is no space id on a
- * thread, a routine or a knowledge entry, because every one of them is already
+ * thread, a signal or a knowledge entry, because every one of them is already
  * scoped by its project and a project is scoped by its space. Storing it twice
  * would be a second value that can disagree with the first, which is the drift
  * the schema warns about elsewhere.

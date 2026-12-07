@@ -82,6 +82,8 @@ import {
   SeparatorHorizontal,
   Sparkles,
   SquareArrowOutUpRight,
+  TextCursorInput,
+  Wand2,
   Terminal as TerminalIcon,
   UnfoldVertical,
   WrapText,
@@ -109,6 +111,7 @@ import {
   toolVariantOf,
   type LayoutOptions,
   type ShellLayout,
+  type ComposerLayout,
 } from "@/lib/layout-options"
 import { SHELL_LAYOUT_LIST, SHELL_LAYOUTS } from "@/lib/shell-layouts"
 
@@ -191,6 +194,28 @@ const TOOL_VARIANT_COPY: Record<ToolVariant, string> = {
   commits: "Commits",
   fork: "Fork (connected)",
   hollow: "Hollow",
+}
+
+const COMPOSER_LAYOUT_LIST: { id: ComposerLayout; label: string; hint: string }[] = [
+  { id: "card", label: "Card", hint: "The text on top and a row of controls under it. Every control is always in view." },
+  { id: "bar", label: "Bar", hint: "One slim row: tools left of the text, Send right of it. A narrow panel falls back to the card." },
+  { id: "minimal", label: "Minimal", hint: "Just the text at rest. The controls open when you click in, hover or start typing." },
+]
+
+const STREAM_EFFECT_LIST: { id: LayoutOptions["streamEffect"]; label: string }[] = [
+  { id: "sweep", label: "Sweep" },
+  { id: "fade", label: "Fade" },
+  { id: "typewriter", label: "Caret" },
+  { id: "shimmer", label: "Shimmer" },
+  { id: "none", label: "None" },
+]
+
+const STREAM_EFFECT_COPY: Record<LayoutOptions["streamEffect"], string> = {
+  sweep: "The newest words arrive soft and blurred, and sharpen as the edge moves past them.",
+  fade: "The newest words fade in, with no blur.",
+  typewriter: "Words land at full strength, with a blinking caret after the newest one.",
+  shimmer: "A light glint runs across the newest words while the agent writes.",
+  none: "Words are painted as they arrive, with no effect.",
 }
 
 const TRANSCRIPT_GROUPS: Omit<Category, "scope">[] = [
@@ -506,11 +531,20 @@ const TRANSCRIPT_GROUPS: Omit<Category, "scope">[] = [
         options: STREAM_SPEEDS.map((entry) => ({ value: entry.id, label: entry.label })),
       },
       {
+        key: "streamEffect",
+        icon: Wand2,
+        title: "Streaming effect",
+        description: (options) =>
+          (options.calmMotion ? "Calm motion is on, so live answers are painted without an effect. " : "") +
+          (STREAM_EFFECT_COPY[options.streamEffect] ?? ""),
+        options: STREAM_EFFECT_LIST.map((entry) => ({ value: entry.id, label: entry.label })),
+      },
+      {
         key: "calmMotion",
         icon: Sparkles,
         title: "Calm motion",
         description:
-          "Drop the row entrance animation, the shimmer on a running turn and the streaming reveal. Colour still says what is live.",
+          "Drop the row entrance animation, the shimmer on a running turn and the streaming effect, whichever is picked. Colour still says what is live.",
       },
       {
         key: "steerRingGradient",
@@ -621,6 +655,27 @@ const INTERFACE_GROUPS: Category[] = [
             ],
           },
         ],
+      },
+    ],
+  },
+  {
+    id: "composer",
+    scope: "interface",
+    label: "Composer",
+    hint: "How the box you type into is arranged.",
+    items: [
+      {
+        key: "composerLayout",
+        icon: TextCursorInput,
+        title: "Composer layout",
+        description: (options) => COMPOSER_LAYOUT_LIST.find((l) => l.id === options.composerLayout)?.hint ?? "",
+        tiles: true,
+        options: COMPOSER_LAYOUT_LIST.map((layout) => ({
+          value: layout.id,
+          label: layout.label,
+          hint: layout.hint,
+          preview: () => <ComposerLayoutPreview layout={layout.id} />,
+        })),
       },
     ],
   },
@@ -859,7 +914,7 @@ const INTERFACE_GROUPS: Category[] = [
       {
         key: "sidebarShowPlaces",
         icon: Compass,
-        title: "Tasks and Automations",
+        title: "Places",
         description: "The page rows under New tab. They stay one search away in the command palette.",
       },
     ],
@@ -943,6 +998,41 @@ function ToolLayoutPreview({ layout, variant }: { layout: ToolLayout; variant: T
 /** A thumbnail of each shell frame, in the tool-layout tiles' vocabulary: the
     navigation in the muted ground, the dock's strip as a hairline row, the
     work as the background card, and what a layout leads with in primary. */
+function ComposerLayoutPreview({ layout }: { layout: ComposerLayout }) {
+  const line = "h-1 rounded-full bg-muted-foreground/35"
+  const dot = "size-1.5 shrink-0 rounded-full bg-muted-foreground/35"
+  const send = "h-2 w-3 shrink-0 rounded-full bg-primary/70"
+  return (
+    <span aria-hidden className="flex h-12 flex-col justify-end overflow-hidden rounded-md bg-background p-1.5">
+      <span className="flex flex-col gap-1 rounded-sm bg-muted p-1 ring-1 ring-muted-foreground/15">
+        {layout === "bar" ? (
+          <span className="flex items-center gap-1">
+            <span className={dot} />
+            <span className={dot} />
+            <span className={cn(line, "flex-1")} />
+            <span className={send} />
+          </span>
+        ) : (
+          <>
+            <span className={cn(line, "w-2/3")} />
+            {layout === "card" ? (
+              <span className="flex items-center gap-1">
+                <span className={dot} />
+                <span className={dot} />
+                <span className="h-1 w-4 rounded-full bg-muted-foreground/25" />
+                <span className="flex-1" />
+                <span className={send} />
+              </span>
+            ) : (
+              <span className="h-1 w-1/3 rounded-full bg-muted-foreground/20" />
+            )}
+          </>
+        )}
+      </span>
+    </span>
+  )
+}
+
 function ShellLayoutPreview({ layout }: { layout: ShellLayout }) {
   const line = "h-1 rounded-full bg-muted-foreground/35"
   const strip = (

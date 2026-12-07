@@ -86,7 +86,7 @@ import { currentChoiceLabel } from "@/lib/session-options"
 import { requestComposerFocus } from "@/lib/composer-focus"
 import { useKeybindings } from "@/lib/keybindings"
 import { KEYS } from "@/lib/shortcuts"
-import { boardPath, navigateTo, newAutomationPath, settingsPath, settingsRootPath, threadPath } from "@/lib/router"
+import { boardPath, navigateTo, settingsPath, settingsRootPath, threadPath } from "@/lib/router"
 import { runShortcut } from "@/hooks/use-hotkey"
 import {
   activityAt,
@@ -100,7 +100,6 @@ import { useAgents, useProfiles, useAllProjects } from "@/lib/queries/catalog"
 import { recordPaletteCommand, usePaletteRecents } from "@/lib/palette-recents"
 import { usePins } from "@/lib/pins"
 import { emptyDefaults, loadThreadDefaults, resolveThreadStart } from "@/lib/thread-defaults"
-import { useAutomations } from "@/lib/queries/automations"
 import { useBrowserAvailable } from "@/lib/queries/browser"
 import { useLiveSessions, useTurnActive } from "@/lib/thread/statuses"
 import { toast } from "@/lib/toast"
@@ -138,7 +137,6 @@ export function RootPage() {
   const projects = useAllProjects()
   const profiles = useProfiles()
   const agents = useAgents()
-  const automations = useAutomations().data ?? []
   /* See search-page: a running mark per row, without subscribing to the
      stream that produces it. */
   const turnActive = useTurnActive()
@@ -218,20 +216,6 @@ export function RootPage() {
       icon: <SearchIcon />,
       subtitle: meta?.title ?? "Only search the thread in front of you",
       onSelect: () => palette.descend("thread-search"),
-    })
-  }
-  if (automations.length > 0) {
-    /* The one surface that answers "what have these been doing while I wasn't
-       watching?" — one chord away on purpose, because a standing grant to act
-       unattended is only tolerable if checking on it is cheap. */
-    items.push({
-      id: "jump:automation-activity",
-      group: "Jump",
-      title: "Automation activity…",
-      keywords: "runs verdicts automation history blocked failed digest what happened",
-      icon: <Zap />,
-      subtitle: "Every automation's recent runs, newest first",
-      onSelect: () => palette.descend("automation-activity"),
     })
   }
   if (projects.length > 0) {
@@ -363,28 +347,6 @@ export function RootPage() {
     subtitle: "Adopt sessions an agent already holds — Claude Code, Codex, OpenCode",
     onSelect: () => palette.run(palette.importThreads),
   })
-  /* Under Create because that is what an automation makes: threads, or messages, without you.
-     The activity row is under Jump instead — it goes somewhere to read. */
-  items.push({
-    id: "create:automation",
-    group: "Create",
-    title: "New automation",
-    keywords: "automation schedule cron webhook git trigger unattended fires on its own",
-    icon: <Zap />,
-    subtitle: "A prompt that runs itself — on a schedule, a webhook or a push",
-    onSelect: () => palette.run(() => void navigate(newAutomationPath())),
-  })
-  if (automations.length > 0) {
-    items.push({
-      id: "create:run-automation",
-      group: "Create",
-      title: "Run automation…",
-      keywords: "automation fire now start trigger",
-      icon: <Zap />,
-      meta: [{ label: `${automations.length} automation${automations.length === 1 ? "" : "s"}`, dim: true }],
-      onSelect: () => palette.descend("automations"),
-    })
-  }
   items.push({
     id: "create:board",
     group: "Create",

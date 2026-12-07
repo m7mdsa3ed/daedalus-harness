@@ -1,0 +1,1368 @@
+/*
+ * The template gallery: each a definition installed as a draft on the owner
+ * the installer picks (project, profile, agent). Nothing runs until it is
+ * published and activated; a webhook trigger also needs its credential minted.
+ * Every definition here must validate (`test/signals/templates.test.ts`).
+ */
+import { DEFINITION_SCHEMA_VERSION, type SignalDefinition } from "./types.js";
+
+export type SignalTemplate = {
+  slug: string;
+  name: string;
+  description: string;
+  /** Gallery section: what kind of work it automates. */
+  category: TemplateCategory;
+  /** Markdown for the About tab: what it does and what to set up. */
+  details: string;
+  /** What has to exist before it works, in words the gallery shows. */
+  setup: string[];
+  definition: SignalDefinition;
+  settings?: Record<string, unknown>;
+};
+
+export type TemplateCategory = "code" | "agents" | "board" | "ops" | "inbox";
+
+/** The steps of a template in words, in order, for the gallery: each node's name and its `notes`. */
+export function templateSteps(t: SignalTemplate): Array<{ name: string; type: string; notes: string }> {
+  return t.definition.nodes.filter((n) => n.type !== "note").map((n) => ({ name: n.name ?? n.type, type: n.type, notes: n.notes ?? "" }));
+}
+
+const VERDICT_SCHEMA = {
+  type: "object",
+  properties: {
+    verdict: { type: "string", enum: ["approve", "changes", "comment"] },
+    summary: { type: "string" },
+  },
+  required: ["verdict", "summary"],
+};
+
+/**
+ * PR review: GitHub calls the webhook when a pull request opens or moves. The
+ * run reviews it, posts nothing itself (the agent does, with its tools), then
+ * waits for new commits to review again; closing the PR ends the run.
+ */
+const PR_REVIEW: SignalTemplate = {
+  slug: "pr-review",
+  name: "PR review",
+  category: "code",
+  description: "Review every pull request when it opens, again on each push, until it closes.",
+  details: [
+    "Reviews a pull request in its own thread and keeps that thread for the PR's life: each push is reviewed in the same conversation.",
+    "",
+    "**Set up**: publish, mint the trigger's HMAC secret, then add a GitHub webhook (content type JSON, events *Pull requests*) pointing at the trigger URL with that secret.",
+  ].join("\n"),
+  setup: ["A GitHub MCP server linked to the signal (or `gh` on the agent's PATH)", "A GitHub webhook with the trigger's HMAC secret"],
+  definition: {
+    schemaVersion: DEFINITION_SCHEMA_VERSION,
+    triggers: [
+      {
+        id: "github",
+        type: "webhook",
+        auth: "hmac",
+        subject: { type: "pr", id: "{{body.repository.full_name}}#{{body.pull_request.number}}" },
+        input: "={ repo: body.repository.full_name, number: body.pull_request.number, title: body.pull_request.title, action: body.action, head: body.pull_request.head.sha }",
+        onExisting: "signal",
+      },
+    ],
+    interrupts: [{ id: "closed", event: "webhook.github", when: "event.action == \"closed\"", action: "cancel" }],
+    nodes: [
+      {
+        id: "review",
+        type: "agent.run",
+        name: "Review",
+        notes: "Reads the diff and the code around it, posts a review on the PR and answers with a verdict.",
+        config: {
+          thread: "run",
+          prompt: "Review the pull request in Context: read its diff and the code around it, then post your review on the PR. Answer with your verdict.",
+          context: "={ repo: input.repo, number: input.number, title: input.title, head: input.head }",
+          schema: VERDICT_SCHEMA,
+        },
+      },
+      { id: "wait", type: "wait.event", name: "Wait for a push", notes: "Parks the run until GitHub reports the next change to this PR.", config: { event: "webhook.github" } },
+      {
+        id: "pushed",
+        type: "if",
+        name: "New commits?",
+        notes: "Only a push (synchronize) is worth a second review; anything else goes back to waiting.",
+        config: { condition: "event.action == \"synchronize\"" },
+      },
+      {
+        id: "again",
+        type: "agent.run",
+        name: "Review again",
+        notes: "Reviews what changed since the last review, in the same thread, and posts a follow-up.",
+        config: {
+          thread: "run",
+          prompt: "New commits were pushed to the pull request. Review what changed since your last review and post a follow-up. Answer with your verdict.",
+          context: "={ head: event.pull_request.head.sha }",
+          schema: VERDICT_SCHEMA,
+        },
+      },
+      { id: "failed", type: "notify", name: "Tell me", notes: "Notifies you when a review turn fails, with the error.", config: { level: "error", title: "PR review failed", body: "{{subject.id}}: {{last.error}}" } },
+    ],
+    edges: [
+      { id: "e1", source: "review", sourcePort: "completed", target: "wait" },
+      { id: "e2", source: "review", sourcePort: "failed", target: "failed" },
+      { id: "e3", source: "wait", target: "pushed" },
+      { id: "e4", source: "pushed", sourcePort: "true", target: "again" },
+      { id: "e5", source: "pushed", sourcePort: "false", target: "wait" },
+      { id: "e6", source: "again", sourcePort: "completed", target: "wait" },
+      { id: "e7", source: "again", sourcePort: "failed", target: "failed" },
+    ],
+  },
+};
+
+/**
+ * Bug triage: a new issue is classified on the decision lane; a real bug gets
+ * a fix attempt, and a person approves before the agent opens the PR.
+ */
+const BUG_TRIAGE: SignalTemplate = {
+  slug: "bug-triage",
+  name: "Bug triage",
+  category: "code",
+  description: "Classify each new issue; try a fix for real bugs and ask before opening the PR.",
+  details: [
+    "Runs when GitHub reports a new issue. The decision model sorts it; a bug gets a fix attempt on a branch, and nothing is pushed until you approve it on the Asks tab.",
+    "",
+    "**Handles**: edits and comments are ignored; closing the issue cancels the run at any step; an approval left for 3 days expires without pushing; a failed fix or PR step notifies you with the error.",
+    "",
+    "**Set up**: publish, mint the trigger's HMAC secret, add a GitHub webhook for *Issues*. Pick a decision model in Settings > Models.",
+  ].join("\n"),
+  setup: ["A decision model (Settings > Models)", "A GitHub webhook for Issues with the trigger's HMAC secret"],
+  definition: {
+    schemaVersion: DEFINITION_SCHEMA_VERSION,
+    triggers: [
+      {
+        id: "github",
+        type: "webhook",
+        auth: "hmac",
+        subject: { type: "issue", id: "{{body.repository.full_name}}#{{body.issue.number}}" },
+        input: "={ repo: body.repository.full_name, number: body.issue.number, title: body.issue.title, body: body.issue.body, action: body.action }",
+        onExisting: "signal",
+      },
+    ],
+    interrupts: [{ id: "closed", event: "webhook.github", when: "event.action == \"closed\"", action: "cancel" }],
+    nodes: [
+      { id: "opened", type: "if", name: "Opened?", notes: "Ignores edits, labels and comments: only a newly opened issue is triaged.", config: { condition: "input.action == \"opened\"" } },
+      {
+        id: "classify",
+        type: "ai.classify",
+        name: "What is it?",
+        notes: "The decision model sorts the issue into bug, feature or question.",
+        config: {
+          state: "={ title: input.title, body: input.body }",
+          questions: [
+            {
+              id: "kind",
+              type: "choice",
+              question: "What kind of issue is this?",
+              options: [
+                { value: "bug", description: "Something that worked or should work is broken" },
+                { value: "feature", description: "A request for new behaviour" },
+                { value: "question", description: "A usage question or support request" },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        id: "route",
+        type: "switch",
+        name: "Route",
+        notes: "Bugs go on to a fix attempt; features and questions end here.",
+        config: { value: "last.kind.value", cases: [{ port: "bug", label: "bug", equals: "bug" }] },
+      },
+      {
+        id: "fix",
+        type: "agent.run",
+        name: "Try a fix",
+        notes: "Reproduces the bug, fixes it on a branch and commits, without pushing.",
+        config: {
+          thread: "run",
+          prompt: "Reproduce the bug described in Context, fix it on a new branch and commit. Do not push or open a pull request yet. Answer with a summary of the cause and the fix.",
+          context: "={ repo: input.repo, number: input.number, title: input.title, body: input.body }",
+        },
+      },
+      {
+        id: "approve",
+        type: "ask",
+        name: "Open the PR?",
+        notes: "Waits on the Asks tab for you to approve or reject the fix.",
+        config: { kind: "approval", title: "{{subject.id}}: open the fix PR?", body: "{{last.text}}", timeoutMinutes: 4320 },
+      },
+      {
+        id: "pr",
+        type: "agent.run",
+        name: "Open the PR",
+        notes: "Pushes the branch and opens a pull request linking the issue.",
+        config: { thread: "run", prompt: "Push your branch and open a pull request for the fix, linking the issue. Answer with the PR URL." },
+      },
+      { id: "opened-pr", type: "notify", name: "Report the PR", notes: "Tells you the fix PR is open, with its URL.", config: { level: "info", title: "Fix PR opened for {{subject.id}}", body: "{{last.text}}" } },
+      { id: "expired", type: "notify", name: "Approval expired", notes: "Three days without an answer: the branch stays local, nothing is pushed.", config: { level: "warn", title: "Fix for {{subject.id}} was never approved", body: "The branch is committed locally and was not pushed." } },
+      { id: "done", type: "end", name: "Done", notes: "Ends the run.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "opened", sourcePort: "true", target: "classify" },
+      { id: "e2", source: "opened", sourcePort: "false", target: "done" },
+      { id: "e3", source: "classify", target: "route" },
+      { id: "e4", source: "route", sourcePort: "bug", target: "fix" },
+      { id: "e5", source: "route", sourcePort: "default", target: "done" },
+      { id: "e6", source: "fix", sourcePort: "completed", target: "approve" },
+      { id: "e7", source: "approve", sourcePort: "approve", target: "pr" },
+      { id: "e8", source: "approve", sourcePort: "reject", target: "done" },
+      { id: "e9", source: "approve", sourcePort: "timeout", target: "expired" },
+      { id: "e10", source: "pr", sourcePort: "completed", target: "opened-pr" },
+    ],
+  },
+};
+
+/**
+ * Inbox reply: poll a mail MCP server for unread threads; each one that needs
+ * an answer gets a draft, and a person approves before it is sent.
+ */
+const INBOX_REPLY: SignalTemplate = {
+  slug: "inbox-reply",
+  name: "Inbox reply",
+  category: "inbox",
+  description: "Poll the inbox, draft replies to what needs one, send after you approve.",
+  details: [
+    "Every 10 minutes asks a mail MCP server for unread threads. Each thread is one run: the decision model says whether it needs a reply, the agent drafts one, and it is sent only when you approve it.",
+    "",
+    "**Handles**: a thread you read or answer yourself leaves the unread list and cancels its run; a draft unapproved for 24 hours is dropped; a thread that changes again restarts with the new message; a failed send notifies you.",
+    "",
+    "**Set up**: a mail MCP server in the library named in settings (`mailServer`, default `gmail`) with a search tool and a send tool; adjust the tool names in the poll trigger and the send step to the server's.",
+  ].join("\n"),
+  setup: ["A mail MCP server in the library (Settings > MCP servers)", "A decision model (Settings > Models)"],
+  settings: { mailServer: "gmail" },
+  definition: {
+    schemaVersion: DEFINITION_SCHEMA_VERSION,
+    triggers: [
+      {
+        id: "inbox",
+        type: "poll",
+        everyMinutes: 10,
+        source: { server: "{{settings.mailServer}}", tool: "search_threads", args: { query: "is:unread in:inbox" } },
+        items: "result.threads",
+        subject: { type: "mail", id: "{{item.id}}" },
+        revision: "item.historyId",
+        signalMissing: true,
+      },
+    ],
+    interrupts: [{ id: "read", event: "subject.missing", action: "cancel" }],
+    settingsSchema: { type: "object", properties: { mailServer: { type: "string" } }, required: ["mailServer"] },
+    nodes: [
+      {
+        id: "needs",
+        type: "ai.classify",
+        name: "Needs a reply?",
+        notes: "Scores whether the thread needs a personal reply from you.",
+        config: {
+          state: "={ from: input.from, subject: input.subject, snippet: input.snippet }",
+          questions: [{ id: "reply", type: "noul", question: "Does this message need a personal reply from me?", threshold: 0.6 }],
+        },
+      },
+      { id: "gate", type: "if", name: "Reply?", notes: "Threads under the threshold end here untouched.", config: { condition: "last.reply.flag" } },
+      {
+        id: "draft",
+        type: "agent.run",
+        name: "Draft",
+        notes: "Drafts a short reply in your voice.",
+        config: {
+          thread: "run",
+          prompt: "Draft a reply to the mail thread in Context, in my voice: short and specific. Answer with the reply body only.",
+          context: "={ thread: input }",
+          schema: { type: "object", properties: { body: { type: "string" } }, required: ["body"] },
+        },
+      },
+      {
+        id: "approve",
+        type: "ask",
+        name: "Send it?",
+        notes: "Shows you the draft; nothing is sent until you approve.",
+        config: { kind: "approval", title: "{{input.subject}}", body: "{{last.object.body}}", timeoutMinutes: 1440 },
+      },
+      {
+        id: "send",
+        type: "tool",
+        name: "Send",
+        notes: "Sends the approved reply through the mail server.",
+        config: {
+          server: "{{settings.mailServer}}",
+          tool: "send_reply",
+          args: { threadId: "=subject.id", body: "=nodes.draft.object.body" },
+          sideEffect: true,
+        },
+      },
+      { id: "done", type: "end", name: "Done", notes: "Ends the run.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "needs", target: "gate" },
+      { id: "e2", source: "gate", sourcePort: "true", target: "draft" },
+      { id: "e3", source: "gate", sourcePort: "false", target: "done" },
+      { id: "e4", source: "draft", sourcePort: "completed", target: "approve" },
+      { id: "e5", source: "approve", sourcePort: "approve", target: "send" },
+      { id: "e6", source: "approve", sourcePort: "reject", target: "done" },
+      { id: "e7", source: "send", target: "done" },
+      { id: "e8", source: "approve", sourcePort: "timeout", target: "done" },
+    ],
+  },
+};
+
+
+// ─── More presets ────────────────────────────────────────────────────────────
+// Each step carries `notes`: the gallery lists them as the template's steps,
+// and the builder shows them on the card.
+
+const D = DEFINITION_SCHEMA_VERSION;
+
+/** Daily standup: every weekday morning, an agent summarises yesterday's commits and threads. */
+const DAILY_STANDUP: SignalTemplate = {
+  slug: "daily-standup",
+  name: "Daily standup",
+  category: "agents",
+  description: "Each weekday morning, summarise what changed yesterday and post it to your inbox.",
+  details: "At 09:00 on weekdays an agent reads yesterday's commits and threads in the project and writes a short standup: done, in progress, blocked. The summary arrives as a notification.\n\n**Set up**: publish and activate. Change the cron and timezone on the trigger to your morning.",
+  setup: ["A project with a git repository"],
+  definition: {
+    schemaVersion: D,
+    triggers: [{ id: "morning", type: "schedule", cron: "0 9 * * 1-5", tz: "UTC" }],
+    nodes: [
+      {
+        id: "summarise",
+        type: "agent.run",
+        name: "Summarise yesterday",
+        notes: "Reads yesterday's commits and threads and writes a three-part standup.",
+        config: {
+          thread: "run",
+          prompt: "Write my standup for today from what happened in this project yesterday: read `git log --since=yesterday` and the threads that changed. Three short sections: Done, In progress, Blocked. Answer with the standup only.",
+          schema: { type: "object", properties: { standup: { type: "string" } }, required: ["standup"] },
+        },
+      },
+      { id: "post", type: "notify", name: "Post it", notes: "Puts the standup in your inbox as a notification.", config: { level: "info", title: "Standup", body: "{{last.object.standup}}" } },
+      { id: "failed", type: "notify", name: "Tell me", notes: "Says the summary could not be written, with the error.", config: { level: "warn", title: "Standup failed", body: "{{last.error}}" } },
+    ],
+    edges: [
+      { id: "e1", source: "summarise", sourcePort: "completed", target: "post" },
+      { id: "e2", source: "summarise", sourcePort: "failed", target: "failed" },
+    ],
+  },
+};
+
+/** Test on push: every new commit on the project runs the tests; a failure gets a diagnosis. */
+const TEST_ON_PUSH: SignalTemplate = {
+  slug: "test-on-push",
+  name: "Test on every commit",
+  category: "code",
+  description: "Run the tests whenever HEAD moves; when they fail, diagnose and notify.",
+  details: "Starts when the project's HEAD moves (a commit, a pull, a checkout). An agent runs the test suite; if anything fails it finds the cause and you get a notification with the diagnosis. Nothing is changed in the repository.\n\n**Set up**: publish and activate. The agent uses the project's own test command (it reads AGENT.md / package.json).",
+  setup: ["A project with a git repository and a test command"],
+  definition: {
+    schemaVersion: D,
+    triggers: [
+      {
+        id: "head",
+        type: "event",
+        event: "git.head_moved",
+        subject: { type: "repo", id: "{{event.projectId}}" },
+        input: "={ head: event.head, branch: event.branch, paths: event.paths }",
+        onExisting: "restart",
+      },
+    ],
+    nodes: [
+      {
+        id: "test",
+        type: "agent.run",
+        name: "Run the tests",
+        notes: "Runs the project's test suite at the new commit and reports pass or fail.",
+        config: {
+          thread: "run",
+          prompt: "Run this project's test suite (find the command in AGENT.md or the package manifest). Do not change any file. Answer with whether everything passed and, if not, which tests failed and why.",
+          context: "={ head: input.head, branch: input.branch, changed: input.paths }",
+          schema: { type: "object", properties: { passed: { type: "boolean" }, failures: { type: "string" } }, required: ["passed"] },
+        },
+      },
+      { id: "green", type: "if", name: "All green?", notes: "A clean run ends quietly; a failure is reported.", config: { condition: "last.object.passed == true" } },
+      { id: "report", type: "notify", name: "Report the failure", notes: "Sends the failing tests and the likely cause.", config: { level: "error", title: "Tests failed on {{input.branch}}", body: "{{nodes.test.object.failures}}" } },
+      { id: "done", type: "end", name: "Done", notes: "Ends the run.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "test", sourcePort: "completed", target: "green" },
+      { id: "e2", source: "test", sourcePort: "failed", target: "report" },
+      { id: "e3", source: "green", sourcePort: "true", target: "done" },
+      { id: "e4", source: "green", sourcePort: "false", target: "report" },
+    ],
+  },
+};
+
+/** Release notes: a manual start with a version; the agent writes notes from the log since the last tag. */
+const RELEASE_NOTES: SignalTemplate = {
+  slug: "release-notes",
+  name: "Release notes",
+  category: "code",
+  description: "Start it with a version: draft notes from the commits since the last tag, approve, then save them.",
+  details: "Start it by hand with the version you are releasing. An agent writes release notes from the commits since the last tag; you approve them on the Asks tab, then the agent adds them to CHANGELOG.md.\n\n**Handles**: send the draft back with feedback as often as needed; an approval left 3 days ends without writing; a failed step notifies you.\n\n**Set up**: publish, then use Start with `{ \"version\": \"1.4.0\" }`.",
+  setup: ["A project with git tags"],
+  definition: {
+    schemaVersion: D,
+    triggers: [{ id: "start", type: "manual", inputSchema: { type: "object", properties: { version: { type: "string" } }, required: ["version"] } }],
+    nodes: [
+      {
+        id: "draft",
+        type: "agent.run",
+        name: "Draft the notes",
+        notes: "Reads the commits since the last tag and groups them into Added, Changed and Fixed.",
+        config: {
+          thread: "run",
+          prompt: "Write release notes for the version in Context from the commits since the last git tag. Group them as Added, Changed and Fixed, one line each, in plain words. Do not edit any file yet. Answer with the notes in Markdown.",
+          context: "={ version: input.version }",
+          schema: { type: "object", properties: { notes: { type: "string" } }, required: ["notes"] },
+        },
+      },
+      {
+        id: "approve",
+        type: "ask",
+        name: "Approve the notes",
+        notes: "Approve, reject, or revise with feedback; revise loops back to a redraft. Expires after 3 days.",
+        config: { kind: "form", title: "Release notes for {{input.version}}", body: "{{last.object.notes}}", fields: [{ key: "feedback", label: "Feedback (for revise)", kind: "textarea" }], outcomes: ["approve", "revise", "reject"], timeoutMinutes: 4320 },
+      },
+      {
+        id: "redraft",
+        type: "agent.run",
+        name: "Revise the notes",
+        notes: "Rewrites the notes to address your feedback.",
+        config: { thread: "run", prompt: "Revise the release notes to address the feedback in Context. Answer with the full notes in Markdown.", context: "={ feedback: last.values.feedback }", schema: { type: "object", properties: { notes: { type: "string" } }, required: ["notes"] } },
+      },
+      { id: "written", type: "notify", name: "Report", notes: "Tells you CHANGELOG.md was updated.", config: { level: "info", title: "Release notes written for {{input.version}}", body: "{{last.text}}" } },
+      {
+        id: "write",
+        type: "agent.run",
+        name: "Write CHANGELOG.md",
+        notes: "Adds the approved notes under the new version in CHANGELOG.md.",
+        config: { thread: "run", prompt: "Add the release notes you drafted to CHANGELOG.md under a heading for the version, newest first. Do not commit. Answer with what you changed." },
+      },
+      { id: "done", type: "end", name: "Done", notes: "Ends the run.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "draft", sourcePort: "completed", target: "approve" },
+      { id: "e2", source: "approve", sourcePort: "approve", target: "write" },
+      { id: "e3", source: "approve", sourcePort: "reject", target: "done" },
+      { id: "e4", source: "write", sourcePort: "completed", target: "written" },
+      { id: "e5", source: "approve", sourcePort: "revise", target: "redraft" },
+      { id: "e6", source: "redraft", sourcePort: "completed", target: "approve" },
+      { id: "e7", source: "approve", sourcePort: "timeout", target: "done" },
+      { id: "e8", source: "written", target: "done" },
+    ],
+  },
+};
+
+/** Dependency audit: weekly, an agent checks for outdated and vulnerable packages and reports. */
+const DEPENDENCY_AUDIT: SignalTemplate = {
+  slug: "dependency-audit",
+  name: "Weekly dependency audit",
+  category: "code",
+  description: "Every Monday, check for vulnerable and outdated packages and send a short report.",
+  details: "Each Monday at 08:00 an agent runs the package manager's audit and outdated checks and sorts the results: security fixes first, then major upgrades worth planning. You get one notification; nothing is upgraded.\n\n**Set up**: publish and activate.",
+  setup: ["A project with a package manifest"],
+  definition: {
+    schemaVersion: D,
+    triggers: [{ id: "weekly", type: "schedule", cron: "0 8 * * 1", tz: "UTC" }],
+    nodes: [
+      {
+        id: "audit",
+        type: "agent.run",
+        name: "Audit packages",
+        notes: "Runs the audit and outdated checks and ranks what it finds; changes nothing.",
+        config: {
+          thread: "run",
+          prompt: "Audit this project's dependencies: run the package manager's audit and outdated commands. Do not upgrade anything. Answer with the vulnerabilities (most severe first) and the major upgrades worth planning, and say whether any is urgent.",
+          schema: { type: "object", properties: { urgent: { type: "boolean" }, report: { type: "string" } }, required: ["urgent", "report"] },
+        },
+      },
+      { id: "urgent", type: "if", name: "Anything urgent?", notes: "An urgent finding is sent as an error, the rest as information.", config: { condition: "last.object.urgent == true" } },
+      { id: "alert", type: "notify", name: "Urgent report", notes: "A loud notification for a vulnerability that needs action now.", config: { level: "error", title: "Dependency audit: action needed", body: "{{nodes.audit.object.report}}" } },
+      { id: "fyi", type: "notify", name: "Weekly report", notes: "The routine weekly summary.", config: { level: "info", title: "Dependency audit", body: "{{nodes.audit.object.report}}" } },
+    ],
+    edges: [
+      { id: "e1", source: "audit", sourcePort: "completed", target: "urgent" },
+      { id: "e2", source: "urgent", sourcePort: "true", target: "alert" },
+      { id: "e3", source: "urgent", sourcePort: "false", target: "fyi" },
+    ],
+  },
+};
+
+/** Failed turn follow-up: when any agent turn fails, a fresh agent reads the thread and proposes a next step. */
+const FAILED_TURN: SignalTemplate = {
+  slug: "failed-turn-followup",
+  name: "Follow up failed turns",
+  category: "agents",
+  description: "When an agent turn in any thread ends in an error, explain what went wrong and how to continue.",
+  details: "Watches every thread. When a turn ends with an error, an agent reads the error and writes a short diagnosis with the next thing to try; you get it as a notification linked to the thread.\n\n**Set up**: publish and activate. Narrow the trigger's condition if you only want some projects.",
+  setup: [],
+  definition: {
+    schemaVersion: D,
+    triggers: [
+      {
+        id: "turn",
+        type: "event",
+        event: "thread.turn_ended",
+        when: "event.error != null",
+        subject: { type: "thread", id: "{{event.sessionId}}" },
+        input: "={ sessionId: event.sessionId, title: event.title, error: event.error, stopReason: event.stopReason }",
+        onExisting: "skip",
+      },
+    ],
+    nodes: [
+      {
+        id: "diagnose",
+        type: "agent.run",
+        name: "Diagnose",
+        notes: "Explains the failure in two sentences and suggests what to do next.",
+        config: {
+          thread: "new",
+          prompt: "A coding agent's turn failed; the thread title, error and stop reason are in Context. In two sentences: the likely cause, and the next thing to try. Do not change any files.",
+          context: "={ title: input.title, error: input.error, stopReason: input.stopReason }",
+        },
+      },
+      { id: "tell", type: "notify", name: "Tell me", notes: "A notification with the diagnosis and the thread id.", config: { level: "warn", title: "Turn failed: {{input.title}}", body: "{{last.text}}", data: { sessionId: "=input.sessionId" } } },
+    ],
+    edges: [{ id: "e1", source: "diagnose", sourcePort: "completed", target: "tell" }],
+  },
+};
+
+/** Approval watchdog: an agent waiting on a permission for 30 minutes pings you. */
+const PERMISSION_WATCHDOG: SignalTemplate = {
+  slug: "permission-watchdog",
+  name: "Waiting-on-you watchdog",
+  category: "agents",
+  description: "When an agent asks for permission and nobody answers in 30 minutes, notify you.",
+  details: "Starts whenever an agent asks a permission or a question. If the thread is still waiting after 30 minutes (no turn has ended), you get a notification so a blocked agent is not forgotten.\n\n**Set up**: publish and activate; change the wait to taste.",
+  setup: [],
+  definition: {
+    schemaVersion: D,
+    triggers: [
+      {
+        id: "asked",
+        type: "event",
+        event: "pending.asked",
+        subject: { type: "thread", id: "{{event.sessionId}}" },
+        input: "={ sessionId: event.sessionId, title: event.title, text: event.text }",
+        onExisting: "skip",
+      },
+    ],
+    nodes: [
+      {
+        id: "wait",
+        type: "wait.event",
+        name: "Wait for an answer",
+        notes: "A turn ending in this thread means someone answered; 30 minutes without one times out.",
+        config: { event: "thread.turn_ended", timeoutMinutes: 30 },
+      },
+      { id: "nudge", type: "notify", name: "Nudge me", notes: "Reminds you the agent is still blocked, with what it asked.", config: { level: "warn", title: "Still waiting on you: {{input.title}}", body: "{{input.text}}", data: { sessionId: "=input.sessionId" } } },
+      { id: "done", type: "end", name: "Done", notes: "Answered in time: nothing to do.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "wait", sourcePort: "timeout", target: "nudge" },
+      { id: "e2", source: "wait", sourcePort: "out", target: "done" },
+    ],
+  },
+};
+
+/** Board card to agent: a card moved into a column starts an agent on it. */
+const BOARD_AGENT: SignalTemplate = {
+  slug: "board-card-agent",
+  name: "Card to agent",
+  category: "board",
+  description: "When a card moves to the column you pick, an agent works on it and reports back.",
+  details: "Starts when a task card moves to another column. If it moved to the column named in settings (`column`, default `In progress`), an agent takes the card's title as its task and works on it; the result arrives as a notification.\n\n**Handles**: moving the card out of the column cancels the agent; moving it back in while it works does not start a second one; a failed turn notifies you.\n\n**Set up**: set `column` in Settings to the id of the column that means \"agent, take it\".",
+  setup: ["A task board"],
+  settings: { column: "in_progress" },
+  definition: {
+    schemaVersion: D,
+    triggers: [
+      {
+        id: "moved",
+        type: "event",
+        event: "board.task_moved",
+        when: "event.statusId == settings.column",
+        subject: { type: "task", id: "{{event.taskId}}" },
+        input: "={ taskId: event.taskId, title: event.title }",
+        onExisting: "skip",
+      },
+    ],
+    settingsSchema: { type: "object", properties: { column: { type: "string" } }, required: ["column"] },
+    interrupts: [{ id: "moved-away", event: "board.task_moved", when: "event.statusId != settings.column", action: "cancel" }],
+    nodes: [
+      {
+        id: "work",
+        type: "agent.run",
+        name: "Work the card",
+        notes: "Treats the card's title as the task and carries it out in a thread of its own.",
+        config: {
+          thread: "run",
+          title: "{{input.title}}",
+          prompt: "Carry out the task in Context. When you are done, answer with a short summary of what you did and anything left open.",
+          context: "={ task: input.title, card: input.taskId }",
+        },
+      },
+      { id: "done", type: "notify", name: "Report", notes: "Tells you the card was worked, with the agent's summary.", config: { level: "info", title: "Done: {{input.title}}", body: "{{last.text}}" } },
+      { id: "failed", type: "notify", name: "Report failure", notes: "Tells you the agent could not finish the card.", config: { level: "error", title: "Could not finish: {{input.title}}", body: "{{last.error}}" } },
+    ],
+    edges: [
+      { id: "e1", source: "work", sourcePort: "completed", target: "done" },
+      { id: "e2", source: "work", sourcePort: "failed", target: "failed" },
+    ],
+  },
+};
+
+/** New card triage: every new board card is classified and summarised. */
+const BOARD_TRIAGE: SignalTemplate = {
+  slug: "board-card-triage",
+  name: "Triage new cards",
+  category: "board",
+  description: "Classify each new card's type and urgency and flag anything urgent.",
+  details: "Starts when a card is created. The decision model scores how urgent it is and what kind of work it is; an urgent card raises an error notification so it is seen first.\n\n**Set up**: pick a decision model in Settings > Models, then publish and activate.",
+  setup: ["A task board", "A decision model (Settings > Models)"],
+  definition: {
+    schemaVersion: D,
+    triggers: [
+      {
+        id: "created",
+        type: "event",
+        event: "board.task_created",
+        subject: { type: "task", id: "{{event.taskId}}" },
+        input: "={ taskId: event.taskId, title: event.title, priority: event.priority }",
+        onExisting: "skip",
+      },
+    ],
+    nodes: [
+      {
+        id: "classify",
+        type: "ai.classify",
+        name: "Classify",
+        notes: "Scores urgency and sorts the card into bug, feature or chore.",
+        config: {
+          state: "={ title: input.title, priority: input.priority }",
+          questions: [
+            { id: "urgent", type: "noul", question: "Does this card describe something broken for users right now?", threshold: 0.7 },
+            { id: "kind", type: "choice", question: "What kind of work is it?", options: [{ value: "bug" }, { value: "feature" }, { value: "chore" }] },
+          ],
+        },
+      },
+      { id: "gate", type: "if", name: "Urgent?", notes: "Only an urgent card interrupts you.", config: { condition: "last.urgent.flag" } },
+      { id: "alert", type: "notify", name: "Flag it", notes: "An error notification with the card and its kind.", config: { level: "error", title: "Urgent card: {{input.title}}", body: "Kind: {{nodes.classify.kind.value}}" } },
+      { id: "done", type: "end", name: "Done", notes: "Not urgent: nothing to do.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "classify", target: "gate" },
+      { id: "e2", source: "gate", sourcePort: "true", target: "alert" },
+      { id: "e3", source: "gate", sourcePort: "false", target: "done" },
+    ],
+  },
+};
+
+/** Uptime check: every 5 minutes, GET a URL; a failure notifies once until it recovers. */
+const UPTIME_CHECK: SignalTemplate = {
+  slug: "uptime-check",
+  name: "Uptime check",
+  category: "ops",
+  description: "Every 5 minutes, request a URL; alert once when it goes down and once when it recovers.",
+  details: "Requests the URL in settings (`url`) every five minutes and keeps the failure streak in a shared counter.\n\n**Handles**: a single blip is ignored until `failAfter` checks fail in a row; one alert per outage, not one every 5 minutes; a recovery notice with how many checks failed; a timeout or connection error counts as a failure.\n\n**Set up**: set `url` (and optionally `failAfter`) in Settings, publish and activate.",
+  setup: [],
+  settings: { url: "https://example.com/health", failAfter: 2 },
+  definition: {
+    schemaVersion: D,
+    settingsSchema: { type: "object", properties: { url: { type: "string" }, failAfter: { type: "number", minimum: 1 } }, required: ["url"] },
+    triggers: [{ id: "every5", type: "schedule", everyMinutes: 5 }],
+    nodes: [
+      { id: "ping", type: "http", name: "Request the URL", notes: "A plain GET; reads only the status.", config: { method: "GET", url: "{{settings.url}}" } },
+      { id: "ok", type: "if", name: "Answered 2xx?", notes: "Any 200-299 status counts as up.", config: { condition: "last.status >= 200 && last.status < 300" } },
+      { id: "streak", type: "counter", name: "Read the streak", notes: "How many checks failed before this healthy one.", config: { key: "uptime:{{settings.url}}", op: "get" } },
+      { id: "was-down", type: "if", name: "Was it down?", notes: "Only a streak that had alerted earns a recovery notice.", config: { condition: "last.value >= settings.failAfter" } },
+      { id: "recovered", type: "notify", name: "Recovered", notes: "Says the URL is back and how long the streak was.", config: { level: "info", title: "Back up: {{settings.url}}", body: "Recovered after {{nodes.streak.value}} failed checks" } },
+      { id: "reset", type: "counter", name: "Reset the streak", notes: "Healthy: the streak starts over.", config: { key: "uptime:{{settings.url}}", op: "reset" } },
+      { id: "bump", type: "counter", name: "Count the failure", notes: "Adds this failure to the streak.", config: { key: "uptime:{{settings.url}}", op: "inc" } },
+      { id: "first", type: "if", name: "Just went down?", notes: "Alerts exactly once, when the streak reaches failAfter.", config: { condition: "last.value == settings.failAfter" } },
+      { id: "down", type: "notify", name: "Alert", notes: "Says the URL is down and what it answered.", config: { level: "error", title: "Down: {{settings.url}}", body: "Status {{nodes.ping.status}} ({{nodes.bump.value}} failed checks in a row)" } },
+      { id: "done", type: "end", name: "Done", notes: "Ends the check.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "ping", target: "ok" },
+      { id: "e2", source: "ping", sourcePort: "error", target: "bump" },
+      { id: "e3", source: "ok", sourcePort: "true", target: "streak" },
+      { id: "e4", source: "ok", sourcePort: "false", target: "bump" },
+      { id: "e5", source: "streak", target: "was-down" },
+      { id: "e6", source: "was-down", sourcePort: "true", target: "recovered" },
+      { id: "e7", source: "was-down", sourcePort: "false", target: "reset" },
+      { id: "e8", source: "recovered", target: "reset" },
+      { id: "e9", source: "reset", target: "done" },
+      { id: "e10", source: "bump", target: "first" },
+      { id: "e11", source: "first", sourcePort: "true", target: "down" },
+      { id: "e12", source: "first", sourcePort: "false", target: "done" },
+    ],
+  },
+};
+
+/** Webhook to agent: any authenticated POST becomes an agent task. */
+const WEBHOOK_AGENT: SignalTemplate = {
+  slug: "webhook-agent",
+  name: "Webhook to agent",
+  category: "ops",
+  description: "Turn any authenticated POST into an agent task and answer the caller with the result.",
+  details: "A token-authenticated webhook: POST `{ \"task\": \"...\" }` and an agent carries it out. The request waits and is answered with the agent's reply, so scripts and other services can call an agent like an API.\n\n**Handles**: a body without `task` is refused with 422; failure, cancellation and a 10-minute timeout each answer `{ ok: false, error }` instead of hanging.\n\n**Set up**: publish, mint the trigger's token, call the trigger URL with `Authorization: Bearer <token>`.",
+  setup: ["The trigger's bearer token (mint it on the Triggers panel)"],
+  definition: {
+    schemaVersion: D,
+    triggers: [
+      {
+        id: "task",
+        type: "webhook",
+        auth: "token",
+        payloadSchema: { type: "object", properties: { task: { type: "string" } }, required: ["task"] },
+        subject: { type: "request", id: "{{body.id ?? now()}}" },
+        input: "={ task: body.task }",
+        onExisting: "parallel",
+        sync: true,
+      },
+    ],
+    nodes: [
+      { id: "work", type: "agent.run", name: "Do the task", notes: "An agent carries out the posted task in its own thread; gives up after 10 minutes.", config: { thread: "run", prompt: "Carry out the task in Context and answer with the result.", context: "={ task: input.task }", timeoutMinutes: 10 } },
+      { id: "stopped", type: "respond", name: "Answer the cancel", notes: "The turn was cancelled: the caller is told so.", config: { value: { ok: false, error: "cancelled" } } },
+      { id: "answer", type: "respond", name: "Answer the caller", notes: "Returns the agent's reply as the HTTP response.", config: { value: { ok: true, result: "=last.text" } } },
+      { id: "failed", type: "respond", name: "Answer the failure", notes: "Returns the error so the caller knows it failed.", config: { value: { ok: false, error: "=last.error" } } },
+    ],
+    edges: [
+      { id: "e1", source: "work", sourcePort: "completed", target: "answer" },
+      { id: "e2", source: "work", sourcePort: "failed", target: "failed" },
+      { id: "e3", source: "work", sourcePort: "cancelled", target: "stopped" },
+    ],
+  },
+};
+
+/** Docs check: when HEAD moves, check whether the change needs a docs update and draft one. */
+const DOCS_DRIFT: SignalTemplate = {
+  slug: "docs-drift",
+  name: "Docs drift check",
+  category: "code",
+  description: "After each commit, check whether the docs still match the code and ask before updating them.",
+  details: "Starts when HEAD moves. An agent compares the changed files with the docs that describe them; if something is now wrong it drafts the fix and asks you before writing it.\n\n**Handles**: a newer commit restarts the check; an approval left 24 hours lapses; a failed check notifies you.\n\n**Set up**: publish and activate.",
+  setup: ["A project with docs in the repository"],
+  definition: {
+    schemaVersion: D,
+    triggers: [
+      {
+        id: "head",
+        type: "event",
+        event: "git.head_moved",
+        subject: { type: "repo", id: "{{event.projectId}}" },
+        input: "={ head: event.head, paths: event.paths }",
+        onExisting: "restart",
+      },
+    ],
+    nodes: [
+      {
+        id: "check",
+        type: "agent.run",
+        name: "Compare docs and code",
+        notes: "Reads the changed files and the docs that mention them; changes nothing.",
+        config: {
+          thread: "run",
+          prompt: "These files changed in the latest commit. Find the docs (README, docs/, AGENT.md) that describe them and say whether any is now wrong. Do not edit anything. Answer with whether an update is needed and what it is.",
+          context: "={ changed: input.paths, head: input.head }",
+          schema: { type: "object", properties: { needed: { type: "boolean" }, plan: { type: "string" } }, required: ["needed"] },
+        },
+      },
+      { id: "needed", type: "if", name: "Update needed?", notes: "Docs that still match end the run quietly.", config: { condition: "last.object.needed == true" } },
+      { id: "approve", type: "ask", name: "Update the docs?", notes: "Shows you the planned change before anything is written.", config: { kind: "approval", title: "Docs out of date after {{input.head}}", body: "{{nodes.check.object.plan}}", timeoutMinutes: 1440 } },
+      { id: "write", type: "agent.run", name: "Write the update", notes: "Edits the docs as planned, without committing.", config: { thread: "run", prompt: "Make the docs update you planned. Do not commit. Answer with the files you changed." } },
+      { id: "done", type: "end", name: "Done", notes: "Ends the run.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "check", sourcePort: "completed", target: "needed" },
+      { id: "e2", source: "needed", sourcePort: "true", target: "approve" },
+      { id: "e3", source: "needed", sourcePort: "false", target: "done" },
+      { id: "e4", source: "approve", sourcePort: "approve", target: "write" },
+      { id: "e5", source: "approve", sourcePort: "reject", target: "done" },
+      { id: "e6", source: "write", sourcePort: "completed", target: "done" },
+      { id: "e7", source: "approve", sourcePort: "timeout", target: "done" },
+    ],
+  },
+};
+
+/** Manual research: start with a question; an agent researches and you get a brief. */
+const RESEARCH_BRIEF: SignalTemplate = {
+  slug: "research-brief",
+  name: "Research brief",
+  category: "agents",
+  description: "Start it with a question: an agent researches it and sends you a sourced brief.",
+  details: "Start it by hand with `{ \"question\": \"...\" }`. An agent researches the question with its tools and writes a short brief with sources, delivered as a notification and kept in the run's thread.\n\n**Set up**: publish; give the agent a web search MCP server for best results.",
+  setup: ["A web search MCP server (optional, recommended)"],
+  definition: {
+    schemaVersion: D,
+    triggers: [{ id: "start", type: "manual", inputSchema: { type: "object", properties: { question: { type: "string" } }, required: ["question"] } }],
+    nodes: [
+      {
+        id: "research",
+        type: "agent.run",
+        name: "Research",
+        notes: "Looks the question up with its tools and writes a five-bullet brief with sources.",
+        config: {
+          thread: "run",
+          prompt: "Research the question in Context. Answer with a brief: five bullets at most, each with its source link, then one line of what remains uncertain.",
+          context: "={ question: input.question }",
+        },
+      },
+      { id: "deliver", type: "notify", name: "Deliver", notes: "Sends you the brief.", config: { level: "info", title: "Brief: {{input.question}}", body: "{{last.text}}" } },
+    ],
+    edges: [{ id: "e1", source: "research", sourcePort: "completed", target: "deliver" }],
+  },
+};
+
+// ─── Advanced presets ────────────────────────────────────────────────────────
+// Multi-step flows: loops bounded by run state, shared counters, worktrees,
+// form asks with timeouts, HTTP polling with a credential, onFailure steps.
+
+const FIX_SCHEMA = {
+  type: "object",
+  properties: { passed: { type: "boolean" }, summary: { type: "string" } },
+  required: ["passed", "summary"],
+};
+
+/** Fix until green: an agent fixes failing tests in a worktree, re-running them, up to N attempts. */
+const FIX_UNTIL_GREEN: SignalTemplate = {
+  slug: "fix-until-green",
+  name: "Fix until green",
+  category: "code",
+  description: "When tests fail after a commit, fix them in a worktree and retry up to N times, then ask before merging.",
+  details: "Starts when HEAD moves. An agent runs the tests in a git worktree; on failure it fixes the cause and runs them again, counting attempts in run state up to `maxAttempts`. Green asks you to merge the branch; out of attempts hands the problem to you with what was tried. A newer commit restarts the run.\n\n**Set up**: publish and activate; tune `maxAttempts` in Settings.",
+  setup: ["A project with a git repository and a test command"],
+  settings: { maxAttempts: 3 },
+  definition: {
+    schemaVersion: D,
+    maxAgeDays: 2,
+    settingsSchema: { type: "object", properties: { maxAttempts: { type: "number", minimum: 1, maximum: 10 } } },
+    triggers: [
+      {
+        id: "head",
+        type: "event",
+        event: "git.head_moved",
+        subject: { type: "repo", id: "{{event.projectId}}" },
+        input: "={ head: event.head, branch: event.branch }",
+        onExisting: "restart",
+      },
+    ],
+    onFailure: [{ id: "crashed", type: "notify", name: "Run failed", notes: "Says the fix loop itself failed, and where.", config: { level: "error", title: "Fix until green failed", body: "{{event.error}}" } }],
+    nodes: [
+      {
+        id: "test",
+        type: "agent.run",
+        name: "Run the tests",
+        notes: "Runs the suite in a worktree at the new commit; changes nothing yet.",
+        config: {
+          thread: "run",
+          worktree: true,
+          prompt: "Run this project's test suite (the command is in AGENT.md or the package manifest). Do not change any file. Answer with whether everything passed and a summary of any failures.",
+          context: "={ head: input.head, branch: input.branch }",
+          schema: FIX_SCHEMA,
+        },
+      },
+      { id: "green", type: "if", name: "Green?", notes: "Already passing: nothing to fix.", config: { condition: "last.object.passed == true" } },
+      { id: "count", type: "set", name: "Count the attempt", notes: "Adds one to state.attempts.", config: { ops: [{ path: "attempts", op: "inc", value: 1 }] } },
+      { id: "budget", type: "if", name: "Attempts left?", notes: "Stops looping once maxAttempts fixes were tried.", config: { condition: "state.attempts <= settings.maxAttempts" } },
+      {
+        id: "fix",
+        type: "agent.run",
+        name: "Fix and re-test",
+        notes: "Finds the cause, fixes it in the worktree, commits, and runs the suite again.",
+        config: {
+          thread: "run",
+          worktree: true,
+          prompt: "The tests failed. Find the root cause, fix it (never by skipping or weakening a test), commit on the worktree branch, and run the full suite again. Answer with whether it now passes and what you changed.",
+          schema: FIX_SCHEMA,
+        },
+      },
+      { id: "fixed", type: "if", name: "Passing now?", notes: "Green goes to review; still red loops back to count another attempt.", config: { condition: "last.object.passed == true" } },
+      { id: "merge", type: "ask", name: "Merge the fix?", notes: "Shows the fix; nothing lands on the branch until you approve.", config: { kind: "approval", title: "Tests fixed on {{input.branch}}: merge?", body: "{{nodes.fix.object.summary}}", timeoutMinutes: 1440 } },
+      { id: "land", type: "agent.run", name: "Merge", notes: "Merges the worktree branch into the original branch without pushing.", config: { thread: "run", prompt: "Merge your worktree branch into the branch in Context. Do not push. Answer with the merge commit." , context: "={ branch: input.branch }" } },
+      { id: "giveup", type: "notify", name: "Hand it over", notes: "Out of attempts: tells you what failed and what was tried.", config: { level: "error", title: "Could not fix tests on {{input.branch}}", body: "{{nodes.fix.object.summary}}" } },
+      { id: "done", type: "end", name: "Done", notes: "Ends the run.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "test", sourcePort: "completed", target: "green" },
+      { id: "e2", source: "green", sourcePort: "true", target: "done" },
+      { id: "e3", source: "green", sourcePort: "false", target: "count" },
+      { id: "e4", source: "count", target: "budget" },
+      { id: "e5", source: "budget", sourcePort: "true", target: "fix" },
+      { id: "e6", source: "budget", sourcePort: "false", target: "giveup" },
+      { id: "e7", source: "fix", sourcePort: "completed", target: "fixed" },
+      { id: "e8", source: "fix", sourcePort: "failed", target: "giveup" },
+      { id: "e9", source: "fixed", sourcePort: "true", target: "merge" },
+      { id: "e10", source: "fixed", sourcePort: "false", target: "count" },
+      { id: "e11", source: "merge", sourcePort: "approve", target: "land" },
+      { id: "e12", source: "merge", sourcePort: "reject", target: "done" },
+      { id: "e13", source: "merge", sourcePort: "timeout", target: "done" },
+      { id: "e14", source: "land", sourcePort: "completed", target: "done" },
+    ],
+  },
+};
+
+const FINDINGS_SCHEMA = {
+  type: "object",
+  properties: { blocking: { type: "number" }, findings: { type: "string" } },
+  required: ["blocking", "findings"],
+};
+
+/** Review panel: security and correctness reviewers in separate threads, then one synthesised review. */
+const PR_REVIEW_PANEL: SignalTemplate = {
+  slug: "pr-review-panel",
+  name: "PR review panel",
+  category: "code",
+  description: "Three passes on every PR: security, correctness, then one synthesised review posted on the PR.",
+  details: "A GitHub pull request webhook starts the run. A security reviewer and a correctness reviewer each read the PR in a fresh thread, so neither anchors on the other; a lead reviewer merges their findings, drops duplicates and posts one review. Blocking findings notify you. Closing the PR cancels the run.\n\n**Set up**: publish, mint the trigger's HMAC secret, add a GitHub webhook for *Pull requests*. Set a different Agent/Profile on each reviewer step for a real second opinion.",
+  setup: ["A GitHub MCP server linked to the signal (or `gh` on the agent's PATH)", "A GitHub webhook with the trigger's HMAC secret"],
+  definition: {
+    schemaVersion: D,
+    triggers: [
+      {
+        id: "github",
+        type: "webhook",
+        auth: "hmac",
+        subject: { type: "pr", id: "{{body.repository.full_name}}#{{body.pull_request.number}}" },
+        input: "={ repo: body.repository.full_name, number: body.pull_request.number, title: body.pull_request.title, action: body.action }",
+        onExisting: "restart",
+      },
+    ],
+    interrupts: [{ id: "closed", event: "webhook.github", when: "event.action == \"closed\"", action: "cancel" }],
+    nodes: [
+      { id: "relevant", type: "if", name: "Opened or pushed?", notes: "Only a new PR or new commits are reviewed.", config: { condition: "input.action == \"opened\" || input.action == \"synchronize\" || input.action == \"reopened\"" } },
+      {
+        id: "security",
+        type: "agent.run",
+        name: "Security pass",
+        notes: "A fresh thread reads the diff for injection, auth, secrets and unsafe input only.",
+        config: {
+          thread: "new",
+          prompt: "Review the pull request in Context for security only: injection, auth and permission checks, secrets, unsafe deserialisation, untrusted input reaching a shell, path or query. Do not post anything. Answer with the count of blocking findings and each finding with file:line.",
+          context: "={ repo: input.repo, number: input.number }",
+          schema: FINDINGS_SCHEMA,
+        },
+      },
+      {
+        id: "correctness",
+        type: "agent.run",
+        name: "Correctness pass",
+        notes: "A second fresh thread reads for bugs, edge cases, regressions and missing tests.",
+        config: {
+          thread: "new",
+          prompt: "Review the pull request in Context for correctness only: logic bugs, unhandled edge cases, regressions, race conditions, missing tests. Do not post anything. Answer with the count of blocking findings and each finding with file:line.",
+          context: "={ repo: input.repo, number: input.number }",
+          schema: FINDINGS_SCHEMA,
+        },
+      },
+      {
+        id: "synth",
+        type: "agent.run",
+        name: "Synthesise and post",
+        notes: "Verifies both reviewers' findings, drops duplicates and false positives, posts one review.",
+        config: {
+          thread: "run",
+          prompt: "Two reviewers looked at the pull request in Context. Verify each of their findings against the code, drop duplicates and false positives, then post one review on the PR, worst first. Answer with your verdict.",
+          context: "={ repo: input.repo, number: input.number, security: nodes.security.object.findings, correctness: nodes.correctness.object.findings }",
+          schema: VERDICT_SCHEMA,
+        },
+      },
+      { id: "blocking", type: "if", name: "Changes requested?", notes: "A changes verdict interrupts you; anything else ends quietly.", config: { condition: "last.object.verdict == \"changes\"" } },
+      { id: "alert", type: "notify", name: "Flag it", notes: "Tells you the PR has blocking findings.", config: { level: "warn", title: "Changes requested: {{input.title}}", body: "{{nodes.synth.object.summary}}" } },
+      { id: "failed", type: "notify", name: "Tell me", notes: "A review pass failed, with the error.", config: { level: "error", title: "PR review panel failed", body: "{{subject.id}}: {{last.error}}" } },
+      { id: "done", type: "end", name: "Done", notes: "Ends the run.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "relevant", sourcePort: "true", target: "security" },
+      { id: "e2", source: "relevant", sourcePort: "false", target: "done" },
+      { id: "e3", source: "security", sourcePort: "completed", target: "correctness" },
+      { id: "e4", source: "security", sourcePort: "failed", target: "failed" },
+      { id: "e5", source: "correctness", sourcePort: "completed", target: "synth" },
+      { id: "e6", source: "correctness", sourcePort: "failed", target: "failed" },
+      { id: "e7", source: "synth", sourcePort: "completed", target: "blocking" },
+      { id: "e8", source: "synth", sourcePort: "failed", target: "failed" },
+      { id: "e9", source: "blocking", sourcePort: "true", target: "alert" },
+      { id: "e10", source: "blocking", sourcePort: "false", target: "done" },
+    ],
+  },
+};
+
+/** Incident response: debounced uptime alerts, an agent investigation and a human-chosen action with escalation. */
+const INCIDENT_RESPONSE: SignalTemplate = {
+  slug: "incident-response",
+  name: "Incident response",
+  category: "ops",
+  description: "Alert only after N failed checks in a row, investigate with an agent, then let you pick the remedy.",
+  details: "Checks `url` every 2 minutes and counts consecutive failures in a shared counter, so one blip is ignored. At `threshold` failures an agent investigates (logs, recent commits, process state) without changing anything and proposes a remedy. You pick on the Asks tab: run the remedy, roll back the last deploy, or ignore. No answer within 15 minutes escalates with a louder notification. A healthy check resets the counter.\n\n**Set up**: set `url` and `threshold` in Settings; give the agent shell or MCP access to the host.",
+  setup: ["Shell or MCP access to the service host for the agent"],
+  settings: { url: "https://example.com/health", threshold: 3 },
+  definition: {
+    schemaVersion: D,
+    settingsSchema: { type: "object", properties: { url: { type: "string" }, threshold: { type: "number", minimum: 1 } }, required: ["url"] },
+    triggers: [{ id: "every2", type: "schedule", everyMinutes: 2 }],
+    nodes: [
+      { id: "ping", type: "http", name: "Check health", notes: "A plain GET on the health URL.", config: { method: "GET", url: "{{settings.url}}" } },
+      { id: "ok", type: "if", name: "Healthy?", notes: "2xx is healthy.", config: { condition: "last.status >= 200 && last.status < 300" } },
+      { id: "reset", type: "counter", name: "Reset the streak", notes: "A healthy answer clears the failure streak.", config: { key: "incident:{{settings.url}}", op: "reset" } },
+      { id: "bump", type: "counter", name: "Count the failure", notes: "Adds one to the consecutive failure streak.", config: { key: "incident:{{settings.url}}", op: "inc" } },
+      { id: "trip", type: "if", name: "Threshold reached?", notes: "Fires exactly once per streak, when it reaches the threshold.", config: { condition: "last.value == settings.threshold" } },
+      {
+        id: "investigate",
+        type: "agent.run",
+        name: "Investigate",
+        notes: "Reads logs, recent commits and process state; proposes a remedy, changes nothing.",
+        config: {
+          thread: "new",
+          prompt: "The service in Context has failed its health check several times in a row. Investigate without changing anything: logs, recent commits and deploys, process and resource state. Answer with the likely cause and one concrete remedy command.",
+          context: "={ url: settings.url, streak: nodes.bump.value }",
+          schema: { type: "object", properties: { cause: { type: "string" }, remedy: { type: "string" } }, required: ["cause", "remedy"] },
+          timeoutMinutes: 15,
+        },
+      },
+      {
+        id: "decide",
+        type: "ask",
+        name: "Pick the remedy",
+        notes: "You choose: run the proposed remedy, roll back, or ignore. 15 minutes without an answer escalates.",
+        config: { kind: "approval", title: "Down: {{settings.url}}", body: "Cause: {{last.object.cause}}\n\nRemedy: {{last.object.remedy}}", outcomes: ["remedy", "rollback", "ignore"], timeoutMinutes: 15 },
+      },
+      { id: "apply", type: "agent.run", name: "Apply the remedy", notes: "Runs the remedy it proposed and re-checks health.", config: { thread: "run", prompt: "Apply the remedy you proposed, then request the health URL again. Answer with what you ran and whether it is healthy now.", context: "={ remedy: nodes.investigate.object.remedy, url: settings.url }" } },
+      { id: "rollback", type: "agent.run", name: "Roll back", notes: "Reverts to the previous deploy and re-checks health.", config: { thread: "run", prompt: "Roll the service back to its previous deploy, then request the health URL again. Answer with what you ran and whether it is healthy now.", context: "={ url: settings.url }" } },
+      { id: "report", type: "notify", name: "Report", notes: "Says what was done and the result.", config: { level: "info", title: "Incident action taken: {{settings.url}}", body: "{{last.text}}" } },
+      { id: "escalate", type: "notify", name: "Escalate", notes: "Nobody answered: a louder alert with the diagnosis.", config: { level: "error", title: "UNANSWERED incident: {{settings.url}}", body: "{{nodes.investigate.object.cause}}" } },
+      { id: "blind", type: "notify", name: "Alert without diagnosis", notes: "The investigation failed: alert with the raw status.", config: { level: "error", title: "Down: {{settings.url}}", body: "Status {{nodes.ping.status}}; investigation failed: {{last.error}}" } },
+      { id: "done", type: "end", name: "Done", notes: "Ends the run.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "ping", target: "ok" },
+      { id: "e2", source: "ping", sourcePort: "error", target: "bump" },
+      { id: "e3", source: "ok", sourcePort: "true", target: "reset" },
+      { id: "e4", source: "ok", sourcePort: "false", target: "bump" },
+      { id: "e5", source: "reset", target: "done" },
+      { id: "e6", source: "bump", target: "trip" },
+      { id: "e7", source: "trip", sourcePort: "true", target: "investigate" },
+      { id: "e8", source: "trip", sourcePort: "false", target: "done" },
+      { id: "e9", source: "investigate", sourcePort: "completed", target: "decide" },
+      { id: "e10", source: "investigate", sourcePort: "failed", target: "blind" },
+      { id: "e11", source: "decide", sourcePort: "remedy", target: "apply" },
+      { id: "e12", source: "decide", sourcePort: "rollback", target: "rollback" },
+      { id: "e13", source: "decide", sourcePort: "ignore", target: "done" },
+      { id: "e14", source: "decide", sourcePort: "timeout", target: "escalate" },
+      { id: "e15", source: "apply", sourcePort: "completed", target: "report" },
+      { id: "e16", source: "rollback", sourcePort: "completed", target: "report" },
+    ],
+  },
+};
+
+/** Feature pipeline: plan, human review with feedback loop, build in a worktree, independent review loop. */
+const FEATURE_PIPELINE: SignalTemplate = {
+  slug: "feature-pipeline",
+  name: "Spec, build, review",
+  category: "agents",
+  description: "Start with a feature: plan it, revise with your feedback, build in a worktree, review independently, iterate.",
+  details: "Start it with `{ \"feature\": \"...\" }`. An agent writes an implementation plan; you approve it, reject it, or send it back with feedback on a form, as many times as needed. The approved plan is built on a git worktree branch. A reviewer in a fresh thread checks the branch against the plan; a changes verdict goes back to the builder, at most `maxRounds` times. Nothing is merged or pushed.\n\n**Set up**: publish, then Start with a feature description.",
+  setup: ["A project with a git repository"],
+  settings: { maxRounds: 3 },
+  definition: {
+    schemaVersion: D,
+    maxAgeDays: 14,
+    settingsSchema: { type: "object", properties: { maxRounds: { type: "number", minimum: 1, maximum: 10 } } },
+    triggers: [{ id: "start", type: "manual", inputSchema: { type: "object", properties: { feature: { type: "string" } }, required: ["feature"] } }],
+    nodes: [
+      {
+        id: "plan",
+        type: "agent.run",
+        name: "Plan",
+        notes: "Reads the codebase and writes a step-by-step plan: files, approach, tests, risks.",
+        config: {
+          thread: "run",
+          prompt: "Plan the feature in Context: read the relevant code, then write a step-by-step implementation plan naming the files to change, the approach, the tests to add and the risks. Do not edit anything. Answer with the plan in Markdown.",
+          context: "={ feature: input.feature }",
+          schema: { type: "object", properties: { plan: { type: "string" } }, required: ["plan"] },
+        },
+      },
+      {
+        id: "review-plan",
+        type: "ask",
+        name: "Review the plan",
+        notes: "Approve, reject, or revise with feedback; revise loops back to the planner.",
+        config: {
+          kind: "form",
+          title: "Plan: {{input.feature}}",
+          body: "{{last.object.plan}}",
+          fields: [{ key: "feedback", label: "Feedback (for revise)", kind: "textarea" }],
+          outcomes: ["approve", "revise", "reject"],
+        },
+      },
+      {
+        id: "replan",
+        type: "agent.run",
+        name: "Revise the plan",
+        notes: "Rewrites the plan to address your feedback.",
+        config: {
+          thread: "run",
+          prompt: "Revise your plan to address the feedback in Context. Answer with the full revised plan in Markdown.",
+          context: "={ feedback: last.values.feedback }",
+          schema: { type: "object", properties: { plan: { type: "string" } }, required: ["plan"] },
+        },
+      },
+      {
+        id: "build",
+        type: "agent.run",
+        name: "Build",
+        notes: "Implements the approved plan on a worktree branch, with tests, and commits.",
+        config: {
+          thread: "run",
+          worktree: true,
+          prompt: "Implement the approved plan on your worktree branch, add the tests it names, run the suite, and commit. Do not push. If Context carries review findings, address every one. Answer with the branch name and a summary.",
+          context: "={ findings: nodes.review.object.summary }",
+        },
+      },
+      { id: "round", type: "set", name: "Count the round", notes: "Adds one to state.rounds.", config: { ops: [{ path: "rounds", op: "inc", value: 1 }] } },
+      {
+        id: "review",
+        type: "agent.run",
+        name: "Independent review",
+        notes: "A fresh thread reviews the branch against the feature request and reports a verdict.",
+        config: {
+          thread: "new",
+          prompt: "Review the most recent worktree branch in this repository against the feature in Context: correctness, tests, and fit with the codebase's conventions. Do not edit anything. Answer with your verdict and the findings worst first.",
+          context: "={ feature: input.feature, build: nodes.build.text }",
+          schema: VERDICT_SCHEMA,
+        },
+      },
+      { id: "verdict", type: "if", name: "Changes needed?", notes: "A changes verdict goes back to the builder while rounds remain.", config: { condition: "last.object.verdict == \"changes\" && state.rounds < settings.maxRounds" } },
+      { id: "ready", type: "notify", name: "Ready", notes: "Tells you the branch is built and reviewed.", config: { level: "info", title: "Built: {{input.feature}}", body: "{{nodes.review.object.summary}}" } },
+      { id: "failed", type: "notify", name: "Tell me", notes: "A step failed, with the error.", config: { level: "error", title: "Feature pipeline failed", body: "{{last.error}}" } },
+      { id: "done", type: "end", name: "Done", notes: "Ends the run.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "plan", sourcePort: "completed", target: "review-plan" },
+      { id: "e2", source: "plan", sourcePort: "failed", target: "failed" },
+      { id: "e3", source: "review-plan", sourcePort: "approve", target: "build" },
+      { id: "e4", source: "review-plan", sourcePort: "revise", target: "replan" },
+      { id: "e5", source: "review-plan", sourcePort: "reject", target: "done" },
+      { id: "e6", source: "replan", sourcePort: "completed", target: "review-plan" },
+      { id: "e7", source: "build", sourcePort: "completed", target: "round" },
+      { id: "e8", source: "build", sourcePort: "failed", target: "failed" },
+      { id: "e9", source: "round", target: "review" },
+      { id: "e10", source: "review", sourcePort: "completed", target: "verdict" },
+      { id: "e11", source: "review", sourcePort: "failed", target: "failed" },
+      { id: "e12", source: "verdict", sourcePort: "true", target: "build" },
+      { id: "e13", source: "verdict", sourcePort: "false", target: "ready" },
+    ],
+  },
+};
+
+/** Nightly tech-debt sweep: one risk-classified improvement per night, low risk fixed, high risk filed. */
+const TECH_DEBT_SWEEP: SignalTemplate = {
+  slug: "tech-debt-sweep",
+  name: "Nightly tech-debt sweep",
+  category: "code",
+  description: "Each night pick one improvement; fix low-risk ones in a worktree, file the rest as cards, log it all.",
+  details: "At 02:00 an agent picks the single most valuable piece of tech debt it can find (dead code, a missing test, a confusing function). The decision model rates its risk: low risk is fixed on a worktree branch and filed as a card to review; high risk is filed as a card with the analysis only. Every finding is saved to the project's knowledge base so the next night does not pick it again. A night the server was off is skipped, not caught up.\n\n**Set up**: pick a decision model, then publish and activate.",
+  setup: ["A decision model (Settings > Models)", "A task board"],
+  definition: {
+    schemaVersion: D,
+    triggers: [{ id: "nightly", type: "schedule", cron: "0 2 * * *", tz: "UTC", catchup: "none" }],
+    nodes: [
+      {
+        id: "find",
+        type: "agent.run",
+        name: "Find one improvement",
+        notes: "Searches the knowledge base for past sweeps, then picks one new improvement; edits nothing.",
+        config: {
+          thread: "run",
+          prompt: "Search the project knowledge base for entries tagged tech-debt so you do not repeat one. Then find the single most valuable tech-debt improvement in this codebase. Do not edit anything. Answer with a title, where it is, why it matters and how to fix it.",
+          schema: { type: "object", properties: { title: { type: "string" }, analysis: { type: "string" } }, required: ["title", "analysis"] },
+        },
+      },
+      {
+        id: "risk",
+        type: "ai.classify",
+        name: "Rate the risk",
+        notes: "Is the fix safe to make unattended?",
+        config: {
+          state: "={ title: last.object.title, analysis: last.object.analysis }",
+          questions: [{ id: "safe", type: "noul", question: "Is this a small, behaviour-preserving change that is safe to make without a human designing it?", threshold: 0.75 }],
+        },
+      },
+      { id: "remember", type: "knowledge.add", name: "Remember it", notes: "Saves the finding so later sweeps skip it.", config: { title: "Tech debt: {{nodes.find.object.title}}", content: "=nodes.find.object.analysis", tags: ["tech-debt", "signal"] } },
+      { id: "gate", type: "if", name: "Safe?", notes: "Safe fixes are made; risky ones are only filed.", config: { condition: "nodes.risk.safe.flag" } },
+      { id: "fix", type: "agent.run", name: "Fix it", notes: "Makes the change on a worktree branch, runs the tests and commits.", config: { thread: "run", worktree: true, prompt: "Make the improvement you found on your worktree branch, run the test suite, and commit if it passes. Do not push. Answer with the branch and the test result." } },
+      { id: "card-fix", type: "task.create", name: "File for review", notes: "A card pointing at the branch to review and merge.", config: { title: "Review tech-debt fix: {{nodes.find.object.title}}", description: "{{nodes.fix.text}}", labels: ["tech-debt", "signal"] } },
+      { id: "card-plan", type: "task.create", name: "File for a human", notes: "A card with the analysis for someone to design.", config: { title: "Tech debt: {{nodes.find.object.title}}", description: "{{nodes.find.object.analysis}}", labels: ["tech-debt", "signal"] } },
+      { id: "done", type: "end", name: "Done", notes: "Ends the run.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "find", sourcePort: "completed", target: "risk" },
+      { id: "e2", source: "risk", target: "remember" },
+      { id: "e3", source: "remember", target: "gate" },
+      { id: "e4", source: "gate", sourcePort: "true", target: "fix" },
+      { id: "e5", source: "gate", sourcePort: "false", target: "card-plan" },
+      { id: "e6", source: "fix", sourcePort: "completed", target: "card-fix" },
+      { id: "e7", source: "fix", sourcePort: "failed", target: "card-plan" },
+      { id: "e8", source: "card-fix", target: "done" },
+      { id: "e9", source: "card-plan", target: "done" },
+    ],
+  },
+};
+
+/** Stale PR shepherd: polls GitHub's API for open PRs, nudges ones idle past a threshold. */
+const STALE_PR_SHEPHERD: SignalTemplate = {
+  slug: "stale-pr-shepherd",
+  name: "Stale PR shepherd",
+  category: "code",
+  description: "Poll GitHub for open PRs; when one sits idle, an agent works out what blocks it and tells you.",
+  details: "Every 30 minutes polls the GitHub REST API for the repository's open pull requests, authenticated with the `githubToken` setting (never stored in the definition). Each PR is a run; it waits `idleHours` for the PR to change (a new revision restarts the wait). If it does not change, an agent reads the PR, its checks and comments and says what is blocking it and who should act. A PR that leaves the list (merged or closed) ends its run.\n\n**Set up**: set `repo` (owner/name), `githubToken` and `idleHours` in Settings.",
+  setup: ["A GitHub token with read access, in the `githubToken` setting"],
+  settings: { repo: "owner/name", githubToken: "", idleHours: 48 },
+  definition: {
+    schemaVersion: D,
+    settingsSchema: {
+      type: "object",
+      properties: { repo: { type: "string" }, githubToken: { type: "string", format: "password" }, idleHours: { type: "number", minimum: 1 } },
+      required: ["repo", "githubToken"],
+    },
+    triggers: [
+      {
+        id: "open",
+        type: "poll",
+        everyMinutes: 30,
+        source: { kind: "http", method: "GET", url: "https://api.github.com/repos/{{settings.repo}}/pulls?state=open&per_page=100", headers: { Accept: "application/vnd.github+json" }, credential: { setting: "githubToken", scheme: "bearer" } },
+        items: "result",
+        subject: { type: "pr", id: "{{settings.repo}}#{{item.number}}" },
+        input: "={ number: item.number, title: item.title, author: item.user.login, url: item.html_url, updated: item.updated_at }",
+        revision: "item.updated_at",
+        signalMissing: true,
+      },
+    ],
+    interrupts: [{ id: "gone", event: "subject.missing", action: "cancel" }],
+    nodes: [
+      { id: "idle", type: "wait", name: "Wait for idleness", notes: "Waits idleHours; any change to the PR restarts the run and the wait.", config: { until: "=addMinutes(now(), settings.idleHours * 60)" } },
+      {
+        id: "diagnose",
+        type: "agent.run",
+        name: "What is blocking it?",
+        notes: "Reads the PR, its checks and comments; names the blocker and who should act.",
+        config: {
+          thread: "run",
+          prompt: "The pull request in Context has had no activity for a while. Read it, its CI checks and its review comments. Do not comment on it. Answer in two sentences: what is blocking it, and who should act next.",
+          context: "={ repo: settings.repo, number: input.number, title: input.title, author: input.author }",
+        },
+      },
+      { id: "nudge", type: "notify", name: "Nudge me", notes: "Sends the blocker with a link to the PR.", config: { level: "warn", title: "Stale PR: {{input.title}}", body: "{{last.text}}\n\n{{input.url}}" } },
+    ],
+    edges: [
+      { id: "e1", source: "idle", target: "diagnose" },
+      { id: "e2", source: "diagnose", sourcePort: "completed", target: "nudge" },
+    ],
+  },
+};
+
+/** Security sweep: weekly scan; criticals go through a form-gated fix in a worktree. */
+const SECURITY_SWEEP: SignalTemplate = {
+  slug: "security-sweep",
+  name: "Weekly security sweep",
+  category: "code",
+  description: "Weekly code and dependency scan; pick which critical findings to fix, fixed on a worktree branch.",
+  details: "Sundays at 03:00 an agent scans the code (secrets, injection, auth gaps) and the dependency audit. Nothing critical: a quiet info notification. Critical findings open a form on the Asks tab where you list which to fix; the agent fixes exactly those on a worktree branch with tests and files a card to review. No answer within 3 days ends the run with a reminder.\n\n**Set up**: publish and activate.",
+  setup: ["A task board"],
+  definition: {
+    schemaVersion: D,
+    triggers: [{ id: "weekly", type: "schedule", cron: "0 3 * * 0", tz: "UTC", catchup: "once" }],
+    onFailure: [{ id: "crashed", type: "notify", name: "Sweep failed", notes: "Says the sweep failed, and where.", config: { level: "error", title: "Security sweep failed", body: "{{event.error}}" } }],
+    nodes: [
+      {
+        id: "scan",
+        type: "agent.run",
+        name: "Scan",
+        notes: "Scans code and dependencies; numbers each finding and counts the critical ones. Edits nothing.",
+        config: {
+          thread: "run",
+          prompt: "Do a security sweep of this repository: committed secrets, injection (shell, SQL, path), missing auth or permission checks, unsafe deserialisation, and the package manager's audit. Do not edit anything. Answer with the number of critical findings and a numbered list of every finding with severity and file:line.",
+          schema: { type: "object", properties: { critical: { type: "number" }, report: { type: "string" } }, required: ["critical", "report"] },
+        },
+      },
+      { id: "any", type: "if", name: "Anything critical?", notes: "No criticals: just the report.", config: { condition: "last.object.critical > 0" } },
+      { id: "fyi", type: "notify", name: "Weekly report", notes: "The routine summary.", config: { level: "info", title: "Security sweep: nothing critical", body: "{{nodes.scan.object.report}}" } },
+      {
+        id: "pick",
+        type: "ask",
+        name: "Pick what to fix",
+        notes: "A form: list the finding numbers to fix. Three days without an answer ends the run.",
+        config: {
+          kind: "form",
+          title: "Security sweep: {{nodes.scan.object.critical}} critical",
+          body: "{{nodes.scan.object.report}}",
+          fields: [{ key: "fix", label: "Finding numbers to fix (e.g. 1, 3)", kind: "text", required: true }],
+          timeoutMinutes: 4320,
+        },
+      },
+      { id: "fix", type: "agent.run", name: "Fix the picked ones", notes: "Fixes exactly the chosen findings on a worktree branch, with tests, and commits.", config: { thread: "run", worktree: true, prompt: "Fix exactly the findings whose numbers are in Context, on your worktree branch, adding a test for each where possible. Run the suite and commit. Do not push. Answer with the branch and what you fixed.", context: "={ fix: last.values.fix }" } },
+      { id: "card", type: "task.create", name: "File for review", notes: "A card to review and merge the security fixes.", config: { title: "Review security fixes", description: "{{last.text}}", labels: ["security", "signal"] } },
+      { id: "remind", type: "notify", name: "Remind me", notes: "The criticals were never triaged.", config: { level: "warn", title: "Security findings untriaged", body: "{{nodes.scan.object.report}}" } },
+      { id: "done", type: "end", name: "Done", notes: "Ends the run.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "scan", sourcePort: "completed", target: "any" },
+      { id: "e2", source: "any", sourcePort: "true", target: "pick" },
+      { id: "e3", source: "any", sourcePort: "false", target: "fyi" },
+      { id: "e4", source: "pick", sourcePort: "submit", target: "fix" },
+      { id: "e5", source: "pick", sourcePort: "timeout", target: "remind" },
+      { id: "e6", source: "fix", sourcePort: "completed", target: "card" },
+      { id: "e7", source: "card", target: "done" },
+    ],
+  },
+};
+
+/** Ports that mean a step did not do its job, per node type. */
+const FAILURE_PORTS: Record<string, string> = { "agent.run": "failed", http: "error", tool: "error", "knowledge.add": "error", "task.create": "error" };
+
+/**
+ * Every preset reports its failures: a failure port left unconnected (which
+ * ends the run silently) is routed to one shared notify step, and a run that
+ * fails outright gets an onFailure notify. Explicit wiring in a template wins.
+ */
+function withFailureHandling(t: SignalTemplate): SignalTemplate {
+  const def = t.definition;
+  const open = def.nodes.filter((n) => FAILURE_PORTS[n.type] && !def.edges.some((e) => e.source === n.id && e.sourcePort === FAILURE_PORTS[n.type]));
+  const nodes = [...def.nodes];
+  const edges = [...def.edges];
+  if (open.length > 0) {
+    nodes.push({ id: "step-failed", type: "notify", name: "Report the failure", notes: "Any step without its own failure path lands here: tells you which step failed and why.", config: { level: "error", title: `${t.name}: a step failed`, body: "{{subject.id}}: {{last.error}}" } });
+    for (const n of open) edges.push({ id: `fail-${n.id}`, source: n.id, sourcePort: FAILURE_PORTS[n.type], target: "step-failed" });
+  }
+  const onFailure = def.onFailure ?? [{ id: "run-failed", type: "notify", name: "Run failed", notes: "The run itself failed (an expression, a limit, a crash): tells you where.", config: { level: "error", title: `${t.name} failed`, body: "{{event.node}}: {{event.error}}" } }];
+  return { ...t, definition: { ...def, nodes, edges, onFailure } };
+}
+
+const ALL_TEMPLATES: SignalTemplate[] = [
+  FIX_UNTIL_GREEN,
+  PR_REVIEW_PANEL,
+  FEATURE_PIPELINE,
+  INCIDENT_RESPONSE,
+  TECH_DEBT_SWEEP,
+  STALE_PR_SHEPHERD,
+  SECURITY_SWEEP,
+  PR_REVIEW,
+  BUG_TRIAGE,
+  TEST_ON_PUSH,
+  RELEASE_NOTES,
+  DEPENDENCY_AUDIT,
+  DOCS_DRIFT,
+  DAILY_STANDUP,
+  FAILED_TURN,
+  PERMISSION_WATCHDOG,
+  RESEARCH_BRIEF,
+  BOARD_AGENT,
+  BOARD_TRIAGE,
+  UPTIME_CHECK,
+  WEBHOOK_AGENT,
+  INBOX_REPLY,
+];
+
+export const SIGNAL_TEMPLATES: SignalTemplate[] = ALL_TEMPLATES.map(withFailureHandling);

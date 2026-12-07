@@ -197,6 +197,9 @@ export const CONTRAST_PAIRS: Readonly<Record<string, string>> = {
   "sidebar-foreground": "sidebar",
   "sidebar-primary-foreground": "sidebar-primary",
   "sidebar-accent-foreground": "sidebar-accent",
+  "prose-heading": "background",
+  "prose-strong": "background",
+  "prose-code": "background",
 }
 
 /** WCAG AA for body text. */

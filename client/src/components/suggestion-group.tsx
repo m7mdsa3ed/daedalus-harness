@@ -9,8 +9,9 @@
      would send — so it reads as a choice between ideas rather than a menu of
      sentences. The tile itself fills the composer; Fork & send sits in its
      foot.
-   - `commands` (project commands): a terminal panel. The project's own name
-     for the command titles the row (`SuggestKindDef.title`), the line itself
+   - `commands` (project commands): one tile per command under the caption,
+     a terminal glyph leading it. The project's own name for the command
+     titles the row (`SuggestKindDef.title`), the line itself
      sits under it on a `$` prompt in monospace, and the row's end says what a
      click does — Insert, because the click fills a `!` line and runs nothing.
    - `asks` (ask another agent): the pair the line names, its task, and an
@@ -28,7 +29,7 @@
    passes `onFork` or nothing). Rows past `FOLDED_ROWS` fold behind "N more"
    so a generous answer does not push the transcript's foot off screen. */
 import * as React from "react"
-import { ChevronDownIcon, CornerDownLeftIcon, GitBranchIcon, type LucideIcon } from "lucide-react"
+import { ArrowUpRightIcon, ChevronDownIcon, CornerDownLeftIcon, GitBranchIcon, type LucideIcon } from "lucide-react"
 
 import { AskRows, type AskLaunch } from "@/components/suggestion-ask"
 import { LABEL } from "@/components/tool-parts"
@@ -156,8 +157,10 @@ function PromptCards({
         <div
           key={row.line}
           className={cn(
-            "group/suggestion flex min-w-0 flex-col rounded-xl bg-card ring-1 ring-foreground/10 transition",
-            "hover:bg-muted/40 hover:ring-foreground/25 focus-within:ring-foreground/25"
+            "group/suggestion relative flex min-w-0 flex-col overflow-hidden rounded-xl ring-1 ring-foreground/10 transition duration-200 ease-out",
+            "bg-linear-to-b from-card to-muted/30 shadow-xs",
+            "hover:-translate-y-px hover:shadow-md hover:ring-foreground/20 focus-within:ring-foreground/25",
+            "motion-reduce:transition-none motion-reduce:hover:translate-y-0"
           )}
         >
           <button
@@ -165,22 +168,22 @@ function PromptCards({
             onClick={() => onPick(row.fill)}
             title={row.fill}
             className={cn(
-              "flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 rounded-xl px-3 pt-2.5 pb-2 text-start",
+              "flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 rounded-xl px-3 pt-3 pb-2.5 text-start",
               FOCUS_RING
             )}
           >
             <span
               aria-hidden
               className={cn(
-                "mt-px flex size-5 shrink-0 items-center justify-center rounded-md bg-muted font-mono text-[0.6875rem] text-muted-foreground tabular-nums transition-colors",
-                "group-hover/suggestion:bg-primary group-hover/suggestion:text-primary-foreground"
+                "mt-px flex size-5 shrink-0 items-center justify-center rounded-md bg-prose-strong/10 font-mono text-[0.6875rem] font-semibold text-prose-strong tabular-nums ring-1 ring-prose-strong/25 transition-colors",
+                "group-hover/suggestion:bg-prose-strong group-hover/suggestion:text-background"
               )}
             >
               {index + 1}
             </span>
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
               {row.title && (
-                <span dir={dominantTextDir(row.title)} className="truncate text-sm leading-5 font-medium text-foreground">
+                <span dir={dominantTextDir(row.title)} className="truncate text-sm leading-5 font-medium text-prose-heading">
                   {row.title}
                 </span>
               )}
@@ -194,9 +197,16 @@ function PromptCards({
                 {row.text}
               </span>
             </span>
+            <ArrowUpRightIcon
+              aria-hidden
+              className={cn(
+                "mt-0.5 size-3.5 shrink-0 text-muted-foreground/0 transition",
+                "group-hover/suggestion:text-muted-foreground group-focus-within/suggestion:text-muted-foreground"
+              )}
+            />
           </button>
           {fork && (
-            <div className="flex items-center justify-end px-1.5 pb-1.5">
+            <div className="flex items-center justify-end border-t border-foreground/5 px-1.5 py-1">
               <ForkButton row={row} fork={fork} forking={forking} label />
             </div>
           )}
@@ -230,29 +240,40 @@ function CommandPanel({
   more,
   onMore,
 }: { caption: string; icon: LucideIcon; rows: SuggestRow[]; onPick: (text: string) => void } & Folding) {
+  /* The follow-up tiles' language, not a panel with a title bar: the caption
+     sits above like every other kind's, and each command is a tile of its own
+     — a terminal glyph, the project's name for it, and the line in monospace
+     on a `$` prompt, with no box nested inside the box. */
   return (
-    <div className="min-w-0 overflow-hidden rounded-xl bg-muted/60 ring-1 ring-foreground/10">
-      <div className="flex items-center gap-1.5 border-b border-foreground/10 px-3 py-1.5">
-        <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground/80" />
-        <span className={LABEL}>{caption}</span>
-      </div>
-      <div className="divide-y divide-foreground/5">
+    <>
+      <Caption caption={caption} icon={Icon} />
+      <div className="flex min-w-0 flex-col gap-1.5">
         {rows.map((row) => (
           <button
             key={row.line}
             type="button"
             onClick={() => onPick(row.fill)}
-            title={row.fill}
+            title={`Insert into the composer: ${row.fill}`}
             className={cn(
-              "group/suggestion flex w-full min-w-0 cursor-pointer items-center gap-3 px-3 py-2 text-start transition-colors",
-              "hover:bg-background/70 focus-visible:bg-background/70 pointer-coarse:py-3",
-              FOCUS_RING,
-              "focus-visible:ring-inset"
+              "group/suggestion flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-start ring-1 ring-foreground/10 transition duration-200 ease-out",
+              "bg-linear-to-b from-card to-muted/30 shadow-xs",
+              "hover:-translate-y-px hover:shadow-md hover:ring-foreground/20 focus-visible:ring-foreground/25",
+              "motion-reduce:transition-none motion-reduce:hover:translate-y-0 pointer-coarse:py-3",
+              FOCUS_RING
             )}
           >
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span
+              aria-hidden
+              className={cn(
+                "flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground ring-1 ring-foreground/10 transition-colors",
+                "group-hover/suggestion:bg-foreground group-hover/suggestion:text-background"
+              )}
+            >
+              <Icon className="size-4" />
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col">
               {row.title && (
-                <span dir={dominantTextDir(row.title)} className="truncate text-sm leading-5 font-medium text-foreground">
+                <span dir={dominantTextDir(row.title)} className="truncate text-sm leading-5 font-medium text-prose-heading">
                   {row.title}
                 </span>
               )}
@@ -262,8 +283,9 @@ function CommandPanel({
                 </span>
                 <span
                   className={cn(
-                    "truncate",
-                    row.title ? "text-muted-foreground" : "text-foreground/90 group-hover/suggestion:text-foreground"
+                    "truncate transition-colors",
+                    row.title ? "text-muted-foreground" : "text-foreground/90",
+                    "group-hover/suggestion:text-foreground"
                   )}
                 >
                   {row.text}
@@ -272,9 +294,8 @@ function CommandPanel({
             </span>
             <span
               className={cn(
-                "flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground opacity-60 transition",
-                "group-hover/suggestion:bg-background group-hover/suggestion:text-foreground group-hover/suggestion:opacity-100",
-                "group-focus-visible/suggestion:opacity-100 pointer-coarse:opacity-100"
+                "flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground opacity-0 transition",
+                "group-hover/suggestion:opacity-100 group-focus-visible/suggestion:opacity-100 pointer-coarse:opacity-100"
               )}
             >
               <CornerDownLeftIcon aria-hidden className="size-3" />
@@ -282,9 +303,13 @@ function CommandPanel({
             </span>
           </button>
         ))}
-        {more > 0 && <MoreRow more={more} onMore={onMore} />}
+        {more > 0 && (
+          <div className={CARD_OF_ROWS}>
+            <MoreRow more={more} onMore={onMore} />
+          </div>
+        )}
       </div>
-    </div>
+    </>
   )
 }
 

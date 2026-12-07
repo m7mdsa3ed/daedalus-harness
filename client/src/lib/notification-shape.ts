@@ -35,6 +35,8 @@ export interface NotificationShape {
   /** One notification per thread per kind: a replacement, never a pile. */
   tag: string
   sessionId?: string
+  /** An app path the click opens when there is no thread (a signal run). */
+  path?: string
   /** The agent is blocked on the user (a permission, a question) — the
       notification stays up until it is dealt with. Distinct from
       `openAction`: a finished turn has somewhere to go and no reason to nag. */
@@ -48,6 +50,7 @@ export function notificationOptions({
   body,
   tag,
   sessionId,
+  path,
   actionable = false,
   openAction = false,
 }: NotificationShape): NotificationOptions {
@@ -66,6 +69,6 @@ export function notificationOptions({
     // needs nothing of its own — pressing it is pressing the notification.
     ...(openAction ? { actions: [{ action: "open", title: "Open" }] } : {}),
     timestamp: Date.now(),
-    data: { sessionId },
+    data: { sessionId, path },
   }
 }

@@ -26,7 +26,7 @@ import { Empty } from "@/components/empty"
 import { Skeleton } from "@/components/ui/skeleton"
 import { McpIcon } from "@/components/entity-icon"
 import { mcpTint } from "@/components/tool-parts"
-import { Count, SectionHead, Segmented } from "@/components/settings/primitives"
+import { Block, Count, SectionHead, Segmented } from "@/components/settings/primitives"
 import type { PrefixItem, PromptParts } from "@daedalus/protocol"
 import { useMcpServers } from "@/lib/queries/catalog"
 import { useThreadCalls } from "@/lib/queries/model-calls"
@@ -199,19 +199,6 @@ function RankList({
   )
 }
 
-/** A card holding one block of the overview. */
-function Block({ title, hint, children, className }: { title: string; hint?: React.ReactNode; children: React.ReactNode; className?: string }) {
-  return (
-    <section className={cn("rounded-2xl bg-card p-4 text-card-foreground ring-1 ring-foreground/10", className)}>
-      <header className="mb-3 flex items-baseline justify-between gap-3">
-        <h3 className="text-sm font-medium">{title}</h3>
-        {hint && <p className="truncate text-xs text-muted-foreground">{hint}</p>}
-      </header>
-      {children}
-    </section>
-  )
-}
-
 /** An MCP server's face: its own mark on its tint, or a wrench for built-ins. */
 function ServerMark({ server, className }: { server: string | null; className?: string }) {
   const servers = useMcpServers()
@@ -298,7 +285,7 @@ function Overview({ calls, onTools }: { calls: ThreadCall[]; onTools: () => void
         {servers.length > 0 && (
           <Block
             title="Tools & MCP servers"
-            hint={
+            action={
               <button type="button" onClick={onTools} className="hover:text-foreground hover:underline">
                 Details
               </button>
@@ -1077,16 +1064,18 @@ export default function TracePanel({ thread, meta }: { thread: ThreadState; meta
   return (
     <div className="@container min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
       {storedError && <ErrorNote error={storedError} onRetry={() => void stored.refetch()} />}
-      <section className="space-y-3 rounded-2xl bg-card p-4 text-card-foreground ring-1 ring-foreground/10">
-        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span className="font-medium">This thread</span>
-          {door && (
-            <span className="flex min-w-0 items-center gap-1" title={DOOR_WORDS[door]}>
+      <Block
+        title="This thread"
+        action={
+          door && (
+            <span className="flex items-center gap-1" title={DOOR_WORDS[door]}>
               <CpuIcon className="size-3.5 shrink-0" />
-              <span className="truncate">via {door}</span>
+              via {door}
             </span>
-          )}
-        </div>
+          )
+        }
+      >
+        <div className="space-y-3">
         <ReadingHero
           value={formatTokens(billed.prompt + billed.output)}
           unit="tokens billed"
@@ -1108,14 +1097,11 @@ export default function TracePanel({ thread, meta }: { thread: ThreadState; meta
             {missing.length > 0 && ` Not visible: ${missing.join(", ")}.`}
           </p>
         )}
-      </section>
-      <section className="space-y-2 rounded-2xl bg-card p-4 text-card-foreground ring-1 ring-foreground/10">
-        <div className="flex items-baseline justify-between gap-2 text-xs">
-          <span className="font-medium text-muted-foreground">Every call</span>
-          <span className="text-muted-foreground">prompt sent, by cache · click one to open it</span>
         </div>
+      </Block>
+      <Block title="Every call" hint="Prompt sent, by cache. Click one to open it.">
         <CallChart calls={calls} drops={drops} openId={openId} onOpen={openCall} />
-      </section>
+      </Block>
       <ReadingTabs
         value={view}
         onChange={(id) => setView(id as View)}

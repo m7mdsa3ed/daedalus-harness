@@ -18,7 +18,7 @@ the title.
 | `@commit:<sha>` | Message, `--stat`, capped patch. |
 | `@branch:<name>`, `@tag:<name>` | Commits ahead of the base and the changed-file list. |
 | `@git:changes`, `@git:staged`, `@git:last-turn`, `@git:stash/N` | Working tree, index, what the agent wrote last turn, a stash. |
-| `@run:<id>` | A workflow, routine or scheduled run: status, per-step results, final output. |
+| `@run:<id>` | A workflow or scheduled run: status, per-step results, final output. |
 | `@kb:<id>` | A knowledge-base entry of this project. |
 | `@term:<id>`, `@term:last` | The output of a `!` command run in this project (the tail is kept when cut). |
 | `@mcp:<serverId>/<uri>` | A resource one of the thread's MCP servers serves, read at send. |
@@ -36,7 +36,7 @@ the title.
 4. The bubble folds each block back into a popover on its chip (`lib/mentions/context.ts`). The
    `<tasks>` block of `@KEY-12` is unchanged and still read.
 
-Expansion is client-triggered, so mentions typed into a routine, schedule or workflow prompt are not
+Expansion is client-triggered, so mentions typed into a signal, schedule or workflow prompt are not
 expanded. Moving it into `AcpBridge.prompt` would fix that but the transcript would then no longer
 hold what the agent was sent. Cross-project thread and commit mentions are allowed: there is one
 bearer scope.

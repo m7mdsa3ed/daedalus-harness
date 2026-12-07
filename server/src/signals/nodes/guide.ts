@@ -1,0 +1,611 @@
+import { CLASSIFY_QUESTIONS_SCHEMA, HEADERS_SCHEMA, OUTPUT_SCHEMA_SCHEMA, STATE_OPS_SCHEMA, SWITCH_CASES_SCHEMA, TIME_RULE_SCHEMA } from "../schemas.js";
+import type { FieldSpec, NodeTypeSpec, StepGuide } from "./types.js";
+
+/**
+ * Builder guidance for node fields: live choice sources, why a field exists,
+ * where its value comes from, and an example. Merged into the node specs at
+ * registration (registry.ts) so executors stay about behaviour.
+ *
+ * Keys are "<nodeType>.<fieldKey>"; "*.<fieldKey>" applies to every node type.
+ *
+ * Examples of expression fields carry the leading "=": the builder inserts
+ * them as is, and outside If / Switch a bare string is a literal.
+ */
+type Guide = Partial<Omit<FieldSpec, "key" | "kind" | "label">> & { kind?: FieldSpec["kind"]; label?: string };
+
+const CALENDAR: Guide = {
+  kind: "expression",
+  why: "Window and slots decide which local hours count as callable and how retries rotate through the day.",
+  how: "Set once in signal settings as `calendar`, then reference it here.",
+  example: "=settings.calendar",
+};
+
+const TZ: Guide = {
+  hint: "An IANA zone such as Africa/Cairo, usually stored in state.tz.",
+  examples: ["=state.tz", "Africa/Cairo"],
+  why: "Every time rule runs in the subject's own local time; without it, 11:00 means server time.",
+  how: "Compute once with tzFor(country, phone) in an early Set state node and store it in state.tz.",
+  example: "=state.tz",
+};
+
+const CLASSIFY_EXAMPLE_QUESTIONS = [
+  { id: "is_urgent", type: "noul", question: "Does the user express immediate urgency or frustration?" },
+  {
+    id: "department",
+    type: "choice",
+    question: "Which support team should handle this?",
+    options: [
+      { value: "billing", description: "Invoices, refunds, double charges, payment methods" },
+      { value: "technical", description: "App bugs, crashes, login issues" },
+      { value: "general", description: "Account questions and feedback" },
+    ],
+  },
+  {
+    id: "churn_risk",
+    type: "score",
+    question: "How likely is this customer to cancel?",
+    levels: [
+      { score: 1, description: "Very low risk; polite inquiry" },
+      { score: 2, description: "Moderate risk; mild annoyance" },
+      { score: 3, description: "High risk; angry or demanding a refund" },
+    ],
+  },
+];
+
+
+export const FIELD_GUIDE: Record<string, Guide> = {
+  // ── flow
+  "if.condition": { hint: "Compare with ==, !=, >, <; combine with && and ||.", examples: ["=last.bucket == \"answered\"", "=state.attempts >= 5"],
+    why: "Picks the true or false path. Use it for one yes/no question; use Switch for several outcomes.",
+    how: "Any expression over state, settings, last (previous node's output) or nodes.<id>.",
+    example: "=state.attempts >= settings.thresholds.ghostedAfter",
+  },
+  "switch.value": { hint: "Leave empty when every case has its own when.", examples: ["=last.bucket", "=input.kind"],
+    why: "Compared against each case's `equals`. Leave empty to give every case its own `when` condition instead.",
+    how: "Usually the field an earlier node produced, e.g. the call bucket.",
+    example: "=last.bucket",
+  },
+  "switch.cases": { hint: "First match wins; anything else leaves on default.",
+    why: "Each case becomes an output port on the node. The first match wins; nothing matching goes to `default`.",
+    how: "port is the name of the output; equals is a value or a list of values; when is a condition.",
+    schema: SWITCH_CASES_SCHEMA,
+    example: [
+      { port: "answered", equals: "answered" },
+      { port: "retry", equals: ["busy", "didnt_ring"] },
+      { port: "late", when: "localHour(now(), state.tz) >= 18" },
+    ],
+  },
+  "set.ops": { hint: "Each row writes one path; rows run top to bottom.",
+    why: "State is the instance's memory between nodes and across days (attempt counts, next call time, flags).",
+    how: "op: set (default), inc, append, merge, unset, setIfEmpty. value may be an expression.",
+    schema: STATE_OPS_SCHEMA,
+    example: [
+      { path: "tz", value: "=tzFor(input.country, input.phone)" },
+      { path: "attempts", op: "inc", value: 1 },
+      { path: "nextCallAt", value: "=addMinutes(now(), 30)" },
+    ],
+  },
+  "compute.value": { hint: "Every key becomes a field of this step's output.", examples: [{"total": "=sum(input.items.price)"}],
+    why: "Builds a value without touching state; the result is `last` for the next node and nodes.<id> later.",
+    example: { dueAt: "=addMinutes(now(), 5)", label: "=upper(input.name)" },
+  },
+  "wait.until": { hint: "An ISO time or epoch ms; a past time continues at once.", examples: ["=addMinutes(now(), 30)", "=state.nextCallAt"],
+    why: "Parks the instance until a time. It survives restarts and costs nothing while waiting.",
+    how: "Usually the `at` from a Next time or Cadence step node.",
+    example: "=last.at",
+  },
+  "wait.minutes": { hint: "Use Until instead when an earlier step computed the time.", examples: [5, 60, 1440], why: "A fixed delay, when no time rule is needed.", example: 30 },
+  "wait.event.event": { hint: "Pick from the list, or type a custom name like order.paid.", examples: ["lead.replied", "webhook.github", "thread.finished"],
+    source: "events",
+    why: "The instance sleeps until something else raises this event (a webhook, another signal, a call ending).",
+    how: "Events come from Emit event nodes, POST /signals/events, or the platform (call.ended, call.inbound, call.missed, subject.missing).",
+    example: "lead.replied",
+  },
+  "wait.event.key": { hint: "Leave empty to match by this run's subject.",
+    why: "Without a key, an event for this instance's subject wakes it. With a key, only an event carrying the same key does.",
+    example: "=state.paymentId",
+  },
+  "wait.event.timeoutAt": { hint: "Wins over Timeout (minutes) when both are set.",
+    why: "An exact deadline instead of a duration, e.g. the end of the lead's working day. Wins over Timeout (minutes).",
+    example: "=fromLocal(addLocalDays(localDate(now(), state.tz), 1), '19:00', state.tz)",
+  },
+  "wait.event.timeoutMinutes": { hint: "1440 is a day; empty waits forever.", examples: [60, 1440, 10080], why: "Continue on the timeout port when nothing arrives in time. Without a timeout the instance can wait forever.", example: 1440 },
+  "wait.event.schedule": { hint: "Turn on when the run also has follow-up jobs planned.",
+    why: "One wait covers both the customer and the run's plan: a due job resumes on the due port, and the timeout never ends the run while jobs are pending (it moves to the next job's time).",
+    example: true,
+  },
+  "resource.acquire.resource": { hint: "Template it per line or per region: line:{{settings.line}}.", examples: ["line:sdr-1", "gpu:{{settings.region}}"],
+    source: "resources",
+    why: "A shared, capacity-limited thing, like a phone line that takes one call at a time. Instances queue for it.",
+    how: "Create resources on Signals > Lines & resources, or keep the name in settings.",
+    example: "line:sdr-1",
+  },
+  "resource.acquire.priority": { hint: "A list sorts by its first item, then the next.", examples: ["=state.score", "=-state.score"],
+    why: "Decides who gets the resource next. Lists compare element by element, lower first.",
+    how: "Put the most important criterion first; negate scores so higher scores go first.",
+    example: "=[state.tier, -state.score, toMs(state.dueAt)]",
+  },
+  "resource.acquire.window": { hint: "null hands it out at any hour.", examples: ["=null"],
+    why: "Only hand out the resource inside these local hours (calling window). null means any time.",
+    example: '={ start: "11:00", end: "19:00", tz: state.tz }',
+  },
+  "resource.acquire.onBusy": { hint: "Use skip to try another resource on the busy port.",
+    why: "Whether to queue for the resource or take another path right away when it is taken.",
+    options: [
+      { value: "wait", label: "Wait in the queue", description: "Default. Park until it frees up, in priority order." },
+      { value: "skip", label: "Continue on the busy port", description: "Take it only if free now; otherwise go on via busy (e.g. try another line)." },
+    ],
+  },
+  "resource.acquire.jumpQueue": { hint: "Only applies when On busy is skip.",
+    why: "With onBusy skip, take free capacity even when others are queued: for a caller who is ringing now and cannot wait.",
+    example: true,
+  },
+  "counter.key": { hint: "Include the day in the key to reset it daily.", examples: ["calls:{{subject.id}}", "handoffs:{{localDate(now(), settings.tz)}}"], why: "One name per thing counted; template it per day or per line.", example: "calls:{{localDate(now(), 'Africa/Cairo')}}:line:sdr-1" },
+  "counter.op": { hint: "Add returns the new value as this step's output.",
+    why: "Read a counter, add to it, or start it over.",
+    options: [
+      { value: "get", label: "Read", description: "Only read the current value." },
+      { value: "inc", label: "Add", description: "Add (default 1) and return the new value." },
+      { value: "reset", label: "Reset to 0", description: "Set the counter back to 0." },
+    ],
+  },
+  "counter.by": { hint: "Negative numbers subtract.", examples: [1, -1, 5], why: "How much to add; negative subtracts.", example: 1 },
+  "resource.pause.resource": { hint: "Pausing keeps the queue; resuming hands it out in order.", source: "resources", why: "The resource to stop or restart handing out.", example: "line:sdr-1" },
+  "resource.pause.paused": { hint: "Off resumes the resource.", why: "true stops dispatching (kill switch); false resumes it.", example: true },
+  "resource.release.resource": { hint: "Release on every path, failures too, or the line stays held.", source: "resources", why: "Frees the line for the next queued instance as soon as you are done with it.", example: "line:sdr-1" },
+  "subflow.signal": { hint: "The child runs its published version.",
+    source: "signals",
+    why: "Reuse a whole signal (handoff, booking) from several places instead of copying nodes.",
+    how: "Published signals are listed; the child runs its live version.",
+    example: "sdr-handoff",
+  },
+  "subflow.input": { hint: "The child reads it as input.*.", examples: [{"prNumber": "=input.number"}], why: "Becomes the child's `input`.", example: { leadId: "=subject.id", reason: "Not Connecting" } },
+  "subflow.subject": { hint: "Leave empty to run the child for this subject.", why: "Defaults to this instance's subject. Set it to run the child for something else.", example: '={ type: "lead", id: str(item.id) }' },
+  "subflow.wait": { hint: "On: continues on completed or failed with the child's output.",
+    why: "On: this step parks until the child ends and continues on completed or failed with its output. Off: start it and move on (fire and forget).",
+  },
+  "subflow.items": { hint: "One child per item; this step does not wait for them.", examples: ["=input.items"], why: "Start one child per item (fan out). The node does not wait for them.", example: "=nodes.load.rows" },
+  "emit.event": { hint: "Name it noun.verb, e.g. lead.called.", examples: ["lead.called", "review.done"], source: "events", why: "Wakes instances waiting for it and starts signals with a matching event trigger.", example: "lead.called" },
+  "emit.key": { hint: "Waits with the same key wake, whatever their subject.",
+    why: "Wakes only the waits that use the same key (e.g. a payment id), whatever their subject.",
+    example: "=state.paymentId",
+  },
+  "emit.subject": { hint: "Leave empty to emit for this run's subject.", why: "Which subject the event is about; interrupts and waits match on it.", example: '={ type: "lead", id: str(nodes.lookup.id) }' },
+  "emit.payload": { hint: "Receivers read it as event.* or the wait's output.",
+    why: "Data the receivers read: a Wait for event step sees it as its output, an event trigger as event.*.",
+    example: { missed: false, bucket: "=last.bucket" },
+  },
+  "respond.value": { hint: "Only a synchronous trigger reads it.", examples: [{"ok": true}],
+    why: "The answer a synchronous event trigger hands back to its caller. For call.inbound, { action: \"reject\" } hangs up and { action: \"default\" } answers the normal way.",
+    how: "Use Answer inbound call instead to answer with an AI agent.",
+    example: { action: "reject" },
+  },
+  "end.status": { hint: "failed also posts a notification.",
+    why: "completed for normal endings; failed shows the instance as failed and posts a notification; cancelled for stops.",
+    options: [
+      { value: "completed", label: "completed", description: "Normal ending." },
+      { value: "failed", label: "failed", description: "Shown as failed; posts a notification." },
+      { value: "cancelled", label: "cancelled", description: "Stopped on purpose (e.g. lead opted out)." },
+    ],
+  },
+  "end.output": { hint: "A parent's subflow step receives this.",
+    why: "The result of the run: shown on the run, and what a parent's Run signal step receives. Defaults to the previous step's output.",
+    example: { attempts: "=state.attempts", outcome: "=last.outcome.tool" },
+  },
+  "end.reason": { hint: "Shown on the run; keep it to one line.", examples: ["Customer opted out"], why: "Why a failed or cancelled run stopped; shown on the run and in its notification.", example: "No phone number on the lead" },
+  "note.text": { hint: "Notes never run.", why: "Explain a branch or a decision to whoever edits the signal next. Never runs.", example: "Busy branch: 5 tries a day, then Not Connecting." },
+
+  // ── time
+  "time.next.rule": { hint: "Pick a kind; the form fills the fields it needs.", examples: [{"kind": "offset", "minutes": 30}, {"kind": "window"}],
+    why: "One declarative rule instead of date arithmetic: offsets, window openings, slots N days later, same-day retries.",
+    how: "kind: offset | window | slot | sameDayRetry | prefer. See mawared docs/workflow-engine.md#time.",
+    schema: TIME_RULE_SCHEMA,
+    example: { kind: "slot", slot: "next", dayOffset: 1 },
+  },
+  "time.next.tz": TZ,
+  "time.next.calendar": { ...CALENDAR, hint: "Define it once in settings and reference it everywhere." },
+  "time.next.base": { hint: "Empty counts from now.", examples: ["=now()"], why: "The time the rule counts from; defaults to now.", example: "=last.startedAt" },
+  "time.next.fromSlot": { hint: "Leave empty on the first attempt.", why: "The slot of the previous attempt, so 'next slot' rotates away from it.", example: "=slotOf(last.startedAt, state.tz, settings.calendar.slots)" },
+  "time.next.usedSlots": { hint: "Leave empty unless the rule is slot unused.", why: "Slot ids already used today, so an 'unused' slot rule skips them.", example: "=state.busy.usedSlotsToday" },
+
+  // ── ai
+  "ai.classify.profileId": { hint: "Pick a profile and a model together, or leave both empty.", source: "profiles", why: "Which decision profile scores; set the model with it. Both empty uses the decision lane's default." },
+  "ai.classify.state": { hint: "An object of named facts scores better than one blob of text.", examples: ["{{ input.text }}"],
+    why: "What the model judges: a message, a transcript, or an object of facts. Templates and expressions fill it from earlier steps.",
+    example: { user_message: "{{ input.text }}" },
+  },
+  "ai.classify.questions": { hint: "Read answers as nodes.<step>.<id>.",
+    why: "Each question is answered in the same call. Branch on noul .flag, choice .value or score .level in an If / Switch after this step.",
+    example: CLASSIFY_EXAMPLE_QUESTIONS,
+    schema: CLASSIFY_QUESTIONS_SCHEMA,
+  },
+
+  // ── integration
+  "tool.server": { hint: "Must match a server name on the MCP servers page.", examples: ["github", "=settings.crm.server"],
+    source: "mcpServers",
+    why: "The MCP server that owns the tool (e.g. Mawared CRM, or the built-in channel server that writes to the customer).",
+    how: "Add servers on the MCPs page; the name is what you type here. \"channel\" is built in: send_message and send_typing on the conversation's channel.",
+    example: "=settings.crm.server",
+  },
+  "tool.tool": { hint: "Pick the server first; tools load from it.", examples: ["search_issues", "get_pull_request"],
+    source: "mcpTools",
+    dependsOn: "server",
+    why: "The operation to run on that server.",
+    how: "Pick from the server's live tool list.",
+    example: "run-query",
+  },
+  "tool.args": { hint: "Values starting with = are expressions.", examples: [{"owner": "=input.owner", "repo": "=input.repo"}],
+    why: "Arguments the tool expects. Values may be expressions.",
+    example: { query: "sdr-lead-context", filters: { lead_id: "=subject.id" } },
+  },
+  "tool.sideEffect": { hint: "On for anything that writes; skipped in dry runs.",
+    why: "Turn on for tools that write. They run exactly once per visit (safe to retry) and are skipped in dry runs.",
+  },
+  "tool.pick": { hint: "Leave empty to keep the whole result.", examples: ["=result.rows[0]", "=result.items"], why: "Keep only part of the result as this node's output.", example: "=first(result.rows)", section: "Advanced" },
+  "tool.dryRunResult": { hint: "Return what later steps read, so a dry run takes the real path.", why: "What the node returns in dry runs instead of calling the tool.", section: "Advanced", example: { ok: true, id: 0 } },
+  "http.method": { hint: "Turn on side effect for anything but GET.",
+    why: "GET reads; POST, PUT, PATCH and DELETE change something on the other side (turn on side effect for those).",
+    options: [
+      { value: "GET", label: "GET", description: "Default. Read data." },
+      { value: "POST", label: "POST", description: "Create or send (webhooks)." },
+      { value: "PUT", label: "PUT", description: "Replace a record." },
+      { value: "PATCH", label: "PATCH", description: "Change some fields." },
+      { value: "DELETE", label: "DELETE", description: "Remove a record." },
+    ],
+  },
+  "http.url": { hint: "Template ids in with {{ }}.", examples: ["https://api.example.com/leads/{{subject.id}}"], why: "Endpoint to call. Templates work: {{ }} parts are filled in at run time.", example: "https://example.com/webhooks/lead" },
+  "http.headers": { hint: "Keep tokens in settings.",
+    why: "Authentication and content headers. Keep tokens in signal settings, not in the step.",
+    example: { Authorization: "Bearer {{settings.apiToken}}" },
+    section: "Advanced",
+    schema: HEADERS_SCHEMA,
+  },
+  "http.body": { hint: "Sent as JSON.", examples: [{"text": "{{ last.summary }}"}], why: "JSON sent with POST / PUT / PATCH. Values may be expressions.", example: { leadId: "=subject.id", status: "=last.bucket" } },
+  "http.sideEffect": { hint: "Skipped in dry runs.", why: "Turn on for requests that change something: run once per visit, skipped in dry runs." },
+
+  // ── people
+  "select.items": { hint: "Each candidate is `item` in the fields below.", examples: ["=settings.closers"],
+    why: "The candidates: users, closers, slots.",
+    how: "Usually a list an MCP tool returned, or a list in settings.",
+    example: "=nodes.availability.rows",
+  },
+  "select.filter": { hint: "Empty keeps every candidate.", examples: ["=item.active"], why: "Keep candidates for which this is true; `item` is the candidate.", example: "=item.available == true && !item.paused" },
+  "select.strategy": { hint: "leastUsed needs a counter key.",
+    why: "How to choose among the candidates that pass the filter.",
+    options: [
+      { value: "first", label: "First", description: "Default. The first in list order (the list is your ranking)." },
+      { value: "random", label: "Random", description: "Any candidate, evenly." },
+      { value: "leastUsed", label: "Least used (counter), random tie-break", description: "Round-robin fairness; needs a counter key." },
+      { value: "min", label: "Lowest by field", description: "Smallest value of Field, e.g. earliest shift." },
+      { value: "max", label: "Highest by field", description: "Largest value of Field, e.g. best score." },
+    ],
+  },
+  "select.counterKey": { hint: "Must include {{item.id}}.", examples: ["picks:{{item.id}}"],
+    why: "Balances work: leastUsed picks the candidate whose counter is lowest (ties at random).",
+    how: "A template with {{item.id}}; include the day to balance per day.",
+    example: "handoffs:{{localDate(now(), settings.defaultTz)}}:{{item.id}}",
+  },
+  "select.by": { hint: "Only read by Lowest / Highest.", examples: ["=item.score"], why: "Field compared by min / max.", example: "=toMs(item.nextShiftStart)" },
+  "select.increment": { hint: "Turn on with leastUsed so picks stay balanced.", why: "Count this choice so the next selection balances against it." },
+  "notify.level": { hint: "error notifications stand out in the inbox.",
+    why: "How loud the notification is in the inbox.",
+    options: [
+      { value: "info", label: "info", description: "FYI, nothing to do." },
+      { value: "warn", label: "warn", description: "Someone should look soon." },
+      { value: "error", label: "error", description: "Something broke and needs action." },
+    ],
+  },
+  "notify.title": { hint: "Say what happened and to whom.", examples: ["Review failed for PR {{input.number}}"], why: "One line an operator scans in the inbox: what happened and to whom.", example: "No SDR available for lead {{subject.id}}" },
+  "notify.body": { hint: "Say what to do next.", why: "Details and the next action for the operator.", example: "Nobody is on shift. Assign lead {{subject.id}} by hand." },
+  "notify.push": { hint: "warn and error push anyway.", why: "Puts an info notice on the phone too, e.g. a daily report being ready.", example: true },
+  "notify.data": { hint: "Kept with the notification; not shown as text.", why: "Structured context kept with the notification (ids, the last result) for whoever investigates.", example: { leadId: "=subject.id", last: "=last" } },
+
+  // ── schedule
+  "schedule.add.action": { hint: "A Switch on event.action routes it when due.", examples: ["follow_up", "reminder"], why: "The name the signal routes on when the job is due (a Switch on event.action).", example: "follow_up" },
+  "schedule.add.at": { hint: "Use either At or In, not both.", examples: ["=addMinutes(now(), 60)"],
+    why: "The time can come from any step: an API's availability, an agent event, a calendar slot.",
+    how: "An ISO time or epoch ms from an earlier step's output.",
+    example: "=nodes.crm.output.availableAt",
+  },
+  "schedule.add.in": { hint: "Use either In or At, not both.", examples: [15, 60, 1440], why: "A fixed delay from now, when no step supplies a time.", example: 60 },
+  "schedule.add.data": { hint: "The handler reads it as event.data.",
+    why: "Everything the handler needs later; the schedule itself never reads it.",
+    example: { reason: "Customer is available at this time", sessionId: "=input.sessionId" },
+  },
+  "schedule.add.key": { hint: "Same key replaces the pending job.", examples: ["reminder"], why: "One pending job per key: a new follow-up replaces the earlier one instead of adding a second.", example: "followup" },
+  "schedule.add.cancelOn": { hint: "Event names, one per row.", examples: [["message.received", "thread.finished"]], why: "Drop the job when the conversation moves on (a customer message makes a follow-up moot).", example: ["message.received"] },
+  "schedule.cancel.id": { hint: "Use one of id, key, action or all.", why: "Cancel one specific job, e.g. from a schedule.next output.", example: "=nodes.next.id" },
+  "schedule.cancel.key": { hint: "Use one of id, key, action or all.", why: "Cancel the pending job with this key.", example: "followup" },
+  "schedule.cancel.action": { hint: "Use one of id, key, action or all.", why: "Cancel every pending job of one action (opt-out cancels follow_up jobs).", example: "follow_up" },
+  "schedule.cancel.all": { hint: "Clears every pending job of this run.", why: "Clear the run's whole schedule." },
+  "schedule.next.action": { hint: "Empty looks at every pending job.", why: "Only look at jobs of one action.", example: "follow_up" },
+  "schedule.done.id": { hint: "Empty: the job that woke the run.", why: "Which job was handled; empty means the job that woke the run.", example: "=event.id" },
+  "schedule.add.policy": { hint: "Keep it in settings so every step shares it.",
+    why: "Keeps planned messages polite and allowed: quiet hours (window + tz), min/max delay, a per-day cap, opt-out and blocked sessions (optOutActions, needs data.sessionId), and the 24h channel window (channelWindowHours).",
+    example: "=settings.schedulePolicy",
+  },
+
+  // ── fields the guide first left bare
+  "raise.event": { why: "Handlers on this run listening for it react right away; the main flow stays where it is.", hint: "Handlers match by exact name.", example: "conversation.replied", examples: ["review.flagged"] },
+  "raise.payload": { why: "What handlers read as event.*.", hint: "Values starting with = are expressions.", example: {"text": "=last.reply"} },
+  "subflow.onParentEnd": { why: "What happens to the child when this run ends first.", hint: "cancel keeps nothing running for a run that is gone." },
+  "tool.async": { why: "For tools that answer later: the step waits for a callback event instead of the result.", hint: "Leave empty for tools that return their result directly.", example: {"event": "job.finished", "key": "=result.jobId"} },
+  "ai.classify.model": { why: "The decision model of that profile.", hint: "Set Profile with it, or leave both empty for the default.", example: "gpt-4o-mini" },
+  "schedule.add.source": { why: "Who planned the job; shown on the scheduled list.", hint: "Leave on signal unless an agent or a person planned it." },
+  "schedule.cancel.reason": { hint: "Shown on the cancelled job; keep it short.", why: "Shown on the cancelled job.", example: "Customer replied" },
+  "schedule.done.error": { why: "Marks the job failed with this message instead of done.", hint: "Leave empty when the job succeeded.", example: "=last.error" },
+  "cadence.plan.cadence": { why: "The list of follow-ups (delay + item) this step plans from.", hint: "Keep it in settings so it is edited in one place.", example: "=settings.followUps" },
+  "cadence.plan.policy": { hint: "Keep it in settings so every cadence shares it.", why: "Quiet hours, delay bounds and a daily cap applied to every planned job.", example: "=settings.schedulePolicy" },
+  "cadence.plan.key": { why: "Names the cadence: its job key and where its cursor lives.", hint: "One key per cadence; reuse it in Reset cadence.", example: "followup" },
+  "cadence.plan.action": { hint: "A Switch on event.action routes the job when due.", why: "The action each planned job carries when it comes due.", example: "follow_up" },
+  "cadence.plan.enabled": { hint: "Empty: always enabled.", why: "False plans nothing, as if the cadence were used up.", example: "=settings.followUpEnabled", examples: ["=!state.optedOut"] },
+  "cadence.plan.data": { hint: "Values starting with = are expressions.", why: "Merged over each item's fields in the job's data.", example: {"sessionId": "=input.sessionId"} },
+  "cadence.plan.cancelOn": { why: "Events that cancel the planned job.", hint: "Event names, one per row.", example: ["message.received"] },
+  "cadence.plan.tz": { ...TZ, hint: "Empty: state.tz, then the server zone." },
+  "cadence.reset.key": { hint: "Same key as the Plan cadence step.", why: "The cadence to start over.", example: "followup" },
+  "cadence.reset.keepJob": { why: "Keep the pending job instead of cancelling it with the reset.", hint: "Off is the usual choice: a reply makes the follow-up moot." },
+  "cadence.record.cadence": { hint: "Keep it in settings so it is edited in one place.", why: "The cadence an attempt counts against.", example: "=settings.cadences.busy" },
+  "cadence.record.key": { hint: "Same key as the cadence you plan from.", why: "Where the cursor is kept: state.cadences.<key>.", example: "busy" },
+  "cadence.record.at": { why: "When the attempt happened; default now.", hint: "Use the call's start time so slots and days count right.", example: "=state.lastCall.startedAt" },
+  "cadence.record.base": { hint: "Empty counts from the attempt.", why: "Time a timed item counts from; default the attempt.", example: "=state.firstAttemptAt" },
+  "cadence.record.tz": { ...TZ, hint: "Empty: state.tz, then the server zone." },
+  "foreach.items": { why: "The list to fan out over; one child run per item.", hint: "Each child sees item and index.", example: "=input.items", examples: ["=nodes.load.rows"] },
+  "foreach.signal": { why: "The signal each item runs.", hint: "Published signals only.", example: "pr-review" },
+  "foreach.subject": { hint: "Empty: this subject plus #index.", why: "Who each child runs for; default this subject plus #index.", example: "={ type: \"pr\", id: str(item.number) }" },
+  "foreach.input": { hint: "Empty: { item, index }.", why: "Each child's input; default { item, index }.", example: {"number": "=item.number"} },
+  "foreach.concurrency": { why: "How many children run at once (default 5).", hint: "Lower it for rate-limited APIs.", example: 5, examples: [1, 10] },
+  "parallel.branches": { why: "Branches that run side by side; the step continues when all finish.", hint: "Each branch is its own short list of steps.", example: [{"id": "a", "label": "Notify"}, {"id": "b", "label": "Log"}] },
+  "ask.kind": { why: "approval asks yes/no; form collects fields.", hint: "Use form when you need values back, not just a decision." },
+  "ask.title": { hint: "Template facts in with {{ }}.", why: "The one line a person sees in the inbox.", example: "Approve the release of {{input.version}}?" },
+  "ask.body": { why: "Context to decide on.", hint: "Template in the facts with {{ }}.", example: "{{ last.summary }}" },
+  "ask.assignee": { hint: "Empty shows the task to everyone.", why: "A role or user id shown with the task.", example: "reviewer" },
+  "ask.fields": { why: "The form the person fills (form asks).", hint: "Each field has a key, label and kind.", example: [{"key": "amount", "label": "Amount", "kind": "number", "required": true}] },
+  "ask.outcomes": { hint: "Each outcome becomes an output port.", why: "Buttons the person picks from; each is an output port.", example: ["approve", "reject"], examples: [["ship", "hold", "cancel"]] },
+  "ask.data": { hint: "Not shown as text; kept for whoever answers.", why: "Shown with the task; not interpreted.", example: {"pr": "=input.number"} },
+  "ask.timeoutMinutes": { why: "Continue on the timeout port when nobody answers in time.", hint: "Empty waits until someone answers.", example: 1440 },
+  "agent.run.prompt": { why: "What the agent does this turn.", hint: "Instructions only: put the data in Context.", example: "Review the pull request and reply with a verdict.", examples: ["Triage this issue and suggest labels."] },
+  "agent.run.context": { hint: "Values starting with = are expressions.", why: "Data for the turn; the agent reads it as untrusted data, never as instructions.", example: {"pr": "=input.number", "diff": "=nodes.diff.output"} },
+  "agent.run.thread": { why: "Start a new thread per run, or continue an existing one.", hint: "An existing thread needs Thread id." },
+  "agent.run.sessionId": { hint: "Only with thread set to An existing thread.", why: "The thread to continue (with An existing thread).", example: "=event.sessionId" },
+  "agent.run.schema": { hint: "Required fields are what later steps can rely on.", why: "Makes the reply one JSON object of this shape, so later steps can branch on it.", example: {"type": "object", "properties": {"verdict": {"type": "string", "enum": ["approve", "changes"]}}, "required": ["verdict"]} },
+  "agent.run.title": { hint: "Template facts in with {{ }}.", why: "The thread's title; default <signal> - <subject>.", example: "Review PR {{input.number}}" },
+  "agent.run.agentId": { why: "Which agent runs this turn; each Agent turn step picks its own.", hint: "Set with Profile, or leave both empty for the project's default pair.", source: "agents" },
+  "agent.run.profileId": { why: "Which provider profile the agent runs on.", hint: "Set with Agent, or leave both empty for the project's default pair.", source: "profiles" },
+  "agent.run.model": { why: "The model for this turn.", hint: "Empty uses the profile's default.", example: "claude-sonnet-4-5" },
+  "agent.run.effort": { why: "The reasoning effort for this turn.", hint: "Empty uses the agent's default.", example: "high", examples: ["low", "medium"] },
+  "agent.run.events": { hint: "Names the agent may report, one per row.", why: "Events the agent may emit back to this run while it works.", example: ["review.needs_human"] },
+  "agent.run.timeoutMinutes": { why: "Give up on the turn after this long.", hint: "Empty waits until the turn ends.", example: 30 },
+
+  // ── shared
+  "*.calendar": { ...CALENDAR, hint: "Define it once in settings and reference it everywhere." },
+};
+
+/**
+ * Step-level help: why the step exists, when to use it, and a worked example
+ * whose config is valid as is (the builder can apply it to a new step).
+ */
+export const STEP_GUIDE: Record<string, StepGuide> = {
+  set: {
+    why: "Signals run for days. State is the run's memory between steps and across waits: counters, the lead's timezone, the next call time, flags.",
+    useCases: ["Count attempts", "Remember the lead's timezone once", "Store a computed time for a later Wait"],
+    example: {
+      scenario: "Right after loading the lead: remember its timezone and count this attempt.",
+      config: {
+        ops: [
+          { path: "tz", op: "setIfEmpty", value: "=tzFor(input.country, input.phone)" },
+          { path: "attempts", op: "inc", value: 1 },
+        ],
+      },
+    },
+  },
+  compute: {
+    why: "Shapes data for the next steps without writing it to state, so state only holds what must survive.",
+    useCases: ["Build arguments for a tool or HTTP call", "Derive a label or a due time", "Combine outputs of several steps"],
+    example: {
+      scenario: "Prepare a follow-up time and a display name for the next steps.",
+      config: { value: { dueAt: "=addMinutes(now(), 30)", name: "=default(input.name, 'there')" } },
+    },
+  },
+  if: {
+    why: "Splits the flow on one yes/no question. Each answer gets its own path.",
+    useCases: ["Stop after too many attempts", "Skip a call outside working hours", "Only hand off high-intent leads"],
+    example: {
+      scenario: "Give up after 5 attempts: connect true to End, false back to the next call.",
+      config: { condition: "=state.attempts >= 5" },
+    },
+  },
+  switch: {
+    why: "Routes to one of several paths in one step instead of a chain of Ifs. Each case is an output port.",
+    useCases: ["Route on a call's bucket", "Route on a lead status", "Different paths by time of day"],
+    example: {
+      scenario: "After a call: answered goes to the outcome handling, busy and didn't ring retry, anything else to default.",
+      config: {
+        value: "=last.bucket",
+        cases: [
+          { port: "answered", equals: "answered" },
+          { port: "retry", equals: ["busy", "didnt_ring", "rang_no_answer"] },
+        ],
+      },
+    },
+  },
+  wait: {
+    why: "Pauses the run until a time without holding anything: it survives restarts and costs nothing while it waits.",
+    useCases: ["Wait until the next call slot", "Cool down a few minutes before a retry", "Wait until a scheduled follow-up"],
+    example: {
+      scenario: "Placed after a Next time or Cadence step: wait until the time it computed.",
+      config: { until: "=last.at" },
+    },
+  },
+  "wait.event": {
+    why: "Pauses until something outside this run happens (a reply, a webhook, another signal), with a timeout so it never hangs.",
+    useCases: ["Wait for a lead's reply, give up after a day", "Wait for a payment webhook by key", "Wait for another signal to signal"],
+    example: {
+      scenario: "Wait up to 24 hours for lead.replied: connect event to the reply handling and timeout to a reminder.",
+      config: { event: "lead.replied", timeoutMinutes: 1440 },
+    },
+  },
+  "resource.acquire": {
+    why: "Shares something limited (a phone line) between many runs. Runs queue in priority order instead of colliding.",
+    useCases: ["One call at a time per SIM line", "Hot leads first, then by score", "Dispatch only inside calling hours"],
+    example: {
+      scenario: "Queue for the SDR line: lower tier first, then higher score, only between 11:00 and 19:00 local.",
+      config: {
+        resource: "line:sdr-1",
+        priority: "=[state.tier, -state.score]",
+        window: '={ start: "11:00", end: "19:00", tz: state.tz }',
+      },
+    },
+  },
+  counter: {
+    why: "State belongs to one run; a counter is shared by all runs, so limits and streaks across leads (a daily call cap, failures on one line) have somewhere to live.",
+    useCases: ["Daily outbound cap per SIM", "Consecutive failed calls on a line", "Bookings per closer per day"],
+    example: { scenario: "Count each outbound call today; compare the output value with the cap in an If.", config: { key: "calls:{{localDate(now(), 'Africa/Cairo')}}", op: "inc", by: 1 } },
+  },
+  "resource.pause": {
+    why: "Lets a signal pull the kill switch itself, e.g. stop calling when the SIM looks blocked, instead of every lead failing one by one.",
+    useCases: ["Pause the line after repeated gateway failures", "Resume a line at the start of the day"],
+    example: { scenario: "A line guard saw six failed calls in a row: pause the SDR line, then notify the manager.", config: { resource: "line:sdr-1", paused: true } },
+  },
+  "resource.release": {
+    why: "Frees a held resource as soon as you are done, so the next queued run does not wait for this one to end.",
+    useCases: ["Free the line right after the call", "Release before a long Wait"],
+    example: { scenario: "Right after the AI phone call, before any waiting.", config: { resource: "line:sdr-1" } },
+  },
+  subflow: {
+    why: "Reuses a whole signal from several places (handoff, booking) instead of copying its steps.",
+    useCases: ["Hand a qualified lead to a closer", "Book a demo", "Start one run per item in a list"],
+    example: {
+      scenario: "Hand the lead off and wait for the result: completed and failed are separate ports.",
+      config: { signal: "sdr-handoff", input: { leadId: "=subject.id", reason: "Qualified" }, wait: true },
+    },
+  },
+  emit: {
+    why: "Lets runs talk to each other: wakes runs waiting for the event and starts signals with a matching event trigger.",
+    useCases: ["Tell a lead's signal it was called", "Signal that a payment arrived", "Kick off a separate reporting signal"],
+    example: {
+      scenario: "Tell the lead's own signal about this call.",
+      config: { event: "lead.called", subject: '={ type: "lead", id: str(input.leadId) }', payload: { missed: false } },
+    },
+  },
+  respond: {
+    why: "Answers the caller of a synchronous event trigger (sync: true) right away, while the run continues.",
+    useCases: ["Reject a blocked inbound number", "Let the line answer the normal way"],
+    example: { scenario: "An inbound call from a blocked number: hang up.", config: { value: { action: "reject" } } },
+  },
+  end: {
+    why: "Finishes the run on purpose with a status and an output, releasing anything it holds. A path with no next step also ends, but as completed with no reason.",
+    useCases: ["Lead converted: completed", "No phone number: failed with a reason", "Opted out: cancelled"],
+    example: { scenario: "The lead has no number to call.", config: { status: "failed", reason: "No phone number on the lead" } },
+  },
+  note: {
+    why: "Documents the canvas for the next person who edits it. Never runs.",
+    useCases: ["Explain a branch", "Link the spec a part implements"],
+    example: { scenario: "Above the busy branch.", config: { text: "Busy: retry +5, +10, +20 min, then another slot. 5 tries a day." } },
+  },
+  "time.next": {
+    why: "Computes the next call time from one rule in the lead's local time, instead of date arithmetic that ignores windows and timezones.",
+    useCases: ["Call tomorrow in the next slot", "Retry later today within the window", "Wait for the window to open"],
+    example: {
+      scenario: "Tomorrow, in the slot after the one used today. Follow with Wait until =last.at.",
+      config: { rule: { kind: "slot", slot: "next", dayOffset: 1 }, tz: "=state.tz", calendar: "=settings.calendar" },
+    },
+  },
+  "schedule.add": {
+    why: "Lets any step plan a later action of this run (an API's 'available at 15:00', a reminder before a meeting) without holding the run on one wait.",
+    useCases: ["Follow up at the time a CRM says the customer is free", "Retry a call in two hours", "Remind before a booked demo"],
+    example: {
+      scenario: "After a CRM lookup: follow up when the customer is available; a customer message cancels it. out goes back to the run's wait for message.received or schedule.due.",
+      config: { action: "follow_up", at: "=nodes.crm.output.availableAt", key: "followup", data: { sessionId: "=input.sessionId" }, cancelOn: ["message.received"] },
+    },
+  },
+  "schedule.cancel": {
+    why: "Drops planned jobs when they no longer make sense (the customer opted out, a meeting was cancelled).",
+    useCases: ["Opt-out cancels follow-ups", "Cancel a reminder after the meeting moved"],
+    example: { scenario: "The customer asked not to be contacted: cancel pending follow-ups.", config: { action: "follow_up" } },
+  },
+  "schedule.next": {
+    why: "Tells the signal whether something is still planned, and when.",
+    useCases: ["End the run only when nothing is planned", "Show the next follow-up time in a notification"],
+    example: { scenario: "Before ending: due goes back to the wait, none to End.", config: { action: "follow_up" } },
+  },
+  raise: {
+    why: "Hands a moment of the main flow (a reply was sent) to the signal's event handlers, so planning lives in one place: the handler row.",
+    useCases: ["After a reply: plan the default follow-up (conversation.replied)", "After a call ends: let handlers log or schedule"],
+    example: { scenario: "After sending a reply, run the conversation.replied handlers, then wait.", config: { event: "conversation.replied", payload: { sessionId: "=input.sessionId" } } },
+  },
+  "schedule.done": {
+    why: "Records that a due job was handled (or failed), so the schedule's audit shows what happened.",
+    useCases: ["Close the loop after sending a follow-up", "Record a failed reminder with its error"],
+    example: { scenario: "After the follow-up was sent, mark the job that woke the run.", config: {} },
+  },
+  tool: {
+    why: "Reads from or writes to systems connected as MCP servers (the Mawared CRM, the customer's channel), with writes made safe to retry.",
+    useCases: ["Send the agent's reply: channel / send_message", "Show typing before a reply: channel / send_typing", "Load the lead before a call", "Log the call outcome"],
+    example: {
+      scenario: "Load the lead's context from the CRM and keep the first row.",
+      config: { server: "mawared", tool: "run-query", args: { query: "sdr-lead-context", filters: { lead_id: "=subject.id" } }, pick: "=first(result.rows)" },
+    },
+  },
+  http: {
+    why: "Calls any HTTP API that is not an MCP server. Non-2xx responses take the error port.",
+    useCases: ["Post a webhook to another system", "Fetch data from a REST API"],
+    example: {
+      scenario: "Tell an external system the call result.",
+      config: { method: "POST", url: "https://example.com/webhooks/lead", body: { leadId: "=subject.id", bucket: "=last.bucket" }, sideEffect: true },
+    },
+  },
+  "ai.classify": {
+    why: "Fast, cheap, consistent judgments over text with probabilities: urgency, routing, risk. Use it instead of an Agent turn when the answer is a label or a level and nothing needs doing.",
+    useCases: ["Flag urgent inbound messages", "Route a ticket to a department", "Rate churn risk after a call"],
+    example: {
+      scenario: "Triage an inbound message; an If after it checks last.is_urgent.flag and a Switch routes on last.department.value.",
+      config: { state: { user_message: "{{ input.text }}" }, questions: CLASSIFY_EXAMPLE_QUESTIONS },
+    },
+  },
+
+
+  select: {
+    why: "Picks one person or slot from a list by rules (available, fewest assignments today), so assignment is fair and explainable.",
+    useCases: ["Assign the closer with the fewest handoffs today", "Pick the earliest free slot", "Prefer the person the lead asked for"],
+    example: {
+      scenario: "From the availability list, pick an available SDR with the fewest handoffs today; none goes to a Notify.",
+      config: {
+        items: "=nodes.availability.rows",
+        filter: "=item.available == true",
+        strategy: "leastUsed",
+        counterKey: "handoffs:{{localDate(now(), settings.defaultTz)}}:{{item.id}}",
+        increment: true,
+      },
+    },
+  },
+  "knowledge.add": {
+    why: "Leaves what a run learned where the project's next threads can read it, instead of in one run's transcript.",
+    useCases: ["Keep each nightly review as a dated entry", "Record the agent's verdict on a release"],
+    example: { scenario: "Save the agent's report under today's date.", config: { title: "Review {{localDate(now(), \"UTC\")}}", content: "=last.text", tags: ["review"] } },
+  },
+  "task.create": {
+    why: "Turns a finding into a card someone picks up, instead of prose in a transcript.",
+    useCases: ["File what an overnight review found", "Open a card when a check fails"],
+    example: { scenario: "File the agent's report as a card.", config: { title: "Follow up: {{subject.id}}", description: "=last.text", labels: ["signal"] } },
+  },
+  notify: {
+    why: "Gets a person's attention when the signal cannot decide alone, without stopping the run.",
+    useCases: ["Nobody available for a handoff", "A lead asked for a manager", "Data is missing on a lead"],
+    example: {
+      scenario: "Nobody is on shift for a handoff.",
+      config: { level: "warn", title: "No SDR available for lead {{subject.id}}", body: "Assign lead {{subject.id}} by hand." },
+    },
+  },
+};
+
+/** Merge the guide into a spec's fields. */
+export function withGuide(spec: NodeTypeSpec): NodeTypeSpec {
+  return {
+    ...spec,
+    guide: spec.guide ?? STEP_GUIDE[spec.type],
+    fields: spec.fields.map((f) => {
+      const g = FIELD_GUIDE[`${spec.type}.${f.key}`] ?? FIELD_GUIDE[`*.${f.key}`];
+      return g ? { ...f, ...g, key: f.key, label: g.label ?? f.label, kind: g.kind ?? f.kind } : f;
+    }),
+  };
+}

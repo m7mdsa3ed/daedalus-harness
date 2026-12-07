@@ -99,7 +99,7 @@ export function AgentsIndicator({ thread }: { thread: ThreadState }) {
           <Button
             variant="ghost"
             size="icon-xs"
-            className={cn(READING_TRIGGER, "text-primary hover:text-primary")}
+            className={cn(READING_TRIGGER, "text-muted-foreground hover:text-foreground")}
             title={`${label} — ${agents.map(agentTitle).join(", ")}`}
             aria-label={label}
           >

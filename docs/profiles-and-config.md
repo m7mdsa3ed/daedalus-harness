@@ -205,7 +205,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
     2. **`flushStagedNow` takes it outright**, from the two doors a turn can start at.
        `prompt` flushes before it starts a turn, so nothing runs on settings the user has
        moved off — it is the door every turn comes through (the socket's send, the scheduler,
-       routines, autonomy). **`resumeTurn`** is the second: Continue on a held turn, which is
+       signals, autonomy). **`resumeTurn`** is the second: Continue on a held turn, which is
        the hold's own promise — it exists because a failed turn waits for a model change and
        a resume — and without it a user who changed the model and pressed Continue rather
        than typing would watch the patch sit there while the turn ran on the settings they had
@@ -328,7 +328,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   from `turn_started`. It hooks `AcpBridge.settleTurn` → `host.onTurnSettled`, after
   `turn_ended` is journaled, and only after a turn that ended **cleanly or was stopped by a
   person**: a failure, and any cancel that is not the reader's Stop (a deadline, a hold given
-  up on, a routine), parks the queue on the shelf (`stopReason: "cancelled"` is a *success* on
+  up on, a signal step), parks the queue on the shelf (`stopReason: "cancelled"` is a *success* on
   the wire, which is why the bridge reads it now). A Stop (`SessionQueue.stop` →
   `bridge.cancel({drainQueue:true})`) ends the turn the rows were waiting for, so its settle
   drains them oldest first like a clean end — after the reclaim took the newest back, and

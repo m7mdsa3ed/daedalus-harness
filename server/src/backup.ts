@@ -2,7 +2,6 @@ import { and, eq, getTableColumns, inArray, isNull, ne, sql, type SQL } from "dr
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { commandFromPrompt } from "./legacy-prompts.js";
-import { routineFromScheduled } from "./scheduled-migration.js";
 import {
   agentOptions as agentOptionsTable,
   USAGE_KINDS,
@@ -22,9 +21,8 @@ import {
   projectSpaces as projectSpacesTable,
   projects as projectsTable,
   pushTokens as pushTokensTable,
-  routineRuns as routineRunsTable,
-  routineTriggers as routineTriggersTable,
-  routines as routinesTable,
+  signals as signalsTable,
+  signalVersions as signalVersionsTable,
   sessionEvents as eventsTable,
   sessionQueue as queueTable,
   sessions as sessionsTable,
@@ -50,19 +48,20 @@ import {
   searchProviders as searchProvidersTable,
   themes as themesTable,
   type NameValue,
-  type RoutineBody,
 } from "./db/index.js";
-import type { AutonomyPolicy } from "./autonomy.js";
+import type { NotificationRef } from "./protocol.js";
+import { ASK_EVERYTHING, type AutonomyPolicy } from "./autonomy.js";
 import { SESSION_LINKS, emptyLinks, readLinks, writeLinks, type LinkSet, type Tx } from "./db/links.js";
 /* A project's start defaults are folded into the row on the wire and written
    back through the same mapping the route uses, so the bundle and the API
    cannot disagree about which column a field lives in. */
 import { projectDefaultsColumns, projectDefaultsOf, withoutDefaults } from "./projects.js";
 import { suggestKindsOf } from "./personas.js";
-/* The routine link descriptor lives with the engine rather than in db/links.ts
-   — see the note there. It is imported for its links exactly as
-   SESSION_LINKS is used above. */
-import { ROUTINE_LINKS } from "./routines.js";
+import { SIGNAL_LINKS } from "./db/links.js";
+import { routineToSignal, type RoutineBodyLike, type RoutineLike, type RoutineTriggerLike } from "./signals/from-routine.js";
+import { newId } from "./signals/service.js";
+import { validateDefinition } from "./signals/validate.js";
+import { applyLegacyPair, type LegacySignalPair } from "./signals/legacy-pair.js";
 import { readWebSearch, saveWebSearch, type WebSearchConfig } from "./config.js";
 import { writeModelPromptsLibrary } from "./model-prompts.js";
 import { ensureDefaultBoard, reconcileTaskStatuses } from "./boards.js";
@@ -604,11 +603,9 @@ const WfSavedRow = z.object({
   updatedAt: int,
 });
 
-/* Routines and their two children (routines.ts). A routine is a root: nothing
-   in the bundle points at it, and its project/profile/agent ids are
-   deliberately not foreign keys, so a routine whose project the bundle does not
-   carry still restores — "this routine's project no longer exists" is a
-   sentence the UI can say, where a dropped row is not. */
+/* Routines and their two children, as a bundle written before routines were
+   removed carries them. Read only: the import converts each routine into a
+   signal (`routineToSignal`) and restores no routine row. */
 const RoutineRow = z.object({
   id: str.min(1),
   name: str,
@@ -628,7 +625,7 @@ const RoutineRow = z.object({
      OPTIONAL in zod — a bundle missing one would parse here and then fail the
      insert, taking the whole transaction down instead of answering 400 at the
      boundary. */
-  body: z.custom<RoutineBody>((v) => v !== null && typeof v === "object"),
+  body: z.custom<RoutineBodyLike>((v) => v !== null && typeof v === "object"),
   output: z.record(str, z.unknown()).nullish(),
   onFinish: z.array(json).default([]),
   overlap: z.enum(["skip", "queue"]).default("skip"),
@@ -651,6 +648,54 @@ const RoutineRow = z.object({
   mcpServerIds: z.array(str).default([]),
   skillIds: z.array(str).default([]),
   commandIds: z.array(str).default([]),
+});
+
+/* Signals (signals/): the definition and what it was published as, and nothing
+   live. A run, its mailbox, jobs, asks and the event log are this install's
+   moment and do not restore into another; a restored active signal starts
+   fresh from its triggers. Webhook credentials live on `signal_trigger_state`
+   and are not carried: a restore mints new ones. */
+const SignalRow = z.object({
+  id: str.min(1),
+  slug: str.min(1),
+  name: str,
+  description: str.default(""),
+  details: str.default(""),
+  status: z.enum(["draft", "active", "paused", "dry_run", "draining"]).default("draft"),
+  draft: z.record(str, z.unknown()),
+  settings: z.record(str, z.unknown()).default({}),
+  activeVersionId: optStr,
+  projectId: str,
+  /* A backup from before the pair moved onto the Agent turn steps: read, then
+     written onto those steps on import (`applyLegacyPair`), never stored. */
+  profileId: optStr,
+  agentId: optStr,
+  model: optStr,
+  effort: optStr,
+  configChoices: z.record(str, z.union([str, z.boolean()])).optional(),
+  autonomy: z.custom<AutonomyPolicy>((v) => v !== null && typeof v === "object"),
+  /* Carried as it was, for the reason a routine's is: it is what unlocks a blanket allow. */
+  dryRunCompleted: z.boolean().default(false),
+  createdAt: int,
+  updatedAt: int,
+  mcpServerIds: z.array(str).default([]),
+  skillIds: z.array(str).default([]),
+  commandIds: z.array(str).default([]),
+});
+
+function legacyPairOf(s: z.infer<typeof SignalRow>): LegacySignalPair | null {
+  if (!s.profileId || !s.agentId) return null;
+  return { profileId: s.profileId, agentId: s.agentId, model: s.model ?? undefined, effort: s.effort ?? undefined, configChoices: s.configChoices };
+}
+
+const SignalVersionRow = z.object({
+  id: str.min(1),
+  signalId: str.min(1),
+  version: int,
+  definition: z.record(str, z.unknown()),
+  settings: z.record(str, z.unknown()).default({}),
+  note: str.default(""),
+  createdAt: int,
 });
 
 const RoutineTriggerRow = z.object({
@@ -693,7 +738,7 @@ const RoutineRunRow = z.object({
       not a foreign key precisely so that deleting a thread does not delete the
       history of the run that made it. */
   sessionId: optStr,
-  source: z.enum(["schedule", "api", "git", "manual", "routine"]),
+  source: z.enum(["schedule", "api", "git", "manual", "routine", "signal"]),
   payload: optStr,
   dryRun: z.boolean().default(false),
   status: z.enum(["running", "completed", "failed", "blocked", "skipped"]),
@@ -883,10 +928,16 @@ const PushTokenRow = z.object({ token: str.min(1), createdAt: int });
 
 const NotificationRow = z.object({
   id: str.min(1),
-  kind: z.enum(["permission", "question", "turn_finished", "turn_failed"]),
+  kind: z.enum(["permission", "question", "turn_finished", "turn_failed", "signal"]),
+  /* A backup from before the inbox was polymorphic has neither: a thread notice. */
+  source: z.enum(["thread", "signal"]).default("thread"),
+  level: z.enum(["info", "warn", "error"]).nullish(),
+  title: optStr,
   sessionId: optStr,
   threadTitle: optStr,
   body: optStr,
+  ref: z.custom<NotificationRef>((v) => v !== null && typeof v === "object").nullish(),
+  data: z.unknown().optional(),
   read: z.boolean().default(false),
   createdAt: int,
 });
@@ -935,9 +986,12 @@ export const BundleSchema = z.object({
   wfRuns: z.array(WfRunRow).default([]),
   wfEvents: z.array(WfEventRow).default([]),
   wfSaved: z.array(WfSavedRow).default([]),
+  /** Legacy keys (bundles written while routines existed): converted to signals on import. */
   routines: z.array(RoutineRow).default([]),
   routineTriggers: z.array(RoutineTriggerRow).default([]),
   routineRuns: z.array(RoutineRunRow).default([]),
+  signals: z.array(SignalRow).default([]),
+  signalVersions: z.array(SignalVersionRow).default([]),
   events: z.array(EventRow).default([]),
   boards: z.array(BoardRow).default([]),
   boardStatuses: z.array(BoardStatusRow).default([]),
@@ -986,8 +1040,7 @@ export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
   const sessions = await db.select().from(sessionsTable);
   const mcpServers = await db.select().from(mcpServersTable);
   const mcpOauthRows = await db.select().from(mcpOauthTable);
-  const routines = await db.select().from(routinesTable);
-  const triggers = await db.select().from(routineTriggersTable);
+  const signalRows = await db.select().from(signalsTable);
   const webSearch = readWebSearch();
   const spaceIdsOf = new Map<string, string[]>();
   for (const { projectId, spaceId } of await db.select().from(projectSpacesTable)) {
@@ -1032,20 +1085,17 @@ export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
     knowledge: await db.select().from(knowledgeTable),
     sessions: withLinks(sessions, await readLinks(SESSION_LINKS, sessions.map((s) => s.id))),
     queue: await db.select().from(queueTable),
-    /* Scheduled messages travel as routines now; the key stays so an old
-       reader still parses a new bundle, and is still READ on import. */
+    /* Scheduled messages and routines are gone; the keys stay empty so an old
+       reader still parses a new bundle, and are still READ on import. */
     scheduled: [] as z.infer<typeof ScheduledRow>[],
     wfRuns: await db.select().from(wfRunsTable),
     wfEvents: await db.select().from(wfEventsTable).orderBy(wfEventsTable.runId, wfEventsTable.seq),
     wfSaved: await db.select().from(wfSavedTable),
-    routines: withLinks(routines, await readLinks(ROUTINE_LINKS, routines.map((r) => r.id))),
-    /* A trigger's token hash is a credential like a profile's key: the key is
-       ABSENT under `secrets=0`, not blanked to "", because absent is what the
-       import reads as "keep whatever this install already holds". */
-    routineTriggers: opts.includeSecrets
-      ? triggers
-      : triggers.map(({ secretHash: _s, ...rest }) => rest),
-    routineRuns: await db.select().from(routineRunsTable),
+    routines: [],
+    routineTriggers: [],
+    routineRuns: [],
+    signals: withLinks(signalRows, await readLinks(SIGNAL_LINKS, signalRows.map((s) => s.id))),
+    signalVersions: await db.select().from(signalVersionsTable),
     events: opts.includeJournals
       ? await db.select().from(eventsTable).orderBy(eventsTable.sessionId, eventsTable.seq)
       : [],
@@ -1091,7 +1141,7 @@ export type ImportMode = "merge" | "replace";
 export type ImportSummary = Record<
   | "agents" | "profiles" | "mcpServers" | "mcpOauth" | "skills" | "commands" | "personas" | "modelPrompts" | "spaces" | "projects" | "projectHelpers" | "knowledge" | "settings"
   | "rules" | "modelRoles" | "themes" | "voiceProviders" | "sessions" | "queue" | "scheduled" | "wfRuns" | "wfEvents" | "wfSaved" | "events" | "boards" | "boardStatuses" | "sprints" | "boardViews" | "boardLists" | "tasks" | "taskComments" | "taskActivity" | "taskLinks"
-  | "routines" | "routineTriggers" | "routineRuns"
+  | "routines" | "routineTriggers" | "routineRuns" | "signals" | "signalVersions"
   | "webSearchUsage" | "searchProviders" | "pushTokens" | "notifications" | "composerHistory",
   number
 > & {
@@ -1100,6 +1150,8 @@ export type ImportSummary = Record<
   orphaned: number;
   /** The bundle came without secrets and this install had none to keep. */
   missingSecrets: boolean;
+  /** What the import could not carry as it was (an old routine it skipped). */
+  notes: string[];
 };
 
 /** SQLite caps bound parameters per statement; 200 rows of the widest table
@@ -1168,17 +1220,54 @@ function keepPairs(incoming: NameValue[] | null | undefined, existing: NameValue
   return incoming.map((p) => ({ name: p.name, value: p.value || known.get(p.name) || "" }));
 }
 
+/** A routine and its triggers as the converter reads them. */
+type LegacyRoutine = { routine: RoutineLike; triggers: RoutineTriggerLike[]; lastRunSessionId: string | null };
+
+/** The old scheduled-message sweep parked a row past this many skips. */
+const LEGACY_MAX_SKIPS = 20;
+
 /**
- * An old bundle's `scheduled` rows become `session`-mode routines + a schedule
- * trigger appended to the bundle's own routine lists, so the rest of the import
- * treats them like any other routine. The owner (profile/agent/project) comes
- * from the bundled thread; a row whose thread the bundle does not carry is an
- * orphan, as it always was.
+ * An old bundle's routines, its `scheduled` rows among them (each one a
+ * `session`-mode routine with one schedule trigger, as the removed boot
+ * migration made them), in the shape `routineToSignal` reads. The owner of a
+ * scheduled row comes from the bundled thread; a row whose thread the bundle
+ * does not carry is an orphan, as it always was.
  */
-function foldLegacyScheduled(bundle: Bundle, summary: ImportSummary): void {
-  if (bundle.scheduled.length === 0) return;
-  const owners = new Map(bundle.sessions.map((s) => [s.id, s]));
+function legacyRoutines(bundle: Bundle, summary: ImportSummary): LegacyRoutine[] {
+  const out: LegacyRoutine[] = [];
   const have = new Set(bundle.routines.map((r) => r.id));
+  for (const r of bundle.routines) {
+    const runs = bundle.routineRuns
+      .filter((run) => run.routineId === r.id && run.sessionId)
+      .sort((a, b) => b.startedAt - a.startedAt);
+    out.push({
+      routine: {
+        ...r,
+        description: r.description ?? null,
+        output: r.output ?? null,
+        onFinish: r.onFinish as RoutineLike["onFinish"],
+        sessionId: r.sessionId ?? null,
+        ephemeral: false,
+        links: { mcpServerIds: r.mcpServerIds, skillIds: r.skillIds, commandIds: r.commandIds },
+      },
+      triggers: bundle.routineTriggers
+        .filter((t) => t.routineId === r.id)
+        .map((t) => ({
+          id: t.id,
+          kind: t.kind,
+          enabled: t.enabled,
+          cron: t.cron ?? null,
+          tz: t.tz ?? null,
+          atMs: t.atMs ?? null,
+          intervalMs: t.intervalMs ?? null,
+          condition: t.condition ?? null,
+          branch: t.branch ?? null,
+          paths: t.paths,
+        })),
+      lastRunSessionId: runs[0]?.sessionId ?? null,
+    });
+  }
+  const owners = new Map(bundle.sessions.map((s) => [s.id, s]));
   for (const row of bundle.scheduled) {
     const owner = owners.get(row.sessionId);
     if (!owner) {
@@ -1186,17 +1275,77 @@ function foldLegacyScheduled(bundle: Bundle, summary: ImportSummary): void {
       continue;
     }
     if (have.has(row.id)) continue;
-    const { routine, trigger } = routineFromScheduled({ ...row, enabled: row.enabled ?? 1, skipCount: row.skipCount ?? 0 }, owner);
-    bundle.routines.push({
-      ...(routine as object),
-      mcpServerIds: [],
-      skillIds: [],
-      commandIds: [],
-    } as unknown as Bundle["routines"][number]);
-    bundle.routineTriggers.push(trigger as unknown as Bundle["routineTriggers"][number]);
+    const every = row.everyMs ?? null;
+    out.push({
+      routine: {
+        id: row.id,
+        name: row.text.replace(/\s+/g, " ").trim().slice(0, 60) || "Scheduled message",
+        description: null,
+        enabled: (row.enabled ?? 1) === 1 && (row.skipCount ?? 0) < LEGACY_MAX_SKIPS,
+        projectId: owner.projectId,
+        profileId: owner.profileId,
+        agentId: owner.agentId,
+        model: "",
+        effort: "",
+        configChoices: {},
+        body: { kind: "prompt", text: row.text },
+        output: null,
+        onFinish: [],
+        overlap: "skip",
+        autonomy: ASK_EVERYTHING,
+        dryRunCompleted: true,
+        runsIn: "session",
+        sessionId: row.sessionId,
+        continueThread: false,
+        catchup: "once",
+        ephemeral: false,
+        worktree: false,
+        links: emptyLinks(),
+      },
+      triggers: [{ id: `${row.id}-schedule`, kind: "schedule", enabled: true, cron: null, tz: null, atMs: every === null ? row.nextAt : null, intervalMs: every, condition: null, branch: null, paths: [] }],
+      lastRunSessionId: null,
+    });
     summary.scheduled += 1;
   }
-  bundle.scheduled = [];
+  return out;
+}
+
+/** One converted routine, ready to write: the rows `POST /api/signals` and its publish write. */
+type RoutineSignal = ReturnType<typeof routineToSignal>;
+
+/**
+ * Each old routine as a signal. Never throws: a routine the converter cannot
+ * convert, whose definition does not validate, or whose slug is taken is
+ * skipped with a note, because an import must never fail over a feature that
+ * no longer exists.
+ */
+function convertRoutines(legacy: LegacyRoutine[], takenSlugs: Set<string>, summary: ImportSummary): RoutineSignal[] {
+  const out: RoutineSignal[] = [];
+  for (const { routine, triggers, lastRunSessionId } of legacy) {
+    const label = `routine "${routine.name}" (${routine.id})`;
+    try {
+      const conv = routineToSignal(routine, triggers, lastRunSessionId);
+      if (conv.skip) {
+        summary.notes.push(`${label} skipped: ${conv.skip}`);
+        continue;
+      }
+      const errors = validateDefinition(conv.definition).filter((i) => i.level === "error").map((i) => i.message);
+      if (errors.length) {
+        summary.notes.push(`${label} skipped: invalid definition: ${errors.join("; ")}`);
+        continue;
+      }
+      if (takenSlugs.has(conv.slug)) {
+        summary.notes.push(`${label} skipped: a signal with slug "${conv.slug}" already exists`);
+        continue;
+      }
+      takenSlugs.add(conv.slug);
+      for (const note of conv.unsupported) summary.notes.push(note);
+      out.push(conv);
+    } catch (error) {
+      summary.notes.push(`${label} skipped: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return out;
 }
 
 /**
@@ -1208,19 +1357,23 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
   const summary: ImportSummary = {
     agents: 0, profiles: 0, mcpServers: 0, mcpOauth: 0, skills: 0, commands: 0, personas: 0, modelPrompts: 0, spaces: 0, projects: 0, projectHelpers: 0, knowledge: 0, settings: 0,
     rules: 0, modelRoles: 0, themes: 0, voiceProviders: 0, searchProviders: 0, sessions: 0, queue: 0, scheduled: 0, wfRuns: 0, wfEvents: 0, wfSaved: 0, events: 0, boards: 0, boardStatuses: 0, sprints: 0, boardViews: 0, boardLists: 0, tasks: 0, taskComments: 0, taskActivity: 0, taskLinks: 0,
-    routines: 0, routineTriggers: 0, routineRuns: 0,
+    routines: 0, routineTriggers: 0, routineRuns: 0, signals: 0, signalVersions: 0,
     webSearchUsage: 0, pushTokens: 0, notifications: 0, composerHistory: 0,
-    orphaned: 0, missingSecrets: false,
+    orphaned: 0, missingSecrets: false, notes: [],
   };
 
-  foldLegacyScheduled(bundle, summary);
+  const legacy = legacyRoutines(bundle, summary);
 
   // Read what the install holds BEFORE the transaction empties it — the
   // secrets a redacted bundle is allowed to keep.
   const existingProfiles = new Map(await (await db.select().from(profilesTable)).map((p) => [p.id, p]));
   const existingMcp = new Map(await (await db.select().from(mcpServersTable)).map((s) => [s.id, s]));
   const existingOauth = new Map(await (await db.select().from(mcpOauthTable)).map((r) => [r.mcpServerId, r]));
-  const existingTriggers = new Map(await (await db.select().from(routineTriggersTable)).map((t) => [t.id, t]));
+  const takenSlugs = new Set([
+    ...bundle.signals.map((s) => s.slug),
+    ...(mode === "merge" ? (await db.select({ slug: signalsTable.slug }).from(signalsTable)).map((s) => s.slug) : []),
+  ]);
+  const routineSignals = convertRoutines(legacy, takenSlugs, summary);
   const existingWebSearch = readWebSearch();
   const existingVoice = new Map((await db.select().from(voiceTable)).map((v) => [v.provider, v]));
   const existingSearch = new Map((await db.select().from(searchProvidersTable)).map((s) => [s.id, s]));
@@ -1234,8 +1387,8 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
         // the list reads as the whole of what `replace` empties.
         sessionsTable, profilesTable, spacesTable, projectsTable, mcpOauthTable, mcpServersTable, skillsTable, commandsTable,
         personasTable, modelPromptsTable,
-        // A root of its own: its triggers, runs and links all cascade from it.
-        routinesTable,
+        // Also a root: versions, runs and links cascade from it.
+        signalsTable,
         // The saved-workflow library is a root; runs and their events cascade off sessions.
         wfSavedTable,
         agentsTable, taskLinksTable, taskActivityTable, taskCommentsTable, tasksTable, boardViewsTable, boardListsTable, sprintsTable, boardStatusesTable, boardsTable, usageTable, pushTokensTable,
@@ -1569,90 +1722,64 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
     insertChunked(tx, eventsTable, events);
     summary.events = events.length;
 
-    /* Routines, and the two tables that hang off them. A root: nothing points
-       at a routine, so this sits outside the session block entirely — a routine
-       survives its project, its profile and the thread of every run it made,
-       which is the whole reason none of those ids is a foreign key. */
+
+    /* Signals: the row, its links and its published versions. A root like a
+       routine; the versions are replaced per signal so a restore is the
+       bundle's history, not a merge of two. */
     upsertChunked(
       tx,
-      routinesTable,
+      signalsTable,
       "id",
-      bundle.routines.map((r) => {
-        const { mcpServerIds: _m, skillIds: _s, commandIds: _c, ...columns } = r;
-        return {
-          ...columns,
-          description: columns.description ?? null,
-          sessionId: columns.sessionId ?? null,
-          output: columns.output ?? null,
-        };
+      bundle.signals.map((s) => {
+        const { mcpServerIds: _m, skillIds: _s, commandIds: _c, profileId: _p, agentId: _a, model: _mo, effort: _e, configChoices: _cc, ...columns } = s;
+        const pair = legacyPairOf(s);
+        return { ...columns, draft: pair ? applyLegacyPair(columns.draft, pair) : columns.draft, activeVersionId: columns.activeVersionId ?? null };
       }),
     );
-    summary.routines = bundle.routines.length;
-    for (const r of bundle.routines) await writeLinks(tx, ROUTINE_LINKS, r.id, r);
-
-    const routineIds = new Set(await (await tx.select({ id: routinesTable.id }).from(routinesTable)).map((r) => r.id));
-    const ownRoutines = [...new Set(bundle.routines.map((r) => r.id))];
-    /* Both children are replaced as a unit for every routine the bundle names,
-       the same rule a thread's queue and log follow and for a sharper reason
-       than tidiness: a trigger the user deleted would otherwise come back on a
-       merge, and a run history stitched from two installs has a *newest* run
-       that came from the other machine — which is exactly the row
-       `lastRunHeadOid` reads to decide whether anything has changed since. */
-    for (let i = 0; i < ownRoutines.length; i += CHUNK) {
-      const ids = ownRoutines.slice(i, i + CHUNK);
-      await tx.delete(routineTriggersTable).where(inArray(routineTriggersTable.routineId, ids));
-      await tx.delete(routineRunsTable).where(inArray(routineRunsTable.routineId, ids));
+    summary.signals = bundle.signals.length;
+    for (const s of bundle.signals) await writeLinks(tx, SIGNAL_LINKS, s.id, s);
+    const ownSignals = bundle.signals.map((s) => s.id);
+    for (let i = 0; i < ownSignals.length; i += CHUNK) {
+      await tx.delete(signalVersionsTable).where(inArray(signalVersionsTable.signalId, ownSignals.slice(i, i + CHUNK)));
     }
-    const ownedRoutine = <T extends { routineId: string }>(rows: T[]): T[] => {
-      const kept = rows.filter((r) => routineIds.has(r.routineId));
-      summary.orphaned += rows.length - kept.length;
-      return kept;
-    };
-    const triggers = ownedRoutine(bundle.routineTriggers).map((t) => {
-      // A blank (or absent) hash where the install already holds one keeps the
-      // install's — the same bargain a redacted profile key makes, so a
-      // redacted bundle merged over its own install leaves every token working.
-      /* No `missingSecrets` here, unlike a profile's key: `secrets=0` strips
-         the hash from EVERY trigger, and a trigger that never had a token looks
-         identical afterwards to one whose token was redacted — so the flag
-         could only ever be raised on every install that has a schedule. */
-      const was = existingTriggers.get(t.id);
-      return {
-        ...t,
-        cron: t.cron ?? null,
-        tz: t.tz ?? null,
-        atMs: t.atMs ?? null,
-        intervalMs: t.intervalMs ?? null,
-        condition: t.condition ?? null,
-        nextFireAt: t.nextFireAt ?? null,
-        secretHash: t.secretHash || (was?.secretHash ?? null),
-        secretCreatedAt: t.secretCreatedAt ?? was?.secretCreatedAt ?? null,
-        branch: t.branch ?? null,
-        lastSeen: t.lastSeen ?? null,
-        lastFiredAt: t.lastFiredAt ?? null,
-        lastError: t.lastError ?? null,
-      };
-    });
-    insertChunked(tx, routineTriggersTable, triggers);
-    summary.routineTriggers = triggers.length;
-    const routineRuns = ownedRoutine(bundle.routineRuns).map((r) => ({
-      ...r,
-      triggerId: r.triggerId ?? null,
-      sessionId: r.sessionId ?? null,
-      payload: r.payload ?? null,
-      error: r.error ?? null,
-      skipReason: r.skipReason ?? null,
-      inboxState: r.inboxState ?? null,
-      output: r.output ?? null,
-      /* `verdict` is genuinely nullable JSON and `undefined` is not a value the
-         driver can bind — a run with no output schema carries none. */
-      verdict: r.verdict ?? null,
-      headOid: r.headOid ?? null,
-      tokens: r.tokens ?? null,
-      endedAt: r.endedAt ?? null,
-    }));
-    insertChunked(tx, routineRunsTable, routineRuns);
-    summary.routineRuns = routineRuns.length;
+    const signalIds = new Set(await (await tx.select({ id: signalsTable.id }).from(signalsTable)).map((s) => s.id));
+    const legacyPairs = new Map(bundle.signals.map((s) => [s.id, legacyPairOf(s)] as const));
+    const versions = bundle.signalVersions
+      .filter((v) => signalIds.has(v.signalId))
+      .map((v) => {
+        const pair = legacyPairs.get(v.signalId);
+        return pair ? { ...v, definition: applyLegacyPair(v.definition, pair) } : v;
+      });
+    summary.orphaned += bundle.signalVersions.length - versions.length;
+    insertChunked(tx, signalVersionsTable, versions);
+    summary.signalVersions = versions.length;
+
+    /* An old bundle's routines, as the signals `convertRoutines` made of them:
+       the same rows `POST /api/signals` and its publish write. */
+    for (const conv of routineSignals) {
+      const id = newId("sg");
+      const versionId = newId("v");
+      const now = Date.now();
+      const definition = conv.definition as unknown as Record<string, unknown>;
+      await tx.insert(signalsTable).values({
+        id,
+        slug: conv.slug,
+        name: conv.name,
+        description: conv.description,
+        draft: definition,
+        settings: conv.settings,
+        status: conv.status,
+        activeVersionId: versionId,
+        projectId: conv.projectId,
+        autonomy: conv.autonomy,
+        dryRunCompleted: conv.dryRunCompleted,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await writeLinks(tx, SIGNAL_LINKS, id, { ...emptyLinks(), ...conv.links });
+      await tx.insert(signalVersionsTable).values({ id: versionId, signalId: id, version: 1, definition, settings: conv.settings, note: `Imported from routine ${conv.routineId}`, createdAt: now });
+    }
+    summary.routines = routineSignals.length;
 
     // The standalone tables. Boards and their columns go in before the tasks
     // that point at them, so `reconcileTaskStatuses` below has something to

@@ -1,5 +1,5 @@
 import * as React from "react"
-import { CalendarClock, FoldVertical, SlashSquare, type LucideIcon } from "lucide-react"
+import { FoldVertical, SlashSquare, type LucideIcon } from "lucide-react"
 import type * as acp from "@daedalus/acp"
 import { useStripSummary } from "./composer-strip"
 import { CompleterList, CompleterNote, CompleterRow } from "./composer/completer"
@@ -14,21 +14,16 @@ import { CompleterList, CompleterNote, CompleterRow } from "./composer/completer
    therefore no catalog, so only harness commands open the menu there.
 
    **A second kind of command is the harness's own** (`HARNESS_COMMANDS`), and
-   it is the one thing here the send path has to know about: `/automate` opens
-   the automation form, pinned to this thread, with what is already typed, and must never be handed to the
-   agent as a prompt. They are declared in the same `acp.AvailableCommand` shape
+   it is the one thing here the send path has to know about: `/compact` is
+   consumed by the harness and must never be handed to the agent as a prompt.
+   They are declared in the same `acp.AvailableCommand` shape
    so the menu draws one list, and they are **shadowed by the agent's**: a
-   runtime that advertises `/automate` of its own keeps it, and
+   runtime that advertises `/compact` of its own keeps it, and
    `harnessCommandFor` then declines to intercept — a name collision must cost
    the agent's command, never silently swallow it. */
 
 /** The harness's own commands. `_meta` is untouched — these never reach ACP. */
 export const HARNESS_COMMANDS = [
-  {
-    name: "automate",
-    description: "Run this prompt in this thread later, once or on a repeat",
-    input: { hint: "prompt to automate (optional)" },
-  },
   /* Offered only where `session_config.canCompact` said the runtime takes the
      request — the composer filters on it — and shadowed by any runtime that
      advertises a `/compact` of its own, which Claude Code does. */
@@ -43,14 +38,13 @@ export type HarnessCommandName = (typeof HARNESS_COMMANDS)[number]["name"]
 /* Drawn with its own mark rather than the generic slash, so a row that opens a
    harness surface does not read as one more thing the agent will answer. */
 const HARNESS_ICON: Record<string, LucideIcon> = {
-  automate: CalendarClock,
   compact: FoldVertical,
 }
 
 
 /**
- * Read a composed message as a harness command: `/automate do the thing` →
- * `{ name: "automate", args: "do the thing" }`, and `null` for anything else —
+ * Read a composed message as a harness command: `/compact keep the plan` →
+ * `{ name: "compact", args: "keep the plan" }`, and `null` for anything else —
  * including a name the agent also advertises, which stays the agent's.
  *
  * The send path calls this *before* sending, which is what makes these commands
@@ -89,8 +83,8 @@ export function useSlashCommands(
   text: string,
   commands: acp.AvailableCommand[],
   setText: (text: string) => void,
-  /** Harness commands the caller can offer — a draft thread cannot be automated
-      (nothing exists to pin an automation to yet), so it passes none. */
+  /** Harness commands the caller can offer — a draft thread has no process to
+      take them, so it passes none. */
   harness: readonly acp.AvailableCommand[] = HARNESS_COMMANDS
 ): SlashCommandState {
   const [selected, setSelected] = React.useState(0)

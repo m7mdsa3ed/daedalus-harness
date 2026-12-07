@@ -1,6 +1,6 @@
 /* ── The query cache, across reloads ──
    Every read this app caches is also one it can answer from the last visit:
-   the catalog, the automations and the read surfaces all describe a server
+   the catalog and the read surfaces all describe a server
    that rarely changes between two openings of the same tab. Persisted, a
    reload paints the app it had rather than a screen of skeletons, and the
    refetch that follows corrects it — which is the same bargain `staleTime`

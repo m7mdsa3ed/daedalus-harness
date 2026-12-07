@@ -14,8 +14,8 @@ import { cn } from "@/lib/utils"
    `xl` the two surfaces that are several panes side by side (Settings › Files,
    the theme studio); `full` the panel's whole width (the landing setup). */
 const PAGE_WIDTH = {
-  wide: "mx-auto max-w-5xl",
-  xl: "mx-auto max-w-7xl",
+  wide: "",
+  xl: "",
   full: "",
 } as const
 

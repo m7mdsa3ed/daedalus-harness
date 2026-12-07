@@ -483,7 +483,7 @@ export function PanelSearch(props: PanelSearchOptions) {
 
 const SHELL =
   cn(
-  "z-50 flex max-h-(--available-height) flex-col overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl bg-popover text-sm text-popover-foreground shadow-2xl ring-1 ring-foreground/5 outline-hidden dark:ring-foreground/10",
+  "z-50 flex max-h-(--available-height) flex-col overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl bg-popover text-sm text-popover-foreground border border-border shadow-2xl outline-hidden",
   SURFACE_MOTION
 )
 

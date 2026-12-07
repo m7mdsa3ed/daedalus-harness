@@ -95,6 +95,14 @@ export function isToolLayout(value: unknown): value is ToolLayout {
 /** The app shell's arrangement: which frame lays out the sidebar, the header
     and the dock (`lib/shell-layouts.ts` is the registry and holds the copy).
     The first is the default. */
+/** How the composer is drawn: the two-row card, one slim bar with the
+ *  controls beside the text, or the text alone with controls on focus. */
+export const COMPOSER_LAYOUTS = ["card", "bar", "minimal"] as const
+export type ComposerLayout = (typeof COMPOSER_LAYOUTS)[number]
+
+/** What a live answer's newest words look like as they land. */
+export const STREAM_EFFECTS = ["sweep", "fade", "typewriter", "shimmer", "none"] as const
+
 export const SHELL_LAYOUT_IDS = ["classic", "rail", "stage"] as const
 export type ShellLayout = (typeof SHELL_LAYOUT_IDS)[number]
 
@@ -279,6 +287,11 @@ export interface LayoutOptions {
    *  still want to read along rather than be handed a paragraph at once.
    *  `instant` is how they ask for the paragraph. */
   streamSpeed: StreamSpeed
+  /** What the newest words look like as they land (`STREAM_EFFECTS`). Calm
+   *  motion still overrides it to `none`. */
+  streamEffect: StreamEffect
+  /** The composer's arrangement (`COMPOSER_LAYOUTS`). */
+  composerLayout: ComposerLayout
   /** Fold the work into a line you can open: whatever the agent did between
    *  two things said — thinking, tool steps, plans, subagents, compactions —
    *  collected into one collapsed row, so the transcript reads as the
@@ -350,7 +363,7 @@ export interface LayoutOptions {
   sidebarPeriodHeadings: boolean
   /** The Pinned group above the list. Off, a pinned thread is just a thread. */
   sidebarShowPinned: boolean
-  /** The Tasks / Automations rows under New tab. */
+  /** The Tasks / Signals / Graph rows under New tab. */
   sidebarShowPlaces: boolean
   /** In the by-project view, folders with no thread in them. */
   sidebarEmptyProjects: boolean
@@ -400,6 +413,8 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   steerRingGradient: false,
   answersOnly: false,
   streamSpeed: "natural",
+  streamEffect: "sweep",
+  composerLayout: "card",
   shellLayout: "classic",
   classicPeek: true,
   classicAutoCollapse: false,
@@ -432,7 +447,7 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
  *  is (lib/stream-words), unless calm motion has stopped the transcript moving
  *  on its own. Read this anywhere the reveal is rendered. */
 export function resolveStreamEffect(options: LayoutOptions): StreamEffect {
-  return options.calmMotion ? "none" : "sweep"
+  return options.calmMotion ? "none" : options.streamEffect
 }
 
 /** Carries the resolved options to the items that render the transcript, so the
@@ -450,6 +465,8 @@ const KEYS = Object.keys(LAYOUT_DEFAULTS) as (keyof LayoutOptions)[]
 /** The values a plain choice may hold; anything else in storage is dropped. */
 const CHOICES: Partial<Record<keyof LayoutOptions, readonly string[]>> = {
   shellLayout: SHELL_LAYOUT_IDS,
+  composerLayout: COMPOSER_LAYOUTS,
+  streamEffect: STREAM_EFFECTS,
   railSize: RAIL_SIZES,
   stageNavWidth: STAGE_NAV_WIDTHS,
   sidebarVariant: SIDEBAR_VARIANTS,

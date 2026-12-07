@@ -169,7 +169,43 @@ export function Section({
     answers to the card's width, and `overflow-hidden` so a full-bleed child
     (a table, a scroller that reaches out with `-mx-3`) is clipped to the
     card's radius instead of squaring off its corners. */
-const CARD = "@container min-w-0 overflow-hidden rounded-2xl bg-card text-card-foreground ring-1 ring-foreground/10"
+export const CARD = "@container min-w-0 overflow-hidden rounded-2xl bg-card text-card-foreground ring-1 ring-foreground/10"
+
+/** A card of full-bleed rows (a task list, a table's narrow fallback): `CARD`
+    divided by hairlines and no inset, because each row pads itself. */
+export const ROWS_CARD = cn(CARD, "divide-y")
+
+/** A short list of links inside a `Section` (threads, linked issues): the
+    card's ring without its ground, 8px in, so each row's hover reads as a pill. */
+export const LINK_LIST = "grid gap-0.5 rounded-2xl p-2 ring-1 ring-foreground/10"
+
+/** A heading *inside* a card (a trace block, a dashboard tile): the same
+    rhythm as `SectionHead` one step smaller - title, 4px, hint, 12px, body -
+    so a card that carries its own title starts like every block outside one.
+    The hint wraps rather than truncating: it is the sentence that says what
+    the card measures. */
+export function BlockHead({ title, hint, action }: { title: React.ReactNode; hint?: React.ReactNode; action?: React.ReactNode }) {
+  return (
+    <div className="mb-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+      <div className="min-w-0 flex-1 basis-40">
+        <h3 className="text-sm leading-5 font-medium">{title}</h3>
+        {hint && <p className="mt-1 text-xs text-pretty text-muted-foreground">{hint}</p>}
+      </div>
+      {action && <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">{action}</div>}
+    </div>
+  )
+}
+
+/** A card that heads itself: `CARD` with the kit's inset (12px, 16px from
+    `@panel-sm`) around a `BlockHead` and its body. */
+export function Block({ title, hint, action, className, children }: { title: React.ReactNode; hint?: React.ReactNode; action?: React.ReactNode; className?: string; children: React.ReactNode }) {
+  return (
+    <section className={cn(CARD, "p-3 @panel-sm:p-4", className)}>
+      <BlockHead title={title} hint={hint} action={action} />
+      {children}
+    </section>
+  )
+}
 
 /** The first of four page shapes (see "The kit" below): a heading over one
     card whose rows are divided by hairlines. */

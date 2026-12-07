@@ -337,7 +337,7 @@ export interface CompactionItem {
  * The live `permission`/`elicitation` pair is what draws a card and resolves it
  * under the reader's eyes, but neither event is journaled — so on a reload, or
  * for a run nobody watched, this row is the only thing that says the question
- * was ever asked. That is the whole point of it: a routine granted a standing
+ * was ever asked. That is the whole point of it: a run granted a standing
  * `allow` has to be readable after the fact, in the transcript of the run that
  * used it, next to the tool call it permitted.
  */

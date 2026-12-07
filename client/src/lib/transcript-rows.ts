@@ -182,6 +182,9 @@ export interface ShellRun {
  * the difference between this and every other fold here. A lone tool call
  * between two paragraphs is exactly the row the option exists to take out of
  * the conversation, so leaving it whole would put the work back.
+ *
+ * The agent's prose between two steps is inside the stretch, not a boundary:
+ * a progress note is part of the work it narrates (`foldWork`).
  */
 export interface WorkFold {
   kind: "work-fold"
@@ -361,7 +364,8 @@ export function separatorAfterRun(rows: Row[], index: number): boolean {
 /**
  * What "Answers only" (layout-options) keeps OUT of the fold: the conversation.
  *
- * Kept: the user's messages, the agent's prose, the notices that carry an
+ * Kept: the user's messages, the agent's prose (unless more work follows it —
+ * then it is narration, see `foldWork`), the notices that carry an
  * interrupted turn's Continue button, and errors — a failure hidden reads as
  * an answer that never came, which is the one thing this option must not do.
  * A `!` command is kept too: the user ran it, so it is part of the conversation
@@ -1420,8 +1424,25 @@ function isWorkRow(row: Row): boolean {
  * stretch, which is what makes the fold fall *between* the answers rather than
  * around them. Nested rows never reach here — a subagent's children are already
  * inside its group, a tool group's inside it.
+ *
+ * The agent's prose is an answer only when no work follows it before the next
+ * thing said (a user message, a notice, an error, a `!` command): prose with
+ * more work after it is narration of that work ("Reading the config next.")
+ * and folds with it. Without this every progress note split the fold and stood
+ * in the conversation as if it were a reply. A note at the live tail reads as
+ * an answer until the step it announces arrives — nothing earlier can tell.
  */
 export function foldWork(rows: Row[]): Row[] {
+  const narration = new Set<Row>()
+  let workAhead = false
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const row = rows[index]
+    if (isWorkRow(row)) workAhead = true
+    else if (row.kind === "agent") {
+      if (workAhead) narration.add(row)
+    } else workAhead = false
+  }
+
   const out: Row[] = []
   let run: Row[] = []
 
@@ -1432,7 +1453,7 @@ export function foldWork(rows: Row[]): Row[] {
   }
 
   for (const row of rows) {
-    if (isWorkRow(row)) run.push(row)
+    if (isWorkRow(row) || narration.has(row)) run.push(row)
     else {
       flush()
       out.push(row)

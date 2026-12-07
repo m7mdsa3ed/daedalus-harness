@@ -68,7 +68,7 @@ export function ChangesIndicator({
   const count = changes.files.length
   const added = changes.files.reduce((n, f) => n + f.additions, 0)
   const removed = changes.files.reduce((n, f) => n + f.deletions, 0)
-  const label = `${count} ${count === 1 ? "file" : "files"} changed`
+  const label = `${count} ${count === 1 ? "file" : "files"}`
 
   return (
     <Panel open={open} onOpenChange={setOpen}>
@@ -77,9 +77,9 @@ export function ChangesIndicator({
           <Button
             variant="ghost"
             size="icon-xs"
-            className={cn(READING_TRIGGER, "text-success hover:text-success")}
+            className={cn(READING_TRIGGER, "text-muted-foreground hover:text-foreground")}
             title={`${label} — +${added} −${removed}`}
-            aria-label={label}
+            aria-label={`${label} changed`}
           >
             {/* The subagent count's bargain: the mark rides inside the pill where
                 the panel has room for words, and stands bare with the bubble on

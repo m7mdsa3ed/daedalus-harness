@@ -336,7 +336,7 @@ export const ToolRun = React.memo(function ToolRun({
   /* How this group is bracketed, and whether it is alive — said by the
      frame's colour on one weight, never by a heavier box. A plain run has no
      frame, so the treatment is only read for a batch. */
-  const treatment = React.useMemo(() => groupTreatment(active), [active])
+  const treatment = React.useMemo(() => groupTreatment(active, nested), [active, nested])
   /* The lanes' clock: a call still out grows its bar each second; settled,
      the strip is drawn from the calls' own stamps and does not tick. */
   const framed = parallel === true || script !== undefined

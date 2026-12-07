@@ -263,4 +263,30 @@ assert.equal(kinds(buildRows([tool("a"), tool("b")], true)), "run", "two calls f
   assert.deepEqual([...streamingRowIds(fold, "t1")], [fold[0].id])
 }
 
+// "Answers only": prose with more work after it is narration and folds with
+// the work; only the prose that closes the stretch stays out as the answer.
+{
+  const user = (id) => ({ kind: "user", id, text: "asked" })
+  const out = buildRows(
+    [user("u1"), tool("a"), prose("note"), tool("b"), thought("t1"), prose("final"), user("u2"), prose("p2")],
+    true, false, false, false, true
+  )
+  assert.equal(kinds(out), "user,work-fold,agent,user,agent", `got ${kinds(out)}`)
+  assert.deepEqual(out[1].rows.map((row) => row.id), ["a", "note", "b", "t1"])
+  assert.equal(out[1].id, "work:a", "the fold keeps the id it had before the note joined it")
+  assert.equal(out[2].id, "final")
+
+  // A note that opens the turn's work folds too.
+  const lead = buildRows([user("u1"), prose("plan"), tool("a"), prose("done")], true, false, false, false, true)
+  assert.equal(kinds(lead), "user,work-fold,agent", `got ${kinds(lead)}`)
+  assert.deepEqual(lead[1].rows.map((row) => row.id), ["plan", "a"])
+
+  // An error ends the stretch: prose before it is not narration of later work.
+  const err = buildRows(
+    [user("u1"), tool("a"), prose("p"), { kind: "error", id: "e", message: "boom" }, tool("b")],
+    true, false, false, false, true
+  )
+  assert.equal(kinds(err), "user,work-fold,agent,error,work-fold", `got ${kinds(err)}`)
+}
+
 console.log("grouping.check: ok")

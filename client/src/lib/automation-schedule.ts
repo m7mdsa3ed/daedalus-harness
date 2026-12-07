@@ -1,5 +1,5 @@
-/* ── The "When" of an automation ──
-   A schedule trigger is stored as one of three clocks: a cron (+ zone), a fixed
+/* ── The "When" of a schedule ──
+   A schedule is stored as one of three clocks: a cron (+ zone), a fixed
    `intervalMs`, or a single `atMs`. The form speaks in presets instead, and
    this file is the whole translation both ways: `compilePlan` writes a preset
    as a clock, `readPlan` reads a stored trigger back into a preset (anything
@@ -10,10 +10,17 @@
    Pure functions over plain values — the only dependency is `croner`, the same
    library the server evaluates a cron with, so the preview and the sweep agree
    on what an expression means. The server's deterministic stagger (a few
-   minutes at most, per routine) is not applied to the preview. */
+   minutes at most) is not applied to the preview. */
 import { Cron } from "croner"
 
-import type { RoutineTrigger, RoutineTriggerInput } from "@/lib/settings"
+/** The stored clock a plan is read back from: a cron (+ zone), a fixed
+    interval, or a single instant. */
+export interface StoredClock {
+  cron: string | null
+  tz: string | null
+  atMs: number | null
+  intervalMs: number | null
+}
 
 export const MINUTE = 60_000
 export const HOUR = 60 * MINUTE
@@ -177,22 +184,8 @@ export function planProblem(plan: SchedulePlan, now = Date.now()): string | null
   }
 }
 
-/** The trigger input a plan creates; null for a plan with no clock to add
-    beyond the `manual` marker. */
-export function planToTrigger(plan: SchedulePlan): RoutineTriggerInput {
-  const c = compilePlan(plan)
-  return c.kind === "manual" ? { kind: "manual" } : { ...c }
-}
-
-/** The patch that moves an existing schedule trigger onto a plan. Every clock
-    field is written, so switching from a cron to an interval clears the cron. */
-export function planToPatch(plan: SchedulePlan) {
-  const c = compilePlan(plan)
-  return c.kind === "manual" ? null : { cron: c.cron, tz: c.tz, atMs: c.atMs, intervalMs: c.intervalMs }
-}
-
-/** A stored schedule trigger, back into the picker. */
-export function readPlan(t: Pick<RoutineTrigger, "cron" | "tz" | "atMs" | "intervalMs">): SchedulePlan {
+/** A stored schedule, back into the picker. */
+export function readPlan(t: StoredClock): SchedulePlan {
   const base = defaultPlan({ tz: t.tz ?? localZone() })
   if (t.atMs !== null && t.atMs !== undefined) return { ...base, preset: "once", at: toLocalInput(t.atMs) }
   if (t.intervalMs !== null && t.intervalMs !== undefined) {
@@ -287,18 +280,4 @@ export function onTheHour(plan: SchedulePlan): boolean {
 /** The same plan moved to :07 past its hour. */
 export function offPeak(plan: SchedulePlan): SchedulePlan {
   return plan.preset === "hourly" ? { ...plan, minute: 7 } : { ...plan, time: `${plan.time.split(":")[0]}:07` }
-}
-
-/** One trigger in a few words, for the list row. */
-export function triggerLine(t: RoutineTrigger): string {
-  switch (t.kind) {
-    case "schedule":
-      return describePlan(readPlan(t))
-    case "api":
-      return "API"
-    case "git":
-      return t.branch ? `On commit to ${t.branch}` : "On commit"
-    case "manual":
-      return "Manual"
-  }
 }

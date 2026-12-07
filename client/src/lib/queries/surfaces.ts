@@ -6,10 +6,11 @@
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { errorText } from "@/lib/errors"
-import { navigateTo, threadPath } from "@/lib/router"
+import { navigateTo } from "@/lib/router"
 import { fetchAllQuota, fetchProfileQuota, fetchQuota, type QuotaSnapshot } from "@/lib/quota"
-import type { AppNotification } from "@/lib/notifications-inbox"
+import type { AppNotification, NotificationSource } from "@/lib/notifications-inbox"
 import { clearInbox, markRead } from "@/lib/notifications-inbox"
+import { notificationHref } from "@/lib/notification-href"
 import {
   clearComposerHistory,
   recordComposerHistory,
@@ -427,9 +428,12 @@ export interface Inbox {
     refetchOnWindowFocus (the default) is what keeps a PWA that sits open for
     days honest without a poll — the same job the focus/visibility listeners
     in lib/notifications-inbox used to do by hand. */
-export function useInbox() {
+export function useInbox(source?: NotificationSource) {
   const settings = useServer()
-  const query = useApiQuery<Inbox>(notificationsKey(settings), "/api/notifications", {
+  /* One source's slice hangs off the inbox's own key, so the `notifications`
+     hint and every write below refresh it with the whole. */
+  const key = source ? [...notificationsKey(settings), source] : notificationsKey(settings)
+  const query = useApiQuery<Inbox>(key, source ? `/api/notifications?source=${source}` : "/api/notifications", {
     staleTime: 0,
   })
   return {
@@ -443,43 +447,42 @@ export function useInbox() {
 /** Mark one (or all) read. The server answers the authoritative unread count;
     the cache is patched rather than re-read — the rows' read flags follow the
     same rule the old store applied, and the count is the server's own. */
-export function useMarkNotificationsRead() {
+export function useMarkNotificationsRead(source?: NotificationSource) {
   const settings = useServer()
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (id: string | undefined) => markRead(settings, id),
+    mutationFn: (id: string | undefined) => markRead(settings, id, source),
     onSuccess: (result, id) => {
+      /* The bell's count is the server's; the read flags are patched where the
+         row is drawn, then the prefix is refreshed so a slice (the Signals
+         tab's unread count) is read rather than guessed. */
+      const hit = (n: AppNotification) => (id ? n.id === id : !source || (n.source ?? "thread") === source)
       qc.setQueryData<Inbox>(notificationsKey(settings), (prev) =>
-        prev
-          ? {
-              unread: result.unread,
-              items: id
-                ? prev.items.map((n) => (n.id === id ? { ...n, read: true } : n))
-                : prev.items.map((n) => ({ ...n, read: true })),
-            }
-          : prev
+        prev ? { unread: result.unread, items: prev.items.map((n) => (hit(n) ? { ...n, read: true } : n)) } : prev
       )
+      void qc.invalidateQueries({ queryKey: notificationsKey(settings) })
     },
   })
 }
 
 /** Empty the inbox. Invalidates rather than patches — the server may also
     have aged rows out, and the next read should say what is actually there. */
-export function useClearInbox() {
+export function useClearInbox(source?: NotificationSource) {
   const settings = useServer()
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: () => clearInbox(settings),
+    mutationFn: () => clearInbox(settings, source),
     onSuccess: () => void qc.invalidateQueries({ queryKey: notificationsKey(settings) }),
   })
 }
 
-/** Open the thread a notice is about, and mark it read on the way — reading a
-    notification from the inbox is the acknowledgement. */
+/** Open what a notice is about — its thread, or its signal run — and mark it
+    read on the way: reading a notification is the acknowledgement. */
 export function useOpenNotification() {
   const mark = useMarkNotificationsRead()
   return (n: AppNotification) => {
-    if (n.sessionId) navigateTo(threadPath(n.sessionId))
+    const href = notificationHref(n)
+    if (href) navigateTo(href)
     if (!n.read) mark.mutate(n.id)
   }
 }

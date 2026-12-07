@@ -376,16 +376,26 @@ function phasesOf(group: Pick<WorkflowGroup, "steps" | "plan">): PhaseView[] {
 
 const STATE_ICON = {
   completed: [CheckIcon, "text-success"],
-  running: [LoaderCircleIcon, "text-primary motion-safe:animate-spin"],
+  running: [LoaderCircleIcon, "text-primary"],
   failed: [XIcon, "text-destructive"],
   cancelled: [CircleSlashIcon, "text-muted-foreground"],
   disconnected: [CircleSlashIcon, "text-muted-foreground"],
   pending: [CircleDashedIcon, "text-muted-foreground"],
-  retrying: [RotateCwIcon, "text-warning motion-safe:animate-spin"],
+  retrying: [RotateCwIcon, "text-warning"],
   awaiting_approval: [ShieldQuestionIcon, "text-warning"],
   sleeping: [MoonIcon, "text-primary"],
   waiting_signal: [BellRingIcon, "text-primary"],
 } as const
+
+/** A step's state mark. Work in flight is a live node (a dot with an arc
+    orbiting it, `.harness-step-live`) rather than a spinning glyph, so the
+    current step reads the same on the board, the list and the strip. */
+function StateMark({ state, className }: { state: StepState; className?: string }) {
+  const [Icon, tone] = STATE_ICON[state]
+  if (state === "running" || state === "retrying")
+    return <span aria-hidden className={cn("harness-step-live size-3 shrink-0", tone, className)} />
+  return <Icon aria-hidden className={cn("size-3 shrink-0", tone, className)} />
+}
 
 /**
  * One step on the board: its state, its name, and one quiet line under it —
@@ -425,11 +435,10 @@ function StepCard({
           : undefined
       : "waiting"
   const label = name || (group ? stepNameOf(group) : "")
-  const [Icon, tone] = STATE_ICON[state]
   const body = (
     <>
       <span className="flex min-w-0 items-center gap-2">
-        <Icon aria-hidden className={cn("size-3 shrink-0", tone)} />
+        <StateMark state={state} />
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{label}</span>
         {meta && <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{meta}</span>}
       </span>
@@ -458,7 +467,7 @@ function StepCard({
       aria-pressed={selected}
       onClick={() => onPick(group.id)}
       className={cn(
-        "block w-full min-w-0 rounded-xl border bg-card p-2 text-start transition-colors outline-none hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50",
+        "relative block w-full min-w-0 overflow-hidden rounded-xl border bg-card p-2 text-start transition-colors outline-none hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50",
         selected ? "border-primary" : "",
         state === "failed" && !selected && "border-destructive/30 bg-destructive/10",
         (state === "running" || state === "sleeping" || state === "waiting_signal") && !selected && "border-primary/30",
@@ -466,6 +475,9 @@ function StepCard({
       )}
     >
       {body}
+      {(state === "running" || state === "retrying") && (
+        <span aria-hidden className={cn("harness-step-track", state === "retrying" ? "text-warning" : "text-primary")} />
+      )}
     </button>
   )
 }
@@ -476,12 +488,12 @@ export type StepState = ReturnType<typeof stepStateOf> | "pending" | ExtraStepSt
    the strip and the board under it read as the same legend. */
 export const SEGMENT: Record<StepState, string> = {
   completed: "bg-success",
-  running: "bg-primary motion-safe:animate-pulse",
+  running: "bg-primary harness-segment-live",
   failed: "bg-destructive",
   cancelled: "bg-muted-foreground/40",
   disconnected: "bg-muted-foreground/40",
   pending: "bg-muted-foreground/15",
-  retrying: "bg-warning motion-safe:animate-pulse",
+  retrying: "bg-warning harness-segment-live",
   awaiting_approval: "bg-warning",
   sleeping: "bg-primary/40",
   waiting_signal: "bg-primary/40",
@@ -606,10 +618,7 @@ function ListView({ phases, staged, stepRow: StepView, showTimestamps }: ViewPro
         <div key={`${p}:${i}`} className="flex h-6 items-center gap-2 text-sm text-muted-foreground">
           <span className="flex h-6 w-5 shrink-0 items-center justify-center">
             {step.extra ? (
-              (() => {
-                const [Icon, tone] = STATE_ICON[step.extra]
-                return <Icon aria-hidden className={cn("size-3", tone)} />
-              })()
+              <StateMark state={step.extra} />
             ) : (
               <CircleDashedIcon aria-hidden className="size-3" />
             )}

@@ -1,0 +1,212 @@
+/* ── The builder dock ──
+   The builder is a dock of its own, the way a chat tab is (`workspace/
+   thread-dock.tsx`): the canvas is the one panel that cannot close, and the
+   step inspector, the assistant, events, settings, runs, simulate and versions
+   are panels beside it that move, split, stack and resize. It replaces
+   upstream's single floating sheet, so two of them (the assistant beside a
+   step's inspector) can be open at once.
+
+   The panels' content is the builder's state, so the dock does not own it: a
+   panel renders `render(id)` read from context, and dockview-react's portals
+   keep it inside the builder's React tree. On a phone every panel is a tab
+   beside the canvas and nothing drags. */
+import * as React from "react"
+import { DockviewReact, themeAbyss, themeLight, type DockviewApi, type IDockviewPanelHeaderProps, type IDockviewPanelProps } from "dockview-react"
+import { XIcon, type LucideIcon } from "lucide-react"
+
+import "@/components/workspace/card-dock.css"
+import { PanelContainer } from "@/components/workspace/panel-container"
+import { useIsMobile } from "@/hooks/use-device"
+import { useTheme } from "@/lib/theme"
+
+export type DockPanelId = "node" | "assistant" | "events" | "settings" | "runs" | "simulate" | "versions"
+export type DockPanelMeta = { title: string; icon: LucideIcon }
+
+export type BuilderDockHandle = {
+  open: (id: DockPanelId) => void
+  close: (id: DockPanelId) => void
+  isOpen: (id: DockPanelId) => boolean
+}
+
+type Ctx = {
+  canvas: React.ReactNode
+  render: (id: DockPanelId) => React.ReactNode
+  meta: (id: DockPanelId) => DockPanelMeta
+}
+const DockCtx = React.createContext<Ctx | null>(null)
+
+function syncStrips(api: DockviewApi) {
+  for (const group of api.groups) {
+    const bare = group.panels.length === 1 && group.panels[0].id === "canvas"
+    if (group.header.hidden !== bare) group.header.hidden = bare
+    /* The canvas's group is the ground; every other group is a card (card-dock.css). */
+    group.element.toggleAttribute("data-ground", group.panels.some((p) => p.id === "canvas"))
+  }
+}
+
+function CanvasPanel() {
+  const ctx = React.useContext(DockCtx)
+  return <div data-dock-ground className="relative flex h-full min-h-0 flex-col">{ctx?.canvas}</div>
+}
+
+function ContentPanel({ api }: IDockviewPanelProps) {
+  const ctx = React.useContext(DockCtx)
+  return (
+    <PanelContainer>
+      <div className="wf-scope cd-body h-full min-h-0 overflow-y-auto bg-[var(--wf-panel)] text-[var(--wf-ink)]">{ctx?.render(api.id as DockPanelId)}</div>
+    </PanelContainer>
+  )
+}
+
+function useActive(api: IDockviewPanelHeaderProps["api"]) {
+  const sub = React.useCallback((fn: () => void) => {
+    const d = api.onDidActiveChange(fn)
+    return () => d.dispose()
+  }, [api])
+  return React.useSyncExternalStore(sub, () => api.isActive, () => api.isActive)
+}
+
+function Tab({ api }: IDockviewPanelHeaderProps) {
+  const ctx = React.useContext(DockCtx)
+  const active = useActive(api)
+  const meta = api.id === "canvas" ? null : ctx?.meta(api.id as DockPanelId)
+  const Icon = meta?.icon
+  return (
+    <div className="flex h-full min-w-0 items-center">
+      <div data-active={active || undefined} className="cd-tab">
+        {Icon ? (
+          <span aria-hidden className="cd-tab-mark">
+            <Icon className="size-3" />
+          </span>
+        ) : null}
+        <span className="truncate">{meta?.title ?? "Canvas"}</span>
+        {api.id !== "canvas" ? (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={`Close ${meta?.title ?? ""}`}
+            className="cd-tab-close"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              api.close()
+            }}
+          >
+            <XIcon className="size-3" />
+          </button>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+const components = { canvas: CanvasPanel, content: ContentPanel }
+
+export function BuilderDock({
+  canvas,
+  render,
+  meta,
+  initial,
+  handleRef,
+  onOpenChange,
+}: {
+  canvas: React.ReactNode
+  render: (id: DockPanelId) => React.ReactNode
+  meta: (id: DockPanelId) => DockPanelMeta
+  /** Panels open on first mount (a `?run=` link opens Runs). */
+  initial?: DockPanelId[]
+  handleRef: React.Ref<BuilderDockHandle>
+  /** Which panels are open, after every add or close. */
+  onOpenChange: (open: Set<DockPanelId>) => void
+}) {
+  const { resolved } = useTheme()
+  const stacked = useIsMobile()
+  const apiRef = React.useRef<DockviewApi | null>(null)
+  const stackedRef = React.useRef(stacked)
+  stackedRef.current = stacked
+  const metaRef = React.useRef(meta)
+  metaRef.current = meta
+  const onOpenRef = React.useRef(onOpenChange)
+  onOpenRef.current = onOpenChange
+
+  const open = React.useCallback((id: DockPanelId) => {
+    const api = apiRef.current
+    if (!api) return
+    if (api.hasMaximizedGroup()) api.exitMaximizedGroup()
+    const existing = api.getPanel(id)
+    if (existing) {
+      existing.api.setActive()
+      return
+    }
+    const title = metaRef.current(id).title
+    if (stackedRef.current) {
+      api.addPanel({ id, component: "content", title, renderer: "onlyWhenVisible", position: { referencePanel: "canvas" } })
+      return
+    }
+    /* A new panel is a tab in a card that is already open (the one in front
+       first): splitting the canvas again for every panel left a row of slivers.
+       Only the first panel makes a card, a column on the right. */
+    const card = api.activeGroup?.panels.some((p) => p.id !== "canvas") ? api.activeGroup : api.groups.find((g) => g.panels.some((p) => p.id !== "canvas"))
+    api.addPanel({
+      id,
+      component: "content",
+      title,
+      /* Inside the group's own container, not an overlay laid over it: an
+         overlay is positioned on the container's rect and painted over the
+         card border card-dock.css draws there. */
+      renderer: "onlyWhenVisible",
+      position: card ? { referenceGroup: card.id } : { referencePanel: "canvas", direction: "right" },
+      ...(card ? {} : { initialWidth: Math.max(380, Math.min(480, Math.round(api.width * 0.34))) }),
+    })
+  }, [])
+
+  React.useImperativeHandle(
+    handleRef,
+    () => ({
+      open,
+      close: (id) => apiRef.current?.getPanel(id)?.api.close(),
+      isOpen: (id) => Boolean(apiRef.current?.getPanel(id)),
+    }),
+    [open],
+  )
+
+  const teardown = React.useRef<(() => void) | undefined>(undefined)
+  React.useEffect(() => () => teardown.current?.(), [])
+
+  const theme = React.useMemo(
+    () => ({ ...(resolved === "dark" ? themeAbyss : themeLight), tabAnimation: "smooth" as const, dndTabIndicator: "line" as const }),
+    [resolved],
+  )
+
+  const ctx = React.useMemo<Ctx>(() => ({ canvas, render, meta }), [canvas, render, meta])
+
+  return (
+    <DockCtx.Provider value={ctx}>
+      <DockviewReact
+        className="dock-nested card-dock h-full min-h-0 flex-1"
+        components={components}
+        defaultTabComponent={Tab}
+        disableTabsOverflowList
+        disableDnd={stacked}
+        theme={theme}
+        onReady={({ api }) => {
+          teardown.current?.()
+          apiRef.current = api
+          api.addPanel({ id: "canvas", component: "canvas", title: "Canvas", renderer: "always" })
+          const report = () => {
+            syncStrips(api)
+            onOpenRef.current(new Set(api.panels.map((p) => p.id).filter((id) => id !== "canvas") as DockPanelId[]))
+          }
+          const subs = [api.onDidAddPanel(report), api.onDidRemovePanel(report), api.onDidMovePanel(report), api.onDidAddGroup(report)]
+          for (const id of initial ?? []) open(id)
+          api.getPanel("canvas")?.api.setActive()
+          report()
+          teardown.current = () => {
+            subs.forEach((s) => s.dispose())
+            if (apiRef.current === api) apiRef.current = null
+          }
+        }}
+      />
+    </DockCtx.Provider>
+  )
+}

@@ -1,5 +1,6 @@
 import * as React from "react"
 import { ChevronLeft, ChevronRight, Plus } from "lucide-react"
+import { ROWS_CARD } from "@/components/settings/primitives"
 
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -93,7 +94,7 @@ export function CalendarView({ statuses, tasks, ctx, onOpen, onCreate }: ViewPro
   )
 
   const rows = (list: Task[]) => (
-    <div className="divide-y overflow-hidden rounded-2xl bg-card ring-1 ring-foreground/10">
+    <div className={ROWS_CARD}>
       {list.map((task) => (
         <TaskRow key={task.id} task={task} status={statusOf(task.statusId)} ctx={ctx} onClick={() => onOpen(task)} />
       ))}
@@ -132,7 +133,7 @@ export function CalendarView({ statuses, tasks, ctx, onOpen, onCreate }: ViewPro
     const anyDated = days.some((d) => inMonth(d) && byDay.has(d))
     return (
       <div ref={root} className="h-full overflow-y-auto">
-        <div className={cn("mx-auto grid w-full max-w-6xl gap-3 pb-[calc(var(--tasks-foot,0px)+0.75rem)]", INSET_X)}>
+        <div className={cn("grid w-full gap-3 pb-[calc(var(--tasks-foot,0px)+0.75rem)]", INSET_X)}>
           {header}
           {!anyDated && <Empty>Nothing due in {new Date(cursor.year, cursor.month, 1).toLocaleDateString(undefined, { month: "long" })}.</Empty>}
           {agenda.map((day) => {

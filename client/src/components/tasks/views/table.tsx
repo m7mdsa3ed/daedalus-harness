@@ -1,5 +1,6 @@
 import * as React from "react"
 import { ArrowDown, ArrowUp, CalendarIcon } from "lucide-react"
+import { ROWS_CARD } from "@/components/settings/primitives"
 
 import { cn } from "@/lib/utils"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -325,8 +326,8 @@ export function TableView({ board, statuses, sprints, tasks, view, ctx, facets, 
     const extra = columns.filter((c) => c !== "status" && c !== "due")
     return (
       <div ref={root} className="h-full overflow-y-auto">
-        <div className={cn("mx-auto grid w-full max-w-6xl gap-6 py-3 pb-[calc(var(--tasks-foot,0px)+0.75rem)]", INSET_X)}>
-          <div className="divide-y overflow-hidden rounded-2xl bg-card ring-1 ring-foreground/10">
+        <div className={cn("grid w-full gap-6 py-3 pb-[calc(var(--tasks-foot,0px)+0.75rem)]", INSET_X)}>
+          <div className={ROWS_CARD}>
             <TaskRows tasks={tasks}>
               {(task) => {
                 const line = extra.map((c) => text(task, c)).filter(Boolean).join(" · ")

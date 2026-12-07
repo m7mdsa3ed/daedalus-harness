@@ -14,11 +14,11 @@ import { pruneDraftAttachments } from "../draft-attachments"
 import { loadDraftSessions, pruneDraftSessions } from "../draft-sessions"
 import { loadLayout, savedThreadIds } from "../workspace/layout"
 import { panelId } from "../workspace/panels"
-import { api, connectedServers, profileSupports, type Routine, type RoutineInput, type ServerSettings, type SessionMeta, type SessionPage } from "../settings"
+import { api, connectedServers, profileSupports, type ServerSettings, type SessionMeta, type SessionPage } from "../settings"
 import { forgetServer, recordSession, serverForSession, serverOfRow, sessionServerIdOf, stampSessions } from "../server-map"
 import { knownAgentOptions, optionKey, shownOptions } from "../agent-options"
 import { partitionSessionOptions } from "../session-options"
-import { automationsKey, scope } from "../queries/keys"
+import { scope } from "../queries/keys"
 import type { useCatalogReader } from "../queries/catalog"
 import { fetchQuota, planReadable } from "../quota"
 import type { Action, StoreHandle } from "../store"
@@ -747,28 +747,6 @@ export function sessionActions(core: ActionsCore) {
       } catch {
         /* ambient */
       }
-    },
-
-    /**
-     * Create a `runsIn: "session"` automation pinned to `input.sessionId`. For a
-     * draft thread the draft is materialized first (the server only pins
-     * threads it knows), mirroring `send` — which is why this one still lives
-     * here when every other automation write moved to the query hooks
-     * (lib/queries/automations.ts): it needs the reducer's draft, and the
-     * reducer is the one slice that did not move. The invalidation is the
-     * refresh. The caller writes the automation's triggers.
-     */
-    async createSchedule(input: RoutineInput): Promise<Routine> {
-      const draft = getState().sessions.find((s) => s.id === input.sessionId && s.draft)
-      if (draft) {
-        await createSession(draft)
-      }
-      /* The routine lives where its thread does — a server can only pin a
-         thread it holds. */
-      const server = input.sessionId ? core.serverOf(input.sessionId) : settings
-      const routine = await postJson<Routine>(server, "/api/routines", { ...input, runsIn: "session" })
-      await queryClient.invalidateQueries({ queryKey: automationsKey(server) })
-      return routine
     },
 
     /** Reattach to a thread whose socket was closed while the agent process is

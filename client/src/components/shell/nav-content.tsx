@@ -12,7 +12,7 @@ import { SidebarGroupsSkeleton } from "@/components/ui/skeletons"
 import { SettingsNav, SidebarNav, ThreadSidebar } from "@/components/thread-sidebar"
 import type { Actions } from "@/lib/actions"
 
-/** The nav rows (New tab, Tasks, Automations) over the thread list, or the
+/** The nav rows (New tab, Tasks, Signals) over the thread list, or the
     list's skeleton while the catalogs load. */
 export function ThreadNavContent({
   actions,

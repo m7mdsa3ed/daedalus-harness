@@ -5,7 +5,7 @@
  * running turn from an idle one, needs no round trip and stays correct as the
  * socket moves. What it cannot know is the part that only exists in the
  * database: how many turns those threads have taken, when the last one was,
- * what the project has learned, what is scheduled against it. That is this
+ * what the project has learned. That is this
  * module, and it is deliberately the *whole* of the extra: one query set, one
  * route, one answer — a page that asked six routes would redraw six times.
  *
@@ -24,7 +24,6 @@ import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import {
   db,
   knowledge as knowledgeTable,
-  routines,
   sessionEvents,
   sessions as sessionsTable,
   webSearchUsage,
@@ -180,25 +179,9 @@ export async function projectStats(projectId: string, now = Date.now()): Promise
           ,
       ),
     },
-    scheduled:
-      ids.length > 0
-        ? {
-            total: countOf(
-              await db
-                .select({ n: sql<number>`count(*)` })
-                .from(routines)
-                .where(and(eq(routines.runsIn, "session"), inArray(routines.sessionId, ids)))
-                ,
-            ),
-            enabled: countOf(
-              await db
-                .select({ n: sql<number>`count(*)` })
-                .from(routines)
-                .where(and(eq(routines.runsIn, "session"), inArray(routines.sessionId, ids), eq(routines.enabled, true)))
-                ,
-            ),
-          }
-        : { total: 0, enabled: 0 },
+    /* Scheduled messages were routines, which are gone; kept as zeros so the
+       response shape does not change under a client that still declares it. */
+    scheduled: { total: 0, enabled: 0 },
     workflows: ids.length > 0 ? await workflowStats(ids) : { total: 0, running: 0, failed: 0 },
   };
 }

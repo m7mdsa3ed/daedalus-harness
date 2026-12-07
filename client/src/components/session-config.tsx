@@ -2,8 +2,7 @@ import { AskAgentsSub } from "@/components/ask-agents"
 import * as React from "react"
 import type * as acp from "@daedalus/acp"
 import { BotIcon, CheckIcon, ClockIcon, Loader2Icon, XIcon } from "lucide-react"
-import { AgentIcon, EntityIcon, ModelIcon, ProfileIcon } from "@/components/entity-icon"
-import { AvatarGroup } from "@/components/ui/avatar"
+import { EntityIcon, ModelIcon, ProfileIcon } from "@/components/entity-icon"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { Panel, PanelContent, PanelRow, PanelSection, PanelTrigger } from "@/components/ui/panel"
@@ -341,32 +340,17 @@ export function SessionConfigPopover({
             title={triggerLabel}
             aria-label={iconOnly ? triggerLabel || "Session settings" : undefined}
           >
-            {/* The model's own icon replaces the profile's logo in the pair —
-                the two marks stay, it is only the second one that changes. A
-                broken model icon falls back to the profile logo, which is what
-                would have shown anyway. */}
+            {/* One mark: the model's icon, else the profile's logo. The agent is
+                named in the menu; two overlapped logos in a 16px slot read as a
+                smudge, not a pair. */}
             {spawnModel?.iconUrl ? (
-              <AvatarGroup className="-space-x-1">
-                <AgentIcon agentId={agent?.id ?? agentId} className="size-4 ring-2 ring-composer" />
-                <EntityIcon
-                  src={spawnModel.iconUrl}
-                  fallback={
-                    <ProfileIcon
-                      profile={profile}
-                      agentId={agent?.id ?? agentId}
-                      className="size-4 ring-2 ring-composer"
-                    />
-                  }
-                  className="size-4 ring-2 ring-composer"
-                />
-              </AvatarGroup>
-            ) : profile.logoUrl ? (
-              <AvatarGroup className="-space-x-1">
-                <AgentIcon agentId={agent?.id ?? agentId} className="size-4 ring-2 ring-composer" />
-                <ProfileIcon profile={profile} agentId={agent?.id ?? agentId} className="size-4 ring-2 ring-composer" />
-              </AvatarGroup>
+              <EntityIcon
+                src={spawnModel.iconUrl}
+                fallback={<ProfileIcon profile={profile} agentId={agent?.id ?? agentId} className="size-3.5" />}
+                className="size-3.5"
+              />
             ) : (
-              <ProfileIcon profile={profile} agentId={agent?.id ?? agentId} className="size-4" />
+              <ProfileIcon profile={profile} agentId={agent?.id ?? agentId} className="size-3.5" />
             )}
             {/* The mode rides along in the trigger: a silently-active "accept
                 edits" is the one setting you must see. */}

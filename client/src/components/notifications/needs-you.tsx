@@ -14,8 +14,8 @@ import { ArrowUpRightIcon } from "lucide-react"
 
 import type * as acp from "@daedalus/acp"
 import { ErrorNote } from "@/components/error-note"
-import { Group, StatusBadge } from "@/components/settings/primitives"
-import { KindGlyph } from "@/components/notifications/items"
+import { Section } from "@/components/settings/primitives"
+import { KindGlyph, NOTICE_CARD, NOTICE_LIST } from "@/components/notifications/items"
 import { Button } from "@/components/ui/button"
 import { captureError, inlineFromQuery } from "@/lib/errors"
 import { useAnswerPending, usePending, type PendingItem } from "@/lib/queries/pending"
@@ -46,14 +46,14 @@ export function NeedsYou() {
   )
   if (!items.length && !loadError) return null
   return (
-    <Group label="Needs you" action={<StatusBadge tone="warn" dot={false}>{items.length}</StatusBadge>}>
+    <Section label="Needs you" count={items.length}>
       {loadError && (
         <div className="py-3">
           <ErrorNote error={loadError} onRetry={() => void query.refetch()} />
         </div>
       )}
       {items.length > 0 && (
-        <ul className="-mx-3 divide-y @panel-sm:-mx-4">
+        <ul className={cn(NOTICE_CARD, NOTICE_LIST)}>
           {items.map((item) => (
             <li key={`${item.sessionId}:${item.requestId}`}>
               <PendingCard item={item} />
@@ -61,7 +61,7 @@ export function NeedsYou() {
           ))}
         </ul>
       )}
-    </Group>
+    </Section>
   )
 }
 
@@ -83,12 +83,10 @@ function PendingCard({ item }: { item: PendingItem }) {
     answer.mutate({ serverId: item.serverId, sessionId: item.sessionId, requestId: item.requestId, optionId })
 
   return (
-    <article className="flex min-h-12 items-start gap-3 p-3 @panel-sm:p-4">
-      <KindGlyph
-        kind={item.kind === "permission" ? "permission" : "question"}
-        read={false}
-        className="mt-0.5 size-8"
-      />
+    <article className="flex items-start gap-3 px-4 py-3.5 @panel-sm:px-5">
+      <span aria-hidden className={cn("grid size-8 shrink-0 place-items-center rounded-lg", item.kind === "permission" ? "bg-warning/10" : "bg-muted")}>
+        <KindGlyph kind={item.kind === "permission" ? "permission" : "question"} read={false} />
+      </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
           <span className="min-w-0 flex-1 truncate text-sm font-medium">

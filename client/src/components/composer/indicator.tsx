@@ -7,7 +7,6 @@ import * as React from "react"
 
 import { Button } from "@/components/ui/button"
 import { PanelContent } from "@/components/ui/panel"
-import { ChipBadge } from "@/components/composer-strip"
 import { PanelRightOpenIcon } from "lucide-react"
 import { useOpenInspector, type InspectorTab } from "@/lib/inspector"
 import { cn } from "@/lib/utils"
@@ -87,19 +86,23 @@ export function ReadingPopoverContent({
   )
 }
 
-export function Ring({ percent, className }: { percent: number; className?: string }) {
-  const radius = 8.5
+/** `thin` is for a ring drawn large enough to hold a figure: the stroke the
+    24px mark wears scales into a heavy band at 48px+ and leaves a hole too
+    small for its own label, so the large ring runs a hairline at the edge. */
+export function Ring({ percent, className, thin }: { percent: number; className?: string; thin?: boolean }) {
+  const stroke = thin ? 1.25 : 2
+  const radius = thin ? 12 - stroke / 2 - 0.25 : 8.5
   const circumference = 2 * Math.PI * radius
 
   return (
     <svg aria-hidden viewBox="0 0 24 24" className={cn("size-6 -rotate-90", className)}>
-      <circle cx="12" cy="12" r={radius} fill="none" strokeWidth="2" stroke="currentColor" className="opacity-15" />
+      <circle cx="12" cy="12" r={radius} fill="none" strokeWidth={stroke} stroke="currentColor" className="opacity-15" />
       <circle
         cx="12"
         cy="12"
         r={radius}
         fill="none"
-        strokeWidth="2"
+        strokeWidth={stroke}
         strokeLinecap="round"
         stroke="currentColor"
         strokeDasharray={circumference}
@@ -123,7 +126,7 @@ export function Ring({ percent, className }: { percent: number; className?: stri
    no call site spells it and none can draw the two dresses at once. */
 
 /** How big a reading's mark is — the dial in `Ring` or a lucide glyph. */
-export const READING_MARK = "size-4"
+export const READING_MARK = "size-3.5"
 
 /** A composer key's glyph (the toolbar, "+", Enhance): 14px in the 24px
     (`icon-xs`) or 32px (`icon-sm`) key. `READING_MARK`'s 16px filled two thirds
@@ -133,7 +136,7 @@ export const KEY_MARK = "size-3.5"
 
 /** The button geometry, minus the mark's own colour. */
 export const READING_TRIGGER =
-  "relative shrink-0 rounded-pill @panel-sm:w-auto! @panel-sm:gap-1 @panel-sm:px-1"
+  "relative shrink-0 rounded-pill w-auto! gap-1 px-1"
 
 /**
  * The trigger geometry for a reading whose words are never dropped.
@@ -174,9 +177,11 @@ export function ReadingBubble({
   className?: string
 }) {
   return (
-    <ChipBadge className={cn("absolute -end-0.5 -top-0.5 @panel-sm:hidden", className)}>
+    /* Inline beside the mark, in the mark's own ink: a count is part of the
+       reading, not a notification stuck on its corner. */
+    <span className={cn("text-xs font-medium tabular-nums @panel-sm:hidden", className)}>
       {children}
-    </ChipBadge>
+    </span>
   )
 }
 

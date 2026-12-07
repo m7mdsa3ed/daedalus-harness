@@ -250,17 +250,16 @@ export function ThreadStatus({
               this is, and how long the wait is, separated the way every other
               meta line in the app separates two facts. */}
           {retry && (
+            /* The attempt as a chip in the line's own tone, the countdown as
+               muted meta beside it — one voice with the headline above,
+               rather than a bold white label between an amber title and
+               muted actions. */
             <div className="harness-part-in flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums">
-              <span className="font-medium text-foreground">
-                Retry {retry.attempt}
+              <span className="rounded-md bg-warning/10 px-1.5 py-0.5 leading-4 font-medium text-warning ring-1 ring-warning/20">
+                Attempt {retry.attempt}
                 {retry.of ? ` of ${retry.of}` : ""}
               </span>
-              {retrySeconds ? (
-                <>
-                  <span aria-hidden className="size-0.5 shrink-0 rounded-full bg-muted-foreground/40" />
-                  <span>next try in {retrySeconds}s</span>
-                </>
-              ) : null}
+              {retrySeconds ? <span>Next try in {retrySeconds}s</span> : null}
             </div>
           )}
           {bar && (

@@ -641,7 +641,7 @@ export const selectChoices = (option: acp.SessionConfigOption): Choice[] => {
 
 /** The composer's thread-settings chip. */
 export const PILL =
-  "h-6 gap-1 border-0 bg-transparent ps-1 pe-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-muted data-popup-open:bg-muted pointer-coarse:h-8 pointer-coarse:ps-2 pointer-coarse:pe-3"
+  "h-6 min-w-0 shrink gap-1 border-0 bg-transparent ps-1 pe-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-muted data-popup-open:bg-muted pointer-coarse:h-8 pointer-coarse:ps-2 pointer-coarse:pe-3"
 
 /**
  * The words on the settings chip, shared by the draft's trigger and the started

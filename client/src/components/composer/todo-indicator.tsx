@@ -89,7 +89,7 @@ export function TodoIndicator({ thread }: { thread: ThreadState }) {
           <Button
             variant="ghost"
             size="icon-xs"
-            className={cn(READING_TRIGGER, "text-step-think hover:text-step-think")}
+            className={cn(READING_TRIGGER, "text-muted-foreground hover:text-foreground")}
             title={`Checklist — ${completed} of ${total} done${current ? ` · ${current.content}` : ""}`}
             aria-label="Checklist"
           >

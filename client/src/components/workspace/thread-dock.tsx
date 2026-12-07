@@ -20,6 +20,7 @@
    terminal's restart, its close guard and a preview's helper run all land in
    here instead of the outer dock. */
 import { MENU_WIDTH } from "@/components/menu-row"
+import "@/components/workspace/card-dock.css"
 import { watchSashReset } from "@/components/workspace/dock-sizes"
 import * as React from "react"
 import {
@@ -70,7 +71,6 @@ import { useBrowserAvailable } from "@/lib/queries/browser"
 import { useLayoutOptions } from "@/lib/layout-options"
 import { useSessionMeta, useStoreSelect, useThread } from "@/lib/store"
 import { useTheme } from "@/lib/theme"
-import { cn } from "@/lib/utils"
 import { uuid } from "@/lib/uuid"
 import { HOME_PROJECT_ID, panelId, type PanelDescriptor } from "@/lib/workspace/panels"
 import { createTerminal } from "@/lib/workspace/terminals"
@@ -205,6 +205,8 @@ function syncStrips(api: DockviewApi) {
   for (const group of api.groups) {
     const bare = group.panels.length === 1 && group.panels[0].id === "transcript"
     if (group.header.hidden !== bare) group.header.hidden = bare
+    /* The transcript's group is the ground; every other group is a card (card-dock.css). */
+    group.element.toggleAttribute("data-ground", group.panels.some((p) => p.id === "transcript"))
   }
 }
 
@@ -437,7 +439,7 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
       )
     const map: Record<string, React.FC<IDockviewPanelProps>> = {
       transcript: contained(() => (
-        <div className="relative flex h-full min-h-0 flex-col">
+        <div data-dock-ground className="relative flex h-full min-h-0 flex-col">
           <ThreadView sessionId={sessionId} actions={actions} docked />
           <ThreadPanelsMenu />
         </div>
@@ -475,7 +477,7 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
         <InspectorContext.Provider value={meta ? openReading : null}>
           <ThreadJumpContext.Provider value={jumpRef}>
             <DockviewReact
-              className="dock-nested h-full min-h-0 flex-1"
+              className="dock-nested card-dock h-full min-h-0 flex-1"
               components={components}
               defaultRenderer="always"
               defaultTabComponent={ThreadTab}
@@ -577,23 +579,18 @@ function ThreadTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const canFill = useApiValue(onLayout, () => containerApi.hasMaximizedGroup() || containerApi.groups.length > 1)
   const filled = useApiValue(onLayout, () => !!containerApi.getPanel(api.id)?.api.isMaximized())
   return (
-    <div className="flex h-full min-w-0 flex-1 items-center py-0.5">
+    <div className="flex h-full min-w-0 items-center">
       <div
         data-active={active || undefined}
-        className={cn(
-          "dock-tab relative mx-0.5 flex h-[var(--dock-chip-h)] min-w-0 flex-1 items-center gap-1.5 py-0 pr-2 pl-2.5 text-sm",
-          active ? "text-foreground" : "text-muted-foreground hover:text-foreground"
-        )}
+        className="cd-tab"
         onKeyDown={(event) => {
           if (closable && (event.key === "Delete" || event.key === "Backspace")) void dock.closePanel(api.id)
         }}
       >
-        <span data-tab-mark aria-hidden className="grid size-4 shrink-0 place-items-center">
-          {Icon ? <Icon className="size-3.5" /> : <AgentIcon agentId={meta?.agentId} className="size-3.5" />}
+        <span data-tab-mark aria-hidden className="cd-tab-mark">
+          {Icon ? <Icon className="size-3" /> : <AgentIcon agentId={meta?.agentId} className="size-3" />}
         </span>
-        <span data-tab-title className="flex min-w-0 flex-1 items-center">
-          <span className="truncate">{title}</span>
-        </span>
+        <span data-tab-title className="truncate">{title}</span>
         {canFill && (
           <button
             type="button"
@@ -601,7 +598,7 @@ function ThreadTab({ api, containerApi }: IDockviewPanelHeaderProps) {
             data-tab-action="maximize"
             aria-label={filled ? "Restore the columns" : "Fill the thread"}
             title={filled ? "Restore the columns" : "Fill the thread"}
-            className="grid size-4 shrink-0 place-items-center rounded-md opacity-60 hover:bg-muted hover:opacity-100"
+            className="cd-tab-action"
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
               event.stopPropagation()
@@ -620,7 +617,7 @@ function ThreadTab({ api, containerApi }: IDockviewPanelHeaderProps) {
             data-tab-action="close"
             aria-label={`Close ${title}`}
             title={`Close ${title}`}
-            className="grid size-4 shrink-0 place-items-center rounded-md opacity-60 hover:bg-muted hover:opacity-100"
+            className="cd-tab-close"
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
               event.stopPropagation()

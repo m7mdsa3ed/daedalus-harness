@@ -12,10 +12,7 @@ import { Panel, PanelTrigger } from "@/components/ui/panel"
 import { Notice } from "@/components/notice"
 import {
   OpenInInspector,
-  READING_MARK,
   READING_TRIGGER,
-  ReadingBubble,
-  ReadingFace,
   ReadingPopoverContent,
   Ring,
 } from "@/components/composer/indicator"
@@ -358,13 +355,14 @@ export function ContextIndicator({
                 : "Turn stats"
             }
           >
-            {/* The dial rides inside the pill, so the reading is one face rather
-                than a ring with a label parked beside it. */}
-            <ReadingFace
-              icon={<Ring percent={percent} className={READING_MARK} />}
-              label={context ? `${about}${percent}%` : "Stats"}
-              after={<ReadingBubble>{context ? percent : "—"}</ReadingBubble>}
-            />
+            {/* The figure lives inside its own dial: one mark, one number, the
+                same on every width. */}
+            <span className="inline-flex shrink-0 items-center gap-1">
+              <Ring percent={percent} className="size-3.5" />
+              <span className="text-xs leading-none font-medium tabular-nums">
+                {context ? `${percent}%` : "—"}
+              </span>
+            </span>
           </Button>
         }
       />
@@ -381,7 +379,7 @@ export function ContextIndicator({
             What the prompt is made of is the Trace panel's to say. */}
         <div className="flex items-center gap-3">
           <div className="relative grid size-14 shrink-0 place-items-center">
-            <Ring percent={percent} className="absolute inset-0 size-14 text-foreground" />
+            <Ring percent={percent} thin className="absolute inset-0 size-14 text-foreground" />
             <span className="text-sm font-medium tabular-nums">{context ? `${about}${percent}%` : "—"}</span>
           </div>
           <div className="min-w-0">

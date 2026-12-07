@@ -18,8 +18,10 @@
  * A server older than this file sends no `api` at all, and that reads as 0.
  */
 
-/** The wire contract this build speaks. */
-export const API = 1;
+/** The wire contract this build speaks.
+    2: `/api/routines/*` and the `/api/scheduled` alias are removed (routines
+    became signals); the `automations` invalidate hint is no longer sent. */
+export const API = 2;
 
 /** The oldest server this client build still drives. Raising it is a release
     note: it is the moment an outdated server stops being usable. */
@@ -113,7 +115,7 @@ export const FEATURES = [
   /** The server-wide `/events` socket (`server-events.ts`, `ServerEvent` in
       protocol.ts): a `hello` snapshot of every listed thread's status, then
       absolute `thread_status`/`thread_gone` frames and `invalidate` hints
-      for the list, the pending inbox, automation runs, the git summary and
+      for the list, the pending inbox, the git summary and
       workflow runs. A client without this name keeps its polls. */
   "serverEvents",
   /** `_session/goal`: `session_config.goalActions`, the `goal` command and event, `caught_up.goal`. */
@@ -148,6 +150,19 @@ export const FEATURES = [
       MCP tools, their names and their env contract are unchanged, so a client
       without this name simply has no page to configure them on. */
   "searchProviders",
+  /** The Signals engine (`signals/`): `/api/signals/*` (definitions, runs,
+      asks, events, resources, notifications), the `/sg/<signal>/<trigger>`
+      webhook door, the `signals_*` harness ops and the `signals` invalidate
+      hint. A client without it shows no Signals page. */
+  "signals",
+  /** The harness raises its own events into Signals (`thread.*`,
+      `pending.asked`, `git.head_moved`, `board.*`)
+      and threads an Agent turn step spawns get the `builtin:signals` MCP server
+      (`emit_event`, `plan_job`). */
+  "signalEvents",
+  /** The Signals builder: `GET /api/signals/node-types` and `/catalog`,
+      `POST /api/signals/edits/apply`, `/:id/simulate` and templates. */
+  "signalBuilder",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

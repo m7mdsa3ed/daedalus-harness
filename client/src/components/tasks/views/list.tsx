@@ -15,7 +15,7 @@ import type { ViewProps } from "../types"
 /** The scroll content: one column, centred, its end padded past the floating
     bulk bar (`--tasks-foot`, set by the shell). Every row-shaped view repeats it. */
 const CONTENT = cn(
-  "mx-auto grid w-full max-w-6xl gap-6 py-3 pb-[calc(var(--tasks-foot,0px)+0.75rem)]",
+  "grid w-full gap-6 py-3 pb-[calc(var(--tasks-foot,0px)+0.75rem)]",
   INSET_X,
 )
 

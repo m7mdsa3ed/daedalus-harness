@@ -5,7 +5,7 @@
 
      ┌ brand · Search                              (app-shell.tsx)
      │ New session                                 the one primary row
-     │ Tasks · Routines · Scheduled                the places, as plain rows
+     │ Tasks · Signals · Graph                     the places, as plain rows
       ├ Sessions   needs-you ·  search · refresh · view
       │ Pinned                                     the ones you said matter
       │ Today / Yesterday / …                      flat, newest activity first,
@@ -25,8 +25,8 @@
    harness's session list is shared, and one person's sidebar must not reorder
    another's.
 
-   Routines and scheduled messages are not listed here at all. Each is a page
-   of its own (`/routines`, `/schedules`), so the header carries one row per page.
+   Signals are not listed here at all. They are a page of their own
+   (`/signals`), so the header carries one row for it.
 
    This folder is the sidebar: the spacing scale (`scale.ts`), the nav rows
    (`nav.tsx`), the sort/filter store and its menu (`view.tsx`), the

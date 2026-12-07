@@ -1,6 +1,6 @@
 # Workflow engine v2 (design)
 
-Status: implemented (see "Delivery order"; P3 parentless Run button and P4 fork/edit-and-resume are still open). Dev phase, so nothing is kept for compatibility: old tables, tools and
+Status: implemented (see "Delivery order"; P3 parentless Run button and P4 fork/edit-and-resume are still open). Routines, named below as an entry point, have since been removed and replaced by signals (`docs/signals.md`). Dev phase, so nothing is kept for compatibility: old tables, tools and
 the declarative scheduler can be deleted outright. Supersedes the "Workflows" section of
 `docs/mcp-and-workflows.md` once built.
 

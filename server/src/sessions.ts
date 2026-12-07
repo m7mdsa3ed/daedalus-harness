@@ -609,7 +609,7 @@ export async function websearchServer(): Promise<StdioMcpServer | null> {
  * file that did not exist, and the agent reported it as the MCP server
  * closing the connection before `initialize` answered.
  */
-function harnessMcpServer(name: string, script: string, env: StdioMcpServer["env"]): StdioMcpServer {
+export function harnessMcpServer(name: string, script: string, env: StdioMcpServer["env"]): StdioMcpServer {
   const here = fileURLToPath(import.meta.url);
   const dir = dirname(here);
   const args = here.endsWith(".ts")
@@ -687,6 +687,19 @@ export interface SessionEvents {
       thread was orchestrating. */
   onProcessGone?: (session: Session) => void;
 }
+
+/**
+ * What a top-level thread did, said to whoever listens (the signal engine's
+ * `thread.*` and `pending.asked` events). Facts the bridge already has — ids,
+ * a stop reason, usage — never transcript content: the server does not
+ * interpret a `session/update`. Fired whether or not anyone is watching,
+ * unlike the push hooks above.
+ */
+export type HarnessThreadEvent =
+  | { kind: "turn_ended"; session: Session; turnId: string; error: string | null; interrupted: boolean; tokens: number | null }
+  | { kind: "created"; session: Session }
+  | { kind: "trashed"; session: Session }
+  | { kind: "pending"; session: Session; request: "permission" | "elicitation"; requestId: string };
 
 /** What the manager needs from the workflow runner (workflows.ts) to hand a
     thread the `workflow` MCP server: the loopback URL that names the caller.
@@ -790,6 +803,24 @@ export class SessionManager {
           `Nobody had this thread open for ${this.idleMinutes} minutes, so its agent process was stopped to free it. The conversation is kept — sending a message starts the agent again.`,
         );
       }
+    }
+  }
+
+  /** The one listener for `HarnessThreadEvent`s; set by the signal engine. */
+  harnessEvent: ((event: HarnessThreadEvent) => void) | null = null;
+
+  /** Servers a thread gets because of what spawned it, not what it links: the
+      signal engine hands an Agent turn's thread its `signals` server here. Read
+      at every spawn, so a respawn keeps it. */
+  extraMcp: ((session: Session) => Promise<StdioMcpServer | null>) | null = null;
+
+  /** Said, never thrown: a listener's failure is not the thread's. */
+  sayHarness(event: HarnessThreadEvent): void {
+    if (!this.harnessEvent || event.session.parentSessionId) return;
+    try {
+      this.harnessEvent(event);
+    } catch (err) {
+      console.error("[sessions] harness event listener failed", err);
     }
   }
 
@@ -1745,6 +1776,7 @@ export class SessionManager {
       emitQueue: (s) => this.queue.emitQueue(s),
       persist: (s) => this.persist(s),
       events: this.events,
+      sayHarness: (event) => this.sayHarness(event),
     });
   }
 
@@ -2025,6 +2057,7 @@ export class SessionManager {
     // A marker on the card's history; the thread exists either way if it fails.
     void noteThreadLinked(session).catch((err) => console.warn(`[${session.id.slice(0, 8)}] task link note failed: ${String(err)}`));
     this.armDeadline(session);
+    this.sayHarness({ kind: "created", session });
     return session;
   }
 
@@ -2518,13 +2551,18 @@ export class SessionManager {
     const withRequired: LinkSet = required.length
       ? { ...links, mcpServerIds: [...links.mcpServerIds, ...required] }
       : links;
-    const { servers: mcpServers, skipped } = await mcpServersFor(
+    const { servers: linkedServers, skipped } = await mcpServersFor(
       withRequired,
       project,
       agents,
       harness,
       browser,
     );
+    const extra = this.extraMcp ? await this.extraMcp(session).catch((err) => {
+      console.warn(`[mcp] ${session.id}: extra server left out — ${describe(err)}`);
+      return null;
+    }) : null;
+    const mcpServers = extra ? [...linkedServers, extra] : linkedServers;
     if (skipped.length) {
       console.log(
         `[mcp] ${session.id}: skipped ${skipped.length} unauthorized MCP server(s) — connect them in Settings › MCP servers`,
@@ -4020,8 +4058,8 @@ export class SessionManager {
    * While a turn is running the words are QUEUED, not sent — unless `steer`
    * is set, which joins the running turn (after `STEER_UNDO_MS`, or the
    * sender's `steerDelayMs`, as an editable row; at once into a held turn). The server decides, not the browser: its `turnActive` is a hint, and
-   * only `bridge.promptActive` knows whether the turn is still open. The
-   * scheduler gets the same rule for free — a scheduled message that lands
+   * only `bridge.promptActive` knows whether the turn is still open. A
+   * workflow's end-of-run notice gets the same rule for free — one that lands
    * mid-turn waits its turn instead of steering it.
    */
   async prompt(
@@ -4058,7 +4096,7 @@ export class SessionManager {
     }
     /* A change picked since the last message is taken here, before the turn it
        was picked for. This is the one door every turn comes through — the
-       socket's send, the scheduler, routines, autonomy — so nothing runs on
+       socket's send, workflow notices, signals, autonomy — so nothing runs on
        settings the user has already moved off.
 
        `!promptActive` is what keeps a **steer** out of it: past the queue
@@ -4571,6 +4609,7 @@ export class SessionManager {
     this.persist(session);
     serverEvents.markGone(session.id);
     serverEvents.invalidate({ key: "sessions" });
+    this.sayHarness({ kind: "trashed", session });
     trashed.push(session);
     for (const child of this.childrenOf(id)) this.trashTree(child.id, trashed);
     return true;

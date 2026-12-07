@@ -1,0 +1,188 @@
+import { checkExpression, collectExpressions } from "./expr.js";
+import { getNodeType, handlerStepTypes, portsOf } from "./nodes/registry.js";
+import type { NodeTypeSpec, PortDef } from "./nodes/types.js";
+import type { NodeDef, SignalDefinition } from "./types.js";
+import { parseCron } from "./cron.js";
+
+export type ValidationIssue = { level: "error" | "warning"; message: string; nodeId?: string; edgeId?: string; triggerId?: string };
+
+/**
+ * Static checks the builder shows and publish enforces (errors block publish).
+ * Step-specific rules come from each step type (NodeTypeSpec.schema, validate,
+ * optionalPorts, inert); nothing here names a step type.
+ */
+export function validateDefinition(def: SignalDefinition): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  if (!def || !Array.isArray(def.nodes) || !Array.isArray(def.edges) || !Array.isArray(def.triggers)) {
+    return [{ level: "error", message: "A signal needs nodes, edges and triggers lists" }];
+  }
+  const ids = new Set<string>();
+  for (const node of def.nodes) {
+    if (!node.id) issues.push({ level: "error", message: "A node has no id" });
+    if (ids.has(node.id)) issues.push({ level: "error", message: `Duplicate node id "${node.id}"`, nodeId: node.id });
+    ids.add(node.id);
+    const spec = getNodeType(node.type);
+    if (!spec) {
+      issues.push({ level: "error", message: `Unknown node type "${node.type}"`, nodeId: node.id });
+      continue;
+    }
+    issues.push(...validateStep(node, spec));
+  }
+
+  const outgoing = new Map<string, Set<string>>();
+  for (const edge of def.edges) {
+    if (!ids.has(edge.source)) issues.push({ level: "error", message: `Edge from unknown node "${edge.source}"`, edgeId: edge.id });
+    if (!ids.has(edge.target)) issues.push({ level: "error", message: `Edge to unknown node "${edge.target}"`, edgeId: edge.id });
+    const node = def.nodes.find((n) => n.id === edge.source);
+    if (node) {
+      const port = edge.sourcePort ?? "out";
+      const ports = portsOf(node.type, node.config ?? {}).map((p) => p.id);
+      if (!ports.includes(port) && port !== "error" && port !== "else") {
+        issues.push({ level: "error", message: `${label(node)} has no port "${port}"`, edgeId: edge.id, nodeId: node.id });
+      }
+      const set = outgoing.get(edge.source) ?? new Set<string>();
+      if (set.has(port)) issues.push({ level: "error", message: `${label(node)}: port "${port}" is connected twice`, nodeId: node.id });
+      set.add(port);
+      outgoing.set(edge.source, set);
+    }
+  }
+
+  // An unconnected ok port ends the run (completed); worth a warning on branching steps.
+  for (const node of def.nodes) {
+    const spec = getNodeType(node.type);
+    if (!spec || spec.inert) continue;
+    const ports = portsOf(node.type, node.config ?? {});
+    const used = outgoing.get(node.id) ?? new Set<string>();
+    if (used.has("else")) continue;
+    const optional = new Set(typeof spec.optionalPorts === "function" ? spec.optionalPorts(node.config ?? {}) : (spec.optionalPorts ?? []));
+    const missing = ports.filter((p: PortDef) => !used.has(p.id) && p.id !== "error" && p.kind !== "error" && !optional.has(p.id)).map((p) => p.id);
+    if (ports.length > 1 && missing.length > 0) {
+      issues.push({ level: "warning", message: `${label(node)}: ${missing.join(", ")} not connected (the instance ends there)`, nodeId: node.id });
+    }
+  }
+
+  const entryCandidates = def.nodes.filter((n) => !getNodeType(n.type)?.inert && !def.edges.some((e) => e.target === n.id));
+  if (def.nodes.length > 0 && entryCandidates.length === 0 && !def.triggers.some((t) => t.entry)) {
+    issues.push({ level: "error", message: "No entry node: every node has an incoming edge and no trigger names an entry" });
+  }
+  for (const trigger of def.triggers) {
+    if (trigger.entry && !ids.has(trigger.entry)) issues.push({ level: "error", message: `Trigger ${trigger.id} enters unknown node "${trigger.entry}"`, triggerId: trigger.id });
+    if (trigger.type === "event" && !trigger.event) issues.push({ level: "error", message: `Trigger ${trigger.id} has no event name`, triggerId: trigger.id });
+    if (trigger.type === "webhook") {
+      if (trigger.auth !== undefined && trigger.auth !== "token" && trigger.auth !== "hmac") issues.push({ level: "error", message: `Trigger ${trigger.id}: auth is token or hmac`, triggerId: trigger.id });
+      if (!trigger.subject?.type || !trigger.subject?.id) issues.push({ level: "error", message: `Trigger ${trigger.id} needs a subject (type and id over body)`, triggerId: trigger.id });
+      if (!/^[A-Za-z0-9_-]+$/.test(trigger.id)) issues.push({ level: "error", message: `Trigger ${trigger.id}: a webhook id is part of its URL; use letters, digits, - and _`, triggerId: trigger.id });
+      for (const [name, schema] of [["payloadSchema", trigger.payloadSchema]] as const) {
+        if (schema != null && (typeof schema !== "object" || Array.isArray(schema))) issues.push({ level: "error", message: `Trigger ${trigger.id}: ${name} must be a JSON Schema object`, triggerId: trigger.id });
+      }
+    }
+    if (trigger.type === "manual" && trigger.inputSchema != null && (typeof trigger.inputSchema !== "object" || Array.isArray(trigger.inputSchema))) {
+      issues.push({ level: "error", message: `Trigger ${trigger.id}: inputSchema must be a JSON Schema object`, triggerId: trigger.id });
+    }
+    if (trigger.type === "schedule" && trigger.cron) {
+      try {
+        parseCron(trigger.cron);
+      } catch (err) {
+        issues.push({ level: "error", message: `Trigger ${trigger.id}: ${err instanceof Error ? err.message : String(err)}`, triggerId: trigger.id });
+      }
+      if (trigger.catchup !== undefined && trigger.catchup !== "once" && trigger.catchup !== "none") {
+        issues.push({ level: "error", message: `Trigger ${trigger.id}: catchup must be "once" or "none"`, triggerId: trigger.id });
+      }
+    } else if ((trigger.type === "schedule" || trigger.type === "poll") && !(Number(trigger.everyMinutes) > 0)) {
+      issues.push({ level: "error", message: `Trigger ${trigger.id} needs everyMinutes > 0${trigger.type === "schedule" ? " or a cron expression" : ""}`, triggerId: trigger.id });
+    }
+    if (trigger.type === "poll") {
+      const src = trigger.source as Partial<Record<string, unknown>> | undefined;
+      const err = (message: string) => issues.push({ level: "error", message: `Trigger ${trigger.id}: ${message}`, triggerId: trigger.id });
+      if (!src || typeof src !== "object") err("needs a source");
+      else if (src.kind === "http") {
+        const url = typeof src.url === "string" ? src.url.trim() : "";
+        if (!url) err("HTTP source needs a URL");
+        else if (!/^(https?:\/\/|\{\{|=)/i.test(url)) err("HTTP source URL must start with http:// or https://");
+        const cred = src.credential as { setting?: unknown; scheme?: unknown; header?: unknown } | undefined;
+        if (cred && !cred.setting) err("HTTP credential needs a setting");
+        if (cred?.scheme === "header" && !cred.header) err("HTTP credential scheme header needs a header name");
+      } else if (src.kind !== undefined && src.kind !== "mcp") err(`unknown source kind "${String(src.kind)}"`);
+      else if (!src.server || !src.tool) err("MCP source needs a server and a tool");
+    }
+  }
+  for (const interrupt of def.interrupts ?? []) {
+    if (interrupt.action === "goto" && (!interrupt.goto || !ids.has(interrupt.goto))) {
+      issues.push({ level: "error", message: `Interrupt ${interrupt.id} goes to unknown node "${interrupt.goto}"` });
+    }
+    if (interrupt.when) {
+      const err = checkExpression(interrupt.when);
+      if (err) issues.push({ level: "error", message: `Interrupt ${interrupt.id}: ${err}` });
+    }
+  }
+  issues.push(...validateHandlers(def, ids));
+  for (const step of def.onFailure ?? []) {
+    const spec = getNodeType(step.type);
+    if (!step.id || ids.has(step.id)) issues.push({ level: "error", message: `On failure: step id "${step.id}" is missing or not unique` });
+    if (!spec?.handlerSafe) {
+      issues.push({ level: "error", message: `On failure: step "${step.id}" is a ${step.type}; only quick steps run on failure (${handlerStepTypes().join(", ")})` });
+      continue;
+    }
+    issues.push(...validateStep(step, spec).map((i) => ({ ...i, message: `On failure / ${i.message}` })));
+  }
+  if (def.maxAgeDays !== undefined && !(Number(def.maxAgeDays) > 0)) issues.push({ level: "error", message: "maxAgeDays must be a number of days above 0" });
+  return issues;
+}
+
+const label = (node: NodeDef) => node.name ?? node.id;
+
+/** One step against its type: required fields, expressions, config schema, the type's own rules. */
+export function validateStep(node: NodeDef, spec: NodeTypeSpec): ValidationIssue[] {
+  const out: ValidationIssue[] = [];
+  for (const field of spec.fields) {
+    const v = node.config?.[field.key];
+    if (field.required && (v === undefined || v === null || v === "")) {
+      out.push({ level: "error", message: `${label(node)}: "${field.label}" is required`, nodeId: node.id });
+    }
+  }
+  for (const expr of collectExpressions(node.config ?? {})) {
+    const err = checkExpression(expr);
+    if (err) out.push({ level: "error", message: `${label(node)}: ${err}`, nodeId: node.id });
+  }
+  if (spec.schema) {
+    const res = spec.schema.safeParse(node.config ?? {});
+    if (!res.success) {
+      for (const issue of res.error.issues) {
+        out.push({ level: "error", message: `${label(node)}: ${issue.path.length ? issue.path.join(".") + ": " : ""}${issue.message}`, nodeId: node.id });
+      }
+    }
+  }
+  for (const issue of spec.validate?.(node) ?? []) out.push({ ...issue, message: `${label(node)}: ${issue.message}`, nodeId: node.id });
+  return out;
+}
+
+/** Event handlers (definition.on): quick steps only, unique ids, valid expressions. */
+function validateHandlers(def: SignalDefinition, nodeIds: Set<string>): ValidationIssue[] {
+  const out: ValidationIssue[] = [];
+  const handlerIds = new Set<string>();
+  const stepIds = new Set<string>();
+  const allowed = handlerStepTypes();
+  for (const h of def.on ?? []) {
+    const name = `Event handler ${h.id || "(no id)"}`;
+    if (!h.id) out.push({ level: "error", message: "An event handler has no id" });
+    else if (handlerIds.has(h.id)) out.push({ level: "error", message: `Duplicate event handler id "${h.id}"` });
+    handlerIds.add(h.id);
+    if (!h.event) out.push({ level: "error", message: `${name} has no event name` });
+    if (h.when) {
+      const err = checkExpression(h.when);
+      if (err) out.push({ level: "error", message: `${name}: ${err}` });
+    }
+    if (!Array.isArray(h.steps) || h.steps.length === 0) out.push({ level: "error", message: `${name} has no steps` });
+    for (const step of h.steps ?? []) {
+      if (!step.id || nodeIds.has(step.id) || stepIds.has(step.id)) out.push({ level: "error", message: `${name}: step id "${step.id}" is missing or not unique` });
+      stepIds.add(step.id);
+      const spec = getNodeType(step.type);
+      if (!spec?.handlerSafe) {
+        out.push({ level: "error", message: `${name}: step "${step.id}" is a ${step.type}; handlers run only ${allowed.join(", ")}` });
+        continue;
+      }
+      out.push(...validateStep(step, spec).map((i) => ({ ...i, message: `${name} / ${i.message}` })));
+    }
+  }
+  return out;
+}

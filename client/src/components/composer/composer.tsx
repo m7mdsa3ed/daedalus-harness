@@ -49,7 +49,7 @@
      one go, from the "+" menu.
 
    Everything about what a *send* is — the empty rule, the upload gate, the
-   draft/pastes/attachments carried back on failure, `beforeSend`, `/automate`
+   draft/pastes/attachments carried back on failure, `beforeSend`, harness-command
    interception — is unchanged from the version that lived in thread-view.tsx,
    and the comments on it travelled with it.
 
@@ -68,23 +68,24 @@ import { useLocation, useNavigate } from "react-router"
 import {
   ArrowUp,
   Check,
+  Ellipsis,
   Maximize2,
   Minimize2,
   Pause,
   PhoneOff,
   Play,
   Square,
-  TriangleAlert,
-} from "lucide-react"
+  } from "lucide-react"
 
 import { Button } from "@/components/ui/busy-button"
+import { SmokeGlow } from "@/components/ui/smoke-glow"
+import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { Spinner } from "@/components/ui/spinner"
 import { KEY_MARK, READING_MARK } from "@/components/composer/indicator"
 import { ProjectIcon } from "@/components/entity-icon"
 import { optionKey, useAgentCommands } from "@/lib/agent-options"
 import {
   AgentsIndicator,
-  AutomationsIndicator,
   ChangesIndicator,
   ContextIndicator,
   RepoIndicator,
@@ -125,6 +126,7 @@ import { defaultVoice, useVoiceProviders, voiceFor } from "@/lib/queries/voice"
 import { endVoiceCall, startVoiceCall, useVoiceCallActive } from "@/lib/voice-call"
 import type { Actions } from "@/lib/actions"
 import { setComposerPrefs, useComposerPrefs } from "@/lib/composer-prefs"
+import { useLayoutOptions } from "@/lib/layout-options"
 import { clearDraft, loadDraft, saveDraft } from "@/lib/drafts"
 import { consumeComposerFocusRequest, useComposerFocusRequest } from "@/lib/composer-focus"
 import { consumeComposerInsertRequest, useComposerInsertRequest } from "@/lib/composer-insert"
@@ -160,7 +162,7 @@ import {
   useShellHistory,
   useThreadMcp,
 } from "@/lib/queries"
-import { currentThreadId, newAutomationPath } from "@/lib/router"
+import { currentThreadId } from "@/lib/router"
 import type { SessionMeta } from "@/lib/settings"
 import { formatChord } from "@/lib/shortcuts"
 import { composerLock } from "@/lib/thread/phase"
@@ -318,6 +320,9 @@ export const Composer = React.memo(function Composer({
   const isMobile = useIsMobile()
   const coarse = useCoarsePointer()
   const prefs = useComposerPrefs()
+  /* The reader's arrangement of the box (View options). The CSS keyed on
+     `data-composer-layout` does the arranging; the markup is one tree. */
+  const composerLayout = useLayoutOptions().composerLayout
   // Rebindable in Settings › Keyboard, so it is read rather than named here.
   const steerChords = useChords("steer")
   const voice = useVoice((transcript) => setText((t) => (t ? t + " " : "") + transcript))
@@ -354,27 +359,9 @@ export const Composer = React.memo(function Composer({
   const lock = composerLock(thread.phase, draft)
   const disabled = !lock.typable
 
-  /* The automation form, pinned to this thread and pre-filled: `/automate`
-     typed into the box. The text goes to the form expanded (the form stores it
-     on the server, where the sidecar a token points into does not exist) and
-     the draft is deliberately NOT cleared, because nothing has been sent and
-     the form is a place you can back out of. */
-  const openAutomation = (message: string) => {
-    void navigate(newAutomationPath(sessionId), {
-      state: {
-        defaultText: expandPastes(message, pastes),
-        returnTo: location.pathname + location.search,
-      },
-    })
-  }
-
   /* The draft is cleared optimistically: a failure leaves a transcript row that
      carries the exact text and a Retry button, which is a better home for it
-     than a textarea the user has since typed into.
-
-     `/automate` is intercepted here rather than sent: it is the harness's own
-     command (see slash-commands.tsx), so its text opens the automation form
-     pre-filled instead of reaching the agent. */
+     than a textarea the user has since typed into. */
   /* The prompt history is the server's and global (lib/composer-history): what
      Up walks, and what the history page lists. Read here so a recall is served
      from the cache rather than a round trip. */
@@ -422,10 +409,6 @@ export const Composer = React.memo(function Composer({
       return
     }
     const command = draft ? null : harnessCommandFor(value, thread.availableCommands)
-    if (command?.name === "automate") {
-      openAutomation(command.args)
-      return
-    }
     /* Gated on the capability rather than on the menu, because the menu is only
        an affordance: a `/compact` typed out in full on a runtime that does not
        take the request falls through and is sent as a prompt, which is what the
@@ -569,9 +552,7 @@ export const Composer = React.memo(function Composer({
 
   /* Running an agent command is just sending `/name args` as the prompt — the
      agent resolves it — so the menu only completes the name. Drafts advertise
-     no commands (no process yet); they are also offered no harness commands,
-     because `/automate` needs a thread the server knows about to schedule
-     against, which a draft is not until its first message. */
+     no commands (no process yet); they are also offered no harness commands. */
   /* A draft has no process, so it is offered none of these. `/compact` is
      dropped again where the runtime does not take the request — offering a
      command that can only answer "this agent decides for itself" is worse than
@@ -594,6 +575,9 @@ export const Composer = React.memo(function Composer({
      follows replaces both with its own `available_commands_update`. */
   const libraryCommands = useCommands()
   const agents = useAgents()
+  /* A started thread's project, read out on the send row: the draft's scope
+     row (where it is a choice) goes away after the first message. */
+  const threadProject = useProjects().find((p) => p.id === meta?.projectId)
   const probedCommands = useAgentCommands(
     meta ? optionKey(meta.profileId, meta.agentId, meta.serverId) : "",
     meta ? [optionKey(`default:${meta.agentId}`, meta.agentId, meta.serverId)] : []
@@ -954,6 +938,11 @@ export const Composer = React.memo(function Composer({
 
   /* The tooltip is where the full sentence goes: nothing is laid out for it, so
      the box above can keep the short one. */
+  const sendVerb = hold.paused
+    ? "Continue"
+    : thread.turnActive
+      ? prefs.busySend === "steer" ? "Steer" : "Queue"
+      : "Send"
   const sendTitle = gated
     ? "Working…"
     : hold.paused
@@ -999,6 +988,32 @@ export const Composer = React.memo(function Composer({
 
   /* Away for the whole of a voice call, whose controls take the box's place. */
   const away = inCall
+
+  /* The readings, in one cluster: how far the checklist has got, how many
+     workers are out, what the last turn wrote, how full the window is — one
+     number true of the thread right now, glanced at constantly and read in
+     full rarely, so one shape (a 24px trigger over a popover) in one place.
+     Each draws nothing with nothing to say, so an idle thread's is the ring. */
+  const others = meta ? (
+    <>
+      {/* The goal leads: it is the one reading with words that can run long. */}
+      <GoalIndicator thread={thread} sessionId={sessionId} actions={actions} />
+      <TodoIndicator thread={thread} />
+      <AgentsIndicator thread={thread} />
+      <ChangesIndicator changes={changes} />
+      <RepoIndicator meta={meta} />
+      {/* What the hour does to this model's price — only while a schedule
+          says the row's number is not it. */}
+      <PeakIndicator meta={meta} />
+    </>
+  ) : null
+  const ring = meta ? <ContextIndicator thread={thread} meta={meta} actions={actions} side="top" size="icon-xs" /> : null
+  const readings = meta ? (
+    <>
+      {others}
+      {ring}
+    </>
+  ) : null
 
   return (
     /* In a call the shelf rides down out of the way and the card morphs into a
@@ -1070,44 +1085,14 @@ export const Composer = React.memo(function Composer({
            connection is a sentence with a button rather than a number glanced
            at, so it is a `Notice` at the foot of the transcript with the other
            things the thread is doing (`ThreadStatus`). */
+        /* Only a draft has a scope row: the project is still a choice there.
+           A started thread's scope is spawned and read-only, so its band was
+           a strip of facts over the card — the readings ride the send row
+           instead (`readings`), and the shelf is left to what is about the
+           message being typed. */
         footer={
-          meta && (
-            <DraftScopeRow
-              meta={meta}
-              actions={actions}
-              editable={draft}
-              keys={routed || autoFocus}
-              /* The readings, in one cluster at the row's end: how far the
-                 checklist has got, how many workers are out, what the last turn
-                 wrote, how full the window is. Four answers of the same *kind*
-                 — one number that is true of the thread right now, glanced at
-                 constantly and read in full rarely — so they are one shape (a
-                 24px trigger over a popover) in one place, rather than a card on
-                 a shelf each. Every one of them draws nothing when it has
-                 nothing to say, so an idle thread's cluster is the ring alone. */
-              trailing={
-                <>
-                  {/* The goal leads: it is the one reading with words that can
-                      run long, and the objective is what gives way. */}
-                  <GoalIndicator thread={thread} sessionId={sessionId} actions={actions} />
-                  <TodoIndicator thread={thread} />
-                  <AgentsIndicator thread={thread} />
-                  {!draft && <AutomationsIndicator sessionId={sessionId} />}
-                  <ChangesIndicator changes={changes} />
-                  <RepoIndicator meta={meta} />
-                  {/* What the hour does to this model's price — drawn only
-                      while a schedule says the row's number is not it. */}
-                  <PeakIndicator meta={meta} />
-                  <ContextIndicator
-                    thread={thread}
-                    meta={meta}
-                    actions={actions}
-                    side="top"
-                    size="icon-xs"
-                  />
-                </>
-              }
-            />
+          meta && draft && (
+            <DraftScopeRow meta={meta} actions={actions} editable keys={routed || autoFocus} trailing={readings} />
           )
         }
       >
@@ -1155,6 +1140,8 @@ export const Composer = React.memo(function Composer({
           child, so a boolean would flicker the whole way across. */}
       <div
         data-slot="composer-card"
+        data-composer-layout={composerLayout}
+        data-has-content={hasContent || undefined}
         aria-hidden={away || undefined}
         inert={away || undefined}
         className={cn(
@@ -1176,8 +1163,11 @@ export const Composer = React.memo(function Composer({
           /* The flat card: one solid ground (no glass, no blur) with a hairline
              edge, which steps up to the quiet focus ring while the box has the
              caret. Listening outranks both. */
-          "bg-composer ring-1 ring-edge shadow-sm",
-          "has-[.composer-editor:focus-within]:ring-focus-soft",
+          "bg-composer ring-1 ring-edge",
+          /* Depth, not glass: one contact shadow, deepening with the caret so
+             focus reads as the card coming forward, not only a ring colour. */
+          "shadow-[0_1px_0_0_rgb(0_0_0/0.04),0_10px_30px_-18px_rgb(0_0_0/0.35)] transition-shadow",
+          "has-[.composer-editor:focus-within]:ring-focus-soft has-[.composer-editor:focus-within]:shadow-[0_1px_0_0_rgb(0_0_0/0.05),0_18px_40px_-18px_rgb(0_0_0/0.45)]",
           voice.listening && "ring-destructive/40 has-[.composer-editor:focus-within]:ring-destructive/40"
         )}
         onDragOver={(e) => {
@@ -1212,24 +1202,14 @@ export const Composer = React.memo(function Composer({
             Drop to attach
           </div>
         )}
-        {/* The prompt enhancer, in the card's top-right corner: it acts on
-            the words in the box, so it sits with them rather than in the row
-            of controls about sending. It rewrites the draft through the AI SDK
-            against the profile picked in Settings › General — a device habit,
-            not a property of the thread. */}
-        <div className={cn("absolute right-composer-pad z-10 animate-in fade-in-0 duration-300 motion-reduce:animate-none", coarse ? "top-[calc(var(--spacing-composer-pad)+0.125rem)]" : "top-[calc(var(--spacing-composer-pad)+0.375rem)]")}>
-          <EnhanceButton
-            sessionId={sessionId}
-            meta={meta}
-            draft={draft}
-            text={text}
-            disabled={disabled}
-            gated={gated}
-            hasContent={hasContent}
-            size={iconSize}
-            onEnhanced={applySuggestion}
-          />
-        </div>
+        {/* The run glow: a turn in flight is smoke drifting along the card's
+            top edge, half over the transcript (the card's
+            `clip-path: inset(-5rem)` lets it out) and half inside, held and
+            dimmed while the turn is paused. Decorative — the transcript and
+            the Stop key say the same thing in words. */}
+        {(thread.turnActive || (thread.canPause && thread.paused)) && (
+          <SmokeGlow paused={thread.paused} className="-top-8 h-16" />
+        )}
         <ComposerEditor
           ref={composerRef}
           value={text}
@@ -1277,9 +1257,7 @@ export const Composer = React.memo(function Composer({
             /* Same reading size as the transcript's messages: the card carries
                the `--text-sm` bump `.thread-transcript` sets, so typing matches
                what is being answered. */
-            "w-full text-sm md:text-sm",
-            /* Clear of the enhance button in the corner. */
-            coarse ? "pr-8" : "pr-6",
+            "w-full px-1 text-sm md:text-sm",
             /* Keep the compact default, with more room available on demand:
                the expand button appears past the cap (`onOverflowChange`). */
             expanded ? "max-h-[min(50vh,32rem)]" : "max-h-40",
@@ -1299,20 +1277,37 @@ export const Composer = React.memo(function Composer({
              either way, so all the extra gap bought was air. Only the row's
              own height grows, which is what keeps the box clear of the thumb. */
           className={cn(
-            "flex items-center gap-1 pt-1",
-            coarse && "pt-2"
+            /* The second row is its own band: a hairline between what you type
+               and the controls about it, so the box reads as two rows at a glance. */
+            "mt-1 flex items-center gap-1",
+            coarse && "mt-2"
           )}
         >
           {/* The left group — what adds to the message and who answers it — is
               quieter than the right, which is about sending it. */}
           <div className="flex min-w-0 flex-1 items-center gap-1 text-muted-foreground">
           {addMenu}
+          {/* The prompt enhancer acts on the words in the box, so it sits with
+              the tools that add to the message. It rewrites the draft through
+              the AI SDK against the profile picked in Settings > General. */}
+          <EnhanceButton
+            sessionId={sessionId}
+            meta={meta}
+            draft={draft}
+            text={text}
+            disabled={disabled}
+            gated={gated}
+            hasContent={hasContent}
+            size={iconSize}
+            onEnhanced={applySuggestion}
+          />
+          <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-edge" />
           {/* `@container`, and it is this box rather than the panel: the chip's
               own ladder (`PillLabel`) asks how much room *this row* has, and a
               panel is often far wider than the room its send side leaves. Every
               other `@panel-sm` reader stays outside it, so nothing else changes
               the container it is measured against. */}
-          <div className="@container flex min-w-0 flex-1 animate-in items-center gap-1 overflow-x-auto fade-in-0 slide-in-from-bottom-1 duration-300 [scrollbar-width:none] motion-reduce:animate-none [&::-webkit-scrollbar]:hidden">
+          <div className="@container flex min-w-0 flex-1 animate-in items-center gap-1 overflow-hidden fade-in-0 slide-in-from-bottom-1 duration-300 motion-reduce:animate-none">
             {/* Who answers, and everything about how — the model, the effort,
                 the permission mode and the MCP servers it carries are one menu
                 on one pill. The servers used to be a chip beside this one; they
@@ -1321,6 +1316,16 @@ export const Composer = React.memo(function Composer({
                 `keys`: Alt+M opens it from anywhere in the thread in front, and
                 Alt+S lands on that row — the menu is arrow/typeahead/Space
                 driven once it is open. */}
+            {!draft && threadProject && (
+              <span
+                title={threadProject.cwd ? `${threadProject.name} - ${threadProject.cwd}` : threadProject.name}
+                className="flex h-6 min-w-0 max-w-32 shrink items-center gap-1 px-1 text-xs text-muted-foreground pointer-coarse:h-8"
+              >
+                <ProjectIcon project={threadProject} className="size-3.5 shrink-0" />
+                <span className="hidden min-w-0 truncate @panel-sm:inline">{threadProject.name}</span>
+                <span className="sr-only @panel-sm:hidden">Project {threadProject.name}</span>
+              </span>
+            )}
             {meta && (
               <ConfigPopover meta={meta} sessionId={sessionId} actions={actions} thread={thread} keys={routed || autoFocus} />
             )}
@@ -1336,15 +1341,38 @@ export const Composer = React.memo(function Composer({
               itself (`ComposerEditor`), which is where the reader is looking. A
               failure has no line to sit on, so it says its one word here, with
               the server's own message in the title. */}
-          {fim.status.kind === "failed" && (
-            <span
-              className="flex shrink-0 items-center gap-1 px-1 text-xs text-muted-foreground"
-              aria-live="polite"
-              title={fim.status.error ?? "The completion lane did not answer"}
-            >
-              <TriangleAlert className="size-3 text-destructive" />
-              <span className="hidden @panel-sm:inline">No completion</span>
-            </span>
+          {/* The send side, one group: the bar layout places it as a unit. */}
+          <div data-slot="composer-send-side" className="flex shrink-0 items-center gap-1">
+          {/* A started thread's readings, on the send row — its scope band is
+              gone, and these are the only part of it that changes. */}
+          {!draft && readings && (
+            /* On a narrow panel the row belongs to the model pill and Send, so
+               only the ring stays; the rest return where the row has room. */
+            <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
+              <div className="hidden items-center gap-0.5 @panel-sm:flex">{others}</div>
+              {/* On a phone the same readings are one tap away rather than
+                  gone: a ⋯ beside the ring opens them as a row, and each still
+                  opens its own popover from there. */}
+              <Panel>
+                <PanelTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size={iconSize}
+                      className="text-muted-foreground @panel-sm:hidden"
+                      title="Thread readings"
+                      aria-label="Thread readings"
+                    />
+                  }
+                >
+                  <Ellipsis className={KEY_MARK} />
+                </PanelTrigger>
+                <PanelContent layout="card" side="top" align="end" className="w-auto max-w-[calc(100vw-2rem)]">
+                  <div className="flex flex-wrap items-center gap-1 text-muted-foreground">{others}</div>
+                </PanelContent>
+              </Panel>
+              {ring}
+            </div>
           )}
           {/* How long the prompt is, once that is worth knowing. The token
               figure is an estimate and is printed as one (the tilde); it is
@@ -1442,6 +1470,10 @@ export const Composer = React.memo(function Composer({
               is the same hold: a turn that failed waits at the same boundary
               for the same resume. Only the words change — after a model change
               this is Continue, and continuing is what it does. */}
+          {/* The run's own controls share one segment: they act on the turn, not
+              on the message, so they sit together apart from Send. */}
+          {(thread.turnActive || (thread.canPause && thread.paused)) && (
+          <div className="flex shrink-0 items-center gap-0.5 animate-in fade-in-0 duration-200 motion-reduce:animate-none">
           {thread.canPause && (thread.turnActive || thread.paused) && (
             <Button
               variant="ghost"
@@ -1470,8 +1502,9 @@ export const Composer = React.memo(function Composer({
           )}
           {thread.turnActive && (
             <Button
-              variant="destructive"
+              variant="ghost"
               size={iconSize}
+              className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
               /* Stop and Escape are the same gesture, so they answer the same
                  way: a message the user has not seen land comes back into the
                  box rather than staying parked in a queue nothing will drain.
@@ -1484,9 +1517,12 @@ export const Composer = React.memo(function Composer({
                   .catch(() => {})
               }
               title="Stop"
+              aria-label="Stop"
             >
-              <Square className="size-3 fill-current" />
+              <Square className={KEY_MARK} />
             </Button>
+          )}
+          </div>
           )}
           {/* Always drawn, even on an empty box: the affordance you aim at
               stays in the same place before and after you type, rather than
@@ -1494,17 +1530,26 @@ export const Composer = React.memo(function Composer({
               nothing to send `canSend` is false and it wears the stock disabled
               look. The row's own size and gap, like every other key — its fill
               and the theme's key shape are what make it the one to aim at. */}
+          {/* Always drawn in the same place. The key names what a press does —
+              Send, Queue or Steer — once the panel has room for the word, so a
+              message typed into a running turn never surprises its writer. */}
           <Button
-            size={iconSize}
-            className="rounded-key"
+            size={coarse ? "sm" : "xs"}
+            className={cn(
+              "composer-send rounded-key gap-1.5 px-2 transition-[transform,background-color,box-shadow] duration-150 motion-reduce:transition-none",
+              coarse ? "min-w-8" : "min-w-6",
+              canSend && "active:translate-y-px"
+            )}
             onClick={() => void send()}
             disabled={!canSend}
             loading={gated}
             title={sendTitle}
             aria-label={sendTitle}
           >
+            <span className="hidden text-xs font-medium @panel-sm:inline">{sendVerb}</span>
             {gated ? <Spinner className={KEY_MARK} /> : <ArrowUp className={KEY_MARK} strokeWidth={2.5} />}
           </Button>
+          </div>
         </div>
       </div>
     </div>

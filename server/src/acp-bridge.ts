@@ -820,6 +820,7 @@ function steerRow({ id, createdAt, event }: HeldSteer): QueuedMessage {
     ...(event.ev === "turn_started" && event.attachments ? { attachments: event.attachments } : {}),
     createdAt,
     steer: true as const,
+    ...(event.ev === "config_notice" ? { setting: true as const } : {}),
   };
 }
 
@@ -892,7 +893,11 @@ export interface BridgeHost {
     /** The thread's own prose after its last tool call — what the turn closed
         on, tail-capped. Absent when it closed on a tool call or said nothing. */
     reply?: string;
+    /** The turn's total tokens, when the agent reported usage. */
+    tokens?: number;
   }): void;
+  /** A permission or elicitation parked for the user (not one the policy answered). */
+  onParked?(kind: "permission" | "elicitation", requestId: string): void;
   /** The agent accepted a `session/new` or a `session/load`: this is the
       session the running process is on. `proven` says which — a load that
       answered is the strongest evidence an id can have (the agent found the
@@ -2100,6 +2105,7 @@ export class AcpBridge implements ConnectionRoute {
         }, policy.askTimeoutSeconds * 1000);
         entry.timer.unref();
       }
+      this.host.onParked?.(kind, requestId);
       if (this.host.peerCount() === 0) {
         if (kind === "permission") this.host.onPermissionRequest();
         else this.host.onElicitationRequest();
@@ -2500,7 +2506,7 @@ export class AcpBridge implements ConnectionRoute {
     const turnFailure = this.turnFailure;
     this.turnFailure = undefined;
     /* An AIR failure answers `end_turn`, but it is a failed turn to everything
-       on this side — a workflow step, a routine, the push, `lastTurnError`,
+       on this side — a workflow step, a signal run, the push, `lastTurnError`,
        the queue's park. The wire keeps `error` as the agent sent it (the
        client draws `failure`); only the server's own verdict reads this. */
     const failed = error ?? (turnFailure?.severity === "error"
@@ -2532,7 +2538,7 @@ export class AcpBridge implements ConnectionRoute {
     /* A cancelled turn is a SUCCESS on the wire — the agent answers the prompt
        with `stopReason: "cancelled"` — which is why the reason is read here and
        not only the error. Any other cancel (a deadline, a hold given up on,
-       a routine) parks the queue; a person's Stop drains it, because the
+       a signal run) parks the queue; a person's Stop drains it, because the
        queued rows were waiting for this turn to end and it has. A failure
        parks it either way. */
     const stopDrains = this.stopDrainsQueue;
@@ -2567,6 +2573,7 @@ export class AcpBridge implements ConnectionRoute {
       turnId,
       promptText: promptText ?? undefined,
       ...(reply ? { reply } : {}),
+      ...(usage ? { tokens: usage.totalTokens } : {}),
     });
   }
 
@@ -3005,6 +3012,18 @@ export class AcpBridge implements ConnectionRoute {
     if (this.retry === null && retry === null) return;
     this.retry = retry;
     this.host.emit({ ev: "retry", retry });
+    /* A retry is the step boundary a held setting notice waits for: the failed
+       step persisted nothing, and the next attempt starts after the change. */
+    if (retry !== null) this.flushConfigNotices();
+  }
+
+  /** Emit the held setting notices now, leaving held steers where they are. */
+  private flushConfigNotices(): void {
+    const notices = this.pendingSteers.filter(({ event }) => event.ev === "config_notice");
+    if (notices.length === 0) return;
+    this.pendingSteers = this.pendingSteers.filter(({ event }) => event.ev !== "config_notice");
+    for (const { event, origin } of notices) this.host.emit(event, origin);
+    this.host.onHeldSteersChanged();
   }
 
   private setHold(paused: boolean, reason: "user" | "error", error: WireError | null): void {
@@ -3142,7 +3161,7 @@ export class AcpBridge implements ConnectionRoute {
     /* And, when the harness answered rather than a person, say it once more as
        an `update` — which IS journaled, where neither of the two events above
        is. The live pair is what a browser draws; this is what survives to be
-       read afterwards by someone asking what a routine was allowed to do while
+       read afterwards by someone asking what an unattended run was allowed to do while
        nobody was watching. Emitted after `request_answered` so the ordering a
        peer sees is unchanged, and only for an auto answer: a human answering
        their own card needs no paper trail, and the tool call the permission
@@ -3268,10 +3287,11 @@ export class AcpBridge implements ConnectionRoute {
       the user pressed Continue, so changing the model looked like it had done
       nothing; and worse, `heldSteers` renders a pending notice as a `steer`
       row, so the change the user had just made appeared in the queue as a
-      message they had not sent. Emit it now: the boundary is here. */
+      message they had not sent. Emit it now: the boundary is here. A turn
+      waiting out a retry's backoff is stopped at the same boundary. */
   private holdConfigNotice(text: string, change: ConfigNoticeChange): void {
     const event: ThreadEvent = { ev: "config_notice", seq: 0, text, change };
-    if (this.paused) {
+    if (this.paused || this.retry !== null) {
       this.host.emit(event);
       return;
     }

@@ -35,7 +35,6 @@ import { getProfile } from "../profiles.js";
 import { getProject, type Project } from "../projects.js";
 import { getAgent, modelRoleDefs } from "../registry.js";
 import type { ThreadEvent } from "../protocol.js";
-import { createScheduled, fire } from "../scheduler.js";
 import { threadCwd, type Session, type SessionManager } from "../sessions.js";
 import { drive, usageOf, wallSecOf, type DriveOutcome, type RunStore, type SlotScheduler, type StepCall, type StepOutcome, type StepRunner, type StoredHeader } from "./drive.js";
 import { foldRun } from "./fold.js";
@@ -289,6 +288,8 @@ export class WorkflowEngine {
   private scheduler: SlotScheduler & { dropRun?(runId: string): void };
   /** Runs rebuilt at boot and waiting for `resumeRecovered()`. */
   private recovering: Run[] = [];
+  /** Boot-time end-of-run notices, held until `resumeRecovered()` (agents adopted). */
+  private heldNotices: { sessionId: string; text: string }[] = [];
   /** Launches past their cap check and not yet in `runs` (the createRun await), by parent + kind. */
   private launching = new Map<string, number>();
   /** Set by `shutdown()`: nothing new starts on an engine that is stopping. */
@@ -1026,6 +1027,7 @@ export class WorkflowEngine {
 
   /** Start driving the runs `recoverAtBoot` registered. Idempotent. */
   resumeRecovered(): void {
+    for (const n of this.heldNotices.splice(0)) void this.deliver(n.sessionId, n.text);
     for (const run of this.recovering.splice(0)) {
       if (run.finalized || isTerminal(run.status)) continue; // cancelled before it resumed
       if (run.status === "paused") this.emitState(run);
@@ -1052,14 +1054,37 @@ export class WorkflowEngine {
     await this.notifyLater(row, view);
   }
 
-  /** A run's end told to its parent from boot, when the run asked to be (`notify`). A
-      scheduled message rather than a prompt now: boot has not adopted the agents yet,
-      and the scheduler starts after it has. */
+  /** A run's end told to its parent from boot, when the run asked to be (`notify`). Held
+      rather than prompted now: boot has not adopted the agents yet, and
+      `resumeRecovered()` runs after it has. */
   private async notifyLater(row: StoredHeader, view: RunView): Promise<void> {
     if (!row.notify) return;
     const text = notification(view, kindOfSpec(row.spec as EngineSpec));
     if (this.opts.notify) return this.opts.notify(row.parentSessionId, text);
-    await createScheduled({ sessionId: row.parentSessionId, text, nextAt: Date.now(), ephemeral: true }).catch(() => {});
+    this.heldNotices.push({ sessionId: row.parentSessionId, text });
+  }
+
+  /** Send one prompt to a thread, reviving its process first if it has no live one. A
+      prompt that lands mid-turn is queued behind it (see SessionManager.prompt). Never
+      throws: the notice is fire-and-forget. */
+  private async deliver(sessionId: string, text: string): Promise<void> {
+    try {
+      const session = this.manager.get(sessionId);
+      if (!session || session.deletedAt !== null) return;
+      if (!session.bridge || session.exited) {
+        const profile = await getProfile(session.profileId);
+        const project = await getProject(session.projectId);
+        if (!profile || !project) throw new Error("the thread's profile or project no longer exists");
+        await this.manager.respawn(sessionId, profile, session.agentId, project, session.model, session.effort, { revive: true });
+      }
+      const live = this.manager.get(sessionId);
+      if (!live?.bridge || live.exited) throw new Error("the thread could not be revived");
+      // A live bridge may still be booting; `ready` is the handshake's own promise.
+      await live.bridge.ready;
+      await this.manager.prompt(sessionId, text);
+    } catch (error) {
+      console.error(`[workflows] failed to deliver to ${sessionId}`, error);
+    }
   }
 
   // ---- reads ----------------------------------------------------------------------------
@@ -1348,7 +1373,7 @@ export class WorkflowEngine {
         if (run.notify && !told) {
           const text = notification(view, run.kind);
           if (this.opts.notify) this.opts.notify(run.parent.id, text);
-          else void fire(run.parent.id, text, this.manager);
+          else void this.deliver(run.parent.id, text);
         }
         // Kept for status reads until the parent is done with it; the journal is the durable record.
         setTimeout(() => {

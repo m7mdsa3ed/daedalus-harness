@@ -14,9 +14,7 @@
    /settings             the settings overview: every section as a link
    /settings/<section>   settings, one page per section (components/settings/)
    /notifications        the inbox: every notice the server recorded
-   /automations          every automation; /automations/new the gallery + form,
-                         /automations/<id> one, /automations/<id>/runs/<runId> one run
-                         (/routines* and /schedules* redirect here)
+   /signals              every signal (/automations*, /routines* and /schedules* redirect here)
    /build                the app builder: a starter, a prompt, a project, a preview */
 import * as React from "react"
 import { matchPath, useNavigate, type NavigateFunction } from "react-router"
@@ -59,18 +57,10 @@ export const boardPath = (boardId?: string, taskId?: string) =>
 export const notificationsPath = () => `/notifications`
 /* Every running thread as one graph — a place to watch, not a setting. */
 export const graphPath = () => `/graph`
-/* Automations are a top-level place, not a settings section — the same call
-   `/board` makes. Settings holds things you configure once; an automation has a
-   history (its runs), fires on its own, and is opened to be read as much as to
-   be edited. One noun for what used to be routines and scheduled messages. */
-export const automationsPath = () => `/automations`
-/** The creation page. `session` pins it to a thread ("Runs in: This thread"),
-    which is how `/automate` and the thread footer reach it. */
-export const newAutomationPath = (sessionId?: string) =>
-  `/automations/new${sessionId ? `?session=${encodeURIComponent(sessionId)}` : ""}`
-export const automationRunPath = (automationId: string, runId: string) =>
-  `/automations/${encodeURIComponent(automationId)}/runs/${encodeURIComponent(runId)}`
-export const automationPath = (automationId: string) => `/automations/${encodeURIComponent(automationId)}`
+/* Signals: durable, per-subject flows. A top-level place, not a settings
+   section — the same call `/board` makes: it has runs, a schedule and asks
+   waiting on you. */
+export const signalsRootPath = () => `/signals`
 
 /** The thread the URL points at, if any — legacy /?session= deep links too.
     */
@@ -85,8 +75,7 @@ export function currentThreadId(
 
 /** The thread the address bar *shows* — only on a thread route (or the legacy
     `?session=` on `/`). `currentThreadId` alone would
-    also answer for any page carrying a `?session=` of its own (the automation form
-    does), so the read is gated on the two places a thread can be. */
+    also answer for any page carrying a `?session=` of its own, so the read is gated on the two places a thread can be. */
 export function routedThreadId(pathname: string, search: string): string | null {
   if (pathname !== "/" && !pathname.startsWith("/t/")) return null
   return currentThreadId(pathname, search)

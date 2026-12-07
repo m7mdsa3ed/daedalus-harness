@@ -105,6 +105,29 @@ export const THEME_TOKEN_GROUPS: readonly { label: string; hint: string; tokens:
       { token: "chart-5", label: "Series 5" },
     ],
   },
+  {
+    label: "Reading",
+    hint: "Accents in an agent's answer: headings, bold text and list markers, inline code.",
+    tokens: [
+      { token: "prose-heading", label: "Headings" },
+      { token: "prose-strong", label: "Bold & markers" },
+      { token: "prose-code", label: "Inline code" },
+    ],
+  },
+  {
+    label: "Code",
+    hint: "Syntax colours for fenced code, generated views and the editor.",
+    tokens: [
+      { token: "code-keyword", label: "Keyword" },
+      { token: "code-string", label: "String" },
+      { token: "code-number", label: "Number" },
+      { token: "code-function", label: "Function" },
+      { token: "code-property", label: "Property" },
+      { token: "code-type", label: "Type" },
+      { token: "code-comment", label: "Comment" },
+      { token: "code-punctuation", label: "Punctuation" },
+    ],
+  },
 ]
 
 export const THEME_TOKENS: readonly string[] = THEME_TOKEN_GROUPS.flatMap((g) =>

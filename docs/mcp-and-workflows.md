@@ -240,12 +240,10 @@ scheduler, the growing `def`, `workflow_runs` or "nothing survives a restart", t
   with no `timeoutSec` waits on its turn however long it takes. They used to default to two hours and
   fifteen minutes, which failed long workflows (`timed out after 7200s`) for a deadline nobody chose —
   the numbers a runtime invents are a bug, not a safety net. What bounds a run is what its author said:
-  `totalTimeoutSec`, `budgets.wallSec` (a distinct clock, still armed only when set), a routine's
-  `maxRunSeconds`, or an explicit cancel. `max` remains the ceiling on a value that *was* named. A
-  routine whose policy names no wall clock (`maxRunSeconds: 0`, drawn as "no time limit") waits up to
-  `MAX_TIMEOUT_MS` for its workflow rather than inventing a three-hour one.
+  `totalTimeoutSec`, `budgets.wallSec` (a distinct clock, still armed only when set),
+  or an explicit cancel. `max` remains the ceiling on a value that *was* named.
 - **Entry points.** The saved library is `wf_saved` mirrored to `.claude/workflows/` (`saved.ts`);
-  routines may carry `{kind:"workflow", ref:{name}, args}`; the project page lists saved workflows with
+  the project page lists saved workflows with
   a Run form generated from `meta.inputs`. A run still needs a parent thread (`engine.start(parent, …)`);
   `POST /api/projects/:id/workflows/run` therefore needs a `sessionId` until a parentless door exists.
 - **Tests.** `pnpm test:workflow-{fold,graph,sandbox,saved,limits,gates,step,engine,journal,routes}`.
@@ -822,8 +820,8 @@ path, and the native desktop view still to come).
   library row like the others — linked to a profile or picked on a thread — it reaches the
   whole harness's own resources: agents, profiles and models, projects and helpers, spaces,
   the library (MCP servers, skills, commands, personas, model prompts), rules, themes,
-  knowledge, boards/columns/sprints/lists/views and tasks/comments/links, routines and their
-  triggers and runs, scheduled messages, threads and their pending questions, plus quota and
+  knowledge, boards/columns/sprints/lists/views and tasks/comments/links, signals and their
+  runs, scheduled messages, threads and their pending questions, plus quota and
   registry readouts.
 - **Two tools, not one per operation.** One MCP tool per operation was 106 names costing
   **~14.5k tokens in every thread that links the server**, before the model does anything.

@@ -100,7 +100,7 @@ export function TimelineView({ board, statuses, tasks, ctx, onOpen }: ViewProps)
 
   return (
     <div ref={root} className="h-full overflow-y-auto">
-      <div className={cn("mx-auto grid w-full max-w-6xl gap-6 py-3 pb-[calc(var(--tasks-foot,0px)+0.75rem)]", INSET_X)}>
+      <div className={cn("grid w-full gap-6 py-3 pb-[calc(var(--tasks-foot,0px)+0.75rem)]", INSET_X)}>
         {!charted ? (
           <Empty>Nothing scheduled — give a task a start or due date to see it here.</Empty>
         ) : (

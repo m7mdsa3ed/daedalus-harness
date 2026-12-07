@@ -25,7 +25,9 @@ import {
 } from "../model-roles.js";
 import { listThemes, createTheme, updateTheme, deleteTheme } from "../themes.js";
 import type { Push } from "../push.js";
-import { clearNotifications, listNotifications, markNotificationsRead, unreadNotifications } from "../notifications.js";
+import { clearNotifications, listNotifications, markNotificationsRead, unreadNotifications, type NotificationSource } from "../notifications.js";
+
+const sourceOf = (v: unknown): NotificationSource | undefined => (v === "thread" || v === "signal" ? v : undefined);
 import { addComposerHistory, clearComposerHistory, listComposerHistory } from "../composer-history.js";
 import type { SessionManager } from "../sessions.js";
 import { appVersion, changelog } from "../meta.js";
@@ -376,16 +378,19 @@ export function miscRoutes(
      count beside them; read is acknowledged by id, or all at once. */
   app.get("/api/notifications", async (c) => {
     const limit = Number.parseInt(c.req.query("limit") ?? "", 10);
+    const source = sourceOf(c.req.query("source"));
     return c.json({
-      items: await listNotifications(Number.isFinite(limit) && limit > 0 ? limit : undefined),
-      unread: await unreadNotifications(),
+      items: await listNotifications(Number.isFinite(limit) && limit > 0 ? limit : undefined, source),
+      unread: await unreadNotifications(source),
     });
   });
 
+  /* `source` narrows a "mark all read" to one inbox (the Signals tab's); ids
+     need none. The answer is always the whole inbox's unread count — the bell's. */
   app.post("/api/notifications/read", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { ids?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { ids?: unknown; source?: unknown };
     const ids = Array.isArray(body.ids) ? body.ids.filter((x): x is string => typeof x === "string") : null;
-    await markNotificationsRead(ids);
+    await markNotificationsRead(ids, sourceOf(body.source));
     return c.json({ ok: true, unread: await unreadNotifications() });
   });
 
@@ -394,7 +399,7 @@ export function miscRoutes(
      is the explicit user gesture, never implied by opening the pill. */
   app.delete("/api/notifications", async (c) => {
     const before = Number.parseInt(c.req.query("before") ?? "", 10);
-    await clearNotifications(Number.isFinite(before) ? before : undefined);
+    await clearNotifications(Number.isFinite(before) ? before : undefined, sourceOf(c.req.query("source")));
     return c.json({ ok: true });
   });
 

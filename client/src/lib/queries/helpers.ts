@@ -1,11 +1,11 @@
 /* The primitives every query hook in this directory is built on. Components
    never call `api()` or build a key by hand — they call a typed hook from
-   catalog.ts / routines.ts / surfaces.ts, and those call these.
+   catalog.ts / surfaces.ts, and those call these.
 
    The invalidation rule (inherited from rest-actions.ts, whose job this now
    is): a mutation is not done when the server answers 200, it is done when
    the cached list every screen reads has been invalidated. A page calling
-   `api()` itself would leave a deleted routine on screen until something else
+   `api()` itself would leave a deleted row on screen until something else
    happened to refresh. */
 import {
   useMutation,

@@ -20,11 +20,12 @@ import { useNavigate } from "react-router"
 
 import { useConfirm } from "@/components/confirm-dialog"
 import { Empty } from "@/components/empty"
-import { KIND_META, NotificationRow } from "@/components/notifications/items"
+import { KIND_META, NOTICE_CARD, NOTICE_LIST, NotificationRow } from "@/components/notifications/items"
 import { NeedsYou } from "@/components/notifications/needs-you"
 import { SurfaceHeader } from "@/components/page-primitives"
 import { ErrorNote } from "@/components/error-note"
-import { Group, Section, TabBar } from "@/components/settings/primitives"
+import { Section, TabBar } from "@/components/settings/primitives"
+import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { NotificationRowsSkeleton } from "@/components/ui/skeletons"
 import type { AppNotification } from "@/lib/notifications-inbox"
@@ -37,14 +38,15 @@ import { settingsPath } from "@/lib/router"
 import { inlineFromQuery } from "@/lib/errors"
 import { periodLabel } from "@/lib/time"
 
-type Filter = "all" | "unread" | "needs_you" | "turn_finished" | "turn_failed"
+type Filter = "all" | "unread" | "needs_you" | "turn_finished" | "turn_failed" | "signals"
 
 const FILTERS: { id: Filter; label: string; match: (n: AppNotification) => boolean }[] = [
   { id: "all", label: "All", match: () => true },
   { id: "unread", label: "Unread", match: (n) => !n.read },
   { id: "needs_you", label: "Needs you", match: (n) => KIND_META[n.kind].needsYou },
   { id: "turn_finished", label: "Finished", match: (n) => n.kind === "turn_finished" },
-  { id: "turn_failed", label: "Failed", match: (n) => n.kind === "turn_failed" },
+  { id: "turn_failed", label: "Failed", match: (n) => n.kind === "turn_failed" || (n.kind === "signal" && n.level === "error") },
+  { id: "signals", label: "Signals", match: (n) => n.kind === "signal" },
 ]
 
 /** File notices under their period, in the order the list already has
@@ -93,7 +95,7 @@ export function NotificationsInboxPage() {
     <>
       <SurfaceHeader
         title="Notifications"
-        description="What the harness recorded while you were elsewhere: a turn that finished or failed, a permission the agent is blocked on, a question it asked. Opening one goes to its thread and marks it read."
+        description="What the harness recorded while you were elsewhere: a turn that finished or failed, a permission the agent is blocked on, a question it asked, a signal's Notify step. Opening one goes where it points and marks it read."
         onBack={() => void navigate("/")}
         actions={
           items.length > 0 ? (
@@ -152,9 +154,11 @@ export function NotificationsInboxPage() {
       ) : !inbox && isPending ? (
         /* A read in flight is not an empty inbox. The card below says "nothing
            here yet", and it would say it while the list is still arriving. */
-        <Group>
-          <NotificationRowsSkeleton rows={5} detailed className="-mx-3 @panel-sm:-mx-4" />
-        </Group>
+        <Section>
+          <div className={NOTICE_CARD}>
+            <NotificationRowsSkeleton rows={5} detailed />
+          </div>
+        </Section>
       ) : items.length === 0 ? (
         <Empty
           size="lg"
@@ -165,8 +169,8 @@ export function NotificationsInboxPage() {
             </Button>
           }
         >
-          Nothing here yet. A notice is recorded when a turn ends, fails, or stops to ask you something — turn the
-          ones you want delivered to this device on in Settings.
+          Nothing here yet. A notice is recorded when a turn ends, fails, or stops to ask you something, and when a
+          signal's Notify step posts — turn the ones you want delivered to this device on in Settings.
         </Empty>
       ) : (
         <>
@@ -186,15 +190,15 @@ export function NotificationsInboxPage() {
             </Empty>
           ) : (
             groups.map((g) => (
-              <Group key={g.label} label={g.label} count={g.items.length}>
-                <ul className="-mx-3 divide-y @panel-sm:-mx-4">
+              <Section key={g.label} label={g.label} count={g.items.length}>
+                <ul className={cn(NOTICE_CARD, NOTICE_LIST)}>
                   {g.items.map((n) => (
                     <li key={n.id}>
                       <NotificationRow notification={n} detailed />
                     </li>
                   ))}
                 </ul>
-              </Group>
+              </Section>
             ))
           )}
         </>
