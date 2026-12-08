@@ -84,6 +84,20 @@ import {
   SquareArrowOutUpRight,
   TextCursorInput,
   Wand2,
+  Square,
+  ArrowLeftRight,
+  Type,
+  Layers2,
+  Focus,
+  Minus,
+  AlignHorizontalJustifyCenter,
+  Link2,
+  PanelTop,
+  AlignHorizontalSpaceBetween,
+  PanelBottomOpen,
+  Keyboard,
+  MoveHorizontal,
+  Tag,
   Terminal as TerminalIcon,
   UnfoldVertical,
   WrapText,
@@ -91,6 +105,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { ComposerRunEffect } from "@/components/composer/run-effect"
 import { Empty } from "@/components/empty"
 import { STREAM_SPEEDS } from "@/lib/stream-pace"
 import { BATCH_BURSTS, GAP_MINS } from "@/lib/tool-batches"
@@ -198,15 +213,37 @@ const TOOL_VARIANT_COPY: Record<ToolVariant, string> = {
 
 const COMPOSER_LAYOUT_LIST: { id: ComposerLayout; label: string; hint: string }[] = [
   { id: "card", label: "Card", hint: "The text on top and a row of controls under it. Every control is always in view." },
-  { id: "bar", label: "Bar", hint: "One slim row: tools left of the text, Send right of it. A narrow panel falls back to the card." },
-  { id: "minimal", label: "Minimal", hint: "Just the text at rest. The controls open when you click in, hover or start typing." },
+  { id: "strip", label: "Strip", hint: "The card with a strip of the project and every reading kept on it after the first message, above the card or below it." },
 ]
+
+const RUN_EFFECT_LIST: { id: LayoutOptions["composerRunEffect"]; label: string; hint: string }[] = [
+  { id: "smoke", label: "Smoke", hint: "Blurred puffs of the accent drifting along the top edge." },
+  { id: "rail", label: "Rail", hint: "A bright segment travelling the top edge." },
+  { id: "pulse", label: "Pulse", hint: "The outline breathes in the accent." },
+  { id: "border", label: "Border", hint: "A light runs round the whole outline." },
+  { id: "orbit", label: "Orbit", hint: "The chart colours chase each other round the outline." },
+  { id: "comet", label: "Comet", hint: "One bright point with a fading tail travels the outline." },
+  { id: "aurora", label: "Aurora", hint: "Slow coloured light drifts across the ground under the text." },
+  { id: "scan", label: "Scan", hint: "A soft vertical beam sweeps across the box, side to side." },
+  { id: "halo", label: "Halo", hint: "A wide glow of the accent breathes under the whole card." },
+  { id: "bar", label: "Bar", hint: "A thin indeterminate progress line runs along the bottom edge." },
+  { id: "dots", label: "Dots", hint: "Three small dots pulse in the top corner, like someone typing." },
+  { id: "none", label: "None", hint: "Nothing; the Stop key and the transcript say a turn is running." },
+]
+
+const BOXED = (o: LayoutOptions) => ["card", "strip"].includes(o.composerLayout)
+const STRIP = (o: LayoutOptions) => o.composerLayout === "strip"
 
 const STREAM_EFFECT_LIST: { id: LayoutOptions["streamEffect"]; label: string }[] = [
   { id: "sweep", label: "Sweep" },
   { id: "fade", label: "Fade" },
   { id: "typewriter", label: "Caret" },
   { id: "shimmer", label: "Shimmer" },
+  { id: "rise", label: "Rise" },
+  { id: "blur", label: "Focus" },
+  { id: "glow", label: "Glow" },
+  { id: "highlight", label: "Marker" },
+  { id: "wave", label: "Wave" },
   { id: "none", label: "None" },
 ]
 
@@ -215,6 +252,11 @@ const STREAM_EFFECT_COPY: Record<LayoutOptions["streamEffect"], string> = {
   fade: "The newest words fade in, with no blur.",
   typewriter: "Words land at full strength, with a blinking caret after the newest one.",
   shimmer: "A light glint runs across the newest words while the agent writes.",
+  rise: "Each new word slides up into place from just below the line.",
+  blur: "New words come out of a deep blur into focus, like a lens pulling.",
+  glow: "The newest words glow in the accent colour and cool to plain text.",
+  highlight: "A marker wash sits behind the newest words and fades as you read on.",
+  wave: "The newest words ride a small wave that settles as the edge moves on.",
   none: "Words are painted as they arrive, with no effect.",
 }
 
@@ -537,7 +579,12 @@ const TRANSCRIPT_GROUPS: Omit<Category, "scope">[] = [
         description: (options) =>
           (options.calmMotion ? "Calm motion is on, so live answers are painted without an effect. " : "") +
           (STREAM_EFFECT_COPY[options.streamEffect] ?? ""),
-        options: STREAM_EFFECT_LIST.map((entry) => ({ value: entry.id, label: entry.label })),
+        tiles: true,
+        options: STREAM_EFFECT_LIST.map((entry) => ({
+          value: entry.id,
+          label: entry.label,
+          preview: () => <StreamEffectPreview effect={entry.id} />,
+        })),
       },
       {
         key: "calmMotion",
@@ -675,6 +722,116 @@ const INTERFACE_GROUPS: Category[] = [
           label: layout.label,
           hint: layout.hint,
           preview: () => <ComposerLayoutPreview layout={layout.id} />,
+        })),
+        /* Each layout's own settings, drawn under the picker only while it is
+           the one picked. */
+        children: [
+          {
+            key: "composerDensity",
+            icon: Rows3,
+            title: "Density",
+            description: "How much room the box gives the text and controls.",
+            options: [
+              { value: "compact", label: "Compact" },
+              { value: "default", label: "Default" },
+              { value: "roomy", label: "Roomy" },
+            ],
+            when: BOXED,
+          },
+          {
+            key: "composerCorner",
+            icon: Square,
+            title: "Corners",
+            description: "Square, the theme's own corner, or a full round.",
+            options: [
+              { value: "square", label: "Square" },
+              { value: "default", label: "Theme" },
+              { value: "round", label: "Round" },
+            ],
+            when: BOXED,
+          },
+          {
+            key: "composerDivider",
+            icon: SeparatorHorizontal,
+            title: "Divider",
+            description: "A hairline between what you type and the controls under it.",
+            when: BOXED,
+          },
+          {
+            key: "composerToolsAt",
+            icon: ArrowLeftRight,
+            title: "Tools side",
+            description: "Which end of the row + and Enhance sit at.",
+            options: [{ value: "start", label: "Start" }, { value: "end", label: "End" }],
+            when: () => true,
+          },
+          {
+            key: "composerSendLabel",
+            icon: Type,
+            title: "Send label",
+            description: "Name what Send does (Send, Queue, Steer) beside the arrow. Auto shows it where the composer has room.",
+            options: [{ value: "auto", label: "Auto" }, { value: "always", label: "Always" }, { value: "never", label: "Never" }],
+            when: () => true,
+          },
+          {
+            key: "composerElevation",
+            icon: Layers2,
+            title: "Elevation",
+            description: "How far the box stands off the page.",
+            options: [{ value: "flat", label: "Flat" }, { value: "raised", label: "Raised" }, { value: "lifted", label: "Lifted" }],
+            when: BOXED,
+          },
+          {
+            key: "composerAccentFocus",
+            icon: Focus,
+            title: "Accent while typing",
+            description: "The edge takes the accent colour while the box has the caret.",
+            when: () => true,
+          },
+          {
+            key: "stripPosition",
+            icon: PanelTop,
+            title: "Strip position",
+            description: "Above the card, where the draft's scope row is, or in a quiet line under it.",
+            options: [{ value: "above", label: "Above" }, { value: "below", label: "Below" }],
+            when: STRIP,
+          },
+          {
+            key: "stripAttached",
+            icon: Link2,
+            title: "Join strip to card",
+            description: "Draw the strip and the card as one object. Off, the strip is a separate band with a gap.",
+            when: STRIP,
+          },
+          {
+            key: "stripLabels",
+            icon: Tag,
+            title: "Name the readings",
+            description: "Write each reading's words in the strip. Off, they are marks only.",
+            when: STRIP,
+          },
+          {
+            key: "stripAlign",
+            icon: AlignHorizontalSpaceBetween,
+            title: "Strip alignment",
+            description: "Project at the start and readings at the end, or everything at one side.",
+            options: [{ value: "split", label: "Split" }, { value: "start", label: "Start" }, { value: "end", label: "End" }],
+            when: STRIP,
+          },
+        ],
+      },
+      {
+        key: "composerRunEffect",
+        icon: Sparkles,
+        title: "While a turn runs",
+        description: (options) =>
+          (options.calmMotion ? "Calm motion is on, so the effect is drawn but held still. " : "") +
+          (RUN_EFFECT_LIST.find((e) => e.id === options.composerRunEffect)?.hint ?? ""),
+        tiles: true,
+        options: RUN_EFFECT_LIST.map((entry) => ({
+          value: entry.id,
+          label: entry.label,
+          preview: () => <RunEffectPreview effect={entry.id} />,
         })),
       },
     ],
@@ -998,36 +1155,77 @@ function ToolLayoutPreview({ layout, variant }: { layout: ToolLayout; variant: T
 /** A thumbnail of each shell frame, in the tool-layout tiles' vocabulary: the
     navigation in the muted ground, the dock's strip as a hairline row, the
     work as the background card, and what a layout leads with in primary. */
+/** A sample line drawn with the real effect: the same `data-stream` and
+    `.t-stream-w[data-tail]` markup the transcript uses, looping so the tile
+    shows the effect rather than its resting state. */
+function StreamEffectPreview({ effect }: { effect: LayoutOptions["streamEffect"] }) {
+  const words = ["The", "answer", "is", "being", "written"]
+  const [shown, setShown] = React.useState(words.length)
+  React.useEffect(() => {
+    if (effect === "none") return
+    const timer = window.setInterval(() => setShown((n) => (n >= words.length ? 1 : n + 1)), 420)
+    return () => window.clearInterval(timer)
+  }, [effect, words.length])
+  return (
+    <span aria-hidden className="flex h-12 items-center overflow-hidden rounded-md bg-background px-2 text-xs">
+      <span data-stream={effect === "none" ? undefined : effect} className="truncate">
+        {words.slice(0, shown).map((word, i) => {
+          const tail = shown - 1 - i
+          return (
+            <React.Fragment key={i}>
+              {i > 0 && " "}
+              <span
+                className="t-stream-w"
+                data-tail={tail < 4 ? String(tail) : undefined}
+                style={tail < 4 ? ({ "--tail": tail, "--w": i } as React.CSSProperties) : undefined}
+              >
+                {word}
+              </span>
+            </React.Fragment>
+          )
+        })}
+      </span>
+    </span>
+  )
+}
+
+/** A tiny composer wearing the real run effect. */
+function RunEffectPreview({ effect }: { effect: LayoutOptions["composerRunEffect"] }) {
+  return (
+    <span aria-hidden className="flex h-12 items-end overflow-hidden rounded-md bg-background p-1.5 pt-3">
+      <span className="relative flex h-6 w-full items-center gap-1 rounded-lg bg-muted px-1.5 ring-1 ring-muted-foreground/15">
+        <ComposerRunEffect effect={effect} />
+        <span className="h-1 w-1/2 rounded-full bg-muted-foreground/35" />
+        <span className="flex-1" />
+        <span className="h-2 w-3 rounded-full bg-primary/70" />
+      </span>
+    </span>
+  )
+}
+
 function ComposerLayoutPreview({ layout }: { layout: ComposerLayout }) {
   const line = "h-1 rounded-full bg-muted-foreground/35"
   const dot = "size-1.5 shrink-0 rounded-full bg-muted-foreground/35"
   const send = "h-2 w-3 shrink-0 rounded-full bg-primary/70"
   return (
     <span aria-hidden className="flex h-12 flex-col justify-end overflow-hidden rounded-md bg-background p-1.5">
+      {layout === "strip" && (
+        <span className="mx-1 flex items-center gap-1 rounded-t-sm bg-muted-foreground/15 px-1 pt-0.5 pb-1">
+          <span className="size-1 rounded-full bg-primary/60" />
+          <span className="h-1 w-4 rounded-full bg-muted-foreground/35" />
+          <span className="flex-1" />
+          <span className="size-1.5 rounded-full border border-muted-foreground/40" />
+        </span>
+      )}
       <span className="flex flex-col gap-1 rounded-sm bg-muted p-1 ring-1 ring-muted-foreground/15">
-        {layout === "bar" ? (
-          <span className="flex items-center gap-1">
-            <span className={dot} />
-            <span className={dot} />
-            <span className={cn(line, "flex-1")} />
-            <span className={send} />
-          </span>
-        ) : (
-          <>
-            <span className={cn(line, "w-2/3")} />
-            {layout === "card" ? (
-              <span className="flex items-center gap-1">
-                <span className={dot} />
-                <span className={dot} />
-                <span className="h-1 w-4 rounded-full bg-muted-foreground/25" />
-                <span className="flex-1" />
-                <span className={send} />
-              </span>
-            ) : (
-              <span className="h-1 w-1/3 rounded-full bg-muted-foreground/20" />
-            )}
-          </>
-        )}
+        <span className={cn(line, "w-2/3")} />
+        <span className="flex items-center gap-1">
+          <span className={dot} />
+          <span className={dot} />
+          <span className="h-1 w-4 rounded-full bg-muted-foreground/25" />
+          <span className="flex-1" />
+          <span className={send} />
+        </span>
       </span>
     </span>
   )
@@ -1272,7 +1470,10 @@ export function LayoutSettings({ scope = "transcript" }: { scope?: "transcript" 
 
   const NOTE = "Display only — nothing here changes what the agent sees."
   return (
-    <div className="min-w-0">
+    /* A block of the page like any `Section`: the 32px rhythm above it
+       (`mt-8 first:mt-0`), or the toolbar sat flush on the card before it
+       on the Interface tab, where this follows the Sidebar layout group. */
+    <div data-kit-block className="mt-8 min-w-0 first:mt-0">
       <Toolbar search={search} onSearch={setSearch} placeholder={`Search ${scope} options…`}>
         <Button
           variant="outline"

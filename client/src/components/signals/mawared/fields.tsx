@@ -318,14 +318,28 @@ function PlainField({ field, node, nodes, onChange, readOnly }: { field: FieldSp
         readOnly={readOnly}
       />
     )
-  } else if (field.kind === "textarea" || field.kind === "code") {
+  } else if (field.kind === "code") {
+    // Source the step runs itself (script): JavaScript, so no {{ }} templates to complete or lint.
+    selfLinted = true
+    control = (
+      <CodeEditor
+        id={id}
+        language="javascript"
+        minLines={6}
+        wrapToggle
+        value={typeof value === "string" ? value : toText(value)}
+        onChange={(t) => onChange(t || undefined)}
+        placeholder={field.placeholder}
+        readOnly={readOnly}
+      />
+    )
+  } else if (field.kind === "textarea") {
     control = (
       <CodeEditor
         id={id}
         language="text"
         minLines={3}
         wrap
-        wrapToggle={field.kind === "code"}
         value={typeof value === "string" ? value : toText(value)}
         onChange={(t) => onChange(t || undefined)}
         complete={textComplete}
@@ -368,7 +382,7 @@ function PlainField({ field, node, nodes, onChange, readOnly }: { field: FieldSp
               <RefLink
                 env={env}
                 onPick={(path) => {
-                  if (field.kind === "text" || field.kind === "textarea" || field.kind === "code") onChange(`${typeof value === "string" ? value : ""}{{ ${path} }}`)
+                  if (field.kind === "text" || field.kind === "textarea") onChange(`${typeof value === "string" ? value : ""}{{ ${path} }}`)
                   else {
                     setExprMode(true)
                     onChange(`=${path}`)

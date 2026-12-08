@@ -140,7 +140,10 @@ export function validateStep(node: NodeDef, spec: NodeTypeSpec): ValidationIssue
       out.push({ level: "error", message: `${label(node)}: "${field.label}" is required`, nodeId: node.id });
     }
   }
-  for (const expr of collectExpressions(node.config ?? {})) {
+  // A code field is source the step runs itself (script); its {{ }} and leading "=" are the language's, not expressions.
+  const code = new Set(spec.fields.filter((f) => f.kind === "code").map((f) => f.key));
+  const exprConfig = Object.fromEntries(Object.entries(node.config ?? {}).filter(([k]) => !code.has(k)));
+  for (const expr of collectExpressions(exprConfig)) {
     const err = checkExpression(expr);
     if (err) out.push({ level: "error", message: `${label(node)}: ${err}`, nodeId: node.id });
   }

@@ -4,12 +4,12 @@ import { WrapTextIcon } from "lucide-react"
 import { highlightTokens } from "@/lib/highlight"
 import { cn } from "@/lib/utils"
 
-export type CodeLanguage = "json" | "expression" | "text"
+export type CodeLanguage = "json" | "expression" | "javascript" | "text"
 
 /** Expressions (`=...`, `{{ }}`) borrow the JavaScript grammar: same tokens. */
 function grammarOf(language: CodeLanguage, value: string): string | undefined {
   if (language === "json") return value.trimStart().startsWith("=") ? "javascript" : "json"
-  if (language === "expression") return "javascript"
+  if (language === "expression" || language === "javascript") return "javascript"
   return undefined
 }
 

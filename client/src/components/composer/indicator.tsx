@@ -244,7 +244,7 @@ export function ReadingBadge({
       {/* The label is its own flex item so that *it* is what truncates: a caller
           with a name that can run long (the project's `max-w-40`) gets the
           ellipsis on the words, never on the pill's own padding. */}
-      <span className="min-w-0 truncate">{children}</span>
+      <span data-reading-label="" className="min-w-0 truncate">{children}</span>
     </span>
   )
 }

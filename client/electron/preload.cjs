@@ -53,11 +53,19 @@ contextBridge.exposeInMainWorld("desktop", {
   signalWorkspaceReady: () => ipcRenderer.send("workspace-ready"),
   /** electron-updater (main.cjs "Updates"): `check` resolves `{available, version?}`
       once a found update has downloaded; `install` quits into it, and rejects
-      when nothing has been downloaded. Absent where main runs no updater. */
+      when nothing has been downloaded. `onProgress` hears every download,
+      the background one too: `{transferred, total, bytesPerSecond, fileSize}`,
+      where `total` is what this download fetches and `fileSize` the whole
+      installer. Returns an unsubscribe. Absent where main runs no updater. */
   update: updaterActive
     ? {
         check: () => ipcRenderer.invoke("update:check"),
         install: () => ipcRenderer.invoke("update:install"),
+        onProgress: (handler) => {
+          const listener = (_event, progress) => handler(progress)
+          ipcRenderer.on("update:progress", listener)
+          return () => ipcRenderer.off("update:progress", listener)
+        },
       }
     : undefined,
   /** Connecting to a harness over the system's ssh (main ssh.cjs). Every call

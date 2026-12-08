@@ -71,6 +71,14 @@ export async function checkDesktopUpdate(): Promise<{ available: boolean; versio
   return (await desktop?.update?.check()) ?? { available: false }
 }
 
+/** The latest download progress main reported, or null before any; the
+    background download is heard too, so it can be drawn mid-way. */
+export function useDesktopUpdateProgress(): DesktopUpdateProgress | null {
+  const [progress, setProgress] = React.useState<DesktopUpdateProgress | null>(null)
+  React.useEffect(() => desktop?.update?.onProgress(setProgress), [])
+  return progress
+}
+
 /** Quit into the downloaded update; rejects when there is none. */
 export async function installDesktopUpdate(): Promise<void> {
   await desktop?.update?.install()

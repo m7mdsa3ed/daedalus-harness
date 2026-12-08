@@ -163,6 +163,11 @@ export const FEATURES = [
   /** The Signals builder: `GET /api/signals/node-types` and `/catalog`,
       `POST /api/signals/edits/apply`, `/:id/simulate` and templates. */
   "signalBuilder",
+  /** Saved simulation scenarios per signal: `GET/POST /api/signals/:id/simulations`,
+      `PATCH/DELETE …/simulations/:simId` and `POST …/simulations/generate` (an AI-drafted
+      one), plus `signalSimulations` in a backup bundle. Without it the Simulate panel
+      has no scenario picker. */
+  "signalSimulations",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

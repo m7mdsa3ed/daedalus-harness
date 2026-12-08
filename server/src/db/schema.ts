@@ -2328,6 +2328,32 @@ export const signalVersions = pgTable(
   (t) => [uniqueIndex("signal_versions_signal_version").on(t.signalId, t.version)],
 );
 
+/**
+ * Saved simulation scenarios: the input and per-step overrides the builder's
+ * Simulate panel runs the draft with, kept per signal so a case can be picked
+ * again instead of retyped. Written by hand or drafted by the AI helper.
+ */
+export const signalSimulations = pgTable(
+  "signal_simulations",
+  {
+    id: text("id").primaryKey(),
+    signalId: text("signal_id")
+      .notNull()
+      .references(() => signals.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    description: text("description").notNull().default(""),
+    /** What the run starts with (input.*). */
+    input: jsonb("input").$type<unknown>(),
+    /** Per-step results by node id: the simulation script's `nodes`. */
+    overrides: jsonb("overrides").$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("signal_simulations_signal").on(t.signalId)],
+);
+
+export type SignalSimulationRow = typeof signalSimulations.$inferSelect;
+
 export const signalInstances = pgTable(
   "signal_instances",
   {

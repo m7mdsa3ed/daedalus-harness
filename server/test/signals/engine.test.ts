@@ -163,6 +163,9 @@ test("expressions: operators, functions, templates, safety", () => {
   assert.equal(evaluate("localTime(now(), state.tz)", scope), "12:00");
   assert.equal(evaluate("includes(['busy','didnt_ring'], last.bucket)", scope), true);
   assert.equal(resolveValue("Attempt {{state.attempts}}", scope), "Attempt 9");
+  // Several placeholders at both ends stay a template, not one expression.
+  assert.equal(resolveValue("{{state.attempts}}#{{state.attempts}}", scope), "9#9");
+  assert.equal(resolveValue("{{state.attempts}}", scope), 9, "a lone placeholder keeps its type");
   assert.equal(resolveValue("={ a: 1, b: [state.attempts] }", scope) instanceof Object, true);
   assert.equal(evaluate("state.constructor", scope), null);
   assert.equal(evaluate("state.__proto__", scope), null);

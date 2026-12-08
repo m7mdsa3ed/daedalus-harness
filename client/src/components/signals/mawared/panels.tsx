@@ -48,9 +48,38 @@ export function PanelSection({ title, hint, action, children }: { title: string;
 
 // ─── Overview (nothing selected) ─────────────────────────────────────────────
 
-export function OverviewPanel({ issues, onSelectNode, nodeCount }: { issues: ValidationIssue[]; onSelectNode: (id: string) => void; nodeCount: number }) {
+/** Validation issues, errors first; one with a step or trigger selects it on the canvas when clicked. */
+export function IssueList({ issues, onSelectNode }: { issues: ValidationIssue[]; onSelectNode: (id: string) => void }) {
   const errors = issues.filter((i) => i.level === "error")
   const warnings = issues.filter((i) => i.level === "warning")
+  return (
+    <ul className="grid gap-1">
+      {[...errors, ...warnings].map((i, n) => (
+        <li key={n}>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={!i.nodeId && !i.triggerId}
+            onClick={() => {
+              const id = i.nodeId ?? (i.triggerId ? triggerCardId(i.triggerId) : undefined)
+              if (id) onSelectNode(id)
+            }}
+            className="h-auto w-full items-start justify-start gap-2 px-2 py-1.5 text-left text-[13px] font-normal whitespace-normal hover:bg-[var(--wf-panel-2)] disabled:opacity-100 dark:hover:bg-[var(--wf-panel-2)]"
+          >
+            {i.level === "error" ? (
+              <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0 text-[var(--wf-bad)]" />
+            ) : (
+              <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0 text-[var(--wf-warn)]" />
+            )}
+            <span className="text-[var(--wf-ink-2)]">{i.message}</span>
+          </Button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+export function OverviewPanel({ issues, onSelectNode, nodeCount }: { issues: ValidationIssue[]; onSelectNode: (id: string) => void; nodeCount: number }) {
   return (
     <div>
       <PanelSection title="Checks">
@@ -59,29 +88,7 @@ export function OverviewPanel({ issues, onSelectNode, nodeCount }: { issues: Val
             <span className="size-1.5 rounded-full bg-current" /> Ready to publish
           </p>
         ) : (
-          <ul className="grid gap-1">
-            {[...errors, ...warnings].map((i, n) => (
-              <li key={n}>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  disabled={!i.nodeId && !i.triggerId}
-                  onClick={() => {
-                    const id = i.nodeId ?? (i.triggerId ? triggerCardId(i.triggerId) : undefined)
-                    if (id) onSelectNode(id)
-                  }}
-                  className="h-auto w-full items-start justify-start gap-2 px-2 py-1.5 text-left text-[13px] font-normal whitespace-normal hover:bg-[var(--wf-panel-2)] disabled:opacity-100 dark:hover:bg-[var(--wf-panel-2)]"
-                >
-                  {i.level === "error" ? (
-                    <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0 text-[var(--wf-bad)]" />
-                  ) : (
-                    <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0 text-[var(--wf-warn)]" />
-                  )}
-                  <span className="text-[var(--wf-ink-2)]">{i.message}</span>
-                </Button>
-              </li>
-            ))}
-          </ul>
+          <IssueList issues={issues} onSelectNode={onSelectNode} />
         )}
       </PanelSection>
       <PanelSection title="Getting around">

@@ -112,6 +112,8 @@ function SignalsTab({ onNew }: { onNew: () => void }) {
   const error = inlineFromQuery(query.error, "Couldn't read the signals")
   const live = rows.reduce((n, s) => n + (s.runs.running ?? 0) + (s.runs.waiting ?? 0), 0)
   const failed = rows.reduce((n, s) => n + (s.runs.failed ?? 0), 0)
+  const totalRuns = (s: SignalListRow) => Object.values(s.runs).reduce((n, c) => n + (c ?? 0), 0)
+  const now = Date.now()
 
   const setStatus = async (s: SignalListRow, status: "active" | "paused") => {
     try {
@@ -151,6 +153,24 @@ function SignalsTab({ onNew }: { onNew: () => void }) {
       width: "w-24",
       align: "end",
       cell: (s) => <span className="tabular-nums">{(s.runs.running ?? 0) + (s.runs.waiting ?? 0)}</span>,
+    },
+    {
+      id: "total",
+      header: "Total runs",
+      width: "w-24",
+      align: "end",
+      cell: (s) => <span className="tabular-nums">{totalRuns(s)}</span>,
+    },
+    {
+      id: "updated",
+      header: "Updated",
+      width: "w-20",
+      align: "end",
+      cell: (s) => (
+        <span className="text-xs text-muted-foreground" title={new Date(s.updatedAt).toLocaleString()}>
+          {shortAge(s.updatedAt, now)}
+        </span>
+      ),
     },
     {
       id: "status",

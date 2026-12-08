@@ -96,12 +96,60 @@ export function isToolLayout(value: unknown): value is ToolLayout {
     and the dock (`lib/shell-layouts.ts` is the registry and holds the copy).
     The first is the default. */
 /** How the composer is drawn: the two-row card, one slim bar with the
- *  controls beside the text, or the text alone with controls on focus. */
-export const COMPOSER_LAYOUTS = ["card", "bar", "minimal"] as const
+ *  controls beside the text, the text alone with controls on focus, a shell
+ *  prompt, a detached capsule, the card with the scope strip kept over it on a
+ *  started thread, or the card with the thread's readings in a line under it. */
+export const COMPOSER_LAYOUTS = ["card", "strip"] as const
 export type ComposerLayout = (typeof COMPOSER_LAYOUTS)[number]
 
+/** What the composer wears while a turn runs. */
+export const COMPOSER_RUN_EFFECTS = [
+  "smoke",
+  "rail",
+  "pulse",
+  "border",
+  "orbit",
+  "comet",
+  "aurora",
+  "scan",
+  "halo",
+  "bar",
+  "dots",
+  "none",
+] as const
+export type ComposerRunEffect = (typeof COMPOSER_RUN_EFFECTS)[number]
+
+/* Per-layout settings. Each key belongs to one layout and is named for it. */
+export const COMPOSER_DENSITIES = ["compact", "default", "roomy"] as const
+export type ComposerDensity = (typeof COMPOSER_DENSITIES)[number]
+export const COMPOSER_CORNERS = ["square", "default", "round"] as const
+export type ComposerCorner = (typeof COMPOSER_CORNERS)[number]
+export const COMPOSER_TOOLS_AT = ["start", "end"] as const
+export type ComposerToolsAt = (typeof COMPOSER_TOOLS_AT)[number]
+export const COMPOSER_SEND_LABELS = ["auto", "always", "never"] as const
+export type ComposerSendLabel = (typeof COMPOSER_SEND_LABELS)[number]
+export const COMPOSER_ELEVATIONS = ["flat", "raised", "lifted"] as const
+export type ComposerElevation = (typeof COMPOSER_ELEVATIONS)[number]
+export const STRIP_ALIGNS = ["split", "start", "end"] as const
+export type StripAlign = (typeof STRIP_ALIGNS)[number]
+/** Strip: above the card (the scope row, tucked behind it) or below it (a
+ *  quiet line under the box). */
+export const STRIP_POSITIONS = ["above", "below"] as const
+export type StripPosition = (typeof STRIP_POSITIONS)[number]
+
 /** What a live answer's newest words look like as they land. */
-export const STREAM_EFFECTS = ["sweep", "fade", "typewriter", "shimmer", "none"] as const
+export const STREAM_EFFECTS = [
+  "sweep",
+  "fade",
+  "typewriter",
+  "shimmer",
+  "rise",
+  "blur",
+  "glow",
+  "highlight",
+  "wave",
+  "none",
+] as const
 
 export const SHELL_LAYOUT_IDS = ["classic", "rail", "stage"] as const
 export type ShellLayout = (typeof SHELL_LAYOUT_IDS)[number]
@@ -292,6 +340,29 @@ export interface LayoutOptions {
   streamEffect: StreamEffect
   /** The composer's arrangement (`COMPOSER_LAYOUTS`). */
   composerLayout: ComposerLayout
+  /** What the composer wears while a turn runs. Calm motion holds it still. */
+  composerRunEffect: ComposerRunEffect
+  /** Card, Strip, Footer: padding and corner of the box. */
+  composerDensity: ComposerDensity
+  composerCorner: ComposerCorner
+  /** Card, Strip, Footer: the hairline between the text and the controls. */
+  composerDivider: boolean
+  /** Strip: above or below the card. */
+  stripPosition: StripPosition
+  /** Strip: name the readings in words, not only icons. */
+  stripLabels: boolean
+  /** Every layout: which side the tools (+, enhance) sit on in a row. */
+  composerToolsAt: ComposerToolsAt
+  /** Every layout: when Send names its verb (Send/Queue/Steer) beside the arrow. */
+  composerSendLabel: ComposerSendLabel
+  /** Card, Strip, Footer, Bar: how far the box stands off the page. */
+  composerElevation: ComposerElevation
+  /** Every layout: the edge takes the accent colour while you type. */
+  composerAccentFocus: boolean
+  /** Strip: the strip joined to the card as one object, or a separate band. */
+  stripAttached: boolean
+  /** Strip: project at the start and readings at the end, or all at one side. */
+  stripAlign: StripAlign
   /** Fold the work into a line you can open: whatever the agent did between
    *  two things said — thinking, tool steps, plans, subagents, compactions —
    *  collected into one collapsed row, so the transcript reads as the
@@ -415,6 +486,18 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   streamSpeed: "natural",
   streamEffect: "sweep",
   composerLayout: "card",
+  composerRunEffect: "smoke",
+  composerDensity: "default",
+  composerCorner: "default",
+  composerDivider: false,
+  stripPosition: "above",
+  stripLabels: true,
+  composerToolsAt: "start",
+  composerSendLabel: "auto",
+  composerElevation: "raised",
+  composerAccentFocus: false,
+  stripAttached: true,
+  stripAlign: "split",
   shellLayout: "classic",
   classicPeek: true,
   classicAutoCollapse: false,
@@ -466,6 +549,14 @@ const KEYS = Object.keys(LAYOUT_DEFAULTS) as (keyof LayoutOptions)[]
 const CHOICES: Partial<Record<keyof LayoutOptions, readonly string[]>> = {
   shellLayout: SHELL_LAYOUT_IDS,
   composerLayout: COMPOSER_LAYOUTS,
+  composerRunEffect: COMPOSER_RUN_EFFECTS,
+  composerDensity: COMPOSER_DENSITIES,
+  composerCorner: COMPOSER_CORNERS,
+  composerToolsAt: COMPOSER_TOOLS_AT,
+  composerSendLabel: COMPOSER_SEND_LABELS,
+  composerElevation: COMPOSER_ELEVATIONS,
+  stripAlign: STRIP_ALIGNS,
+  stripPosition: STRIP_POSITIONS,
   streamEffect: STREAM_EFFECTS,
   railSize: RAIL_SIZES,
   stageNavWidth: STAGE_NAV_WIDTHS,
@@ -496,6 +587,21 @@ function pick(raw: unknown): Partial<LayoutOptions> {
          reader who had made that pick: nothing is written for a default. */
       if (typeof value === "boolean") out[key] = value
       else if (typeof source.thoughtOneLine === "boolean") out[key] = source.thoughtOneLine
+    } else if (key === "composerLayout") {
+      /* "footer" was a layout of its own; it is Strip below the card now.
+         Its options carry over under their new names (`stripPosition`,
+         `stripLabels`, `stripAlign` below). */
+      if (value === "footer") out[key] = "strip"
+      else if (typeof value === "string" && (COMPOSER_LAYOUTS as readonly string[]).includes(value)) out[key] = value
+    } else if (key === "stripPosition") {
+      if (value === "above" || value === "below") out[key] = value
+      else if (source.composerLayout === "footer") out[key] = "below"
+    } else if (key === "stripLabels") {
+      if (typeof value === "boolean") out[key] = value
+      else if (typeof source.footerLabels === "boolean") out[key] = source.footerLabels
+    } else if (key === "stripAlign") {
+      if (typeof value === "string" && (STRIP_ALIGNS as readonly string[]).includes(value)) out[key] = value
+      else if (typeof source.footerAlign === "string" && (STRIP_ALIGNS as readonly string[]).includes(source.footerAlign)) out[key] = source.footerAlign
     } else if (typeof LAYOUT_DEFAULTS[key] === "boolean") {
       if (typeof value === "boolean") out[key] = value
     } else if (key === "subagentPeek") {

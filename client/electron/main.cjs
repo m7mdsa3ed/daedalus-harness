@@ -309,6 +309,24 @@ let updater = null
 let updateDownloaded = false
 let updateTimer = null
 const logUpdateError = (error) => console.warn(`[daedalus] update: ${error?.message ?? error}`)
+/* The full installer's size, from the manifest of the update being fetched:
+   the yardstick a progress event's `total` is read against. A differential
+   download's `total` is only the changed blocks, a full one's is this. */
+let updateFileSize = null
+
+/* Every window hears it, not just the one that asked: the background check
+   downloads too, and a Settings page open in a popout should see that. */
+function broadcastUpdateProgress(progress) {
+  const payload = {
+    transferred: progress.transferred,
+    total: progress.total,
+    bytesPerSecond: progress.bytesPerSecond,
+    fileSize: updateFileSize,
+  }
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.isDestroyed()) w.webContents.send("update:progress", payload)
+  }
+}
 
 function getUpdater() {
   if (!app.isPackaged || DEV_URL) return null
@@ -317,6 +335,12 @@ function getUpdater() {
     updater.autoDownload = true
     // An updater with no listener for "error" throws it; this is that listener.
     updater.on("error", logUpdateError)
+    updater.on("update-available", (info) => {
+      updateFileSize = info.files?.[0]?.size ?? null
+    })
+    // Registered before any download: electron-updater only wires progress
+    // into the downloader when a listener exists at the moment it starts.
+    updater.on("download-progress", broadcastUpdateProgress)
     updater.on("update-downloaded", () => {
       updateDownloaded = true
     })

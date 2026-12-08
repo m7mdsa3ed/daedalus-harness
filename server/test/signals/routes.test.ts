@@ -35,7 +35,7 @@ const OWNER = { projectId: "p" };
 
 test.before(async () => {
   await db.execute(
-    sql`truncate signal_schedule, signal_mailbox, signal_resource_holders, signal_resources, signal_outbox, signal_counters, signal_events, signal_asks, signal_event_log, signal_instances, signal_versions, signal_trigger_state, signals restart identity cascade`,
+    sql`truncate signal_schedule, signal_mailbox, signal_resource_holders, signal_resources, signal_outbox, signal_counters, signal_events, signal_asks, signal_event_log, signal_instances, signal_versions, signal_simulations, signal_trigger_state, signals restart identity cascade`,
   );
 });
 test.after(async () => {
@@ -124,6 +124,35 @@ test("the webhook door: unknown, bad signature and good signature", async () => 
   assert.equal((await call("POST", "/sg/hooked/gh", body, { "x-hub-signature-256": sig })).status, 404, "revoked");
 });
 
+test("the webhook door: a supplied HMAC secret, signed as bare hex like ClickUp", async () => {
+  const definition = {
+    triggers: [{ id: "cu", type: "webhook", auth: "hmac", subject: { type: "task", id: "{{body.task_id}}" }, onExisting: "parallel" }],
+    nodes: [{ id: "wait", type: "wait.event", config: { event: "custom.never" } }],
+    edges: [],
+  };
+  const created = await call("POST", "/api/signals", { slug: "supplied", name: "Supplied", definition, ...OWNER });
+  const id = created.body.signal.id as string;
+  await call("POST", `/api/signals/${id}/publish`, { status: "active" });
+
+  assert.equal((await call("POST", `/api/signals/${id}/triggers/cu/secret`, { kind: "token", secret: "x".repeat(32) })).status, 422, "a token is always ours");
+  assert.equal((await call("POST", `/api/signals/${id}/triggers/cu/secret`, { kind: "hmac", secret: "short" })).status, 422);
+  assert.equal((await call("POST", `/api/signals/${id}/triggers/cu/secret`, { kind: "hmac", secret: "has a space in it ok" })).status, 422);
+
+  const secret = "CLICKUPSECRET0123456789ABCDEF";
+  const set = await call("POST", `/api/signals/${id}/triggers/cu/secret`, { kind: "hmac", secret });
+  assert.equal(set.status, 201, JSON.stringify(set.body));
+  assert.equal(set.body.secret, undefined, "a supplied secret is not echoed");
+  assert.equal(set.body.supplied, true);
+  assert.equal(set.body.url, "/sg/supplied/cu");
+
+  const body = JSON.stringify({ event: "taskUpdated", task_id: "abc123" });
+  const bare = createHmac("sha256", secret).update(body).digest("hex");
+  assert.equal((await call("POST", "/sg/supplied/cu", body, { "x-signature": "0".repeat(64) })).status, 404);
+  const ok = await call("POST", "/sg/supplied/cu", body, { "x-signature": bare });
+  assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  await call("DELETE", `/api/signals/supplied?force=1`);
+});
+
 test("delete refuses a signal with live runs unless forced", async () => {
   const refused = await call("DELETE", "/api/signals/hooked");
   assert.equal(refused.status, 409);
@@ -172,4 +201,27 @@ test("the copilot: a proposal against the live draft, applied through edits/appl
   assert.equal((await call("POST", `/api/signals/${id}/copilot/proposals/${p.id}`, { status: "applied" })).body.proposal.status, "applied");
   assert.equal((await door("/reference", { type: "agent.run" })).body.type, "agent.run");
   assert.equal((await call("POST", `/sx/wrong/${sid}/draft`, {})).status, 404);
+});
+
+test("saved simulations: create, list, edit and delete a scenario per signal", async () => {
+  const created = await call("POST", "/api/signals", { slug: "sim-scenarios", name: "Sim scenarios", ...OWNER });
+  const id = created.body.signal.id as string;
+  assert.equal((await call("POST", `/api/signals/${id}/simulations`, { name: "  " })).status, 400, "a scenario needs a name");
+
+  const made = await call("POST", `/api/signals/${id}/simulations`, { name: "Happy path", input: { id: 7 }, overrides: { fetch: { results: [{ ok: true }] } } });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const simId = made.body.simulation.id as string;
+  assert.deepEqual(made.body.simulation.input, { id: 7 });
+
+  const patched = await call("PATCH", `/api/signals/sim-scenarios/simulations/${simId}`, { name: "Renamed", input: { id: 8 } });
+  assert.equal(patched.body.simulation.name, "Renamed");
+  assert.deepEqual(patched.body.simulation.overrides, { fetch: { results: [{ ok: true }] } }, "a patch keeps what it does not name");
+
+  const list = await call("GET", `/api/signals/${id}/simulations`);
+  assert.deepEqual(list.body.simulations.map((s: { name: string }) => s.name), ["Renamed"]);
+  assert.equal((await call("PATCH", `/api/signals/${id}/simulations/nope`, { name: "x" })).status, 404);
+
+  assert.equal((await call("DELETE", `/api/signals/${id}/simulations/${simId}`)).status, 200);
+  assert.equal((await call("DELETE", `/api/signals/${id}/simulations/${simId}`)).status, 404);
+  assert.equal((await call("GET", `/api/signals/${id}/simulations`)).body.simulations.length, 0);
 });

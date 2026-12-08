@@ -314,6 +314,8 @@ declare global {
       update?: {
         check: () => Promise<{ available: boolean; version?: string }>
         install: () => Promise<void>
+        /** Every download's progress, background ones too; returns an unsubscribe. */
+        onProgress: (handler: (progress: DesktopUpdateProgress) => void) => () => void
       }
       /** A ShortcutId the native menu / tray / hotkey wants run; returns an unsubscribe. */
       onShortcut?: (handler: (id: string) => void) => () => void
@@ -322,6 +324,15 @@ declare global {
       /** The native Browser panel (electron/browser-host.cjs). */
       browser?: DesktopBrowser
     }
+  }
+  /** electron-updater's `download-progress`, as main forwards it on `update:progress`. */
+  interface DesktopUpdateProgress {
+    transferred: number
+    /** What this download fetches: the changed blocks when differential, the whole installer when not. */
+    total: number
+    bytesPerSecond: number
+    /** The whole installer, from the update's manifest; null when it named none. */
+    fileSize: number | null
   }
   /** One project's native browser, as main reports it on `browser:state`. */
   interface DesktopBrowserState {

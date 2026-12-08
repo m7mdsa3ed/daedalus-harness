@@ -7,9 +7,14 @@
    an SPA fallback where `latest.yml` should be. Run this after a build, not
    before one.
 
-   Only `latest.yml` and the files it names travel: the blockmap makes the
-   download differential, and the zip is not part of the feed at all. */
-import { copyFileSync, existsSync, readFileSync } from "node:fs"
+   Only `latest.yml` and the files it names travel, plus every installer's
+   blockmap: the zip is not part of the feed at all. The download is
+   differential only when the updater can read BOTH blockmaps — the new one and
+   the one for the version it is running, which it asks the feed for by
+   swapping the version in the installer's name. Publishing the newest alone
+   meant every older install fetched an SPA fallback where its blockmap should
+   be, failed to parse it, and downloaded the whole installer. */
+import { copyFileSync, existsSync, readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 
 const releaseDir = new URL("../release/", import.meta.url).pathname
@@ -39,6 +44,7 @@ if (!installer) {
 }
 names.add(installer)
 names.add(`${installer}.blockmap`)
+for (const name of readdirSync(releaseDir)) if (name.endsWith(".exe.blockmap")) names.add(name)
 names.add("latest.yml")
 
 let published = 0

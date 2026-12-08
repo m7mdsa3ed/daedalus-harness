@@ -13,7 +13,14 @@
 
    A gitignored client/.env may carry it instead, and an exported value wins:
    one build made without the feed ships no app-update.yml, and every install
-   it reaches stops updating for good. */
+   it reaches stops updating for good.
+
+   `useMultipleRangeRequest=false` because the feed is `vite preview` (sirv)
+   behind a tunnel, which answers a multi-range request with the first range
+   only instead of multipart/byteranges, and electron-updater falls back to the
+   full installer on that. One range per request is more round trips and still
+   only the changed blocks. It is baked into app-update.yml, so it reaches an
+   install from the build after this one. */
 import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { createRequire } from "node:module"
@@ -26,7 +33,9 @@ const { version } = JSON.parse(readFileSync(new URL("../../package.json", import
 
 const args = [require.resolve("electron-builder/cli.js"), `-c.extraMetadata.version=${version}`]
 const feed = process.env.DAEDALUS_UPDATE_URL
-if (feed) args.push("-c.publish.provider=generic", `-c.publish.url=${feed}`)
+if (feed) {
+  args.push("-c.publish.provider=generic", `-c.publish.url=${feed}`, "-c.publish.useMultipleRangeRequest=false")
+}
 args.push(...process.argv.slice(2))
 
 const { status } = spawnSync(process.execPath, args, { stdio: "inherit" })

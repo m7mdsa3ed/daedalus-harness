@@ -23,6 +23,7 @@ export const SCHEDULE_JOB: OutputField[] = [
 export const NODE_OUTPUTS: Record<string, NodeOutputDoc> = {
   set: { dynamic: "Each op's path with its new value." },
   compute: { dynamic: "The computed value." },
+  script: { dynamic: "The script's return value; { error } on the error port." },
   if: { passthrough: true },
   switch: { passthrough: true },
   wait: { passthrough: true },

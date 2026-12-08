@@ -85,6 +85,10 @@ export const FIELD_GUIDE: Record<string, Guide> = {
       { path: "nextCallAt", value: "=addMinutes(now(), 30)" },
     ],
   },
+  "script.source": { hint: "Plain JavaScript, not an =expression: write a function body and return the value. No awaits, no I/O.",
+    why: "Logic one expression cannot hold. Try the agent step's Output schema before searching its text.",
+    how: "Reads last (the previous step's output, e.g. last.text of an Agent turn), nodes.<id>, input, state, settings, event, subject, instance and now (the run's time, ISO).",
+  },
   "compute.value": { hint: "Every key becomes a field of this step's output.", examples: [{"total": "=sum(input.items.price)"}],
     why: "Builds a value without touching state; the result is `last` for the next node and nodes.<id> later.",
     example: { dueAt: "=addMinutes(now(), 5)", label: "=upper(input.name)" },
@@ -404,6 +408,16 @@ export const STEP_GUIDE: Record<string, StepGuide> = {
     example: {
       scenario: "Prepare a follow-up time and a display name for the next steps.",
       config: { value: { dueAt: "=addMinutes(now(), 30)", name: "=default(input.name, 'there')" } },
+    },
+  },
+  script: {
+    why: "Some logic does not fit one expression: searching an agent's free-form reply, looping, parsing a block of text. A script does it in plain JavaScript and hands the next steps a small clean value. Ask an agent step for an Output schema first: last.object needs no searching and does not break when the wording changes.",
+    useCases: ["Pull PR numbers or error lines out of an agent's reply", "Parse a JSON fence from text you do not control", "Score or group a tool's rows with a loop"],
+    example: {
+      scenario: "After an Agent turn without an output schema: find the PR numbers it mentions and whether it reported a failure, then Switch on last.failing.",
+      config: {
+        source: "const text = last.text ?? \"\"\nreturn {\n  prs: [...text.matchAll(/#(\\d+)/g)].map((m) => Number(m[1])),\n  failing: /\\b(FAIL|error:)/i.test(text),\n}",
+      },
     },
   },
   if: {

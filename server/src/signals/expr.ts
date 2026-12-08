@@ -410,8 +410,10 @@ export function resolveValue(value: unknown, scope: Scope): unknown {
   if (typeof value === "string") {
     if (value.startsWith("=")) return evaluate(value.slice(1), scope);
     if (value.includes("{{")) {
-      // A template that is only one placeholder keeps the value's type.
-      const single = value.match(/^\{\{([\s\S]+?)\}\}$/);
+      // A template that is only one placeholder keeps the value's type. The
+      // body may not contain "}}": anchored, a lazy match would otherwise
+      // stretch over "{{a}}: {{b}}" and evaluate `a}}: {{b` as one expression.
+      const single = value.match(/^\{\{((?:(?!\}\})[\s\S])+)\}\}$/);
       if (single) return evaluate(single[1], scope);
       return value.replace(TEMPLATE_RE, (_m, expr: string) => stringify(evaluate(expr, scope)));
     }

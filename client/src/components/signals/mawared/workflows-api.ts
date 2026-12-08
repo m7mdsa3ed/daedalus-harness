@@ -377,6 +377,20 @@ export type SimulationStep = {
   next: string | null
 }
 
+/** A saved simulation scenario: what the Simulate panel runs the draft with. */
+export type SavedSimulation = {
+  id: string
+  signalId: string
+  name: string
+  description: string
+  input: unknown
+  overrides: Record<string, unknown>
+  createdAt: number
+  updatedAt: number
+}
+
+export type SavedSimulationInput = { name: string; description?: string; input?: unknown; overrides?: Record<string, unknown> }
+
 export type SimulationResult = {
   instance: (InstanceRow & { state: Record<string, unknown>; context: { result?: unknown } }) | null
   steps: SimulationStep[]
@@ -526,6 +540,14 @@ export const workflowsApi = {
   start: async (id: string, data: { subject: { type: string; id: string }; input?: unknown; dryRun?: boolean }) => ({ instance: (await request<{ run: InstanceRow }>(`/${enc(id)}/start`, json(data))).run }),
   runTrigger: (id: string, triggerId: string) => request<{ started: number; signalled: number }>(`/${enc(id)}/triggers/${enc(triggerId)}/run`, json({})),
   simulate: async (id: string, data: Record<string, unknown>) => normaliseSim(await request<SimulationResult>(`/${enc(id)}/simulate`, json(data))),
+  simulations: async (id: string) => (await request<{ simulations: SavedSimulation[] }>(`/${enc(id)}/simulations`)).simulations,
+  createSimulation: async (id: string, data: SavedSimulationInput) => (await request<{ simulation: SavedSimulation }>(`/${enc(id)}/simulations`, json(data))).simulation,
+  updateSimulation: async (id: string, simId: string, data: Partial<SavedSimulationInput>) =>
+    (await request<{ simulation: SavedSimulation }>(`/${enc(id)}/simulations/${enc(simId)}`, { method: "PATCH", body: JSON.stringify(data) })).simulation,
+  deleteSimulation: (id: string, simId: string) => request<{ deleted: boolean }>(`/${enc(id)}/simulations/${enc(simId)}`, { method: "DELETE" }),
+  /** Drafts a scenario with the helper model from the draft on screen (and an optional brief), and saves it. */
+  generateSimulation: async (id: string, data: { definition: WorkflowDefinition; settings: Record<string, unknown>; brief?: string }) =>
+    (await request<{ simulation: SavedSimulation }>(`/${enc(id)}/simulations/generate`, json(data))).simulation,
   instances: async (id: string, filters: { status?: string; subject?: string } = {}) => {
     const q = new URLSearchParams({ signalId: id, ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v)) as Record<string, string> })
     return { instances: (await request<{ runs: InstanceRow[] }>(`/runs?${q}`)).runs }

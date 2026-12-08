@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
-import { generateText, type ModelMessage } from "ai";
+import { streamText, type ModelMessage } from "ai";
 import type * as acp from "./acp.js";
 import type { AgentEnv } from "./env.js";
 import { blocksText, type McpHooks } from "./mcp.js";
@@ -63,7 +63,10 @@ export function mcpHooks(
         kind: "think",
         rawInput: { systemPrompt: params.systemPrompt, maxTokens: params.maxTokens, messages: params.messages },
       });
-      const result = await generateText({
+      /* Streamed, like the title call (`title.ts`): a gateway that forces
+         streaming upstream can answer a non-streaming request in a shape the
+         SDK rejects as "Invalid JSON response". */
+      const result = streamText({
         model: opts.makeModel(opts.env, session.modelId),
         system: params.systemPrompt,
         messages,
@@ -72,12 +75,14 @@ export function mcpHooks(
         stopSequences: params.stopSequences,
         abortSignal: AbortSignal.any([signal, ...(session.abort ? [session.abort.signal] : [])]),
         maxRetries: 0,
+        onError: () => {}, // `result.text` rejects with it, and the server is answered with that error
       });
+      const [text, finishReason] = await Promise.all([result.text, result.finishReason]);
       return {
         role: "assistant",
         model: session.modelId,
-        stopReason: result.finishReason === "length" ? "maxTokens" : "endTurn",
-        content: { type: "text", text: result.text },
+        stopReason: finishReason === "length" ? "maxTokens" : "endTurn",
+        content: { type: "text", text },
       };
     },
   };

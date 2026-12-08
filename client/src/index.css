@@ -957,65 +957,159 @@
    was reaching for is in the light ramp now (lib/theme-ramp.ts), which the
    sheet reads like every other surface. */
 
-/* ── Composer layouts (View options > Composer layout) ──
-   One markup tree, three arrangements, keyed on the card's
-   `data-composer-layout`. `card` is the default two-row box and needs no rule.
+/* ── Composer layouts (View options > Composer > Layout) ──
+   Two layouts, Card and Strip, on one markup tree. The card
+   (`.composer-grid`) has four direct children, each a named slot: `text`
+   (the editor), `tools` (+ and Enhance), `model` (project + settings pill)
+   and `send` (readings, voice, run controls, Send). Each owns a grid cell, so
+   no slot can draw over another, DOM and tab order never change, and
+   `min-width: 0` lets the model slot ellipsize instead of overflowing.
 
-   `bar`: one slim row. The tools sit left of the text and the send side
-   right of it, so a one-line message is a single strip; as the text grows the
-   controls stay pinned to its last line. DOM order is unchanged (tools, text,
-   send), so the tab order is the card's. Under `@panel-sm` (40rem) it is the
-   card: a phone has no width for both. */
-@container (width >= 40rem) {
-  [data-composer-layout="bar"] {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: end;
-    column-gap: 0.25rem;
-  }
-  [data-composer-layout="bar"] > .composer-editor {
-    grid-area: 1 / 2;
-    align-self: center;
-  }
-  [data-composer-layout="bar"] > [data-slot="composer-toolbar"] {
-    display: contents;
-  }
-  [data-composer-layout="bar"] > [data-slot="composer-toolbar"] > :first-child {
-    grid-area: 1 / 1;
-    flex: none;
-    max-width: 18rem;
-  }
-  [data-composer-layout="bar"] [data-slot="composer-send-side"] {
-    grid-area: 1 / 3;
-  }
+   Measured on the composer's own width (`container: composer`), not the
+   window's. The run effect, drop overlay and smoke are absolutely positioned
+   and sit outside the grid flow. Strip is Card plus the shelf above or below
+   it (`composer-strip`, `composer-strip-below`). */
+
+[data-slot="composer-card"].composer-grid {
+  container: composer / inline-size;
 }
-
-/* `minimal`: the text alone at rest. The toolbar folds away while the box has
-   neither the caret nor anything typed, and opens again on focus, on content
-   and on hover — a grid-row collapse, so it opens without a jump. A finger has
-   no hover, so a coarse pointer keeps it open. */
-[data-composer-layout="minimal"] > [data-slot="composer-toolbar"] {
+.composer-grid {
   display: grid;
-  grid-template-rows: 1fr;
-  transition:
-    grid-template-rows 200ms var(--ease-out, ease-out),
-    opacity 200ms var(--ease-out, ease-out),
-    margin 200ms var(--ease-out, ease-out);
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "text  text  text"
+    "tools model send";
+  align-items: center;
+  column-gap: 0.25rem;
+  row-gap: 0.25rem;
 }
-@media (pointer: fine) {
-  [data-composer-layout="minimal"]:not(:focus-within, :hover, [data-has-content])
-    > [data-slot="composer-toolbar"] {
-    grid-template-rows: 0fr;
-    opacity: 0;
-    margin-top: 0;
-    overflow: hidden;
+.composer-grid > .composer-text { grid-area: text; }
+.composer-grid > [data-slot="composer-tools"] { grid-area: tools; }
+.composer-grid > [data-slot="composer-model"] { grid-area: model; }
+.composer-grid > [data-slot="composer-send"] { grid-area: send; justify-self: end; }
+
+/* Tools on the end: the row mirrors, model first. */
+.composer-grid[data-tools="end"] {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "text  text  text"
+    "model tools send";
+}
+
+/* ── Send's verb ── `auto` shows it where the composer has room. */
+[data-slot="send-verb"] { display: none; }
+.composer-send:has([data-slot="send-verb"]) { padding-inline: 0.375rem; }
+@container composer (width >= 34rem) {
+  [data-send-label="auto"] [data-slot="send-verb"] { display: inline; }
+}
+[data-send-label="always"] [data-slot="send-verb"] { display: inline; }
+
+/* ── Elevation and focus (every boxed layout) ── */
+[data-composer-layout][data-elevation="flat"] {
+  box-shadow: none !important;
+}
+[data-composer-layout][data-elevation="lifted"] {
+  box-shadow: 0 1px 0 0 rgb(0 0 0 / 0.04), 0 24px 48px -22px rgb(0 0 0 / 0.5) !important;
+}
+[data-composer-layout][data-accent-focus]:has(.composer-editor:focus-within) {
+  --tw-ring-color: color-mix(in oklab, var(--primary) 55%, transparent);
+}
+
+/* ── Card / Strip: the two-row box ──
+   Density and corner. On a narrow composer the row keeps its order and the
+   model pill shrinks to its marks (its own ladder). */
+:is([data-composer-layout="card"], [data-composer-layout="strip"])[data-density="compact"] {
+  padding: 0.3rem 0.45rem;
+  row-gap: 0.125rem;
+}
+:is([data-composer-layout="card"], [data-composer-layout="strip"])[data-density="roomy"] {
+  padding: 0.85rem 1rem 0.65rem;
+  row-gap: 0.5rem;
+}
+:is([data-composer-layout="card"], [data-composer-layout="strip"])[data-density="roomy"] .composer-editor {
+  min-height: 3.25rem;
+}
+[data-composer-layout][data-corner="square"] { border-radius: 0.375rem; }
+[data-composer-layout][data-corner="round"] { border-radius: 1.5rem; }
+:is([data-composer-layout="card"], [data-composer-layout="strip"])[data-divider] {
+  grid-template-rows: auto auto;
+}
+:is([data-composer-layout="card"], [data-composer-layout="strip"])[data-divider]
+  > :is([data-slot="composer-tools"], [data-slot="composer-model"], [data-slot="composer-send"]) {
+  margin-top: 0.25rem;
+  padding-top: 0.375rem;
+  border-top: 1px solid color-mix(in oklab, var(--foreground) 9%, transparent);
+  align-self: stretch;
+}
+
+/* Strip, joined: the shelf takes the card's full width (no inset) and the
+   card squares its top corners where the shelf meets them, so the two read as
+   one object with the shelf as its header band. The shelf still tucks 16px
+   behind the card, which is what hides the seam. */
+[data-slot="composer-strip"][data-join="joined"] {
+  max-width: min(100%, var(--harness-composer-width)) !important;
+}
+[data-slot="composer-strip"][data-join="joined"]:not(.hidden) + [data-slot="composer-card"][data-strip-attach] {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+/* Strip, separate: no tuck, a gap, and the shelf's own bottom corners round,
+   so it is a band floating above the card rather than behind it. The tuck's
+   padding goes with it, or the band would carry 16px of empty floor. */
+[data-slot="composer-strip"][data-join="separate"] {
+  margin-bottom: 0.5rem !important;
+}
+[data-slot="composer-strip"][data-join="separate"] [data-strip-footer] {
+  padding-bottom: 0 !important;
+  border-radius: var(--radius-composer);
+}
+
+/* ── Strip below the card ──
+   The mirror of the strip above: the shelf's surface, narrower than the card
+   so it reads as tucked, with its top 16px behind the card (the card is
+   `z-10`). Joined it is the card's full width and the card squares its bottom
+   corners against it; separate it stops tucking, gaps and rounds all round. */
+[data-slot="composer-strip-below"] {
+  position: relative;
+  z-index: 0;
+  margin-top: -1rem;
+  padding-top: calc(1rem + 0.25rem);
+  padding-bottom: 0.25rem;
+  min-height: calc(1rem + 2rem);
+  max-width: calc(min(100%, var(--harness-composer-width)) - 40px);
+  border-bottom-left-radius: var(--radius-composer);
+  border-bottom-right-radius: var(--radius-composer);
+}
+@container (width >= 40rem) {
+  [data-slot="composer-strip-below"] {
+    max-width: calc(min(100%, var(--harness-composer-width)) - 32px);
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  [data-composer-layout="minimal"] > [data-slot="composer-toolbar"] {
-    transition: none;
-  }
+[data-slot="composer-strip-below"][data-join="joined"] {
+  max-width: min(100%, var(--harness-composer-width));
 }
+[data-slot="composer-card"][data-strip-position="below"][data-strip-attach]:has(+ [data-slot="composer-strip-below"]) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+[data-slot="composer-strip-below"][data-join="separate"] {
+  margin-top: 0.5rem;
+  padding-top: 0.25rem;
+  min-height: 2rem;
+  border-radius: var(--radius-composer);
+}
+
+/* ── Strip, either side: labels and alignment ──
+   Without labels each reading is its mark alone. Align: project at the start
+   and readings at the end (split), or both at one side. */
+:is([data-slot="composer-strip-below"], [data-slot="composer-strip"]):not([data-labels]) [data-reading-label] { display: none; }
+[data-slot="composer-strip-below"][data-align="start"] > [data-slot="strip-spacer"] { display: none; }
+[data-slot="composer-strip-below"][data-align="end"] { justify-content: flex-end; }
+[data-slot="composer-strip-below"][data-align="end"] > [data-slot="strip-spacer"] { display: none; }
+/* Above, the scope row is `nav` (project path, flex-1) then the readings. */
+[data-slot="composer-strip"][data-align="start"] [data-strip-footer] nav { flex: none; }
+[data-slot="composer-strip"][data-align="end"] [data-strip-footer] nav { flex: none; margin-inline-start: auto; }
+
 
 /* The composer's toolbar under a finger. The icon buttons get their 32px
    (`icon-sm`) scale from `useCoarsePointer` in composer.tsx; this rule carries
@@ -1026,7 +1120,7 @@
   /* Not the round icon buttons: they are sized square by `iconFit`, and a
      forced height made them ovals. (Not `[class*='size-']`: every Button's base
      class carries `[&_svg:not([class*='size-'])]`, so that excluded them all.) */
-  [data-slot="composer-toolbar"] [data-slot="button"]:not(.rounded-full, .rounded-key) {
+  .composer-grid [data-slot="button"]:not(.rounded-full, .rounded-key) {
     height: 2rem;
   }
 }
@@ -1082,7 +1176,14 @@
      still be catching up a word later and the softness would read as lag
      rather than as an edge. */
   --stream-ramp: 8;
-  --stream-sweep-fade: 240ms;
+  /* Long enough that consecutive arrivals overlap and the edge reads as one
+     continuous glide rather than a step per word; the transition retargets
+     mid-flight now that each word keeps its node (lib/stream-words). */
+  --stream-sweep-fade: 380ms;
+  /* Retargeted every word, so it must not front-load: an ease that does most
+     of its travel in the first frames restarts that burst on each arrival
+     and reads as a stutter. Close to linear at the start, soft at the end. */
+  --stream-glide: cubic-bezier(0.3, 0.1, 0.3, 1);
   --stream-sweep-blur: 1.4px;
   /* Where the newest word starts. Not 0: it has already been *revealed*, and a
      word that arrives invisible reads as the text running behind itself. */
@@ -1174,6 +1275,189 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .smoke-glow > i { animation: none; }
+}
+
+/* ── Composer run effects (components/composer/run-effect.tsx) ──
+   The non-smoke choices for what the composer wears while a turn runs. Each
+   is one span over the card (`inset: 0`, the card's own corner) drawing on
+   its edge, never over the text. Paused holds and dims; reduced motion holds. */
+@property --run-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+.composer-run {
+  z-index: 0;
+}
+/* Rail: a bright segment travelling the top edge. */
+.composer-run[data-run-effect="rail"]::before {
+  content: "";
+  position: absolute;
+  inset-inline: var(--radius-composer, 1rem);
+  top: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--primary), transparent) no-repeat;
+  background-size: 30% 100%;
+  animation: composer-rail 1.6s ease-in-out infinite;
+}
+@keyframes composer-rail {
+  from { background-position: -40% 0; }
+  to { background-position: 140% 0; }
+}
+/* Pulse: the edge breathes in the accent, a slow inhale and exhale. */
+.composer-run[data-run-effect="pulse"] {
+  animation: composer-pulse 2.4s ease-in-out infinite;
+}
+@keyframes composer-pulse {
+  0%, 100% { box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 18%, transparent), 0 0 0 0 color-mix(in oklab, var(--primary) 0%, transparent); }
+  50% { box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 55%, transparent), 0 0 18px 2px color-mix(in oklab, var(--primary) 18%, transparent); }
+}
+/* Border: a conic sweep travelling the whole outline, masked to a 1.5px ring. */
+.composer-run[data-run-effect="border"] {
+  padding: 1.5px;
+  background: conic-gradient(from var(--run-angle), transparent 0 70%, var(--primary) 85%, transparent 100%);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  animation: composer-run-spin 2.2s linear infinite;
+}
+@keyframes composer-run-spin {
+  to { --run-angle: 360deg; }
+}
+/* Orbit: the chart hues chasing each other round the outline, softly blurred
+   into a halo that leaks just past the edge. */
+.composer-run[data-run-effect="orbit"] {
+  inset: -1px;
+  padding: 1px;
+  background: conic-gradient(from var(--run-angle), var(--chart-1), var(--chart-2), var(--chart-3), var(--chart-4), var(--chart-5), var(--chart-1));
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  filter: blur(0.5px) saturate(1.3);
+  opacity: 0.85;
+  animation: composer-run-spin 4s linear infinite;
+}
+/* Comet: one bright point with a long fading tail round the outline. The
+   conic is mostly transparent, so the ring shows only where the comet is. */
+.composer-run[data-run-effect="comet"] {
+  padding: 1.5px;
+  background: conic-gradient(
+    from var(--run-angle),
+    transparent 0 62%,
+    color-mix(in oklab, var(--primary) 25%, transparent) 80%,
+    var(--primary) 97%,
+    #fff 99%,
+    transparent 100%
+  );
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  animation: composer-run-spin 1.8s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+/* Aurora: slow chart-hue light drifting across the card's own ground, under
+   the text (z-index 0, the card's children paint after it). Faint on purpose:
+   it tints the box, it never competes with the words. */
+.composer-run[data-run-effect="aurora"] {
+  overflow: hidden;
+  opacity: 0.55;
+}
+.composer-run[data-run-effect="aurora"]::before {
+  content: "";
+  position: absolute;
+  inset: -40% -20%;
+  background:
+    radial-gradient(40% 60% at 20% 50%, color-mix(in oklab, var(--chart-1) 22%, transparent), transparent 70%),
+    radial-gradient(35% 55% at 55% 40%, color-mix(in oklab, var(--chart-3) 20%, transparent), transparent 70%),
+    radial-gradient(40% 60% at 85% 60%, color-mix(in oklab, var(--chart-5) 22%, transparent), transparent 70%);
+  filter: blur(14px);
+  animation: composer-aurora 9s ease-in-out infinite alternate;
+}
+@keyframes composer-aurora {
+  0% { translate: -12% 0; rotate: 0deg; }
+  50% { translate: 6% -6%; rotate: 4deg; }
+  100% { translate: 12% 4%; rotate: -3deg; }
+}
+/* Scan: a soft vertical beam crossing the box and back. */
+.composer-run[data-run-effect="scan"] {
+  overflow: hidden;
+}
+.composer-run[data-run-effect="scan"]::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  width: 28%;
+  background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--primary) 12%, transparent), transparent);
+  animation: composer-scan 2.6s ease-in-out infinite alternate;
+}
+@keyframes composer-scan {
+  from { left: -28%; }
+  to { left: 100%; }
+}
+/* Halo: a wide accent glow under the card, breathing. Outside the box, so
+   it is a light the card stands in rather than a change to its edge. */
+.composer-run[data-run-effect="halo"] {
+  z-index: -1;
+  inset: 8% 4% -6%;
+  border-radius: inherit;
+  background: color-mix(in oklab, var(--primary) 30%, transparent);
+  filter: blur(22px);
+  animation: composer-halo 2.8s ease-in-out infinite;
+}
+@keyframes composer-halo {
+  0%, 100% { opacity: 0.25; scale: 0.96; }
+  50% { opacity: 0.7; scale: 1.02; }
+}
+/* Bar: an indeterminate progress line on the bottom edge, inside the corner. */
+.composer-run[data-run-effect="bar"] {
+  overflow: hidden;
+}
+.composer-run[data-run-effect="bar"]::before {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  height: 2px;
+  width: 35%;
+  border-radius: 9999px;
+  background: var(--primary);
+  animation: composer-bar 1.4s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+@keyframes composer-bar {
+  0% { left: -35%; width: 20%; }
+  50% { width: 45%; }
+  100% { left: 100%; width: 20%; }
+}
+/* Dots: three marks in the top-right corner, a beat apart. */
+.composer-run[data-run-effect="dots"] {
+  display: flex;
+  justify-content: flex-end;
+  gap: 3px;
+  padding: 7px 10px;
+}
+.composer-run[data-run-effect="dots"] > i {
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--primary);
+  animation: composer-dot 1.2s ease-in-out infinite;
+}
+.composer-run[data-run-effect="dots"] > i:nth-child(2) { animation-delay: 0.15s; }
+.composer-run[data-run-effect="dots"] > i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes composer-dot {
+  0%, 60%, 100% { opacity: 0.25; translate: 0 0; }
+  30% { opacity: 1; translate: 0 -2px; }
+}
+
+.composer-run[data-paused],
+.composer-run[data-paused]::before,
+.composer-run[data-paused] > i {
+  animation-play-state: paused;
+  opacity: 0.4;
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-run,
+  .composer-run::before {
+    animation: none;
+  }
 }
 
 @keyframes harness-shimmer {
@@ -1344,10 +1628,10 @@
 [data-stream="sweep"] .t-stream-w[data-tail] {
   --p: calc(var(--tail) / var(--stream-ramp));
   transition:
-    opacity var(--stream-sweep-fade) var(--stream-ease),
-    filter var(--stream-sweep-fade) var(--stream-ease);
+    opacity var(--stream-sweep-fade) var(--stream-glide),
+    filter var(--stream-sweep-fade) var(--stream-glide);
   opacity: calc(var(--stream-sweep-floor) + (1 - var(--stream-sweep-floor)) * var(--p));
-  @apply blur-[calc((1-var(--p))*var(--stream-sweep-blur))];
+  filter: blur(calc((1 - var(--p)) * var(--stream-sweep-blur)));
 }
 /* The edge at rest. The ramp says "more is coming", and when nothing has come
    for a moment that is no longer true — the model has stopped writing and is
@@ -1360,16 +1644,29 @@
   filter: none;
 }
 
-/* Fade: the sweep without the blur — a plain opacity ramp, for readers who
-   find a soft edge hard on the eyes. */
+/* ── Streaming effects: every one glides ──
+   Each tail word keeps its DOM node for its whole life in the ramp
+   (lib/stream-words, `IDENTITY_CYCLE`), so a property derived from `--tail`
+   *transitions* as the edge moves past it instead of being swapped onto the
+   next word. That is what makes these smooth; three rules keep them so:
+   - Transition only compositor-friendly properties (opacity, transform, and
+     filter at small radii). Colour, text-shadow and background paint every
+     frame on every word, which is where the old Glow and Marker stuttered.
+   - Retarget-safe timing (`--stream-glide`) long enough that consecutive
+     arrivals overlap into one motion.
+   - Looping animations are phased on the word's fixed identity `--w`, never
+     on `--tail`, so a new word never jumps every other word a beat. */
+
+/* Fade: the sweep without the blur. */
 [data-stream="fade"] .t-stream-w[data-tail] {
   --p: calc(var(--tail) / var(--stream-ramp));
-  transition: opacity var(--stream-sweep-fade) var(--stream-ease);
-  opacity: calc(0.25 + 0.75 * var(--p));
+  transition: opacity var(--stream-sweep-fade) var(--stream-glide);
+  opacity: calc(0.22 + 0.78 * var(--p));
 }
 
-/* Typewriter: words land at full strength, and the newest wears a block caret
-   after it that blinks while the model writes and stops when it pauses. */
+/* Caret: words land whole; the newest wears a block caret. The caret is drawn
+   on whichever word is newest, so it moves word to word, and it fades in on
+   each move instead of popping. It blinks only when the stream pauses. */
 [data-stream="typewriter"] .t-stream-w[data-tail="0"]::after {
   content: "";
   display: inline-block;
@@ -1380,15 +1677,24 @@
   border-radius: 1px;
   background: currentColor;
   opacity: 0.7;
-  animation: stream-caret 1s steps(1) infinite;
+  animation: stream-caret-in 120ms var(--stream-glide) both;
+}
+@keyframes stream-caret-in {
+  from { opacity: 0; }
+  to { opacity: 0.7; }
 }
 @keyframes stream-caret {
   50% { opacity: 0; }
 }
+[data-stream-idle] [data-stream="typewriter"] .t-stream-w[data-tail="0"]::after {
+  animation: stream-caret 1.05s steps(1) infinite;
+}
 
-/* Shimmer: the newest words carry a moving highlight, the running-turn
-   shimmer the tab titles wear, so the edge glints rather than fades. */
-[data-stream="shimmer"] .t-stream-w[data-tail] {
+/* Shimmer: a highlight band moving through the tail as one continuous sheen.
+   Each word's band is offset by its fixed identity, so the sheen flows across
+   the words rather than restarting on every arrival. Background-clip text is
+   paint, so the tail is short (4 words) and the rest is plain text. */
+[data-stream="shimmer"] .t-stream-w[data-tail]:is([data-tail="0"], [data-tail="1"], [data-tail="2"], [data-tail="3"]) {
   background-image: linear-gradient(
     90deg,
     currentColor 0%,
@@ -1400,26 +1706,118 @@
   background-size: 300% 100%;
   background-clip: text;
   -webkit-background-clip: text;
-  color: transparent;
   -webkit-text-fill-color: transparent;
-  animation: stream-shimmer 1.4s linear infinite;
+  animation: stream-shimmer 1.6s linear infinite;
+  animation-delay: calc(var(--w) * -140ms);
 }
 @keyframes stream-shimmer {
   from { background-position: 100% 0; }
   to { background-position: 0 0; }
 }
 
-/* Every effect settles when the model stops writing (`useStreamIdle`). */
-[data-stream-idle] [data-stream="fade"] .t-stream-w[data-tail] {
-  opacity: 1;
+/* Rise: each word climbs into place from just below the line. Transform and
+   opacity only, on the compositor. */
+[data-stream="rise"] .t-stream-w[data-tail] {
+  --q: min(1, calc(var(--tail) / 3));
+  display: inline-block;
+  will-change: transform, opacity;
+  transition:
+    transform var(--stream-sweep-fade) var(--stream-glide),
+    opacity var(--stream-sweep-fade) var(--stream-glide);
+  transform: translateY(calc((1 - var(--q)) * 0.4em));
+  opacity: calc(0.25 + 0.75 * var(--q));
 }
-[data-stream-idle] [data-stream="typewriter"] .t-stream-w[data-tail]::after,
+
+/* Focus: a lens pull. Blur at a modest radius (a big one repaints a large
+   area each frame) eased over a short ramp, with opacity carrying the rest. */
+[data-stream="blur"] .t-stream-w[data-tail] {
+  --q: min(1, calc(var(--tail) / 4));
+  transition:
+    filter var(--stream-sweep-fade) var(--stream-glide),
+    opacity var(--stream-sweep-fade) var(--stream-glide);
+  filter: blur(calc((1 - var(--q)) * 3px));
+  opacity: calc(0.4 + 0.6 * var(--q));
+}
+
+/* Glow: the accent halo sits on a pseudo-element behind the word, and only
+   its opacity moves. The word's own colour never animates, so nothing repaints
+   per frame; the halo is drawn once per word and faded. */
+[data-stream="glow"] .t-stream-w[data-tail] {
+  --p: calc(var(--tail) / var(--stream-ramp));
+  position: relative;
+}
+[data-stream="glow"] .t-stream-w[data-tail]::before {
+  content: "";
+  position: absolute;
+  inset: -0.1em -0.15em;
+  z-index: -1;
+  border-radius: 0.35em;
+  background: radial-gradient(closest-side, color-mix(in oklab, var(--primary) 35%, transparent), transparent);
+  filter: blur(3px);
+  transition: opacity 500ms var(--stream-glide);
+  opacity: calc(1 - var(--p));
+  pointer-events: none;
+}
+
+/* Marker: the wash is a pseudo-element scaled in from the left as a word
+   arrives, then faded along the ramp. Transform and opacity, so no repaint of
+   the text; `box-decoration-break` is not needed since it never wraps. */
+[data-stream="highlight"] .t-stream-w[data-tail] {
+  --p: calc(var(--tail) / var(--stream-ramp));
+  position: relative;
+}
+[data-stream="highlight"] .t-stream-w[data-tail]::before {
+  content: "";
+  position: absolute;
+  inset: 0.05em -0.08em;
+  z-index: -1;
+  border-radius: 0.2em;
+  background: color-mix(in oklab, var(--warning) 34%, transparent);
+  transform-origin: left center;
+  animation: stream-marker-in 260ms var(--stream-glide) both;
+  transition: opacity 600ms var(--stream-glide);
+  opacity: calc(1 - var(--p));
+  pointer-events: none;
+}
+@keyframes stream-marker-in {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+/* Wave: a gentle bob phased on each word's identity, so the wave travels
+   through the words and never resets. The amplitude eases down along the
+   ramp by transition, so a word leaving the tail settles rather than stops. */
+[data-stream="wave"] .t-stream-w[data-tail] {
+  --q: calc(var(--tail) / var(--stream-ramp));
+  --amp: calc((1 - var(--q)) * -0.22em);
+  display: inline-block;
+  will-change: transform;
+  animation: stream-wave 1.1s ease-in-out infinite;
+  animation-delay: calc(var(--w) * -130ms);
+}
+@property --amp {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+[data-stream="wave"] .t-stream-w[data-tail] {
+  transition: --amp var(--stream-sweep-fade) var(--stream-glide);
+}
+@keyframes stream-wave {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(var(--amp)); }
+}
+
+/* Every effect settles when the model stops writing (`useStreamIdle`), by
+   the same transitions, so the tail eases to rest instead of snapping. */
+[data-stream-idle] [data-stream="fade"] .t-stream-w[data-tail] { opacity: 1; }
+[data-stream-idle] [data-stream="rise"] .t-stream-w[data-tail] { transform: none; opacity: 1; }
+[data-stream-idle] [data-stream="blur"] .t-stream-w[data-tail] { filter: none; opacity: 1; }
+[data-stream-idle] :is([data-stream="glow"], [data-stream="highlight"]) .t-stream-w[data-tail]::before { opacity: 0; }
+[data-stream-idle] [data-stream="wave"] .t-stream-w[data-tail] { --amp: 0px; }
 [data-stream-idle] [data-stream="shimmer"] .t-stream-w[data-tail] {
   animation: none;
-}
-[data-stream-idle] [data-stream="shimmer"] .t-stream-w[data-tail] {
   background: none;
-  color: inherit;
   -webkit-text-fill-color: currentColor;
 }
 
@@ -2664,9 +3062,14 @@ html[data-window-controls-overlay="true"] {
     background: none;
     color: inherit;
     -webkit-text-fill-color: currentColor;
+    transform: none;
+    text-shadow: none;
   }
-  [data-stream] .t-stream-w[data-tail]::after {
+  [data-stream] .t-stream-w[data-tail]::after,
+  [data-stream] .t-stream-w[data-tail]::before {
     animation: none;
+    transition: none;
+    opacity: 0;
   }
 }
 

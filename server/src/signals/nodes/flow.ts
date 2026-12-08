@@ -3,6 +3,7 @@ import { toMs } from "../expr.js";
 import { SCHEDULE_DUE_EVENT, scheduleTimeoutAt, scheduleTimeoutExpired } from "./schedule.js";
 import type { NodeContext, NodeResult, NodeTypeSpec } from "./types.js";
 import { externalEmitProblem } from "../events.js";
+import { checkScript, runScript, SCRIPT_PARAMS, type ScriptData } from "../script.js";
 
 function truthy(v: unknown): boolean {
   return Array.isArray(v) ? v.length > 0 : Boolean(v);
@@ -113,6 +114,47 @@ const computeNode: NodeTypeSpec = {
   fields: [{ key: "value", label: "Value", kind: "json", required: true, help: '{ "dueAt": "=addMinutes(now(), 5)" }' }],
   async execute(ctx) {
     return { kind: "next", output: ctx.config.value ?? null };
+  },
+};
+
+/**
+ * script: compute's sibling for logic one expression cannot hold (loops, regex
+ * over an agent's reply, parsing). Pure: a JSON copy of the run in, the return
+ * value out (signals/script.ts). A failure takes the error port, so a
+ * malformed reply can be routed rather than failing the run.
+ */
+const scriptNode: NodeTypeSpec = {
+  type: "script",
+  lazy: "all",
+  handlerSafe: true,
+  ui: { icon: "code" },
+  category: "data",
+  label: "Script",
+  description:
+    "Run a JavaScript function body over the run's data and return a value: search an agent's reply with a regex, loop, parse. Pure and synchronous (no I/O, no state writes; 500 ms; result up to 64 KB). Its return value is `last` for the next node and `nodes.<id>` after; a failure takes the error port.",
+  ports: [{ id: "out" }, { id: "error", label: "error", kind: "error" }],
+  fields: [
+    {
+      key: "source",
+      label: "Script",
+      kind: "code",
+      required: true,
+      help: `A function body: \`return\` the value. Reads ${SCRIPT_PARAMS.join(", ")}; console.log lines go to the run's timeline`,
+    },
+  ],
+  validate(node) {
+    const problem = checkScript(node.config?.source);
+    return problem ? [{ level: "error", message: problem }] : [];
+  },
+  async execute(ctx) {
+    const data: ScriptData = {};
+    for (const key of SCRIPT_PARAMS) if (key !== "now") data[key] = ctx.scope[key] ?? null;
+    const nowMs = ctx.services.now();
+    data.now = new Date(nowMs).toISOString();
+    const res = runScript(ctx.rawConfig.source, data, nowMs);
+    if (res.logs.length) await ctx.services.log("info", `${ctx.node.name ?? ctx.node.id}: console`, res.logs);
+    if (!res.ok) return { kind: "next", port: "error", output: { error: res.error } };
+    return { kind: "next", output: res.value };
   },
 };
 
@@ -530,6 +572,7 @@ export const flowNodes: NodeTypeSpec[] = [
   raiseNode,
   setNode,
   computeNode,
+  scriptNode,
   ifNode,
   switchNode,
   waitNode,

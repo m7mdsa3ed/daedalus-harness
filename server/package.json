@@ -51,7 +51,7 @@
     "test:workflow-routes": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-workflow-routes tsx test/workflow-routes.test.ts",
     "test:signal-core": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-signal-core tsx --test test/signals/core.test.ts test/signals/claims.test.ts test/signals/control.test.ts test/signals/lifecycle.test.ts test/signals/dryRun.test.ts test/signals/eventlog.test.ts",
     "test:signal-engine": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-signal-engine tsx --test test/signals/engine.test.ts test/signals/operations.test.ts test/signals/threadCap.test.ts",
-    "test:signal-nodes": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-signal-nodes tsx --test test/signals/nodeContract.test.ts test/signals/guide.test.ts test/signals/classify.test.ts test/signals/copilot.test.ts test/signals/templates.test.ts test/signals/schemaDocs.test.ts test/signals/agentPair.test.ts test/signals/records.test.ts test/signals/from-routine.test.ts",
+    "test:signal-nodes": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-signal-nodes tsx --test test/signals/nodeContract.test.ts test/signals/guide.test.ts test/signals/classify.test.ts test/signals/copilot.test.ts test/signals/templates.test.ts test/signals/schemaDocs.test.ts test/signals/agentPair.test.ts test/signals/records.test.ts test/signals/from-routine.test.ts test/signals/script.test.ts",
     "test:signal-triggers": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-signal-triggers tsx --test test/signals/triggers.test.ts",
     "test:signal-time": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-signal-time tsx --test test/signals/time.test.ts test/signals/schedule.test.ts",
     "test:signal-store": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-signal-store tsx --test test/signals/store.test.ts",

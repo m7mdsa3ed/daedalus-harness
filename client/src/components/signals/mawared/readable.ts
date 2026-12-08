@@ -426,6 +426,8 @@ export function readableStep(node: WorkflowNode, info?: NodeTypeInfo): string | 
       const v = readableExpr(c.value) ?? readablePath(str(c.value))
       return v ? `Works out ${v}` : null
     }
+    case "script":
+      return "Runs a script over the run's data"
     case "end":
       return `Ends the run${c.status ? ` as ${str(c.status)}` : ""}${c.reason ? `: ${readableTemplate(c.reason)}` : ""}`
     case "http": {

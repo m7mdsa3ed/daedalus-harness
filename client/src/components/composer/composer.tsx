@@ -78,7 +78,7 @@ import {
   } from "lucide-react"
 
 import { Button } from "@/components/ui/busy-button"
-import { SmokeGlow } from "@/components/ui/smoke-glow"
+import { ComposerRunEffect } from "@/components/composer/run-effect"
 import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { Spinner } from "@/components/ui/spinner"
 import { KEY_MARK, READING_MARK } from "@/components/composer/indicator"
@@ -322,7 +322,13 @@ export const Composer = React.memo(function Composer({
   const prefs = useComposerPrefs()
   /* The reader's arrangement of the box (View options). The CSS keyed on
      `data-composer-layout` does the arranging; the markup is one tree. */
-  const composerLayout = useLayoutOptions().composerLayout
+  const view = useLayoutOptions()
+  const composerLayout = view.composerLayout
+  /* Strip keeps the scope row on a started thread; Footer moves the thread's
+     readings out of the send row into a line under the card. */
+  const stripLayout = composerLayout === "strip"
+  const keepsStrip = stripLayout && view.stripPosition === "above"
+  const readingsBelow = stripLayout && view.stripPosition === "below"
   // Rebindable in Settings › Keyboard, so it is read rather than named here.
   const steerChords = useChords("steer")
   const voice = useVoice((transcript) => setText((t) => (t ? t + " " : "") + transcript))
@@ -1067,6 +1073,13 @@ export const Composer = React.memo(function Composer({
       <ComposerStrip
         aria-hidden={away || undefined}
         inert={away || undefined}
+        /* The Strip layout's join (View options): joined, the shelf is exactly
+           the card's width and the card squares its top corners against it, one
+           object; separate, it stops tucking behind the card and stands above it
+           with a gap. Other layouts keep the default tucked shelf. */
+        data-join={keepsStrip ? (view.stripAttached ? "joined" : "separate") : undefined}
+        data-labels={keepsStrip ? (view.stripLabels || undefined) : undefined}
+        data-align={keepsStrip ? view.stripAlign : undefined}
         className={cn(
           "transition-[translate,opacity] duration-300 ease-out motion-reduce:transition-none",
           away && "translate-y-6 opacity-0"
@@ -1091,8 +1104,14 @@ export const Composer = React.memo(function Composer({
            instead (`readings`), and the shelf is left to what is about the
            message being typed. */
         footer={
-          meta && draft && (
-            <DraftScopeRow meta={meta} actions={actions} editable keys={routed || autoFocus} trailing={readings} />
+          meta && (draft || keepsStrip) && (
+            <DraftScopeRow
+              meta={meta}
+              actions={actions}
+              editable={draft}
+              keys={routed || autoFocus}
+              trailing={draft || keepsStrip ? readings : undefined}
+            />
           )
         }
       >
@@ -1142,6 +1161,15 @@ export const Composer = React.memo(function Composer({
         data-slot="composer-card"
         data-composer-layout={composerLayout}
         data-has-content={hasContent || undefined}
+        data-density={view.composerDensity}
+        data-corner={view.composerCorner}
+        data-divider={view.composerDivider || undefined}
+        data-tools={view.composerToolsAt}
+        data-send-label={view.composerSendLabel}
+        data-elevation={view.composerElevation}
+        data-accent-focus={view.composerAccentFocus || undefined}
+        data-strip-attach={view.stripAttached || undefined}
+        data-strip-position={stripLayout ? view.stripPosition : undefined}
         aria-hidden={away || undefined}
         inert={away || undefined}
         className={cn(
@@ -1149,7 +1177,7 @@ export const Composer = React.memo(function Composer({
           /* A card — tall and variable in height, its 2xl-derived corner capped
              so it stays a lozenge, its padding derived from that corner so the
              trailing key's curve shares its centre. */
-          "rounded-composer p-composer-pad",
+          "composer-grid rounded-composer p-composer-pad",
           /* The morph: clipped down to the pill's box (`--composer-pill` square,
              bottom right) while away. Open is a negative inset, not `none`, so the
              two shapes interpolate. A
@@ -1208,7 +1236,7 @@ export const Composer = React.memo(function Composer({
             dimmed while the turn is paused. Decorative — the transcript and
             the Stop key say the same thing in words. */}
         {(thread.turnActive || (thread.canPause && thread.paused)) && (
-          <SmokeGlow paused={thread.paused} className="-top-8 h-16" />
+          <ComposerRunEffect effect={view.composerRunEffect} paused={thread.paused} calm={view.calmMotion} />
         )}
         <ComposerEditor
           ref={composerRef}
@@ -1257,7 +1285,7 @@ export const Composer = React.memo(function Composer({
             /* Same reading size as the transcript's messages: the card carries
                the `--text-sm` bump `.thread-transcript` sets, so typing matches
                what is being answered. */
-            "w-full px-1 text-sm md:text-sm",
+            "composer-text w-full min-w-0 px-1 text-sm md:text-sm",
             /* Keep the compact default, with more room available on demand:
                the expand button appears past the cap (`onOverflowChange`). */
             expanded ? "max-h-[min(50vh,32rem)]" : "max-h-40",
@@ -1265,31 +1293,15 @@ export const Composer = React.memo(function Composer({
             coarse && "[&_.tiptap]:min-h-11"
           )}
         />
-        {/* One control language across the row: every icon button is the
-            Button's own `iconSize` — idle ones ghost, Send `default`, Stop
-            `destructive` — so the row is stock variants only. */}
-        <div
-          data-slot="composer-toolbar"
-          /* The gap does not grow with the target. A finger already gets a 32px
-             button instead of a 24px one (`iconSize`), and widening the space
-             between them on top of that pushed the row's marks apart without
-             making any of them easier to hit — the glyphs are the same size
-             either way, so all the extra gap bought was air. Only the row's
-             own height grows, which is what keeps the box clear of the thumb. */
-          className={cn(
-            /* The second row is its own band: a hairline between what you type
-               and the controls about it, so the box reads as two rows at a glance. */
-            "mt-1 flex items-center gap-1",
-            coarse && "mt-2"
-          )}
-        >
-          {/* The left group — what adds to the message and who answers it — is
-              quieter than the right, which is about sending it. */}
-          <div className="flex min-w-0 flex-1 items-center gap-1 text-muted-foreground">
+        {/* The controls are direct children of the card, one named slot each —
+            tools, model, keys, send — and the layout (View options) places
+            them with grid areas measured on the composer's own width
+            (index.css, "Composer layouts"). One control language: every icon
+            button is the Button's own `iconSize`. */}
+        <div data-slot="composer-tools" className="flex min-w-0 items-center gap-1 text-muted-foreground">
           {addMenu}
           {/* The prompt enhancer acts on the words in the box, so it sits with
-              the tools that add to the message. It rewrites the draft through
-              the AI SDK against the profile picked in Settings > General. */}
+              the tools that add to the message. */}
           <EnhanceButton
             sessionId={sessionId}
             meta={meta}
@@ -1301,51 +1313,29 @@ export const Composer = React.memo(function Composer({
             size={iconSize}
             onEnhanced={applySuggestion}
           />
-          <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-edge" />
-          {/* `@container`, and it is this box rather than the panel: the chip's
-              own ladder (`PillLabel`) asks how much room *this row* has, and a
-              panel is often far wider than the room its send side leaves. Every
-              other `@panel-sm` reader stays outside it, so nothing else changes
-              the container it is measured against. */}
-          <div className="@container flex min-w-0 flex-1 animate-in items-center gap-1 overflow-hidden fade-in-0 slide-in-from-bottom-1 duration-300 motion-reduce:animate-none">
-            {/* Who answers, and everything about how — the model, the effort,
-                the permission mode and the MCP servers it carries are one menu
-                on one pill. The servers used to be a chip beside this one; they
-                are spawn inputs like model and effort, so they are a row in it
-                (`McpSection`) rather than a second place to look.
-                `keys`: Alt+M opens it from anywhere in the thread in front, and
-                Alt+S lands on that row — the menu is arrow/typeahead/Space
-                driven once it is open. */}
-            {!draft && threadProject && (
-              <span
-                title={threadProject.cwd ? `${threadProject.name} - ${threadProject.cwd}` : threadProject.name}
-                className="flex h-6 min-w-0 max-w-32 shrink items-center gap-1 px-1 text-xs text-muted-foreground pointer-coarse:h-8"
-              >
-                <ProjectIcon project={threadProject} className="size-3.5 shrink-0" />
-                <span className="hidden min-w-0 truncate @panel-sm:inline">{threadProject.name}</span>
-                <span className="sr-only @panel-sm:hidden">Project {threadProject.name}</span>
-              </span>
-            )}
-            {meta && (
-              <ConfigPopover meta={meta} sessionId={sessionId} actions={actions} thread={thread} keys={routed || autoFocus} />
-            )}
-          </div>
-          </div>
-          {/* The completion lane at work. It sits in this row rather than over
-              the text because nothing about it is positioned: it is a fact about
-              the box, like the length. A failure takes the same slot for one
-              line — silence there reads as "the feature is off", which is the
-              wrong conclusion to draw from a bad key. Either clears on the next
-              keystroke, and the full words are in the title. */}
-          {/* Only the failure takes this row: "asking" is drawn at the caret
-              itself (`ComposerEditor`), which is where the reader is looking. A
-              failure has no line to sit on, so it says its one word here, with
-              the server's own message in the title. */}
-          {/* The send side, one group: the bar layout places it as a unit. */}
-          <div data-slot="composer-send-side" className="flex shrink-0 items-center gap-1">
+        </div>
+        {/* Who answers and how: the project read-out and the settings pill.
+            `@container` so the pill's own ladder (`PillLabel`) measures the
+            room this slot has. */}
+        <div data-slot="composer-model" className="@container flex min-w-0 items-center gap-1 overflow-hidden">
+          {!draft && !keepsStrip && !readingsBelow && threadProject && (
+            <span
+              title={threadProject.cwd ? `${threadProject.name} - ${threadProject.cwd}` : threadProject.name}
+              className="flex h-6 min-w-0 max-w-32 shrink items-center gap-1 px-1 text-xs text-muted-foreground pointer-coarse:h-8"
+            >
+              <ProjectIcon project={threadProject} className="size-3.5 shrink-0" />
+              <span className="hidden min-w-0 truncate @panel-sm:inline">{threadProject.name}</span>
+              <span className="sr-only @panel-sm:hidden">Project {threadProject.name}</span>
+            </span>
+          )}
+          {meta && (
+            <ConfigPopover meta={meta} sessionId={sessionId} actions={actions} thread={thread} keys={routed || autoFocus} />
+          )}
+        </div>
+          <div data-slot="composer-send" className="flex shrink-0 items-center justify-end gap-1">
           {/* A started thread's readings, on the send row — its scope band is
               gone, and these are the only part of it that changes. */}
-          {!draft && readings && (
+          {!draft && !keepsStrip && !readingsBelow && readings && (
             /* On a narrow panel the row belongs to the model pill and Send, so
                only the ring stays; the rest return where the row has room. */
             <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
@@ -1546,12 +1536,37 @@ export const Composer = React.memo(function Composer({
             title={sendTitle}
             aria-label={sendTitle}
           >
-            <span className="hidden text-xs font-medium @panel-sm:inline">{sendVerb}</span>
+            <span data-slot="send-verb" className="text-xs font-medium">{sendVerb}</span>
             {gated ? <Spinner className={KEY_MARK} /> : <ArrowUp className={KEY_MARK} strokeWidth={2.5} />}
           </Button>
           </div>
-        </div>
       </div>
+      {/* Strip, below the card: the project and the thread's readings on the
+          shelf's own surface, mirroring the strip above — tucked up behind the
+          card when joined, a separate band when not. */}
+      {readingsBelow && !draft && meta && (
+        <div
+          data-slot="composer-strip-below"
+          data-labels={view.stripLabels || undefined}
+          data-align={view.stripAlign}
+          data-join={view.stripAttached ? "joined" : "separate"}
+          aria-hidden={away || undefined}
+          inert={away || undefined}
+          className="mx-auto flex w-full min-w-0 items-center gap-1 bg-shelf px-2 text-xs text-muted-foreground"
+        >
+          {threadProject && (
+            <span
+              title={threadProject.cwd ? `${threadProject.name} - ${threadProject.cwd}` : threadProject.name}
+              className="flex min-w-0 max-w-48 shrink items-center gap-1 px-1"
+            >
+              <ProjectIcon project={threadProject} className="size-3.5 shrink-0" />
+              <span className="min-w-0 truncate">{threadProject.name}</span>
+            </span>
+          )}
+          <span data-slot="strip-spacer" className="flex-1" />
+          <div className="flex shrink-0 items-center gap-0.5">{readings}</div>
+        </div>
+      )}
     </div>
   )
 })

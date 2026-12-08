@@ -21,7 +21,17 @@
    something else. */
 
 /** `none` is prose painted as it arrives (and the reveal under calm motion). */
-export type StreamEffect = "sweep" | "fade" | "typewriter" | "shimmer" | "none"
+export type StreamEffect =
+  | "sweep"
+  | "fade"
+  | "typewriter"
+  | "shimmer"
+  | "rise"
+  | "blur"
+  | "glow"
+  | "highlight"
+  | "wave"
+  | "none"
 
 /** Does this effect wrap the tail? Every one but `none`. */
 export function needsTail(effect: StreamEffect | undefined): boolean {
@@ -71,15 +81,31 @@ function collect(node: Node, out: Slot[]): void {
   })
 }
 
-const wordSpan = (word: string, tail: number): Node => ({
+/* Each tail word's element name carries its absolute position in the document
+   (mod `IDENTITY_CYCLE`), because react-markdown keys an element by its tag
+   name and its count among same-named siblings. As plain `span`s the keys were
+   `span-0`..`span-7` by *slot*, so when a word arrived every node was handed
+   the next word over while its `--tail` stayed put: the ramp stood still, the
+   words jumped through it a slot at a time, and no transition ever ran — the
+   lag. Named by the word, a word keeps its DOM node from arrival to rest, its
+   `--tail` changes under it, and the CSS transition glides. A custom element
+   (the hyphen) renders inline like a span and takes the same class. The cycle
+   is wider than the ramp so no two live tail words share a name. */
+const IDENTITY_CYCLE = TAIL_WORDS * 2
+
+const wordSpan = (word: string, tail: number, absolute: number): Node => ({
   type: "element",
-  tagName: "span",
+  tagName: `t-w${absolute % IDENTITY_CYCLE}`,
   properties: {
     className: ["t-stream-w"],
     /* `--tail` is what CSS divides down into a 0…1 position; the attribute is
        what the selector matches, so words past the ramp carry no filter. */
     "data-tail": String(tail),
-    style: `--tail:${tail}`,
+    /* `--w` is the word's own identity, fixed for its whole life in the ramp:
+       an animation phased on it (wave, shimmer) keeps its phase as `--tail`
+       moves, where phasing on `--tail` would jump every word one beat on
+       every arrival. */
+    style: `--tail:${tail};--w:${absolute % IDENTITY_CYCLE}`,
   },
   children: [{ type: "text", value: word }],
 })
@@ -97,6 +123,9 @@ function wrapTail(tree: Node): void {
 
   const budget = TAIL_WORDS
   let taken = 0
+  /* Words in the document, so each tail word's absolute index is known. */
+  let total = 0
+  for (const slot of slots) total += slot.value.match(/\S+/g)?.length ?? 0
   for (let s = slots.length - 1; s >= 0 && taken < budget; s--) {
     const slot = slots[s]!
     const tokens = [...slot.value.matchAll(TOKENS)].map(([token]) => token)
@@ -109,7 +138,7 @@ function wrapTail(tree: Node): void {
         replacement.unshift({ type: "text", value: token })
       } else {
         if (taken >= budget) break
-        replacement.unshift(wordSpan(token, taken))
+        replacement.unshift(wordSpan(token, taken, total - 1 - taken))
         taken++
       }
       cut = t

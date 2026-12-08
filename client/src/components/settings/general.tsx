@@ -31,7 +31,9 @@ import { CopyButton } from "@/components/ui/copy-button"
 import { sectionMeta } from "./sections"
 import { useSettingsPage } from "./layout"
 import { useTableFilter } from "@/lib/use-table-filter"
-import { checkDesktopUpdate, hasDesktopUpdater, installDesktopUpdate } from "@/lib/desktop"
+import { checkDesktopUpdate, hasDesktopUpdater, installDesktopUpdate, useDesktopUpdateProgress } from "@/lib/desktop"
+import { formatBytes } from "@/lib/attachments"
+import { Progress } from "@/components/ui/progress"
 
 /* ── General ──
    The servers this device knows (lib/settings stores several side by side),
@@ -289,7 +291,12 @@ function AboutStrip() {
 /* The desktop shell's own check (main.cjs "Updates"). The background check
    runs every six hours on its own; this is the person asking now. A found
    update is downloaded before the answer comes back, so the next press is the
-   restart into it. Only drawn where main runs an updater. */
+   restart into it. Only drawn where main runs an updater.
+
+   While a download runs (this one or the background check's) the row reads
+   main's `download-progress`: bytes fetched against what this download
+   fetches, and that against the whole installer, which is how a differential
+   update shows itself — "12 MB of 115 MB installer" rather than 115 of 115. */
 type DesktopUpdateState =
   | { phase: "idle" }
   | { phase: "checking" }
@@ -299,6 +306,8 @@ type DesktopUpdateState =
 
 function DesktopUpdateRow() {
   const [state, setState] = React.useState<DesktopUpdateState>({ phase: "idle" })
+  const progress = useDesktopUpdateProgress()
+  const downloading = progress !== null && progress.transferred < progress.total && state.phase !== "ready"
   const check = async () => {
     setState({ phase: "checking" })
     try {
@@ -316,7 +325,8 @@ function DesktopUpdateRow() {
     }
   }
   const subtitle =
-    state.phase === "checking" ? "Checking and downloading..."
+    downloading ? <DownloadProgress progress={progress} />
+    : state.phase === "checking" ? "Checking and downloading..."
     : state.phase === "current" ? "This is the newest published build."
     : state.phase === "ready" ? `Version ${state.version ?? "?"} is downloaded. Restart to install it.`
     : state.phase === "failed" ? state.error
@@ -328,11 +338,26 @@ function DesktopUpdateRow() {
           Restart to update
         </Button>
       ) : (
-        <Button variant="outline" size="sm" className="pointer-coarse:h-11" disabled={state.phase === "checking"} onClick={() => void check()}>
-          {state.phase === "checking" ? "Checking..." : "Check for updates"}
+        <Button variant="outline" size="sm" className="pointer-coarse:h-11" disabled={state.phase === "checking" || downloading} onClick={() => void check()}>
+          {downloading ? "Downloading..." : state.phase === "checking" ? "Checking..." : "Check for updates"}
         </Button>
       )}
     </Row>
+  )
+}
+
+function DownloadProgress({ progress }: { progress: DesktopUpdateProgress }) {
+  const { transferred, total, bytesPerSecond, fileSize } = progress
+  const differential = fileSize !== null && total < fileSize
+  return (
+    <span className="flex flex-col gap-1.5">
+      <span className="tabular-nums">
+        {formatBytes(transferred)} of {formatBytes(total)}
+        {differential ? ` (changed blocks of a ${formatBytes(fileSize)} installer)` : fileSize !== null ? " (full installer)" : ""}
+        {bytesPerSecond > 0 ? ` · ${formatBytes(bytesPerSecond)}/s` : ""}
+      </span>
+      <Progress value={total > 0 ? (transferred / total) * 100 : null} className="max-w-64" aria-label="Update download" />
+    </span>
   )
 }
 

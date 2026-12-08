@@ -21,6 +21,7 @@ import {
   signalResources,
   signalSchedule,
   signals as signalsTable,
+  signalSimulations,
   signalTriggerState,
   signalVersions,
   type SignalRow,
@@ -32,7 +33,7 @@ import { externalEmitProblem, listEvents } from "../signals/events.js";
 import { EXPRESSION_ROOTS, FIELD_LOCALS, FUNCTION_DOCS } from "../signals/functionDocs.js";
 import { BUILDER_SCHEMAS, EVENT_PAYLOADS } from "../signals/schemas.js";
 import { handlerStepTypes, listNodeTypes } from "../signals/nodes/registry.js";
-import { generate as generateCompletion } from "../ai.js";
+import { generate as generateCompletion, generateObject } from "../ai.js";
 import { sideTarget } from "../side-models.js";
 import { getProfile } from "../profiles.js";
 import { getProject } from "../projects.js";
@@ -67,6 +68,10 @@ const definitionSchema = z.object({
 const statusSchema = z.enum(["draft", "active", "paused", "dry_run", "draining"]);
 const subjectSchema = z.object({ type: z.string().min(1), id: z.union([z.string(), z.number()]).transform(String) });
 const linksSchema = { mcpServerIds: z.array(z.string()).optional(), skillIds: z.array(z.string()).optional(), commandIds: z.array(z.string()).optional() };
+
+/** Bounds on a sender-generated HMAC secret: long enough to be a secret, short enough to be one. */
+const MIN_SUPPLIED_SECRET = 16;
+const MAX_SUPPLIED_SECRET = 512;
 
 const EMPTY_DEFINITION: SignalDefinition = { schemaVersion: DEFINITION_SCHEMA_VERSION, nodes: [], edges: [], triggers: [{ id: "manual", type: "manual" }] };
 
@@ -201,6 +206,14 @@ const simulateSchema = z.object({
   script: z.record(z.string(), z.unknown()).default({}),
   entry: z.string().optional(),
   startEvent: z.object({ name: z.string().min(1), key: z.string().nullish(), subject: subjectSchema.nullish(), payload: z.unknown().optional() }).optional(),
+});
+
+/** A saved simulation scenario: the Simulate panel's input and step overrides. */
+const simulationSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  description: z.string().max(1000).optional(),
+  input: z.unknown().optional(),
+  overrides: z.record(z.string(), z.unknown()).optional(),
 });
 
 export function signalRoutes(app: Hono, deps: { service: SignalService }): void {
@@ -854,21 +867,32 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
    * Mint a webhook trigger's credential, shown once. `token` (the default)
    * stores only its hash; `hmac` stores the secret, because verifying a
    * signature needs it, and never reads it back. Minting again replaces it.
+   * An `hmac` trigger may instead be given `secret`: a sender that generates
+   * its own signing secret (ClickUp answers webhook creation with one) cannot
+   * be handed ours. A supplied secret is not echoed back.
    */
   app.post("/api/signals/:id/triggers/:triggerId/secret", async (c) => {
     const row = await signalByParam(c);
     if (!row) return json(c, 404, "Signal not found");
-    const body = (await c.req.json().catch(() => ({}))) as { kind?: string };
+    const body = (await c.req.json().catch(() => ({}))) as { kind?: string; secret?: unknown };
     const kind = body.kind === "hmac" ? "hmac" : "token";
+    const supplied = body.secret !== undefined && body.secret !== null;
+    if (supplied) {
+      if (kind !== "hmac") return json(c, 422, "Only an hmac trigger takes a supplied secret");
+      if (typeof body.secret !== "string" || body.secret.length < MIN_SUPPLIED_SECRET || body.secret.length > MAX_SUPPLIED_SECRET || /\s/.test(body.secret)) {
+        return json(c, 422, `secret must be ${MIN_SUPPLIED_SECRET}-${MAX_SUPPLIED_SECRET} characters with no whitespace`);
+      }
+    }
     const triggerId = c.req.param("triggerId");
-    const secret = randomBytes(24).toString("base64url");
+    const secret = supplied ? (body.secret as string) : randomBytes(24).toString("base64url");
     const now = Date.now();
     const set = kind === "token" ? { tokenHash: hashToken(secret), secretCreatedAt: now } : { hmacSecret: secret, secretCreatedAt: now };
     await db
       .insert(signalTriggerState)
       .values({ signalId: row.id, triggerId, ...set })
       .onConflictDoUpdate({ target: [signalTriggerState.signalId, signalTriggerState.triggerId], set });
-    return c.json({ kind, secret, url: `/sg/${row.slug}/${triggerId}` }, 201);
+    const url = `/sg/${row.slug}/${triggerId}`;
+    return c.json(supplied ? { kind, supplied: true, url } : { kind, secret, url }, 201);
   });
 
   app.delete("/api/signals/:id/triggers/:triggerId/secret", async (c) => {
@@ -959,6 +983,139 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
     } catch (err) {
       return json(c, 422, err instanceof Error ? err.message : String(err));
     }
+  });
+
+  // ─── Saved simulations ─────────────────────────────────────────────────────
+
+  const simulationsOf = (signalId: string) =>
+    db.select().from(signalSimulations).where(eq(signalSimulations.signalId, signalId)).orderBy(asc(signalSimulations.createdAt));
+  const simulationById = async (signalId: string, simId: string) =>
+    (await db.select().from(signalSimulations).where(and(eq(signalSimulations.signalId, signalId), eq(signalSimulations.id, simId))).limit(1))[0];
+  async function insertSimulation(signalId: string, d: z.infer<typeof simulationSchema>) {
+    const now = Date.now();
+    const id = newId("sim");
+    await db.insert(signalSimulations).values({ id, signalId, name: d.name, description: d.description ?? "", input: d.input ?? null, overrides: d.overrides ?? {}, createdAt: now, updatedAt: now });
+    return (await simulationById(signalId, id))!;
+  }
+
+  /** A signal's saved scenarios, oldest first: what the Simulate panel offers to run. */
+  app.get("/api/signals/:id/simulations", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    return c.json({ simulations: await simulationsOf(row.id) });
+  });
+
+  app.post("/api/signals/:id/simulations", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const parsed = simulationSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid simulation", parsed.error.issues);
+    return c.json({ simulation: await insertSimulation(row.id, parsed.data) }, 201);
+  });
+
+  app.patch("/api/signals/:id/simulations/:simId", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const parsed = simulationSchema.partial().safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid simulation", parsed.error.issues);
+    if (!(await simulationById(row.id, c.req.param("simId")))) return json(c, 404, "Simulation not found");
+    const { name, description, input, overrides } = parsed.data;
+    await db
+      .update(signalSimulations)
+      .set({
+        ...(name !== undefined ? { name } : {}),
+        ...(description !== undefined ? { description } : {}),
+        ...(input !== undefined ? { input } : {}),
+        ...(overrides !== undefined ? { overrides } : {}),
+        updatedAt: Date.now(),
+      })
+      .where(and(eq(signalSimulations.signalId, row.id), eq(signalSimulations.id, c.req.param("simId"))));
+    return c.json({ simulation: await simulationById(row.id, c.req.param("simId")) });
+  });
+
+  app.delete("/api/signals/:id/simulations/:simId", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const deleted = await db
+      .delete(signalSimulations)
+      .where(and(eq(signalSimulations.signalId, row.id), eq(signalSimulations.id, c.req.param("simId"))))
+      .returning({ id: signalSimulations.id });
+    if (deleted.length === 0) return json(c, 404, "Simulation not found");
+    return c.json({ deleted: true });
+  });
+
+  /**
+   * Draft a scenario with the builder's helper model from the (possibly unsaved)
+   * definition and an optional brief, and save it. The model answers the input
+   * and overrides as JSON text: free-form objects are what structured output
+   * handles worst across providers, so they are parsed here and refused if bad.
+   */
+  app.post("/api/signals/:id/simulations/generate", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const parsed = z
+      .object({ definition: definitionSchema.optional(), settings: z.record(z.string(), z.unknown()).optional(), brief: z.string().max(4000).default("") })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    const definition = parsed.data.definition ? readDefinition(parsed.data.definition) : readDefinition(row.draft);
+    const existing = await simulationsOf(row.id);
+    const steps = definition.nodes.map((n) => ({ id: n.id, type: n.type, name: n.name, simulate: getNodeType(n.type)?.simulate?.kind ?? null, config: n.config }));
+    const inputSchemas = definition.triggers.flatMap((t) => (t.type === "manual" && t.inputSchema ? [t.inputSchema] : []));
+    let answer: unknown;
+    try {
+      const { profile, model } = await helperModel(row);
+      answer = await generateObject(profile, {
+        system: [
+          "You write one test scenario for simulating an automation (a graph of steps). The simulator runs it on a fake clock; every outside effect returns dummy data unless overridden per step.",
+          "Answer with: name (a few words naming the case), description (one sentence: what the case checks), inputJson (a JSON object the run starts with, read by steps as input.*), overridesJson (a JSON object keyed by step id, each { \"results\": [...] } returned in order with the last repeating, or { \"error\": \"...\" } to fail the step; {} for none).",
+          "Override only steps with a simulate kind: tool -> the tool's result, http -> { status, body }, ai -> the step's output object, reply -> the agent's reply text or { text, object }, classify -> answers by question id. Pick values that drive the run down a meaningful path, and a case different from the existing ones.",
+        ].join("\n"),
+        prompt: [
+          `Signal: ${row.name} (${row.slug})${row.description ? ` - ${row.description}` : ""}`,
+          inputSchemas.length ? `Manual start input schema: ${JSON.stringify(inputSchemas[0])}` : "",
+          `Steps: ${JSON.stringify(steps).slice(0, 16000)}`,
+          `Connections: ${definition.edges.map((e) => `${e.source}${e.sourcePort ? "." + e.sourcePort : ""} -> ${e.target}`).join(", ").slice(0, 4000)}`,
+          existing.length ? `Existing scenarios: ${existing.map((s) => `${s.name}: ${s.description}`).join("; ").slice(0, 2000)}` : "",
+          parsed.data.brief.trim() ? `What the user wants this scenario to test: ${parsed.data.brief.trim()}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        model,
+        schema: {
+          type: "object",
+          properties: { name: { type: "string" }, description: { type: "string" }, inputJson: { type: "string" }, overridesJson: { type: "string" } },
+          required: ["name", "description", "inputJson", "overridesJson"],
+          additionalProperties: false,
+        },
+        label: "simulation scenario",
+      });
+    } catch (err) {
+      return json(c, 502, `Could not write the scenario: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const draft = answer as { name?: unknown; description?: unknown; inputJson?: unknown; overridesJson?: unknown };
+    const readJson = (text: unknown): unknown => {
+      if (typeof text !== "string" || !text.trim()) return {};
+      return JSON.parse(text);
+    };
+    let input: unknown;
+    let overrides: unknown;
+    try {
+      input = readJson(draft.inputJson);
+      overrides = readJson(draft.overridesJson);
+    } catch {
+      return json(c, 502, "Could not write the scenario: the model answered invalid JSON");
+    }
+    const scenario = simulationSchema.safeParse({
+      name: typeof draft.name === "string" && draft.name.trim() ? draft.name.trim().slice(0, 120) : "AI scenario",
+      description: typeof draft.description === "string" ? draft.description.trim().slice(0, 1000) : "",
+      input,
+      // A step id the draft does not have would be silently ignored by the simulator; drop it here instead. `slug/nodeId` names a subflow's step.
+      overrides: overrides && typeof overrides === "object" && !Array.isArray(overrides)
+        ? Object.fromEntries(Object.entries(overrides).filter(([k]) => k.includes("/") || definition.nodes.some((n) => n.id === k)))
+        : {},
+    });
+    if (!scenario.success) return json(c, 502, "Could not write the scenario: the model's answer did not fit", scenario.error.issues);
+    return c.json({ simulation: await insertSimulation(row.id, scenario.data) }, 201);
   });
 
   // ─── Copilot ───────────────────────────────────────────────────────────────

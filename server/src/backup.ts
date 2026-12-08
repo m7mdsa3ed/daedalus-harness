@@ -23,6 +23,7 @@ import {
   pushTokens as pushTokensTable,
   signals as signalsTable,
   signalVersions as signalVersionsTable,
+  signalSimulations as signalSimulationsTable,
   sessionEvents as eventsTable,
   sessionQueue as queueTable,
   sessions as sessionsTable,
@@ -698,6 +699,17 @@ const SignalVersionRow = z.object({
   createdAt: int,
 });
 
+const SignalSimulationRow = z.object({
+  id: str.min(1),
+  signalId: str.min(1),
+  name: str.min(1),
+  description: str.default(""),
+  input: z.unknown().optional(),
+  overrides: z.record(str, z.unknown()).default({}),
+  createdAt: int,
+  updatedAt: int,
+});
+
 const RoutineTriggerRow = z.object({
   id: str.min(1),
   routineId: str.min(1),
@@ -992,6 +1004,7 @@ export const BundleSchema = z.object({
   routineRuns: z.array(RoutineRunRow).default([]),
   signals: z.array(SignalRow).default([]),
   signalVersions: z.array(SignalVersionRow).default([]),
+  signalSimulations: z.array(SignalSimulationRow).default([]),
   events: z.array(EventRow).default([]),
   boards: z.array(BoardRow).default([]),
   boardStatuses: z.array(BoardStatusRow).default([]),
@@ -1096,6 +1109,7 @@ export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
     routineRuns: [],
     signals: withLinks(signalRows, await readLinks(SIGNAL_LINKS, signalRows.map((s) => s.id))),
     signalVersions: await db.select().from(signalVersionsTable),
+    signalSimulations: await db.select().from(signalSimulationsTable),
     events: opts.includeJournals
       ? await db.select().from(eventsTable).orderBy(eventsTable.sessionId, eventsTable.seq)
       : [],
@@ -1141,7 +1155,7 @@ export type ImportMode = "merge" | "replace";
 export type ImportSummary = Record<
   | "agents" | "profiles" | "mcpServers" | "mcpOauth" | "skills" | "commands" | "personas" | "modelPrompts" | "spaces" | "projects" | "projectHelpers" | "knowledge" | "settings"
   | "rules" | "modelRoles" | "themes" | "voiceProviders" | "sessions" | "queue" | "scheduled" | "wfRuns" | "wfEvents" | "wfSaved" | "events" | "boards" | "boardStatuses" | "sprints" | "boardViews" | "boardLists" | "tasks" | "taskComments" | "taskActivity" | "taskLinks"
-  | "routines" | "routineTriggers" | "routineRuns" | "signals" | "signalVersions"
+  | "routines" | "routineTriggers" | "routineRuns" | "signals" | "signalVersions" | "signalSimulations"
   | "webSearchUsage" | "searchProviders" | "pushTokens" | "notifications" | "composerHistory",
   number
 > & {
@@ -1357,7 +1371,7 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
   const summary: ImportSummary = {
     agents: 0, profiles: 0, mcpServers: 0, mcpOauth: 0, skills: 0, commands: 0, personas: 0, modelPrompts: 0, spaces: 0, projects: 0, projectHelpers: 0, knowledge: 0, settings: 0,
     rules: 0, modelRoles: 0, themes: 0, voiceProviders: 0, searchProviders: 0, sessions: 0, queue: 0, scheduled: 0, wfRuns: 0, wfEvents: 0, wfSaved: 0, events: 0, boards: 0, boardStatuses: 0, sprints: 0, boardViews: 0, boardLists: 0, tasks: 0, taskComments: 0, taskActivity: 0, taskLinks: 0,
-    routines: 0, routineTriggers: 0, routineRuns: 0, signals: 0, signalVersions: 0,
+    routines: 0, routineTriggers: 0, routineRuns: 0, signals: 0, signalVersions: 0, signalSimulations: 0,
     webSearchUsage: 0, pushTokens: 0, notifications: 0, composerHistory: 0,
     orphaned: 0, missingSecrets: false, notes: [],
   };
@@ -1753,6 +1767,14 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
     summary.orphaned += bundle.signalVersions.length - versions.length;
     insertChunked(tx, signalVersionsTable, versions);
     summary.signalVersions = versions.length;
+    // Saved simulation scenarios, replaced per signal like its versions.
+    for (let i = 0; i < ownSignals.length; i += CHUNK) {
+      await tx.delete(signalSimulationsTable).where(inArray(signalSimulationsTable.signalId, ownSignals.slice(i, i + CHUNK)));
+    }
+    const simulations = bundle.signalSimulations.filter((s) => signalIds.has(s.signalId)).map((s) => ({ ...s, input: s.input ?? null }));
+    summary.orphaned += bundle.signalSimulations.length - simulations.length;
+    await insertChunked(tx, signalSimulationsTable, simulations);
+    summary.signalSimulations = simulations.length;
 
     /* An old bundle's routines, as the signals `convertRoutines` made of them:
        the same rows `POST /api/signals` and its publish write. */

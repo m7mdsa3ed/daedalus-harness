@@ -620,7 +620,7 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
       {panel === "events" ? <EventsPanel definition={definition} onDefinition={(d) => setDefinition(d)} nodeInfo={info} focus={eventFocus} /> : null}
       {panel === "settings" ? <SettingsPanel definition={definition} settings={settings} onDefinition={(d) => setDefinition(d)} onSettings={setSettings} functions={nodeTypes.data?.functions ?? []} nodeInfo={info} /> : null}
       {panel === "runs" ? <RunsPanel workflowId={wf.id} inspected={inspected} onInspect={setInspected} /> : null}
-      {panel === "simulate" ? <SimulatePanel workflowId={wf.id} definition={definition} settings={settings} review={review} /> : null}
+      {panel === "simulate" ? <SimulatePanel workflowId={wf.id} definition={definition} settings={settings} review={review} onSelectNode={select} /> : null}
       {panel === "versions" ? (
         <VersionsPanel
           data={data}

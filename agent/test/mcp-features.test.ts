@@ -124,3 +124,41 @@ assert.ok(
   "a text-only model is not sent it",
 );
 console.log("mcp-features: media reaches the next step ok");
+
+/* End to end: a server's sampling request runs on the thread's model through
+   the real hook, and streams — the mock has no `doGenerate`, so a
+   non-streaming call (which a forced-streaming gateway answers unparseably)
+   fails the test. */
+{
+  const scripts: LanguageModelV4StreamPart[][] = [
+    toolCallScript("search_tools", { query: "select:mcp__full__sample" }, { id: "search-1" }),
+    toolCallScript("mcp__full__sample", {}),
+    textScript("pong"), // the sampling call, made while the tool runs
+    textScript("Done."),
+  ];
+  const model = new MockLanguageModelV4({
+    doStream: async () => ({ stream: convertArrayToReadableStream(scripts.shift()!) }),
+  });
+  const agent = buildAgentApp({ env: testEnv({}), makeModel: () => model });
+  const { app: client } = makeClient();
+  await connectPair(agent, client, async (ctx) => {
+    await initialize(ctx);
+    const { sessionId } = await ctx.request("session/new", {
+      cwd: process.cwd(),
+      mcpServers: [{ name: "full", command: process.execPath, args: [FIXTURE], env: [] }],
+    });
+    await ctx.request("session/set_mode", { sessionId, modeId: "bypassPermissions" });
+    await ctx.request("session/prompt", { sessionId, prompt: promptOf("sample") });
+    assert.equal(model.doGenerateCalls.length, 0, "sampling never makes a non-streaming call");
+    const sampled = model.doStreamCalls[2]?.prompt ?? [];
+    assert.deepEqual(
+      sampled.map((m) => m.role),
+      ["user"],
+      "the sampling call carries the server's messages, not the thread's",
+    );
+    const result = JSON.stringify(model.doStreamCalls.at(-1)?.prompt ?? []);
+    assert.match(result, /sampled:pong/, "the sampled text reaches the server and comes back as the tool result");
+    await ctx.request("session/close", { sessionId });
+  });
+}
+console.log("mcp-features: sampling streams ok");

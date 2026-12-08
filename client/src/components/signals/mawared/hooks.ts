@@ -2,7 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { toast } from "@/lib/toast"
 import { useServer } from "@/lib/server-context"
 import { signalsKey } from "@/lib/queries/keys"
-import { WorkflowApiError, workflowsApi, type EventLogFilters, type ScheduleJobInput, type WorkflowDefinition, type WorkflowStatus } from "./workflows-api"
+import { WorkflowApiError, workflowsApi, type EventLogFilters, type SavedSimulationInput, type ScheduleJobInput, type WorkflowDefinition, type WorkflowStatus } from "./workflows-api"
 
 /* Keys hang off the harness's `signalsKey` (via `useBase`), so the server's one
    `signals` invalidate hint refreshes the builder too. `workflowKeys` is the
@@ -21,6 +21,7 @@ export const workflowKeys = {
   tasks: (status: string) => ["workflows", "tasks", status] as const,
   pendingJobs: (filters: object) => ["workflows", "pending-jobs", filters] as const,
   eventLog: (filters: EventLogFilters) => ["workflows", "event-log", filters] as const,
+  simulations: (id: string) => ["workflows", "simulations", id] as const,
 }
 
 export function useWorkflows() {
@@ -213,6 +214,34 @@ export function useScheduleAction() {
           ? workflowsApi.cancelScheduleJob(m.instanceId, m.jobId)
           : workflowsApi.rescheduleJob(m.instanceId, m.jobId, m.at),
     onSuccess: () => void invalidate(),
+    onError,
+  })
+}
+
+export function useSavedSimulations(id: string) {
+  const base = useBase()
+  return useQuery({ queryKey: [...base, ...workflowKeys.simulations(id)], queryFn: () => workflowsApi.simulations(id) })
+}
+
+export type SimulationMutation =
+  | { kind: "create"; data: SavedSimulationInput }
+  | { kind: "update"; simId: string; data: Partial<SavedSimulationInput> }
+  | { kind: "delete"; simId: string }
+  | { kind: "generate"; definition: WorkflowDefinition; settings: Record<string, unknown>; brief?: string }
+
+/** Every write to a signal's saved scenarios; answers the scenario written (null for a delete). */
+export function useSimulationAction(id: string) {
+  const qc = useQueryClient()
+  const base = useBase()
+  return useMutation({
+    mutationFn: async (m: SimulationMutation) => {
+      if (m.kind === "create") return workflowsApi.createSimulation(id, m.data)
+      if (m.kind === "update") return workflowsApi.updateSimulation(id, m.simId, m.data)
+      if (m.kind === "generate") return workflowsApi.generateSimulation(id, { definition: m.definition, settings: m.settings, brief: m.brief })
+      await workflowsApi.deleteSimulation(id, m.simId)
+      return null
+    },
+    onSuccess: () => void qc.invalidateQueries({ queryKey: [...base, ...workflowKeys.simulations(id)] }),
     onError,
   })
 }

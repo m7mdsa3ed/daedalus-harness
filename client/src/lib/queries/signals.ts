@@ -418,8 +418,8 @@ export function useSignalWrites() {
     runTrigger: useApiMutation(inv, (st, { id, triggerId }: { id: string; triggerId: string }) =>
       post<{ started: number; signalled: number; unchanged: number }>(st, `${sig(id)}/triggers/${encodeURIComponent(triggerId)}/run`)
     ),
-    mintSecret: useApiMutation(inv, (st, { id, triggerId, kind }: { id: string; triggerId: string; kind: "token" | "hmac" }) =>
-      post<{ kind: string; secret: string; url: string }>(st, `${sig(id)}/triggers/${encodeURIComponent(triggerId)}/secret`, { kind })
+    mintSecret: useApiMutation(inv, (st, { id, triggerId, kind, secret }: { id: string; triggerId: string; kind: "token" | "hmac"; secret?: string }) =>
+      post<{ kind: string; secret?: string; supplied?: boolean; url: string }>(st, `${sig(id)}/triggers/${encodeURIComponent(triggerId)}/secret`, secret ? { kind, secret } : { kind })
     ),
     revokeSecret: useApiMutation(inv, (st, { id, triggerId }: { id: string; triggerId: string }) =>
       del<{ ok: true }>(st, `${sig(id)}/triggers/${encodeURIComponent(triggerId)}/secret`)

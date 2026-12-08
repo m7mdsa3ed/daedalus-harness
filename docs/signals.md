@@ -46,6 +46,22 @@ Routines (Automations) were the third way; they are removed and became signals (
   `onExisting: "parallel"` — a partial unique index, not a check.
 - **Expressions**: a string starting `=` is an expression; `{{path}}` interpolates inside a plain
   string. Roots: `input`, `state`, `settings`, `subject`, `nodes`, `last`, `event`, `instance`.
+- **Script** (`script` step, `signals/script.ts`): for logic one expression cannot hold. A
+  JavaScript function body that reads the same roots plus `now` and `return`s the step's output
+  (`last` for the next step, `nodes.<id>` after). **Ask an agent step for an Output schema
+  first**: `last.object` needs no searching and survives a change of wording. Reach for a script
+  when the text is not yours to shape (a reply without a schema, a tool's prose, a webhook body):
+  a regex over `last.text`, a JSON fence, a loop over rows. It runs in a fresh `node:vm` context
+  per visit, **pure and synchronous**: a JSON copy of the run in, the JSON return value out, no
+  I/O and no state writes (a `set` step writes what it returns), `eval`/`Function` off,
+  `Math.random()` refused. `now`, `Date.now()` and `new Date()` are the run's clock, so a
+  simulation sees simulated time. Limits: 32 KB of source, **500 ms** (the timeout covers
+  microtasks, and is what stops a regex that backtracks forever), a **64 KB** result.
+  `console.log` lines (up to 20) go to the timeline as `log.info`. A throw, a timeout, a
+  promise or an oversized result takes the `error` port with `{ error }` (line number
+  included), and an unwired error port fails the run. Publish compiles the source, and a code
+  field's `{{ }}` and leading `=` are JavaScript, never expressions. Like the workflow
+  sandbox this is not a security boundary: the author can already run commands here.
 
 ## Triggers
 
@@ -136,7 +152,9 @@ authenticates by a **token** (sha-256 at rest; `Authorization: Bearer` or `?toke
 **HMAC** over the raw body (`X-Signature: sha256=…` or GitHub's `X-Hub-Signature-256`; the
 secret is stored because verifying needs it, and never read back). Mint, rotate and revoke on
 the builder's Triggers rail (`POST|DELETE /api/signals/:id/triggers/:triggerId/secret`, shown
-once). A bad credential, an unknown signal and an unknown trigger all answer 404; a paused
+once). An HMAC trigger may be **given** its secret instead (`{kind: "hmac", secret}`, 16-512
+chars, never echoed) for a sender that generates its own — ClickUp answers webhook creation
+with the secret it signs `X-Signature` with, as bare hex, which the verifier already takes. A bad credential, an unknown signal and an unknown trigger all answer 404; a paused
 signal 409; over 1 MB 413; a body failing `payloadSchema` 422.
 
 ## The tick
@@ -151,11 +169,13 @@ boot recovers. `SIGNALS_ENABLED=0` turns it off.
 ## Surfaces
 
 - **HTTP**: `/api/signals` (CRUD, `/:id/validate|publish|status|start|simulate`,
+  `/:id/simulations` (saved scenarios: list, create, `:simId` patch/delete, `generate` for an
+  AI-drafted one on the builder's helper model; table `signal_simulations`, in backups),
   `versions/:v/restore`, `triggers/:t/run|secret`), `runs`, `runs/:id/cancel|wake|goto|jobs`,
   `jobs/pending`, `asks`, `asks/:id/answer`, `events`, `events/log`,
   `operations/:id/complete`, `resources`, `node-types`, `catalog`, (notifications: the shared `/api/notifications?source=signal`)
   `edits/apply`, `templates`, `templates/:slug/install`, `health`.
-- **Harness MCP**: `signals_list|get|node_types|create|update|propose|publish|status|start|simulate|runs|run|cancel|emit|asks|answer`.
+- **Harness MCP**: `signals_list|get|node_types|create|update|propose|publish|status|start|simulate|simulations|simulation_create|simulation_generate|simulation_update|simulation_delete|runs|run|cancel|emit|asks|answer`.
 - **compat**: `signals`, `signalEvents`, `signalBuilder`. `/events` sends one `signals`
   invalidate hint; every client key hangs off `signalsKey`.
 - **Client**: sidebar row and New tab destination "Signals"; `/signals?tab=` (Signals, Runs,
@@ -204,6 +224,6 @@ Every dropped or approximated field is listed in the conversion's `unsupported`.
 
 ## Tests
 
-`pnpm test:signal-core|engine|nodes|triggers|time|store` (MemoryStore),
+`pnpm test:signal-core|engine|nodes|triggers|time|store` (MemoryStore; the script step is `test/signals/script.test.ts` in `nodes`),
 `test:signal-pg` (store contract, concurrency, kill-and-restart on the scratch database),
 `test:signal-routes` (the HTTP surface and the webhook door). All in `pnpm test`.
