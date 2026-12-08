@@ -14,13 +14,15 @@
 //     in flight reads as `background` (Codex's continuation turns), ORed with
 //     the async-task term, and cleared by a prompt, a non-active snapshot, a
 //     clear, or a Stop; `requestGoal` is bounded
+//   - a bridge ATTACHED to a session an adopted process still holds: the agent
+//     is asked nothing, and the saved mode, hold and goal are what it stands on
 // Run: pnpm test:goal
 import "./require-temp-data.js";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { QueuedMessage, ThreadEvent, ThreadGoal } from "../src/protocol.js";
-import type { BridgeHost } from "../src/acp-bridge.js";
+import type { BridgeHost, BridgeOptions } from "../src/acp-bridge.js";
 import type { Handle } from "../src/sandbox/index.js";
 
 const { AcpBridge, GOAL_METHOD, GOAL_OBJECTIVE_MAX, isGoalCommand, parseGoalActions, parseGoalSnapshot, planGoalAction, sameGoal } =
@@ -316,7 +318,7 @@ class StubAgent extends EventEmitter {
 const SID = "acp-goal-1";
 const settle = (ms = 40) => new Promise((r) => setTimeout(r, ms));
 
-async function liveBridge(answers: Record<string, (params: any) => unknown> = {}) {
+async function liveBridge(answers: Record<string, (params: any) => unknown> = {}, opts: Partial<BridgeOptions> = {}) {
   const agent = new StubAgent({
     initialize: () => ({
       protocolVersion: 1,
@@ -349,7 +351,7 @@ async function liveBridge(answers: Record<string, (params: any) => unknown> = {}
     onSpawnStateChange: () => {},
   } satisfies BridgeHost;
   const conn = new AcpConnection("goal-test", agent as unknown as Handle, false);
-  const bridge = new AcpBridge(host, conn, { cwd: process.cwd(), mcpServers: [] });
+  const bridge = new AcpBridge(host, conn, { cwd: process.cwd(), mcpServers: [], ...opts });
   await bridge.ready;
   const backgrounds = () => events.flatMap((e) => (e.ev === "background" ? [e.active] : []));
   const say = (goal: Record<string, unknown> | null) =>
@@ -466,6 +468,44 @@ await test("a runtime whose continuation is inside the prompt never reads backgr
   agent.reply((await agent.next("session/prompt")).id, { stopReason: "end_turn" });
   await settle();
   assert.equal(bridge.background, false, "an end_turn it did not continue leaves the goal active and nothing running");
+});
+
+await test("an attached bridge asks the agent nothing and stands on the saved mode, hold and goal", async () => {
+  const asked: string[] = [];
+  const note = (method: string) => () => {
+    asked.push(method);
+    return {};
+  };
+  const saved = {
+    acpSessionId: SID,
+    threadId: "t-goal",
+    modes: { currentModeId: "plan", availableModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }] },
+    configOptions: [],
+    hold: { paused: true, reason: "user" as const },
+    goal: { objective: "ship it", status: "paused" as const },
+  };
+  const { agent, bridge, events } = await liveBridge(
+    {
+      "session/new": note("session/new"),
+      "session/resume": note("session/resume"),
+      "session/load": note("session/load"),
+      "session/set_mode": note("session/set_mode"),
+    },
+    { attach: saved, modeId: "default", restore: { modeId: "default", configOptions: [] } },
+  );
+  await settle();
+  assert.deepEqual(asked, [], "no session request and no setting reaches a session that is still live");
+  assert.equal(bridge.acpSessionId, SID);
+  const config = events.flatMap((e) => (e.ev === "session_config" ? [e.modeId] : []));
+  assert.deepEqual(config, ["plan"], "the mode is the saved one, not the agent's default");
+  assert.deepEqual(bridge.hold(), { paused: true, reason: "user" }, "the hold the agent is still waiting in is drawn again");
+  assert.deepEqual(events.flatMap((e) => (e.ev === "goal" ? [e.goal] : [])), [saved.goal], "the goal it will not restate is said from the row");
+  assert.deepEqual(bridge.savedSession(), saved, "what it would save is what it was attached from");
+  // What the agent says after the attach is newer than the row, and wins.
+  agent.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "_daedalus/session/paused", params: { sessionId: SID, paused: false } }) + "\n");
+  await settle();
+  assert.deepEqual(bridge.hold(), { paused: false });
+  assert.equal(bridge.savedSession()?.hold, undefined);
 });
 
 await test("requestGoal answers once the agent does", async () => {

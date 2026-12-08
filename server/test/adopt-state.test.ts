@@ -9,7 +9,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import type { Handle } from "../src/sandbox/index.js";
-const { AcpConnection, flushAllProcessStates } = await import("../src/acp-connection.js");
+const { AcpConnection, flushAllProcessStates, SINK } = await import("../src/acp-connection.js");
 const { dropProcessState, loadProcessStates, saveProcessProgress, saveProcessState, WireLedger } = await import("../src/adopt-state.js");
 
 class StubHandle extends EventEmitter {
@@ -175,6 +175,56 @@ test("pending requests round-trip through the row", async () => {
   await saveProcessProgress("req2", { nextRequestId: 0, offset: 0, prompts: [], requests: [] });
   assert.deepEqual((await loadProcessStates()).find((s) => s.hostId === "req2")!.requests, []);
   await dropProcessState("req2");
+});
+
+const SESSION = (acpSessionId: string, mode = "default") => ({
+  acpSessionId,
+  threadId: "thread-" + acpSessionId,
+  modes: { currentModeId: mode, availableModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }] },
+  configOptions: [],
+});
+
+test("saved sessions round-trip, and a counters-only write leaves them alone", async () => {
+  await saveProcessState({ hostId: "ses1", poolKey: null, agentId: "a", initResult: INIT as never, nextRequestId: 0, offset: 0, prompts: [], sessions: [SESSION("s1", "plan")] });
+  const read = async () => (await loadProcessStates()).find((s) => s.hostId === "ses1")!.sessions;
+  assert.deepEqual(await read(), [SESSION("s1", "plan")]);
+  await saveProcessProgress("ses1", { nextRequestId: 4, offset: 9, prompts: [] }); // what every frame writes
+  assert.deepEqual(await read(), [SESSION("s1", "plan")], "progress that names no sessions keeps the ones saved");
+  await saveProcessProgress("ses1", { nextRequestId: 4, offset: 9, prompts: [], sessions: [] });
+  assert.deepEqual(await read(), []);
+  await dropProcessState("ses1");
+  // A row from before the column existed reads as none saved: its threads are re-opened.
+  await saveProcessState({ hostId: "ses2", poolKey: null, agentId: "a", initResult: INIT as never, nextRequestId: 0, offset: 0, prompts: [] });
+  assert.deepEqual((await loadProcessStates()).find((s) => s.hostId === "ses2")!.sessions, []);
+  await dropProcessState("ses2");
+});
+
+test("a connection writes its routes' sessions when one changes, read off the routes", async () => {
+  const h = new StubHandle("ses3");
+  const conn = new AcpConnection("a", asHandle(h), true);
+  await tick();
+  h.say({ jsonrpc: "2.0", id: h.sent[0]!.id, result: INIT });
+  await conn.initialized;
+  await conn.flush();
+  const read = async () => (await loadProcessStates()).find((s) => s.hostId === "ses3")!.sessions;
+  assert.deepEqual(await read(), [], "a process nobody has a session on saves none");
+  let held: ReturnType<typeof SESSION> | null = SESSION("s1");
+  const route = { ...SINK, savedSession: () => held };
+  conn.attach(route);
+  conn.attach(SINK); // a probe's route holds no session
+  conn.sessionChanged();
+  await conn.flush();
+  assert.deepEqual(await read(), [SESSION("s1")]);
+  held = SESSION("s1", "plan"); // the session moved; nothing is kept beside the route to go stale
+  conn.sessionChanged();
+  await conn.flush();
+  assert.deepEqual((await read())?.[0]?.modes?.currentModeId, "plan");
+  held = null;
+  conn.sessionChanged();
+  await conn.flush();
+  assert.deepEqual(await read(), [], "a session nobody holds leaves the row");
+  h.emit("exit", 0, null);
+  await tick(80);
 });
 
 test("reinject delivers a saved request once, even when the host replays it too", async () => {

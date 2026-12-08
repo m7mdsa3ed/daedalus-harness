@@ -23,6 +23,7 @@ import {
   saveProcessState,
   WireLedger,
   type ProcessState,
+  type SavedSession,
 } from "./adopt-state.js";
 
 /**
@@ -63,6 +64,10 @@ export interface ConnectionRoute {
   onElicitationComplete(elicitationId: string): void;
   onAgentPaused(params: PausedParams): void;
   onAgentRetry(params: RetryParams): void;
+  /** The session this route holds, as an adopt needs it (`SavedSession`). Read
+      when the row is written, so the row never disagrees with the bridges;
+      null before the session exists. A sink holds none. */
+  savedSession?(): SavedSession | null;
 }
 
 /** A route that drops everything — the options probe's, which opens a session
@@ -130,6 +135,8 @@ export class AcpConnection {
   private saved = false;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private dirty = false;
+  /** A session was opened, closed or changed since the row last carried them. */
+  private sessionsDirty = false;
   private writing: Promise<unknown> = Promise.resolve();
   private initResult: acp.InitializeResponse | null = null;
 
@@ -258,6 +265,18 @@ export class AcpConnection {
     this.flushTimer ??= setTimeout(() => void this.flush(), PROGRESS_FLUSH_MS).unref();
   }
 
+  /**
+   * A route's `savedSession()` would now answer differently: write the row.
+   * Urgent, because the thread's own row is written at once for the same change
+   * (`onSpawnStateChange`) and an adopt must not put an older answer over it.
+   * A no-op where nothing is persisted (`direct`).
+   */
+  sessionChanged(urgent = true): void {
+    if (!this.ledger) return;
+    this.sessionsDirty = true;
+    this.markDirty(urgent);
+  }
+
   /** Write the row now (insert on first call, progress after). Never throws. */
   async flush(): Promise<void> {
     if (this.flushTimer) clearTimeout(this.flushTimer);
@@ -269,9 +288,14 @@ export class AcpConnection {
 
   private write(ledger: WireLedger): void {
     this.dirty = false;
-    const p = ledger.snapshot();
     const first = !this.saved;
     this.saved = true;
+    /* The sessions ride only the writes that follow a change to them: they are
+       kilobytes per session and a streaming turn writes its counters twice a
+       second. Read off the routes now, not kept beside them. */
+    const sessions = first || this.sessionsDirty ? this.savedSessions() : undefined;
+    this.sessionsDirty = false;
+    const p = { ...ledger.snapshot(), ...(sessions ? { sessions } : {}) };
     // Serialised: an update must not overtake the insert it follows.
     this.writing = this.writing.then(() =>
       (first
@@ -284,8 +308,20 @@ export class AcpConnection {
             ...p,
           })
         : saveProcessProgress(this.proc.id, p)
-      ).catch((e) => console.warn(`[acp:${this.agentId}] could not persist adopt state`, e)),
+      ).catch((e) => {
+        if (sessions) this.sessionsDirty = this.dirty = true; // the next flush carries them again
+        console.warn(`[acp:${this.agentId}] could not persist adopt state`, e);
+      }),
     );
+  }
+
+  private savedSessions(): SavedSession[] {
+    const out: SavedSession[] = [];
+    for (const route of this.routes) {
+      const session = route.savedSession?.();
+      if (session) out.push(session);
+    }
+    return out;
   }
 
   /** The process is gone for good: its row is useless. */
@@ -364,7 +400,7 @@ export class AcpConnection {
       this.kill();
       return;
     }
-    this.markDirty(true);
+    this.sessionChanged(); // the row stops naming a session nobody holds
     if (sessionId && this.alive) {
       void this.initialized
         .then((init) => {

@@ -172,7 +172,10 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
 - **Agent processes can outlive the server** (`DAEDALUS_SANDBOX=hosted`, default `direct`). The
   bridge sees a `Handle` from `server/src/sandbox/`, never a `ChildProcess`; a hosted agent runs
   under its own detached host, shutdown *detaches* it, and boot *adopts* it from `agent_processes`
-  without a second `initialize`. A change to spawn, stdio or turn settlement must hold under both.
+  without a second `initialize`. **An adopted session is attached, never re-opened**: the bridge is
+  rebuilt from the row's saved session (`SavedSession`, `BridgeOptions.attach`) and the agent is sent
+  no `session/resume`/`load`, which a runtime may answer by replacing a live session and ending its
+  turn. A change to spawn, stdio or turn settlement must hold under both.
   Loopback keys are derived from `data/loopback-secret`, so they survive a restart.
   → `docs/protocol.md` "Durable agent processes".
 - **A draft creates nothing; a prewarmed process is the one thing that exists early**

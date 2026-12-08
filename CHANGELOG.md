@@ -11,6 +11,12 @@ goes under `## [Unreleased]`, in a section for today. The server parses this
 file for `GET /api/meta` (Settings › General shows it), and reads it line by
 line: keep each bullet on a single line.
 
+## [Unreleased]
+
+### 2026-12-08
+
+- **A turn that is running when the server restarts keeps running (`DAEDALUS_SANDBOX=hosted`).** Boot adoption used to bind a surviving thread through the revive path, which sent `session/resume` to a process that still held the session; the Daedalus agent answers that by replacing the session, so the turn was cancelled and every MCP server reconnected (binds of 5-30 s). The bridge is now attached instead: each connection saves its sessions on `agent_processes.sessions` (thread id, modes, config options, hold, goal, child ids) and `bindAdopted` rebuilds the bridge from that without asking the agent anything. Needs `pnpm db:push` for the new column; a row written before it falls back to re-opening, so the first restart onto this build behaves as before. `direct` mode is unchanged.
+
 ## [0.3.5] - 2026-12-08
 
 ### 2026-12-08

@@ -3,7 +3,9 @@
 // Asserts: the process is taken over with no second `initialize`, a prompt that
 // finished while the server was "down" ends its turn via `adoptTurn`, the saved
 // offset counts host LINES (the stub prints a blank and a non-JSON line), a dead
-// host's row is dropped and a stray host is killed.
+// host's row is dropped and a stray host is killed. And the session is ATTACHED:
+// no `session/resume`/`session/load` reaches a process that still holds it, so a
+// turn in flight keeps running; only a row that saved no session is re-opened.
 // Run: pnpm test:adopt-boot
 import "./require-temp-data.js";
 process.env.DAEDALUS_SANDBOX = "hosted";
@@ -30,6 +32,8 @@ writeFileSync(countPath, "0");
 const stubPath = join(dataDir, "stub-agent.mjs");
 // One-session ACP agent. Prints a blank line and a non-JSON line after
 // `initialize`; a prompt "slow" waits for the gate file; every stdout line is counted.
+// Re-opening a session that is live (`session/resume`/`load`) REPLACES it, which
+// cancels its prompt in flight: what the Daedalus agent does (agent/src/app.ts).
 writeFileSync(
   stubPath,
   `import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -40,6 +44,9 @@ const w = (s) => { process.stdout.write(s + "\\n"); writeFileSync(count, String(
 const out = (m) => w(JSON.stringify(m));
 const reply = (id, result) => out({ jsonrpc: "2.0", id, result });
 const asking = new Map();
+const running = new Map(); // sessionId -> cancel the "slow" prompt in flight
+const MODES = { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }] };
+const OPTIONS = [{ id: "tone", name: "Tone", type: "select", currentValue: "plain", options: [{ value: "plain", name: "Plain" }, { value: "loud", name: "Loud" }] }];
 createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
   if (!msg.method) {
@@ -58,8 +65,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       reply(msg.id, { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } });
       w("");
       return w("noise: not json");
-    case "session/new": return reply(msg.id, { sessionId: "stub-" + process.pid });
-    case "session/resume": case "session/load": return reply(msg.id, {});
+    case "session/new": return reply(msg.id, { sessionId: "stub-" + process.pid, modes: MODES, configOptions: OPTIONS });
+    case "session/set_mode": return reply(msg.id, {});
+    case "session/resume": case "session/load":
+      running.get(msg.params.sessionId)?.();
+      return reply(msg.id, {});
     case "session/prompt": {
       const { sessionId, prompt } = msg.params;
       const text = prompt.find((b) => b.type === "text")?.text ?? "";
@@ -76,7 +86,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         return out({ jsonrpc: "2.0", id, method: "session/request_permission", params: { sessionId, toolCall: { toolCallId: "tc-" + id, title: "do it" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] } });
       }
       if (text !== "slow") return finish();
-      const t = setInterval(() => { if (readFileSync(gate, "utf8") === "open") { clearInterval(t); finish(); } }, 20);
+      const t = setInterval(() => { if (readFileSync(gate, "utf8") === "open") { clearInterval(t); running.delete(sessionId); finish(); } }, 20);
+      running.set(sessionId, () => {
+        clearInterval(t);
+        running.delete(sessionId);
+        appendFileSync(log, JSON.stringify({ method: "cancelled", sessionId }) + "\\n");
+        reply(msg.id, { stopReason: "cancelled" });
+      });
       return;
     }
     default: return out({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "no " + msg.method } });
@@ -120,6 +136,9 @@ const waitFor = async (predicate: () => boolean | Promise<boolean>, what: string
   assert.ok(await predicate(), `timed out waiting for ${what}`);
 };
 const logged = () => readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as { method: string; sessionId: string | null; id?: number; outcome?: unknown });
+const count = (method: string) => logged().filter((e) => e.method === method).length;
+/** Times the agent was asked to open a session it may already hold. */
+const reopens = () => count("session/resume") + count("session/load");
 
 await seedAgents();
 const first = new SessionManager({}, 60);
@@ -142,6 +161,7 @@ const row = rows.find((r) => r.hostId === hostId)!;
 assert.ok(row, "the row survives a durable shutdown");
 assert.equal(row.offset, Number(readFileSync(countPath, "utf8")), "the saved offset counts host lines (blank and non-JSON ones included)");
 assert.equal(row.prompts.length, 1, "the slow prompt is recorded as in flight");
+assert.deepEqual(row.sessions?.map((s) => [s.threadId, s.acpSessionId]), [[thread.id, thread.acpSessionId]], "the row names the thread its session belongs to");
 assert.equal((await sandbox.list()).some((i) => i.id === hostId), true, "the host is still running");
 
 // ---- while it is down, the prompt completes ----
@@ -174,7 +194,7 @@ assert.equal(live.exited, false, "the thread is live on the adopted process");
 assert.equal(live.proc!.id, hostId);
 assert.equal(logged().filter((e) => e.method === "initialize").length, 1, "no second `initialize`");
 assert.equal(logged().filter((e) => e.method === "session/new").length, 1, "no new session");
-assert.ok(logged().some((e) => e.method === "session/resume" || e.method === "session/load"), "the session was resumed on the adopted process");
+assert.equal(reopens(), 0, "the session was attached: a process that still holds it is not asked to open it again");
 const ws2 = new MockWs();
 assert.equal(await second.attach(thread.id, ws2 as never), null);
 await waitFor(() => ws2.of("caught_up").length > 0, "the replay");
@@ -199,11 +219,20 @@ assert.equal(logged().filter((e) => e.method === "initialize").length, 1);
 
 
 // ---- a question the agent is blocked on survives a restart ----
-type Live = { bridge: { pending: Map<string, unknown>; answer(id: string, r: unknown): unknown } };
+type Live = {
+  bridge: {
+    pending: Map<string, unknown>;
+    answer(id: string, r: unknown): unknown;
+    setMode(modeId: string): Promise<void>;
+    modes: { currentModeId: string } | null;
+    configOptions: { id: string }[];
+  };
+};
 const liveOf = (m: InstanceType<typeof SessionManager>) => (m as unknown as { sessions: Map<string, Live> }).sessions.get(thread.id)!;
 const allow = { outcome: { outcome: "selected", optionId: "allow" } };
-const reboot = async (prev: InstanceType<typeof SessionManager>) => {
+const reboot = async (prev: InstanceType<typeof SessionManager>, whileDown?: () => Promise<unknown>) => {
   await prev.shutdown();
+  await whileDown?.();
   const next = new SessionManager({}, 60);
   await next.ready;
   const a = await adoptAgents(sandbox, next);
@@ -244,10 +273,49 @@ assert.equal(liveOf(fourth).bridge.pending.size, 0);
 assert.equal((await loadProcessStates()).find((r) => r.hostId === hostId)?.requests?.length, 0);
 writeFileSync(gatePath, "open");
 await waitFor(() => ws4.of("turn_ended").length === 5, "the adopted, answered turn to finish");
-const live4 = liveOf(fourth) as unknown as typeof live;
+
+// ---- a turn still running across a restart is attached, never re-opened ----
+const echoes = (ws: MockWs, text: string) =>
+  ws.of("update").filter((e) => {
+    const u = e.update as { sessionUpdate: string; content?: { text?: string } };
+    return u.sessionUpdate === "agent_message_chunk" && u.content?.text === text;
+  }).length;
+const savedSessions = async () => (await loadProcessStates()).find((r) => r.hostId === hostId)?.sessions ?? [];
+writeFileSync(gatePath, "closed");
+await liveOf(fourth).bridge.setMode("plan");
+send(ws4, { id: 1, cmd: "prompt", text: "slow" });
+await waitFor(() => count("session/prompt") === 6, "the long prompt to reach the agent");
+const { next: fifth, ws: ws5 } = await reboot(fourth);
+assert.equal(reopens(), 0, "no adoption so far sent session/resume or session/load");
+assert.equal(count("cancelled"), 0, "…so the prompt in flight was never cancelled");
+assert.deepEqual(
+  (await savedSessions()).map((s) => [s.threadId, s.modes?.currentModeId, s.configOptions.map((o) => o.id)]),
+  [[thread.id, "plan", ["tone"]]],
+  "the row carries the thread and what its session is set to",
+);
+assert.equal(liveOf(fifth).bridge.modes?.currentModeId, "plan", "the bridge is rebuilt on the mode the session is on, not the agent's default");
+assert.deepEqual(liveOf(fifth).bridge.configOptions.map((o) => o.id), ["tone"], "…with the options the agent offered");
+assert.equal(count("session/set_mode"), 1, "…and nothing is re-applied to a session that never lost it");
+assert.equal(ws5.of("caught_up")[0].promptActive, true, "the turn is still open after the restart");
+assert.equal(ws5.of("turn_ended").length, 5);
+writeFileSync(gatePath, "open");
+await waitFor(() => ws5.of("turn_ended").length === 6, "the adopted turn to finish by itself");
+assert.equal(echoes(ws5, "echo:slow"), 2, "…with the answer the agent was still working on");
+
+// ---- a row that saved no session (an older server's) is still bound, by re-opening ----
+writeFileSync(gatePath, "closed");
+send(ws5, { id: 1, cmd: "prompt", text: "slow" });
+await waitFor(() => count("session/prompt") === 7, "the next long prompt to reach the agent");
+const { next: sixth, ws: ws6 } = await reboot(fifth, () => db.update(agentProcesses).set({ sessions: [] }).where(eq(agentProcesses.hostId, hostId)));
+assert.equal(reopens(), 1, "with nothing saved the session is re-opened, as it always was");
+const live6 = liveOf(sixth) as unknown as typeof live;
+assert.equal(live6.exited, false, "…and the thread is live on the adopted process");
+assert.equal(count("cancelled"), 1, "(re-opening is what ends a turn on a runtime that replaces the session: why an attach asks nothing)");
+await waitFor(() => ws6.of("turn_ended").length === 7, "the re-opened turn to end");
+await waitFor(async () => (await savedSessions()).length === 1, "the row to name the session again, so the next restart attaches");
 
 // ---- explicit retire still kills ----
-fourth.retire(live4);
+sixth.retire(live6);
 await waitFor(async () => !(await sandbox.list()).some((i) => i.id === hostId), "the host to end after a retire");
 await waitFor(async () => !(await db.select().from(agentProcesses).where(eq(agentProcesses.hostId, hostId))).length, "its row to go");
 

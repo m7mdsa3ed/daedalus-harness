@@ -2,7 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { PromptResponse } from "./acp.js";
 import { AcpConnection, pool as defaultPool, type AcpPool } from "./acp-connection.js";
 import type { AcpBridge } from "./acp-bridge.js";
-import { dropProcessState, loadProcessStates, type OrphanPrompt, type ProcessState } from "./adopt-state.js";
+import { dropProcessState, loadProcessStates, type OrphanPrompt, type ProcessState, type SavedSession } from "./adopt-state.js";
 import { db, sessionEvents } from "./db/index.js";
 import type { Handle, Sandbox } from "./sandbox/index.js";
 import type { AdoptClaim } from "./sessions.js";
@@ -21,7 +21,12 @@ import type { AdoptClaim } from "./sessions.js";
  * agent reaches back for its MCP servers over loopback while it resumes.
  *
  * What is adopted: a process, and the threads that had a `session/prompt` in
- * flight on it. A thread that was idle on an adopted shared process simply
+ * flight on it. Such a thread is ATTACHED, not re-opened: its bridge is rebuilt
+ * from the session the old server saved on the row (`SavedSession`) and the
+ * agent is sent no `session/resume` or `session/load`, which a runtime may
+ * answer by replacing a live session and ending its turn. A row that saved no
+ * session (written before they were) is bound by re-opening, as before.
+ * A thread that was idle on an adopted shared process simply
  * revives on its next send and finds the process warm in the pool; an idle
  * thread on a process of its own has no way to find it again (nothing records
  * which thread a host served), so that host is not kept — see `bind`.
@@ -69,7 +74,7 @@ async function turnStart(sessionId: string, turnId: string): Promise<{ text: str
 }
 
 export interface AdoptManager {
-  claimForAdopt(acpSessionId: string): AdoptClaim | null;
+  claimForAdopt(acpSessionId: string, saved?: SavedSession): AdoptClaim | null;
   bindAdopted(claim: AdoptClaim, conn: AcpConnection, made: () => void): Promise<AcpBridge | null>;
 }
 
@@ -127,8 +132,9 @@ export async function adoptAgents(
         pool.adopt(conn);
         const claims: AdoptClaim[] = [];
         try {
+          const saved = new Map((state.sessions ?? []).map((s) => [s.acpSessionId, s]));
           for (const id of new Set(state.prompts.map((p) => p.acpSessionId))) {
-            const claim = mgr.claimForAdopt(id);
+            const claim = mgr.claimForAdopt(id, saved.get(id));
             if (claim) claims.push(claim);
           }
         } catch (error) {

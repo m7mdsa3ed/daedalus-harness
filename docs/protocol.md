@@ -1486,6 +1486,27 @@ Goal: `pm2 restart` of the server does not kill running agents. Off by default
   persisted high-water mark (`WireLedger`), and the ledger's offset is in **host lines**, counting
   the blank and non-JSON lines the parser refuses. A prompt whose reply arrived while the server
   was down ends through `bridge.adoptTurn`.
+- **An adopted session is attached, never re-opened.** `session/resume` and `session/load` are
+  doors for a process that does *not* hold the session; sent at one that does, a runtime may
+  answer by replacing it. Ours does (`agent/src/app.ts` `openSession`: `prior.cancel()`, then
+  every MCP server reconnected), so binding through the revive path ended the turn adoption
+  exists to keep, and took 5-30 s doing it. The bind now sends the agent nothing: each
+  connection writes the sessions its bridges hold to `agent_processes.sessions`
+  (`SavedSession`: the thread id, modes, config options, and the hold, goal and child session
+  ids when there are any), and `bindAdopted` hands the saved one to the bridge as
+  `BridgeOptions.attach` (`attachSession`). No setting is applied either (`restore`,
+  `configChoices`, `agentOwned` are skipped): the session never stopped having them, so the
+  persona, MCP list and env it was opened with stand until the next real respawn. The sessions
+  are **read off the bridges when the row is written** (`ConnectionRoute.savedSession`), never
+  kept beside them, and ride only the writes that follow a change (`sessionChanged`), because
+  the counters move on every frame and the sessions are kilobytes. The claim is found by the
+  saved **thread id**, not by matching the agent session id against `sessions.acp_session_id`,
+  which two threads can share and a thread on a fallback session does not carry. The id is
+  recorded *unproven*: an attach learned nothing about the agent's store. Everything saved is
+  put back before the handshake's first await, since the held wire opens as soon as every
+  bridge exists and what the agent says from then on is newer than the row. **A row with no
+  saved session** (written by a server from before the column) is bound by re-opening, as
+  before, so the first restart onto this code still re-opens; `direct` persists nothing.
 - **Loopback credentials are stable** (`loopback-secret.ts`, `data/loopback-secret`, HMAC-derived),
   because a surviving agent still holds the old URLs. Deleting that file strands every adopted agent.
 - **An adopted turn keeps its duration.** The old turn timer died with the old server, so
@@ -1507,7 +1528,9 @@ Goal: `pm2 restart` of the server does not kill running agents. Off by default
   are not tracked: they are answered by the machine in milliseconds and re-running one (a
   write) is not safe.
 - **Known limits**: only threads with a prompt in flight are bound on boot (idle process-of-its-own
-  threads are not kept: no thread->host column); a crash between writing an answer and
+  threads are still not kept: the row now names their thread, but nothing binds them yet); a
+  retry in its backoff and the queue's held steers are not saved, so an attached thread reads
+  as running until the agent's next frame; a crash between writing an answer and
   persisting its removal re-asks a question the agent already has the answer to (the stale
   answer is ignored by the agent); after SIGKILL some updates can journal twice (progress is
   persisted at most 500 ms late); `turnChanges.closeOrphans()` still closes an adopted turn's

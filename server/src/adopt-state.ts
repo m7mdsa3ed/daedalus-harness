@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import * as acp from "./acp.js";
 import { agentProcesses, db } from "./db/index.js";
+import type { ThreadGoal, ThreadHold } from "./protocol.js";
 
 /**
  * What a restarted server needs to take over an agent process that kept
@@ -21,6 +22,28 @@ export interface InflightPrompt {
   turnId: string;
 }
 
+/**
+ * One session a bridge holds on the process, as the next server needs it to
+ * take the session over WITHOUT asking the agent to open it again. Re-opening
+ * a live session is not neutral: a runtime may answer it by replacing the
+ * session, which ends the turn adoption exists to keep.
+ */
+export interface SavedSession {
+  acpSessionId: string;
+  /** The harness thread the session belongs to (`sessions.id`). */
+  threadId: string;
+  modes: acp.SessionModeState | null;
+  configOptions: acp.SessionConfigOption[];
+  /** Present while the turn is held (`AcpBridge.hold()`): the agent is still
+      waiting, so the successor has to draw the same wait. */
+  hold?: ThreadHold;
+  /** The newest goal the process published. It will not say it again unasked. */
+  goal?: ThreadGoal;
+  /** Child sessions (subagents) it announced. On a shared process a frame is
+      routed by id, so a child's would be dropped by a bridge that forgot it. */
+  children?: string[];
+}
+
 export interface ProcessState {
   hostId: string;
   poolKey: string | null;
@@ -32,10 +55,15 @@ export interface ProcessState {
   prompts: InflightPrompt[];
   /** Agent->client requests the agent is blocked on (`WireLedger.requests`), whole frames. */
   requests?: acp.AnyMessage[];
+  /** The sessions bridges hold on the process. Absent on a row an older
+      server wrote: those threads are bound by re-opening, as before. */
+  sessions?: SavedSession[];
   createdAt?: number;
 }
 
-export type ProgressState = Pick<ProcessState, "nextRequestId" | "offset" | "prompts" | "requests">;
+/** `sessions` is written only when given: it changes rarely and is far larger
+    than the counters, which move on every frame. */
+export type ProgressState = Pick<ProcessState, "nextRequestId" | "offset" | "prompts" | "requests" | "sessions">;
 
 /** Insert or replace the whole row. */
 export async function saveProcessState(s: ProcessState): Promise<void> {
@@ -49,6 +77,7 @@ export async function saveProcessState(s: ProcessState): Promise<void> {
     outputOffset: s.offset,
     prompts: s.prompts,
     pendingRequests: s.requests ?? [],
+    sessions: s.sessions ?? [],
     createdAt: s.createdAt ?? now,
     updatedAt: now,
   };
@@ -62,7 +91,14 @@ export async function saveProcessState(s: ProcessState): Promise<void> {
 export async function saveProcessProgress(hostId: string, p: ProgressState): Promise<void> {
   await db
     .update(agentProcesses)
-    .set({ nextRequestId: p.nextRequestId, outputOffset: p.offset, prompts: p.prompts, pendingRequests: p.requests ?? [], updatedAt: Date.now() })
+    .set({
+      nextRequestId: p.nextRequestId,
+      outputOffset: p.offset,
+      prompts: p.prompts,
+      pendingRequests: p.requests ?? [],
+      ...(p.sessions ? { sessions: p.sessions } : {}),
+      updatedAt: Date.now(),
+    })
     .where(eq(agentProcesses.hostId, hostId));
 }
 
@@ -77,6 +113,7 @@ export async function loadProcessStates(): Promise<ProcessState[]> {
     offset: r.outputOffset,
     prompts: r.prompts,
     requests: r.pendingRequests as acp.AnyMessage[],
+    sessions: r.sessions,
     createdAt: r.createdAt,
   }));
 }
@@ -200,7 +237,7 @@ export class WireLedger {
       },
     });
   }
-  snapshot(): ProgressState {
+  snapshot(): Omit<ProgressState, "sessions"> {
     return {
       // The reservation, not the counter: a crash before the next write must not let a successor reuse an id.
       nextRequestId: Math.max(this.reserved, this.nextRequestId),

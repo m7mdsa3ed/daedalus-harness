@@ -15,6 +15,7 @@ import {
 import type { AuthorizationServerMetadata } from "@modelcontextprotocol/sdk/shared/auth.js";
 
 import type * as acp from "../acp.js";
+import type { SavedSession } from "../adopt-state.js";
 import type { AutonomyPolicy } from "../autonomy.js";
 import type { PeakSchedule } from "../peak.js";
 import type { CallDoor, ModelCall, NotificationRef, ToolUse } from "../protocol.js";
@@ -2252,6 +2253,14 @@ export const agentProcesses = pgTable("agent_processes", {
       (`WireLedger.requests`) — re-injected on adopt. */
   pendingRequests: jsonb("pending_requests")
     .$type<unknown[]>()
+    .notNull()
+    .default(sql`'[]'::jsonb`),
+  /** One entry per session a bridge holds on the process (`SavedSession`): its
+      thread, modes, config options, hold and goal — what an adopt rebuilds the
+      bridge from instead of sending `session/resume` at a live session. Empty
+      on a row written before the column existed. */
+  sessions: jsonb("sessions")
+    .$type<SavedSession[]>()
     .notNull()
     .default(sql`'[]'::jsonb`),
   createdAt: bigint("created_at", { mode: "number" }).notNull(),

@@ -40,7 +40,7 @@ import { WEB_SEARCH_SERVER_NAME } from "./websearch.js";
 import { AGENTS_SERVER_NAME } from "./workflows/types.js";
 import type { BuiltinToolOverrides } from "./db/schema.js";
 import type { AcpConnection, ConnectionRoute } from "./acp-connection.js";
-import type { OrphanPrompt, WireLedger } from "./adopt-state.js";
+import type { OrphanPrompt, SavedSession, WireLedger } from "./adopt-state.js";
 import { OPENCODE_CHILD_UPDATE_METHODS, translateOpencodeChildUpdate } from "./subagent-update.js";
 
 /**
@@ -937,6 +937,11 @@ export interface BridgeOptions {
       journal already holds it, so ask for `session/resume` (no replay) where
       the agent offers it; `session/load` otherwise, and on a refusal. */
   load?: { acpSessionId: string; resume?: boolean };
+  /** Take over a session that is already live on an adopted process, from what
+      the previous server saved of it (`attachSession`). Outranks everything
+      else here: no session request is sent and no setting is applied, because
+      the session never stopped having them. */
+  attach?: SavedSession;
   /** Settings a respawn has to put back once the new session exists. */
   restore?: RestoreState;
   /** Settings chosen on a draft, against the option set the agent last
@@ -1209,6 +1214,11 @@ export class AcpBridge implements ConnectionRoute {
     this.callsVia = opts.callsVia;
     this.conn = conn;
     this.connection = conn.rpc;
+    // Owned from the first frame: an attached session is already talking.
+    if (opts.attach) {
+      this.pendingSessionId = opts.attach.acpSessionId;
+      for (const child of opts.attach.children ?? []) this.children.add(child);
+    }
     conn.attach(this);
     this.ready = this.handshake(opts);
   }
@@ -1319,6 +1329,10 @@ export class AcpBridge implements ConnectionRoute {
     this.steering = steering?.supported === true;
     this.goalActionsOffered = parseGoalActions(initialized._meta);
 
+    if (opts.attach) {
+      await this.attachSession(opts.attach);
+      return;
+    }
     if (opts.load?.resume && this.agentCapabilities.sessionCapabilities?.resume) {
       await this.resumeSession(opts);
     } else if (opts.load) {
@@ -1589,6 +1603,58 @@ export class AcpBridge implements ConnectionRoute {
     } finally {
       this.historyReplay = false;
     }
+  }
+
+  /**
+   * An adopted process, and a session that is still live on it (boot adoption,
+   * `DAEDALUS_SANDBOX=hosted`). Nothing is asked of the agent. `session/resume`
+   * and `session/load` are doors for a process that does NOT hold the session;
+   * sent at one that does, a runtime is free to answer by replacing it — ours
+   * cancels the running turn and reconnects every MCP server — which ended the
+   * very turn adoption exists to keep. So the bridge is rebuilt from what the
+   * previous server saved (`SavedSession`), and the settings are left alone:
+   * the session never stopped having them.
+   */
+  private async attachSession(saved: SavedSession): Promise<void> {
+    /* Everything saved is put back before the first await. The wire is held
+       shut only until every bridge exists (`AcpConnection.open`), and whatever
+       the agent says from then on is newer than the row: a hold applied after
+       the gap would re-draw a wait the agent had just lifted. */
+    this.goalSeen = saved.goal ?? null;
+    /* Unproven, so the row's id is left exactly as the last server had it: the
+       attach learned nothing about the agent's store that would earn more.
+       Not awaited yet: it sets the id, modes and options before its own first
+       await, which is what `savedSession` (read by the hold below) needs. */
+    const adopted = this.adoptSession(saved.acpSessionId, saved.modes, saved.configOptions, false);
+    // The agent is still waiting at that boundary; draw the same wait.
+    if (saved.hold?.paused) this.setHold(true, saved.hold.reason ?? "user", saved.hold.error ?? null);
+    await adopted;
+    // It will not publish its goal again unasked, so the newest one known stands.
+    this.sayGoal(this.goalSeen);
+    this.sayBackground();
+  }
+
+  /** This session as the next server needs it to attach (`attachSession`).
+      Read by the connection when it writes its row. */
+  savedSession(): SavedSession | null {
+    if (!this.acpSessionId || this.closed) return null;
+    return {
+      acpSessionId: this.acpSessionId,
+      threadId: this.host.threadId,
+      modes: this.modes,
+      configOptions: this.configOptions,
+      ...(this.paused ? { hold: this.hold() } : {}),
+      ...(this.goalSeen ? { goal: this.goalSeen } : {}),
+      ...(this.children.size > 0 ? { children: [...this.children] } : {}),
+    };
+  }
+
+  /** A child session this one announced. Said again on every state change, so
+      only a new id is worth a write. */
+  private ownChild(sessionId: string): void {
+    if (this.children.has(sessionId)) return;
+    this.children.add(sessionId);
+    this.conn.sessionChanged(false);
   }
 
   private async adoptSession(
@@ -1869,13 +1935,13 @@ export class AcpBridge implements ConnectionRoute {
     const own = this.acpSessionId === null || notification.sessionId === this.acpSessionId;
     const update = notification.update;
     if (own && update.sessionUpdate === "subagent_update") {
-      this.children.add(update.sessionId);
+      this.ownChild(update.sessionId);
     } else if (own && update.sessionUpdate === "subagent_spawned") {
       /* The draft pair is translated before it reaches here (`acp-connection`),
          so this is only a frame that came some other way; kept so no child is
          ever disowned by the shape its announcement wore. */
       const child = (update as { subagentSessionId?: unknown }).subagentSessionId;
-      if (typeof child === "string") this.children.add(child);
+      if (typeof child === "string") this.ownChild(child);
     }
     /* Background work, which outlives the turn that launched it and is the one
        reason a thread with no turn open is still busy. Not while a
@@ -1897,9 +1963,11 @@ export class AcpBridge implements ConnectionRoute {
            confirmed mode, and the row is what a revive with no live process
            restores from. */
         this.host.onSpawnStateChange({ modeId: update.currentModeId });
+        this.conn.sessionChanged();
       }
     } else if (own && update.sessionUpdate === "config_option_update") {
       this.configOptions = update.configOptions;
+      this.conn.sessionChanged();
       /* The twin is the same knob as the mode, said on the other channel: when
          it moves, the mode moves with it, so a revive restores where the
          thread actually is rather than where the `modes` channel last said. */
@@ -1909,6 +1977,7 @@ export class AcpBridge implements ConnectionRoute {
         if (this.modes.availableModes.some((m) => m.id === twin.currentValue)) {
           this.modes = { ...this.modes, currentModeId: twin.currentValue };
           this.host.onSpawnStateChange({ modeId: twin.currentValue });
+          this.conn.sessionChanged();
         }
       }
     }
@@ -1917,8 +1986,11 @@ export class AcpBridge implements ConnectionRoute {
       if (typeof title === "string" && title.trim()) this.host.onSessionTitle(title);
       const goal = parseGoalSnapshot((update as { _meta?: unknown })._meta);
       if (goal !== undefined) {
-        if (!sameGoal(this.goalSeen, goal)) this.goalStopped = false;
+        const moved = !sameGoal(this.goalSeen, goal);
+        if (moved) this.goalStopped = false;
         this.goalSeen = goal;
+        // Not urgent: a working goal restates its counters on every step.
+        if (moved) this.conn.sessionChanged(false);
         /* A replayed snapshot is the agent restating history; the handshake's
            end says the one that stands. The update itself journals as normal. */
         if (!this.historyReplay) {
@@ -3045,6 +3117,7 @@ export class AcpBridge implements ConnectionRoute {
     }
     if (paused && !was) this.heldSince = Date.now();
     if (!paused) this.heldSince = null;
+    this.conn.sessionChanged();
     /* Every way a hold changes comes through here — the toggle, a cancel, a
        dying process — so the gate a hooks-paused thread waits on follows it
        from here and from nowhere else. */
@@ -3342,6 +3415,8 @@ export class AcpBridge implements ConnectionRoute {
   }
 
   private emitConfig(except?: Peer): void {
+    // Every caller has just moved the modes or the options an attach restores.
+    this.conn.sessionChanged();
     this.host.emit(
       {
         ev: "session_config",

@@ -54,6 +54,7 @@ import { KNOWLEDGE_SERVER_NAME, toKnowledgeServerEnv } from "./knowledge-db.js";
 import { AcpBridge, isGoalCommand, planGoalAction, resolveAgentSpawn, sameGoal, spawnProcess, toWireError, type BridgeHost, type ConfigNoticeLabel, type SpawnSpec } from "./acp-bridge.js";
 import { archiveAgentSessions } from "./session-archive.js";
 import { AcpPool, detachAllConnections, flushAllProcessStates, pool, type AcpConnection } from "./acp-connection.js";
+import type { SavedSession } from "./adopt-state.js";
 import { makeBridgeHost, makeCallThread } from "./bridge-host.js";
 import { chooseDoor, fileCall, recordCall, usageFallback, type ChosenDoor } from "./model-calls/index.js";
 import { enrichError, pushStderr, resetStderr, spliceStderr } from "./stderr-ring.js";
@@ -740,13 +741,17 @@ const HELD_TURN_MAX_MS = 6 * 60 * 60_000;
 export interface AdoptClaim {
   sessionId: string;
   acpSessionId: string;
+  /** What the previous server saved of the session. Present = the bridge is
+      rebuilt from it and the agent is asked nothing; absent (a row from before
+      sessions were saved) = the session is re-opened, as it always was. */
+  saved?: SavedSession;
   release(): void;
 }
 
-/** How long a reader waits for a thread held for boot adoption to be bound. Binding is
-    a `session/resume` or `session/load` per thread, in sequence, so the last thread of
-    many waits for the ones before it; past this the reader gets the archived view and the
-    ordinary reattach picks the live one up. */
+/** How long a reader waits for a thread held for boot adoption to be bound. An attach
+    asks the agent nothing and binds in milliseconds; this bounds the fallback, a
+    `session/resume` or `session/load` per thread for a row that saved no session. Past
+    it the reader gets the archived view and the ordinary reattach picks the live one up. */
 const ADOPT_WAIT_MS = 20_000;
 
 export class SessionManager {
@@ -1108,11 +1113,20 @@ export class SessionManager {
    * session, before the server listens, so a send that races the adoption
    * queues behind it (the same chain `respawn` serialises on) instead of
    * spawning a second process. Null = no such thread to bind.
+   *
+   * `saved` names the thread outright. Without it the thread is found by the
+   * agent session id on its row, which two threads can share (an import is a
+   * pointer) and which a thread running on a fallback session does not carry.
    */
-  claimForAdopt(acpSessionId: string): AdoptClaim | null {
+  claimForAdopt(acpSessionId: string, saved?: SavedSession): AdoptClaim | null {
+    const claimable = (s: Session): boolean => s.exited && !s.bridge && s.deletedAt === null;
     let found: Session | undefined;
-    for (const s of this.sessions.values())
-      if (s.acpSessionId === acpSessionId && s.exited && !s.bridge && s.deletedAt === null) found = s;
+    if (saved) {
+      const named = this.sessions.get(saved.threadId);
+      if (named && claimable(named)) found = named;
+    } else {
+      for (const s of this.sessions.values()) if (s.acpSessionId === acpSessionId && claimable(s)) found = s;
+    }
     if (!found) return null;
     const session = found;
     let open!: () => void;
@@ -1122,6 +1136,7 @@ export class SessionManager {
     return {
       sessionId: session.id,
       acpSessionId,
+      ...(saved ? { saved } : {}),
       release: () => {
         if (session.respawnChain === hold) session.respawnChain = null;
         if (this.adoptHolds.get(session.id) === hold) this.adoptHolds.delete(session.id);
@@ -1133,10 +1148,13 @@ export class SessionManager {
   /**
    * Step two: open the claimed thread's bridge on the adopted connection. It is
    * the ordinary revive (`respawnNow`) with the journal kept — the process is
-   * live and the log is the conversation — minus the spawn. `session/resume`
-   * where the journal is whole and the agent offers it, `session/load` (replay
-   * dropped as `quietLoad`) otherwise. Never throws; null = the thread stays
-   * retired and revives on its next send, as before.
+   * live and the log is the conversation — minus the spawn, and minus the
+   * session request: the bridge is rebuilt from `claim.saved` (`attachSession`),
+   * because the session is still live and re-opening it can end its turn. Only
+   * a claim with nothing saved falls back to `session/resume` where the journal
+   * is whole and the agent offers it, `session/load` (replay dropped as
+   * `quietLoad`) otherwise. Never throws; null = the thread stays retired and
+   * revives on its next send, as before.
    */
   async bindAdopted(claim: AdoptClaim, conn: AcpConnection, made: () => void): Promise<AcpBridge | null> {
     const session = this.sessions.get(claim.sessionId);
@@ -1148,6 +1166,7 @@ export class SessionManager {
       await this.respawnNow(session, profile, session.agentId, project, session.model, session.effort, {
         keepJournal: true,
         revive: true,
+        ...(claim.saved ? { attach: claim.saved } : {}),
       });
       return session.bridge;
     } catch (error) {
@@ -2276,6 +2295,8 @@ export class SessionManager {
     effort: string | undefined,
     opts: {
       load?: { acpSessionId: string; resume?: boolean };
+      /** Boot adoption: the session is live on the adopted connection. */
+      attach?: SavedSession;
       restore?: import("./protocol.js").RestoreState;
       configChoices?: Record<string, string | boolean>;
       modeId?: string;
@@ -3528,7 +3549,8 @@ export class SessionManager {
     project: Project,
     model?: string,
     effort?: string,
-    opts: { keepJournal?: boolean; clear?: boolean; revive?: boolean } = {},
+    /** `attach` is boot adoption's (`bindAdopted`): no session request, no settings applied. */
+    opts: { keepJournal?: boolean; clear?: boolean; revive?: boolean; attach?: SavedSession } = {},
   ): Promise<Session> {
     // Re-checked once the queue lets us through: the thread may have been
     // deleted (or purged) while a first respawn was still in flight.
@@ -3682,11 +3704,20 @@ export class SessionManager {
     }
     resetStderr(session);
     try {
-      const bridge = await this.start(session, spawnProfile, project, spawnModel, spawnEffort, {
-        load: session.acpSessionId ? { acpSessionId: session.acpSessionId, resume: keep } : undefined,
-        restore,
-        ...(choices && Object.keys(choices).length > 0 ? { configChoices: choices } : {}),
-      });
+      const bridge = await this.start(
+        session,
+        spawnProfile,
+        project,
+        spawnModel,
+        spawnEffort,
+        opts.attach
+          ? { attach: opts.attach }
+          : {
+              load: session.acpSessionId ? { acpSessionId: session.acpSessionId, resume: keep } : undefined,
+              restore,
+              ...(choices && Object.keys(choices).length > 0 ? { configChoices: choices } : {}),
+            },
+      );
       this.persist(session);
       // A handshake that never finished leaves a thread that needs reviving —
       // `start` has collapsed it, and the caller turns this into an {error}.
