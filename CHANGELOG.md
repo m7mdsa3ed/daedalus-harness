@@ -11,7 +11,7 @@ goes under `## [Unreleased]`, in a section for today. The server parses this
 file for `GET /api/meta` (Settings › General shows it), and reads it line by
 line: keep each bullet on a single line.
 
-## [Unreleased]
+## [0.3.5] - 2026-12-08
 
 ### 2026-12-08
 
