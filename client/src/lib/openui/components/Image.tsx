@@ -12,6 +12,7 @@ import { useState } from "react"
 import { z } from "zod/v4"
 import { defineComponent } from "@openuidev/react-lang"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 import { Empty } from "@/components/empty"
 import { Carousel, CarouselContent, CarouselItem, CarouselNext, CarouselPrevious } from "@/components/ui/carousel"
 import { BODY, Box, META, PAD, PAD_ROW } from "@/lib/openui/kit"
@@ -56,12 +57,12 @@ export function GeneratedImage({ src, alt, caption }: { src: string; alt: string
               PAD
             )}
           >
-            <span className={cn(BODY, "[overflow-wrap:anywhere]")}>{alt}</span>
-            <span className={cn(META, "[overflow-wrap:anywhere]")}>Load image from {host}</span>
+            <span dir={dominantTextDir(alt)} className={cn(BODY, "[overflow-wrap:anywhere]")}>{alt}</span>
+            <span dir="ltr" className={cn(META, "[overflow-wrap:anywhere]")}>Load image from {host}</span>
           </button>
         )}
         {caption && (
-          <figcaption className={cn(META, "border-t border-rule text-pretty", PAD_ROW)}>{caption}</figcaption>
+          <figcaption dir={dominantTextDir(caption)} className={cn(META, "border-t border-rule text-pretty", PAD_ROW)}>{caption}</figcaption>
         )}
       </figure>
     </Box>
@@ -95,8 +96,8 @@ export const Image = defineComponent({
             </CarouselItem>
           ))}
         </CarouselContent>
-        <CarouselPrevious className="left-2" />
-        <CarouselNext className="right-2" />
+        <CarouselPrevious className="start-2" />
+        <CarouselNext className="end-2" />
       </Carousel>
     )
   },

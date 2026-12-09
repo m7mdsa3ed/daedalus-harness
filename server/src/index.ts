@@ -34,8 +34,8 @@ import { stopWatching } from "./workspace-watch.js";
 import { attachTerminal, killProjectTerminals } from "./terminals.js";
 import { attachBrowserViewer, killProjectBrowsers } from "./browsers.js";
 import { BROWSER_CLOSE, BROWSER_SOCKET_PATH } from "./browser-protocol.js";
-import { attachCdpRelay, parseCdpRelayPath } from "./browser-cdp.js";
-import { BROWSER_HOST_CLOSE, BROWSER_HOST_PATH, attachBrowserHost, closeBrowserHosts } from "./browser-hosts.js";
+import { attachCdpRelay, parseCdpRelayPath, relaySessions } from "./browser-cdp.js";
+import { BROWSER_HOST_CLOSE, BROWSER_HOST_PATH, attachBrowserHost, closeBrowserHosts, recheckClaims, setClaimGate } from "./browser-hosts.js";
 import { serverEvents } from "./server-events.js";
 import { getProject } from "./projects.js";
 import { configureGatewayShim } from "./gateway-shim.js";
@@ -48,9 +48,12 @@ import { backfillSearchIndex } from "./search.js";
 import { bearerToken } from "./routes/helpers.js";
 import { miscRoutes } from "./routes/misc.js";
 import { fimRoutes } from "./routes/fim.js";
+import { aiHelperRoutes } from "./routes/ai-helpers.js";
+import { pruneHelperSessions } from "./helpers/store.js";
 import { sideModelRoutes } from "./routes/side-models.js";
 import { voiceRoutes } from "./routes/voice.js";
 import { searchProviderRoutes } from "./routes/search-providers.js";
+import { transcriptionRoutes } from "./routes/transcription.js";
 import { migrateLegacyConfig } from "./search-providers.js";
 import { profileRoutes } from "./routes/profiles.js";
 import { spaceRoutes } from "./routes/spaces.js";
@@ -211,13 +214,25 @@ const sessions = new SessionManager(
     // retire a thread before the engine below exists.
     onProcessGone: (s) => {
       workflows?.cancelForParent(s.id, "the thread's agent process ended");
+      recheckClaims();
     },
+    /* A desktop browser claim waits for agents mid-turn (browser-hosts.ts). */
+    onTurnSettled: () => recheckClaims(),
   },
   config.sessionIdleMinutes,
   config.sessionJournalRetentionDays,
 );
 /* The events socket reads every thread's status from here. */
 serverEvents.bind(sessions);
+/* A desktop app's browser claim never moves an agent mid-turn: it waits while
+   a thread with a relay on the project has a turn running (browser-hosts.ts). */
+setClaimGate({
+  busy: (projectId) =>
+    relaySessions(projectId).filter((id) => {
+      const s = sessions.get(id);
+      return !!s && !s.exited && s.bridge?.promptActive === true;
+    }),
+});
 /* No turn survives a restart, so a turn row still open at boot is one the
    old process never closed (turn-changes.ts, `closeOrphans`). */
 await sessions.turnChanges.closeOrphans();
@@ -343,6 +358,8 @@ app.use("/api/sessions/:id/replay", compress());
    backup route additionally refuses `?token=` — see routes/misc.ts. */
 miscRoutes(app, { config, sessions, push });
 fimRoutes(app);
+aiHelperRoutes(app);
+void pruneHelperSessions().catch((err) => console.error("[helpers] boot prune failed", err));
 sideModelRoutes(app);
 profileRoutes(app, { sessions });
   spaceRoutes(app);
@@ -355,6 +372,7 @@ prewarmRoutes(app, { sessions });
 classifyRoutes(app, { sessions });
 voiceRoutes(app, { sessions });
 searchProviderRoutes(app);
+transcriptionRoutes(app);
 taskRoutes(app, { sessions, tasks });
 mentionRoutes(app, { sessions });
 workflowRoutes(app, { engine: workflows, sessions });

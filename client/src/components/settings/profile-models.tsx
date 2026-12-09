@@ -797,7 +797,7 @@ function ModelEditorFields({
         </Field>
         <Field
           label="Kind"
-          hint="What the model is. A chat model is offered for a thread; decision and completion models are called by their wire and never appear in a thread's picker."
+          hint="What the model is. A chat model is offered for a thread; decision, completion and transcription models are called by their wire and never appear in a thread's picker."
         >
           <Select
             value={row.kind}
@@ -812,6 +812,7 @@ function ModelEditorFields({
               <SelectItem value="chat">chat — a thread's model</SelectItem>
               <SelectItem value="decision">decision — typed questions</SelectItem>
               <SelectItem value="completion">completion — fill the middle</SelectItem>
+              <SelectItem value="transcription">transcription — speech to text</SelectItem>
             </SelectContent>
           </Select>
         </Field>
@@ -834,6 +835,8 @@ function ModelEditorFields({
                     <SelectItem value="systemone-gateway">systemone-gateway — /v1/decisions</SelectItem>
                     <SelectItem value="gemini">gemini — /v1beta/decisions</SelectItem>
                   </>
+                ) : row.kind === "transcription" ? (
+                  <SelectItem value="openai-transcriptions">openai-transcriptions — /audio/transcriptions</SelectItem>
                 ) : (
                   <SelectItem value="openai-completions">openai-completions — prompt + suffix</SelectItem>
                 )}

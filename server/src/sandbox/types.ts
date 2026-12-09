@@ -66,6 +66,10 @@ export interface HandleInfo {
 }
 
 export interface Sandbox {
+  /** Whether a process it starts outlives this server and can be found again
+      (`list`, `attach`). False = `list()` is empty by construction and says
+      nothing about what is running. */
+  readonly durable: boolean;
   spawn(spec: SpawnSpec): Promise<Handle>;
   list(): Promise<HandleInfo[]>;
   attach(id: string, fromOffset: number): Promise<Handle>;

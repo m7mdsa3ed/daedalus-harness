@@ -78,7 +78,7 @@ import {
   } from "lucide-react"
 
 import { Button } from "@/components/ui/busy-button"
-import { ComposerRunEffect } from "@/components/composer/run-effect"
+import { ComposerRunEffect, effectOnComposer } from "@/components/composer/run-effect"
 import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { Spinner } from "@/components/ui/spinner"
 import { KEY_MARK, READING_MARK } from "@/components/composer/indicator"
@@ -120,7 +120,7 @@ import { useComposerAttachments } from "@/hooks/use-composer-attachments"
 import { useCoarsePointer, useIsMobile } from "@/hooks/use-device"
 import { useScreenRecord } from "@/hooks/use-screen-record"
 import { ScreenRecordReview, ScreenRecordingRow } from "@/components/composer/screen-record"
-import { useVoice } from "@/hooks/use-voice"
+import { useDictation } from "@/hooks/use-dictation"
 import { useAgents, useCommands, useProfiles } from "@/lib/queries/catalog"
 import { defaultVoice, useVoiceProviders, voiceFor } from "@/lib/queries/voice"
 import { endVoiceCall, startVoiceCall, useVoiceCallActive } from "@/lib/voice-call"
@@ -203,6 +203,14 @@ export interface ComposerHandle {
    with it on the urgent pass, holding the *old* deferred thread, before its
    own low-priority pass with the new one. Every prop it is handed is stable
    between tokens, so the urgent pass now skips it. */
+/** What a non-thread conversation hands the composer (see `conversation`). */
+export interface ComposerConversation {
+  /** Send the words. The composer has already cleared itself; the caller owns
+      the failure and the transcript row that says it. */
+  send: (text: string) => void
+  stop: () => void
+}
+
 export const Composer = React.memo(function Composer({
   sessionId,
   actions,
@@ -218,6 +226,7 @@ export const Composer = React.memo(function Composer({
   placeholder,
   autoFocus,
   voiceCall = false,
+  conversation,
   ref,
 }: {
   sessionId: string
@@ -245,6 +254,12 @@ export const Composer = React.memo(function Composer({
       call card with it — a thread view at the transcript's foot, the landing
       console above its box (`landing-page.tsx`). */
   voiceCall?: boolean
+  /** A conversation that is not a thread — a helper chat such as the signal
+      Assistant. The box, its keys, its menus and its view options are the
+      same; what a send and a stop do are the caller's, and every door that
+      only a thread has (attachments, `!` lines, MCP prompts, the queue and
+      the steer) is closed, because nothing on the other end would take it. */
+  conversation?: ComposerConversation
   ref?: React.Ref<ComposerHandle>
 }) {
   const navigate = useNavigate()
@@ -308,6 +323,9 @@ export const Composer = React.memo(function Composer({
   /* Files, which are not text and so cannot be a token in it: they are
      uploaded as they are picked and travel as references beside the prompt. */
   const files = useComposerAttachments(sessionId)
+  /* A conversation carries words only: the files would upload against a
+     thread that does not exist and never reach the other end. */
+  const canAttach = !conversation
   const [dragging, setDragging] = React.useState(false)
   const dragCounter = React.useRef(0)
   /* `beforeSend` in flight: the box is taken, the button is busy. */
@@ -331,7 +349,15 @@ export const Composer = React.memo(function Composer({
   const readingsBelow = stripLayout && view.stripPosition === "below"
   // Rebindable in Settings › Keyboard, so it is read rather than named here.
   const steerChords = useChords("steer")
-  const voice = useVoice((transcript) => setText((t) => (t ? t + " " : "") + transcript))
+  /* The voice note: the install's transcription model when one is chosen, else
+     the browser's own recogniser (`hooks/use-dictation.tsx`). A recording that
+     fails to transcribe can be kept as an attachment instead. */
+  const voice = useDictation(
+    (transcript) => setText((t) => (t ? t + " " : "") + transcript),
+    (file) => {
+      if (canAttach) files.add([file])
+    }
+  )
   const screenRecord = useScreenRecord((file) => files.add([file]))
   /* A draft has no connection, so none of the connection states apply to it —
      it is waiting to be typed into, which is the one case where the composer
@@ -349,7 +375,8 @@ export const Composer = React.memo(function Composer({
      and no configured backend is a row with no voice on it, not a key that does
      nothing. Which of the two the key runs is the button's own pick
      (`composer/voice-button.tsx`). */
-  const voiceOffered = voice.supported || screenRecord.supported || Boolean(voiceBackend && voiceCall)
+  const screenOffered = screenRecord.supported && canAttach
+  const voiceOffered = voice.supported || screenOffered || Boolean(voiceBackend && voiceCall)
   /* The thread's MCP servers, read by the harness's own client: their prompts
      join the `/` menu and their resources the `@` one, for every runtime. */
   const server = useServer()
@@ -361,7 +388,7 @@ export const Composer = React.memo(function Composer({
     useProjects().find((p) => p.id === meta?.projectId)?.defaults?.voiceProvider,
     useProfiles().find((p) => p.id === meta?.profileId)?.voiceProvider
   )
-  const mcpServers = useThreadMcp(sessionId, !draft)
+  const mcpServers = useThreadMcp(sessionId, !draft && !conversation)
   const lock = composerLock(thread.phase, draft)
   const disabled = !lock.typable
 
@@ -401,10 +428,12 @@ export const Composer = React.memo(function Composer({
        a second time — which the server answers with a 409 and the user sees as
        a failure to send the message that was already sending. */
     if (!lock.submittable) return
+    /* A conversation has no queue: one turn at a time. */
+    if (conversation && thread.turnActive) return
     /* An MCP prompt is rendered by its server and put in the box, not sent:
        the words are the server's, and the person reads them before the agent
        does. The line stays if the server fails, so nothing typed is lost. */
-    const mcpPrompt = draft ? null : mcpPromptFor(value, mcpServers, thread.availableCommands)
+    const mcpPrompt = draft || conversation ? null : mcpPromptFor(value, mcpServers, thread.availableCommands)
     if (mcpPrompt) {
       void renderMcpPrompt(server, sessionId, mcpPrompt.server.id, mcpPrompt.prompt.name, mcpPrompt.args)
         .then((rendered) => {
@@ -414,7 +443,7 @@ export const Composer = React.memo(function Composer({
         .catch((err) => reportError(err, `Couldn't render /${mcpPrompt.server.name}:${mcpPrompt.prompt.name}`))
       return
     }
-    const command = draft ? null : harnessCommandFor(value, thread.availableCommands)
+    const command = draft || conversation ? null : harnessCommandFor(value, thread.availableCommands)
     /* Gated on the capability rather than on the menu, because the menu is only
        an affordance: a `/compact` typed out in full on a runtime that does not
        take the request falls through and is sent as a prompt, which is what the
@@ -429,7 +458,7 @@ export const Composer = React.memo(function Composer({
        it is not a prompt, so the agent never sees it. On a started thread it is
        journaled; on a draft it is drawn locally and nothing is saved, so the
        draft stays a draft (`actions.runShell`). */
-    const line = draft && !meta?.projectId ? null : shellLineFor(value)
+    const line = conversation || (draft && !meta?.projectId) ? null : shellLineFor(value)
     if (line) {
       void runProjectCommand(line)
       return
@@ -536,6 +565,11 @@ export const Composer = React.memo(function Composer({
        record is not a send that failed, and there is nothing the user would do
        about it. */
     onSend?.()
+    if (conversation) {
+      conversation.send(outgoing)
+      if (value) recordHistory.mutate({ text: value, sessionId: null, threadTitle: null })
+      return
+    }
     void actions
       .send(sessionId, outgoing, {
         ...opts,
@@ -701,7 +735,7 @@ export const Composer = React.memo(function Composer({
   useShortcut(
     "voiceNote",
     () => {
-      if (!voice.supported) return false
+      if (!voice.supported || voice.busy) return false
       setComposerPrefs({ voiceMode: "note" })
       if (voice.listening) voice.stop()
       else voice.start()
@@ -878,7 +912,7 @@ export const Composer = React.memo(function Composer({
     const pastedFiles = listed.length > 0
       ? listed
       : [...(data?.items ?? [])].flatMap((item) => (item.kind === "file" ? (item.getAsFile() ?? []) : []))
-    if (pastedFiles.length > 0) {
+    if (pastedFiles.length > 0 && canAttach) {
       event.preventDefault()
       files.add(pastedFiles)
       return true
@@ -935,25 +969,28 @@ export const Composer = React.memo(function Composer({
     !gated &&
     lock.submittable &&
     !files.uploading &&
+    !(conversation && thread.turnActive) &&
     (text.trim().length > 0 || files.ready.length > 0)
   /* The row's one scale, the Button's own: `icon-xs` (24px) under a mouse,
      `icon-sm` (32px) under a finger. Every icon button in the composer takes
      it, so the row is one size and one language. */
   const iconSize = coarse ? "icon-sm" : "icon-xs"
   const steerChord = formatChord(steerChords[0] ?? "")
+  /* A running turn takes a message (queued or steered) only on a thread. */
+  const queues = thread.turnActive && !conversation
 
   /* The tooltip is where the full sentence goes: nothing is laid out for it, so
      the box above can keep the short one. */
   const sendVerb = hold.paused
     ? "Continue"
-    : thread.turnActive
+    : queues
       ? prefs.busySend === "steer" ? "Steer" : "Queue"
       : "Send"
   const sendTitle = gated
     ? "Working…"
     : hold.paused
       ? hold.sendHintDetail
-      : thread.turnActive
+      : queues
         ? prefs.busySend === "steer"
           ? `Steer the running turn (${steerChord} queues instead)`
           : `Queue (${steerChord} steers the running turn instead)`
@@ -967,6 +1004,7 @@ export const Composer = React.memo(function Composer({
       coarse={coarse}
       onFiles={files.add}
       onLibraryFile={files.addFromLibrary}
+      canAttach={canAttach}
       canMention={Boolean(meta?.projectId)}
       hasCommands={hasCommands}
       hasProjectCommands={helpers.length > 0 || scripts.length > 0}
@@ -1199,22 +1237,22 @@ export const Composer = React.memo(function Composer({
           voice.listening && "ring-destructive/40 has-[.composer-editor:focus-within]:ring-destructive/40"
         )}
         onDragOver={(e) => {
-          if (!e.dataTransfer.types.includes("Files")) return
+          if (!canAttach || !e.dataTransfer.types.includes("Files")) return
           e.preventDefault()
           e.dataTransfer.dropEffect = "copy"
         }}
         onDragEnter={(e) => {
-          if (!e.dataTransfer.types.includes("Files")) return
+          if (!canAttach || !e.dataTransfer.types.includes("Files")) return
           dragCounter.current += 1
           setDragging(true)
         }}
         onDragLeave={(e) => {
-          if (!e.dataTransfer.types.includes("Files")) return
+          if (!canAttach || !e.dataTransfer.types.includes("Files")) return
           dragCounter.current -= 1
           if (dragCounter.current <= 0) setDragging(false)
         }}
         onDrop={(e) => {
-          if (!e.dataTransfer.types.includes("Files")) return
+          if (!canAttach || !e.dataTransfer.types.includes("Files")) return
           e.preventDefault()
           dragCounter.current = 0
           setDragging(false)
@@ -1235,9 +1273,10 @@ export const Composer = React.memo(function Composer({
             `clip-path: inset(-5rem)` lets it out) and half inside, held and
             dimmed while the turn is paused. Decorative — the transcript and
             the Stop key say the same thing in words. */}
-        {(thread.turnActive || (thread.canPause && thread.paused)) && (
-          <ComposerRunEffect effect={view.composerRunEffect} paused={thread.paused} calm={view.calmMotion} />
-        )}
+        {(thread.turnActive || (thread.canPause && thread.paused)) &&
+          effectOnComposer(view.composerRunEffect, view.runScope) && (
+            <ComposerRunEffect effect={view.composerRunEffect} paused={thread.paused} calm={view.calmMotion} />
+          )}
         <ComposerEditor
           ref={composerRef}
           value={text}
@@ -1273,10 +1312,14 @@ export const Composer = React.memo(function Composer({
                will do, and the queue is the answer. */
             lock.note ??
             (voice.listening && !text
-              ? "Listening…"
+              ? voice.engine === "server"
+                ? "Recording… stop to transcribe"
+                : "Listening…"
+              : voice.busy && !text
+                ? "Transcribing…"
               : hold.paused
                 ? `${hold.sendHint}…`
-                : thread.turnActive
+                : queues
                   ? "Queue a message…"
                   : (placeholder ?? "Message the agent…"))
           }
@@ -1305,7 +1348,7 @@ export const Composer = React.memo(function Composer({
           <EnhanceButton
             sessionId={sessionId}
             meta={meta}
-            draft={draft}
+            draft={draft || Boolean(conversation)}
             text={text}
             disabled={disabled}
             gated={gated}
@@ -1418,9 +1461,10 @@ export const Composer = React.memo(function Composer({
               size={iconSize}
               disabled={disabled}
               active={voice.listening ? "note" : inCall ? "call" : screenRecord.recording ? "screen" : null}
+              busy={voice.busy ? "note" : null}
               dictation={{
                 supported: voice.supported,
-                reason: "This browser has no speech recognition",
+                reason: "This browser has no speech recognition, and no transcription model is chosen in Settings › AI",
               }}
               call={{
                 supported: Boolean(voiceBackend && voiceCall),
@@ -1428,7 +1472,7 @@ export const Composer = React.memo(function Composer({
                 shortcut: voiceChord || undefined,
               }}
               screen={{
-                supported: screenRecord.supported,
+                supported: screenOffered,
                 reason: "This browser can't record the screen",
               }}
               onStart={(mode) =>
@@ -1500,11 +1544,13 @@ export const Composer = React.memo(function Composer({
                  box rather than staying parked in a queue nothing will drain.
                  Only into an empty one — see `ComposerHandle.isEmpty`. */
               onClick={() =>
-                actions
-                  .stop(sessionId, {
-                    ...(text.trim() === "" ? { onReclaim: applySuggestion } : {}),
-                  })
-                  .catch(() => {})
+                conversation
+                  ? conversation.stop()
+                  : actions
+                      .stop(sessionId, {
+                        ...(text.trim() === "" ? { onReclaim: applySuggestion } : {}),
+                      })
+                      .catch(() => {})
               }
               title="Stop"
               aria-label="Stop"

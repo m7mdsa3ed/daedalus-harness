@@ -23,6 +23,7 @@ import {
   saveProcessState,
   WireLedger,
   type ProcessState,
+  type ProgressState,
   type SavedSession,
 } from "./adopt-state.js";
 
@@ -137,6 +138,8 @@ export class AcpConnection {
   private dirty = false;
   /** A session was opened, closed or changed since the row last carried them. */
   private sessionsDirty = false;
+  /** Kept off `agent_processes` until a thread owns this process (`holdRow`). */
+  private rowHeld = false;
   private writing: Promise<unknown> = Promise.resolve();
   private initResult: acp.InitializeResponse | null = null;
 
@@ -258,8 +261,29 @@ export class AcpConnection {
     this.release();
   }
 
+  /**
+   * Write no `agent_processes` row until `releaseRow`: for a process no thread
+   * owns yet (a prewarm, `prewarm.ts`). The row is what boot adoption reattaches
+   * by, so an unowned process must not have one — without it, a host that outlives
+   * the server is ended by the next boot's reconcile instead of being adopted with
+   * nobody on it. The ledger still counts every line from the first, so the row
+   * written at the claim carries the offsets an adopt needs.
+   */
+  holdRow(): void {
+    this.rowHeld = true;
+  }
+
+  /** A thread owns the process now: write its row at once, sessions included. */
+  releaseRow(): void {
+    if (!this.rowHeld) return;
+    this.rowHeld = false;
+    if (!this.ledger) return;
+    this.sessionsDirty = true;
+    this.markDirty(true);
+  }
+
   private markDirty(urgent: boolean): void {
-    if (!this.ledger || !this.initResult || this.exited || this.killed) return; // nothing persisted before `initialize` answered
+    if (!this.ledger || !this.initResult || this.exited || this.killed || this.rowHeld) return; // nothing persisted before `initialize` answered, or while unowned
     this.dirty = true;
     if (urgent) return void this.flush();
     this.flushTimer ??= setTimeout(() => void this.flush(), PROGRESS_FLUSH_MS).unref();
@@ -281,7 +305,7 @@ export class AcpConnection {
   async flush(): Promise<void> {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
-    if (this.dirty && this.ledger && this.initResult && !this.exited && !this.killed) this.write(this.ledger);
+    if (this.dirty && this.ledger && this.initResult && !this.exited && !this.killed && !this.rowHeld) this.write(this.ledger);
     // Always wait for the chain, so a caller that finds nothing dirty still waits out a write in flight.
     await this.writing;
   }
@@ -299,20 +323,24 @@ export class AcpConnection {
     // Serialised: an update must not overtake the insert it follows.
     this.writing = this.writing.then(() =>
       (first
-        ? saveProcessState({
-            hostId: this.proc.id,
-            poolKey: this.poolKey,
-            agentId: this.agentId,
-            initResult: this.initResult!,
-            createdAt: this.createdAt,
-            ...p,
+        ? saveProcessState(this.rowOf(p))
+        : saveProcessProgress(this.proc.id, p).then((found) => {
+            /* No row: it was deleted under a live process (another server's
+               boot, a stray script). Written whole again, or the next restart
+               finds a host with no saved state and ends it. */
+            if (found || this.exited || this.killed) return;
+            return saveProcessState(this.rowOf({ ...ledger.snapshot(), sessions: this.savedSessions() }));
           })
-        : saveProcessProgress(this.proc.id, p)
       ).catch((e) => {
         if (sessions) this.sessionsDirty = this.dirty = true; // the next flush carries them again
         console.warn(`[acp:${this.agentId}] could not persist adopt state`, e);
       }),
     );
+  }
+
+  /** The whole row, as an insert needs it. */
+  private rowOf(p: ProgressState): ProcessState {
+    return { hostId: this.proc.id, poolKey: this.poolKey, agentId: this.agentId, initResult: this.initResult!, createdAt: this.createdAt, ...p };
   }
 
   private savedSessions(): SavedSession[] {

@@ -304,6 +304,11 @@ declare global {
       setWindowMaterial?: (material: "acrylic" | "mica") => Promise<{ ok: true } | { ok: false; error: string }>
       getWindowTranslucent?: () => Promise<boolean>
       setWindowTranslucent?: (value: boolean) => Promise<{ ok: true } | { ok: false; error: string }>
+      /** Where this run's client was loaded from (electron/main.cjs). */
+      clientSource?: DesktopClientSourceRunning["mode"]
+      getClientSource?: () => Promise<{ saved: DesktopClientSource; running: DesktopClientSourceRunning; dev: boolean }>
+      /** Persisted for the next launch. */
+      setClientSource?: (value: DesktopClientSource) => Promise<{ ok: true } | { ok: false; error: string }>
       /** A thread in a window of its own, drawn with no shell (`lib/popout.ts`). */
       openThreadWindow?: (sessionId: string) => Promise<boolean>
       /** Close only the current Electron window. */
@@ -325,6 +330,18 @@ declare global {
       browser?: DesktopBrowser
     }
   }
+  /** Where the desktop shell loads the client from: its bundled build, kept
+      current by electron-updater, or a deployed web client by URL. */
+  interface DesktopClientSource {
+    mode: "bundled" | "remote"
+    url: string
+  }
+  /** What this run loaded; "fallback" is a remote URL that failed, so the bundled client opened. */
+  interface DesktopClientSourceRunning {
+    mode: "bundled" | "remote" | "fallback"
+    url: string
+    error: string
+  }
   /** electron-updater's `download-progress`, as main forwards it on `update:progress`. */
   interface DesktopUpdateProgress {
     transferred: number
@@ -338,8 +355,11 @@ declare global {
   interface DesktopBrowserState {
     projectId: string
     /** Whether this app holds the project's browser on the server: "taken" means
-        another app does (agents drive that one), "refused" the server said no. */
-    claim: "connecting" | "held" | "taken" | "refused"
+        another app does (agents drive that one), "refused" the server said no,
+        "waiting" the claim lands when the agents in `waitingOn` end their turn. */
+    claim: "connecting" | "held" | "waiting" | "taken" | "refused"
+    /** Threads mid-turn on the server's browser a waiting claim is behind. */
+    waitingOn?: string[]
     front: string | null
     /** A still of the page while harness UI covers the panel, as a data URL. */
     still: string | null
@@ -366,6 +386,8 @@ declare global {
     tab: (projectId: string, action: "new" | "select" | "close", tabId?: string, url?: string) => Promise<void>
     devtools: (projectId: string) => Promise<void>
     reclaim: (projectId: string) => Promise<void>
+    /** Land a waiting claim now, moving a mid-turn agent to this browser. */
+    take?: (projectId: string) => Promise<void>
     onState: (handler: (state: DesktopBrowserState) => void) => () => void
   }
   type SshAnswer<T = object> = Promise<({ ok: true } & T) | { ok: false; error: string }>

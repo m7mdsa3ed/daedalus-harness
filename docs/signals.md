@@ -66,7 +66,12 @@ Routines (Automations) were the third way; they are removed and became signals (
 ## Triggers
 
 `manual` (`inputSchema`, checked on start), `event` (`event`, `when`, subject and input over
-`event`, `onExisting`), `schedule` (cron + tz, or `everyMinutes`, optional window), `poll` (an
+`event`, `onExisting`), `schedule` (cron + tz, or `everyMinutes`, optional window, and
+`jitterMinutes` on a cron: the slot lands a random 0..N-1 minutes after its own minute — a daily
+`0 12 * * *` with `60` is once a day somewhere in 12:00-12:59). **The draw is per occurrence, not
+per day or per run**: each firing of the slot takes its own number, keyed by `signalId:triggerId`
+and the slot itself, so consecutive days land at unrelated minutes while a scheduler pass that
+looks at a slot before it lands, or a restart, still finds the same one), `poll` (an
 MCP tool, `items` over `result`, subject over `item`, and **`revision`** over `item`: an item
 whose revision is unchanged since the last poll starts and signals nothing; a known subject
 whose revision moved is sent `poll.<triggerId>`), `webhook` (below).
@@ -145,6 +150,20 @@ because there is no thread to open. Retention stays the engine's
 (`SIGNAL_RETENTION_NOTIFICATIONS_DAYS`) and a deleted signal takes its notices with it. The
 simulator still collects notices in memory and writes nothing.
 
+## Templates and what install asks for
+
+A template declares what a working copy needs, and the New signal dialog asks for it at
+install — nothing is left to discover after publishing. **Settings**: the template's
+`settingsSchema` required fields are prompted (and checked against the schema at install);
+a field whose name or title reads like a base URL is prefilled from the connected server's
+URL, which the person edits to their public one. **Trigger secrets**: a template lists
+`askSecrets: [triggerId, …]` for hmac webhook triggers whose secret the sender generates
+(Zoom's Secret Token) or the installer invents (a GitHub webhook secret); each trigger
+carries a `secretPrompt { label, hint }`, the dialog collects password fields, and install
+stores each given value in `signal_trigger_state` under the mint route's rules (hmac only,
+16–512 chars, no whitespace, never echoed). An empty secret field installs without one —
+the Triggers tab mints it later. A template that asks for nothing installs exactly as before.
+
 ## Webhooks
 
 `POST /sg/<signal slug or id>/<trigger id>`, outside the bearer check like `/rt`. A trigger
@@ -156,6 +175,19 @@ once). An HMAC trigger may be **given** its secret instead (`{kind: "hmac", secr
 chars, never echoed) for a sender that generates its own — ClickUp answers webhook creation
 with the secret it signs `X-Signature` with, as bare hex, which the verifier already takes. A bad credential, an unknown signal and an unknown trigger all answer 404; a paused
 signal 409; over 1 MB 413; a body failing `payloadSchema` 422.
+
+Two sender shapes are trigger configuration, not new doors. **`signature: "timestamp-body"`**
+signs `v0:{timestamp}:{raw body}` instead of the bare body — the header names are the route's
+business (`x-zm-signature` + `x-zm-request-timestamp` for Zoom, whose app generates the webhook
+Secret Token the trigger is *given*). And **`validationChallenge: { whenEvent, tokenField,
+responseField }`** answers a sender's registration handshake — a body whose `event` is
+`whenEvent` gets `{ [tokenField]: token, [responseField]: HMAC-SHA256(secret, token) }` (the
+token read at the top level or inside `payload`) and starts no run, which is how Zoom's
+`endpoint.url_validation` (`plainToken` → `encryptedToken`) is passed before any event flows.
+Everything past the door is the definition's: subject and input expressions over `body`, and a
+`script` step to parse what expressions cannot (the **Zoom Team Chat** template is the worked
+example — one run per channel, body parsed in the script step, nothing Zoom-shaped in the
+engine).
 
 ## The tick
 
@@ -179,11 +211,16 @@ boot recovers. `SIGNALS_ENABLED=0` turns it off.
 - **compat**: `signals`, `signalEvents`, `signalBuilder`. `/events` sends one `signals`
   invalidate hint; every client key hangs off `signalsKey`.
 - **Client**: sidebar row and New tab destination "Signals"; `/signals?tab=` (Signals, Runs,
-  Scheduled, Asks, Event log, Resources); `/signals/:id` the builder, which is mawared's builder vendored
+  Scheduled, Asks, Event log, Resources); `/signals/:id/settings` a signal's settings **outside
+  the builder** (`components/signals/settings-page.tsx`): the same form the builder's Settings
+  panel draws, from `definition.settingsSchema` through the vendored `SchemaValueEditor`, saved
+  onto the draft and — one button — published as a new version so live runs pick it up. The draft
+  settings and the version's are shown apart when they differ, because a run reads its version's.
+  `/signals/:id` the builder, which is mawared's builder vendored
   whole in `client/src/components/signals/mawared/` (lazy-loaded): `workflows-api.ts` maps its
   calls onto `/api/signals/*` (ids are strings), `meta.ts` reads `/api/signals/meta`,
   `ui-compat.tsx` gives it the Radix-shaped Button/Popover/Menu/Tooltip/ToggleGroup API on Base
-  UI, and `AssistantPanel.tsx` is the copilot as a harness draft thread (the composer picks its pair). The builder is full-bleed and its panels are a nested dockview (`BuilderDock.tsx`) beside the canvas rather than upstream's floating sheet. Presets, groups and built-in
+  UI, and `AssistantPanel.tsx` is the copilot as a helper conversation (`server/src/helpers/signal-copilot.ts`) drawn exactly as a thread is: `lib/helper-transcript.ts` reads its `UIMessage`s into `ThreadItem`s for the transcript's own `buildRows` → `RowView` under the reader's View options, beside the thread's status line, empty state, follow-up cards and `Composer` (with `conversation`, which hands send/stop to the helper and closes the thread-only doors); only the proposal card is its own, and the transcript draws it inline through `lib/tool-cards.ts`. The header lists the signal's conversations (`signal:<id>` scope, newest 20) to continue or delete; a fresh conversation gets its row from its first message. The builder is full-bleed and its panels are a nested dockview (`BuilderDock.tsx`) beside the canvas rather than upstream's floating sheet. Presets, groups and built-in
   reset are cut; keep the rest close to upstream so a re-sync stays a diff;
   `/signals/:id/runs/:runId` a run.
 - **Copilot**: `copilot.ts` holds, in memory, which thread edits which signal, the builder's

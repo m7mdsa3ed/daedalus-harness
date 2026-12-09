@@ -4,11 +4,14 @@
  * answers it (`classify/persona.ts`) and the model it runs on
  * (`classify/model.ts`), and can *suggest* the project it belongs to
  * (`classify/project.ts`, never applied); each question brings its own labels, gate and
- * thresholds, and all of them go to the install's decision model in **one**
- * call — a `choice` per question, a probability per label, no generation.
+ * thresholds — a `choice` per question, a probability per label, no generation.
  *
- * It is asked of the decision lane (`side-models.ts`) and of nothing else: no
- * decision model chosen, no call, and never a fallback to a chat generation.
+ * Each question is asked of its own decision model when Settings › AI names one,
+ * else of the decision lane's ("auto", `side-models.ts` `decisionTarget`), and
+ * of nothing else: no decision model, no call, and never a fallback to a chat
+ * generation. Questions that land on the same model share **one** call unless
+ * the install turned combining off, in which case each is its own call; calls
+ * to different models run side by side, so the slowest one is the wait.
  * Failure is not an error path: a timeout, a refusal, garbage or a pick that is
  * not clearly ahead all come back as no pick, and the thread opens on what the
  * draft already had. Never a guess.
@@ -23,7 +26,7 @@ import { decide, type DecisionQuestion } from "../decide.js";
 import { HttpError } from "../http-error.js";
 import { personas as personaLibrary } from "../library.js";
 import type { Profile } from "../profiles.js";
-import { readDecisionThresholds, sideTarget, type DecisionQuestionName } from "../side-models.js";
+import { decisionTarget, readDecisionCombine, readDecisionThresholds, sideTarget, type DecisionQuestionName } from "../side-models.js";
 import { questionGate, unworthyReason, type GateSkip } from "./gate.js";
 import { judgeChoice, type ChoiceLabel, type DecisionThresholds, type JudgeWords } from "./judge.js";
 import { MODEL_WORDS, modelCandidates, modelQuestion, routableModels } from "./model.js";
@@ -89,9 +92,14 @@ interface Asked {
   pickedLine: (id: string, reason: string) => QuestionOutcome;
 }
 
+type Target = { profile: Profile; model: string };
+
 export interface PipelineDeps {
   call: typeof decide;
-  lane: () => Promise<{ profile: Profile; model: string } | null>;
+  /** The pair one question is asked of, or null when none resolves. */
+  lane: (question: DecisionQuestionName) => Promise<Target | null>;
+  /** Whether questions on the same pair share one call. */
+  combine: () => Promise<boolean>;
   personas: () => Promise<PersonaChoice[]>;
   thresholds: (name: DecisionQuestionName) => Promise<DecisionThresholds>;
 }
@@ -99,9 +107,18 @@ export interface PipelineDeps {
 /** The decision lane's (profile, model), or null when none is chosen or it
     cannot be reached — `sideTarget` refuses with an `HttpError`, and "no
     decision model" is the ordinary state of an install, not a failure. */
-export async function decisionLane(): Promise<{ profile: Profile; model: string } | null> {
+export async function decisionLane(): Promise<Target | null> {
+  return await orNull(() => sideTarget("decision", {}));
+}
+
+/** One question's pair — its own, else the lane's — or null, as `decisionLane`. */
+export async function questionLane(question: DecisionQuestionName): Promise<Target | null> {
+  return await orNull(() => decisionTarget(question));
+}
+
+async function orNull(read: () => Promise<Target>): Promise<Target | null> {
   try {
-    return await sideTarget("decision", {});
+    return await read();
   } catch (err) {
     if (err instanceof HttpError) return null;
     throw err;
@@ -110,7 +127,8 @@ export async function decisionLane(): Promise<{ profile: Profile; model: string 
 
 const DEFAULT_DEPS: PipelineDeps = {
   call: decide,
-  lane: decisionLane,
+  lane: questionLane,
+  combine: readDecisionCombine,
   personas: () => personaLibrary.list(),
   thresholds: readDecisionThresholds,
 };
@@ -188,14 +206,17 @@ export async function classifyFirstMessage(
   }
 
   try {
-    const lane = await deps.lane();
-    if (!lane) {
-      for (const name of open) out[name] = { picked: null, said: "not classified — no decision model is available (Settings › AI)" };
-      return out;
-    }
+    const lanes = new Map<DecisionQuestionName, Target>();
+    await Promise.all(
+      open.map(async (name) => {
+        const lane = await deps.lane(name);
+        if (lane) lanes.set(name, lane);
+        else out[name] = { picked: null, said: "not classified — no decision model is available (Settings › AI)" };
+      }),
+    );
 
     const asked: Asked[] = [];
-    if (open.includes("persona")) {
+    if (lanes.has("persona")) {
       const catalogue = await deps.personas();
       const nameOf = (id: string | null) => (id && catalogue.find((p) => p.id === id)?.name) || "None";
       if (!catalogue.some((p) => p.id !== facts.draftPersonaId)) {
@@ -211,7 +232,7 @@ export async function classifyFirstMessage(
         });
       }
     }
-    if (open.includes("model")) {
+    if (lanes.has("model")) {
       const found = modelCandidates(facts.profile, currentModel, { chars: facts.text.length, image: facts.image });
       if ("none" in found) {
         out.model = { picked: null, said: `not classified — ${found.none}` };
@@ -232,7 +253,7 @@ export async function classifyFirstMessage(
         });
       }
     }
-    if (open.includes("project") && facts.projects) {
+    if (lanes.has("project") && facts.projects) {
       const { candidates, currentName } = facts.projects;
       asked.push({
         name: "project",
@@ -249,18 +270,34 @@ export async function classifyFirstMessage(
     }
     if (asked.length === 0) return out;
 
-    const result = await askAll(lane, facts, asked, opts, deps.call);
+    /* One call per pair when combining, else one per question. The pair is
+       the grouping key, so two questions that name the same model as their
+       override still share a call with each other. */
+    const combine = await deps.combine();
+    const groups = new Map<string, { lane: Target; asked: Asked[] }>();
     for (const one of asked) {
-      if ("failed" in result) {
-        out[one.name] = { picked: null, said: `kept — ${result.failed}` };
-        continue;
-      }
-      const verdict = judgeChoice(result.answers[one.name]?.choice, one.labels, result.model, one.thresholds, one.words);
-      out[one.name] =
-        verdict.picked === null
-          ? { picked: null, said: `kept — ${verdict.reason}` }
-          : { ...one.pickedLine(verdict.picked, verdict.reason), probability: verdict.probability };
+      const lane = lanes.get(one.name)!;
+      const key = combine ? `${lane.profile.id}\u0000${lane.model}` : one.name;
+      const group = groups.get(key) ?? { lane, asked: [] };
+      group.asked.push(one);
+      groups.set(key, group);
     }
+    await Promise.all(
+      [...groups.values()].map(async (group) => {
+        const result = await askAll(group.lane, facts, group.asked, opts, deps.call);
+        for (const one of group.asked) {
+          if ("failed" in result) {
+            out[one.name] = { picked: null, said: `kept — ${result.failed}` };
+            continue;
+          }
+          const verdict = judgeChoice(result.answers[one.name]?.choice, one.labels, result.model, one.thresholds, one.words);
+          out[one.name] =
+            verdict.picked === null
+              ? { picked: null, said: `kept — ${verdict.reason}` }
+              : { ...one.pickedLine(verdict.picked, verdict.reason), probability: verdict.probability };
+        }
+      }),
+    );
     return out;
   } catch (err) {
     /* A bug of our own is still no pick: logged, and said as an internal
@@ -276,7 +313,7 @@ export async function classifyFirstMessage(
     abort is an AbortError/TimeoutError: all expected, and said in the thread
     rather than logged. Anything else is re-thrown for the caller's log. */
 async function askAll(
-  lane: { profile: Profile; model: string },
+  lane: Target,
   facts: DraftFacts,
   asked: Asked[],
   opts: { timeoutMs?: number; signal?: AbortSignal },

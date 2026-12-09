@@ -1,6 +1,6 @@
 import { ClockIcon, MousePointerClickIcon, RefreshCwIcon, WebhookIcon, ZapIcon, type LucideIcon } from "lucide-react"
 import { branchAnchor, branchSlots, branchStripHeight } from "./branch-layout"
-import { readableExpr, readableStep, readableTrigger } from "./readable"
+import { readableExpr, readableStep, readableTrigger, valueLabel } from "./readable"
 import type { LayoutDirection, NodeTypeInfo, PortDef, StepGuide, WorkflowDefinition, WorkflowEventHandler, WorkflowInterrupt, WorkflowNode, WorkflowTrigger } from "./workflows-api"
 
 export const NODE_W = 232
@@ -217,7 +217,8 @@ export function templateSummary(node: WorkflowNode, info: NodeTypeInfo | undefin
   }
   let any = false
   const text = template.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_m, path: string) => {
-    const part = show(read(node.config ?? {}, path.split(".")))
+    const value = read(node.config ?? {}, path.split("."))
+    const part = typeof value === "string" ? valueLabel(info, path, value) : show(value)
     if (part) any = true
     return part
   })
@@ -483,7 +484,7 @@ export function gotoNameOf(def: WorkflowDefinition, i: WorkflowInterrupt): strin
 }
 
 export function interruptCardHeight(i: WorkflowInterrupt, gotoName?: string): number {
-  return headHeight(interruptTitle(i, gotoName), i.event || "no event", EVENT_TEXT_W) + eventWhenHeight(i.when) + footHeight(interruptHow(i)) + 2 * CARD_BORDER
+  return headHeight(interruptTitle(i, gotoName), i.event || "no event", EVENT_TEXT_W) + eventWhenHeight(i.when) + footHeight(interruptHow(i, gotoName)) + 2 * CARD_BORDER
 }
 
 /** A handler card's title: what the event means, in words. */
@@ -502,9 +503,9 @@ export function interruptTitle(i: WorkflowInterrupt, gotoName?: string): string 
   return i.action === "goto" ? `Jump to ${gotoName ?? i.goto ?? "?"}` : "Cancel the run"
 }
 
-export function interruptHow(i: WorkflowInterrupt): string {
+export function interruptHow(i: WorkflowInterrupt, gotoName?: string): string {
   const when = `When the event arrives for the run's subject${i.when ? " and the condition holds" : ""}`
-  return i.action === "goto" ? `${when}, the current step stops and the run moves to ${i.goto ?? "?"}.` : `${when}, the current step stops and the run ends.`
+  return i.action === "goto" ? `${when}, the current step stops and the run moves to ${gotoName ?? i.goto ?? "?"}.` : `${when}, the current step stops and the run ends.`
 }
 
 const INTERRUPT_PREFIX = "interrupt:"

@@ -61,6 +61,21 @@ export async function setWindowTranslucent(value: boolean): Promise<string> {
   return result && !result.ok ? result.error : ""
 }
 
+/* ── Client source ──
+   Bundled (served from the build, updated by electron-updater) or a client URL
+   (updated by its deployment). Saved for the next launch, like the material. */
+export async function getClientSource(): Promise<{ saved: DesktopClientSource; running: DesktopClientSourceRunning; dev: boolean } | null> {
+  return (await desktop?.getClientSource?.()) ?? null
+}
+
+export async function setClientSource(value: DesktopClientSource): Promise<string> {
+  const result = await desktop?.setClientSource?.(value)
+  return result && !result.ok ? result.error : ""
+}
+
+/** Whether this run's client came from a URL rather than the build. */
+export const runsRemoteClient = (): boolean => desktop?.clientSource === "remote"
+
 /* ── Updates ──
    electron-updater behind the preload bridge (main.cjs "Updates"); what
    lib/client-update.ts calls when a server needs a newer client. */

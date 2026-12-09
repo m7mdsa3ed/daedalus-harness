@@ -27,7 +27,7 @@
    Settings › Voice. A menu that lists a mode that will not start is worse than
    one that explains the mode it has. */
 import * as React from "react"
-import { AudioLines, ChevronDown, Mic, ScreenShare } from "lucide-react"
+import { AudioLines, ChevronDown, Loader2, Mic, ScreenShare } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Panel, PanelCheckboxItem, PanelContent, PanelGroup, PanelLabel, PanelRadioGroup, PanelRadioItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
@@ -61,6 +61,7 @@ export function VoiceButton({
   call,
   screen,
   active,
+  busy = null,
   onStart,
   onStop,
 }: {
@@ -73,6 +74,9 @@ export function VoiceButton({
   screen: { supported: boolean; reason?: string }
   /** Which mode is live, if any is. */
   active: VoiceMode | null
+  /** A mode that has stopped and is still finishing — a note being
+      transcribed. The key shows it working and cannot start another. */
+  busy?: VoiceMode | null
   onStart: (mode: VoiceMode) => void
   onStop: (mode: VoiceMode) => void
 }) {
@@ -88,11 +92,14 @@ export function VoiceButton({
   /* The mode the key acts on: whatever is *running* wins, so the same key that
      started a call ends it even after a note was picked in between. */
   const current: VoiceMode = active ?? mode
+  const working = !running && busy === current
   const canRun = { note: dictation, call, screen }[current].supported
-  const Icon = { note: Mic, call: AudioLines, screen: ScreenShare }[current]
-  const title = running
-    ? { note: "Stop the note", call: "End the voice call", screen: "Stop recording and attach it" }[current]
-    : { note: "Take a voice note", call: "Start a voice call", screen: "Record the screen" }[current]
+  const Icon = working ? Loader2 : { note: Mic, call: AudioLines, screen: ScreenShare }[current]
+  const title = working
+    ? "Transcribing the note…"
+    : running
+      ? { note: "Stop the note", call: "End the voice call", screen: "Stop recording and attach it" }[current]
+      : { note: "Take a voice note", call: "Start a voice call", screen: "Record the screen" }[current]
   const chord = current === "call" ? call.shortcut : current === "note" ? dictation.shortcut : undefined
 
   return (
@@ -111,12 +118,13 @@ export function VoiceButton({
           running && "animate-pulse text-destructive hover:text-destructive"
         )}
         onClick={() => (running ? onStop(current) : onStart(current))}
-        disabled={disabled || !canRun}
+        disabled={disabled || !canRun || working}
+        aria-busy={working || undefined}
         title={chord ? `${title} (${chord})` : title}
         aria-pressed={running}
         aria-label={title}
       >
-        <Icon className={KEY_MARK} />
+        <Icon className={cn(KEY_MARK, working && "animate-spin")} />
       </Button>
       {/* The same control's other half: the key is the act, the fold is what it
           changes. Always drawn under a finger, where hover cannot reveal it. */}

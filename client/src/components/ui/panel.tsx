@@ -4,7 +4,11 @@
    out beside the first — its trigger pushes a view, the view slides in inside
    the same panel, and the panel resizes to it. Escape and ArrowLeft step back
    out of a view and close from the root; ArrowRight opens a row's view; the
-   arrow keys, Home and End walk the rows of the view in front.
+   arrow keys walk the rows of the view in front (Up/Down from a filter box too),
+   Home and End jump to its ends, PageUp and PageDown move a screenful, Tab and
+   Shift+Tab cycle the view's stops without leaving the panel, and typing the
+   start of a row's label jumps to it. In a right-to-left panel the forward and
+   back arrows swap sides with the chevrons they mirror.
 
    Two layouts, one shell. `layout="menu"` (the default) is a list of rows;
    `layout="card"` is free content — a form, a reading, a calendar — padded and
@@ -32,6 +36,83 @@ import { SIZE_MOTION, SURFACE_MOTION, VIEW_MOTION } from "@/lib/surface-motion"
 import { cn } from "@/lib/utils"
 
 const ROOT = "root"
+
+/* ── Keyboard: the pure half ──
+   The panel's key handling is written as decisions over plain values so it can
+   be checked without a DOM (src/lib/panel-keys.check.mjs). nextRow is where a
+   navigation key lands; typing is typeahead's, which follows the menus
+   pattern: characters typed inside a short window accumulate into the string
+   being matched, a repeated single character cycles the rows that start with
+   it, and anything else is matched as a prefix from just after the row in
+   front. */
+
+/** How far a PageUp/PageDown moves: a screenful of rows. */
+export const PANEL_PAGE = 10
+
+/** After this pause, the next character starts a new typeahead string. */
+export const PANEL_TYPEAHEAD_MS = 500
+
+/** The index a navigation key lands on, wrapping at both ends. */
+export function nextRow(key: string, at: number, count: number): number {
+  if (count <= 0) return -1
+  if (key === "Home") return 0
+  if (key === "End") return count - 1
+  if (key === "PageDown") return Math.min(count - 1, (at < 0 ? -1 : at) + PANEL_PAGE)
+  if (key === "PageUp") return Math.max(0, (at < 0 ? count : at) - PANEL_PAGE)
+  if (key === "ArrowDown") return (at + 1) % count
+  if (key === "ArrowUp") return at <= 0 ? count - 1 : at - 1
+  return at
+}
+
+/** What a row is found by: its own label when it names one, else its words,
+    collapsed and lowercased. The "the" in front of a row is the matcher's
+    business (typeaheadIndex), not the label's: stripping it here would make
+    the full word untypeable, and "The Hague" is found by "the" as well as
+    by "h". */
+export function panelRowLabel(label: string | undefined, text: string): string {
+  const own = (label ?? "").trim().toLowerCase()
+  if (own) return own
+  return text.trim().replace(/\s+/g, " ").toLowerCase()
+}
+
+/** Whether a key begins or continues a typeahead string: a printable key
+    with no modifier held. Space is a button's own activation, and arrows
+    and shortcuts are checked before this is ever asked. */
+export function isTypeaheadKey(key: string, modifiers: { ctrl?: boolean; meta?: boolean; alt?: boolean }): boolean {
+  if (modifiers.ctrl || modifiers.meta || modifiers.alt) return false
+  return key.length === 1 && key !== " "
+}
+
+/** The row a typeahead string lands on, searching from just after the row
+    in front and wrapping once. A buffer of one repeated character ("sss")
+    cycles the rows starting with that character instead of looking for a
+    label that starts "sss". A row is also found by its words without a
+    leading "the" — the way a reader scans a list — while the full string
+    still matches the unstripped label, since both forms are tried. */
+export function typeaheadIndex(labels: string[], buffer: string, at: number): number {
+  if (!buffer || labels.length === 0) return -1
+  const repeated = buffer.length > 1 && [...buffer].every((ch) => ch === buffer[0])
+  const needle = repeated ? buffer[0] : buffer
+  const matches = (label: string) =>
+    label.startsWith(needle) || (label.startsWith("the ") && label.slice(4).startsWith(needle))
+  const start = at < 0 ? 0 : (at + 1) % labels.length
+  for (let step = 0; step < labels.length; step++) {
+    const index = (start + step) % labels.length
+    /* The row in front is the last resort, not the first find: a full-string
+       prefix wraps all the way around to it ("the" on "The Hague"), and
+       landing where you already are reads as the key doing nothing. */
+    if (index !== at && matches(labels[index])) return index
+  }
+  return at >= 0 && matches(labels[at]) ? at : -1
+}
+
+/** Merge a keypress into the running typeahead string, expiring it after a
+    pause. A repeated character simply grows the buffer; the matcher reads
+    its repetition as "cycle". */
+export function typeaheadBuffer(current: string, key: string, lastAt: number, now: number): string {
+  const fresh = !current || now - lastAt > PANEL_TYPEAHEAD_MS
+  return (fresh ? "" : current) + key.toLowerCase()
+}
 
 /* ── State ── */
 
@@ -438,11 +519,20 @@ function useSearchUi(search: PanelSearchOptions | undefined) {
         value={search.value}
         onChange={(event) => search.onChange(event.target.value)}
         onKeyDown={(event) => {
-          /* Escape clears a query before it closes anything. */
-          if (event.key === "Escape" && search.value) {
+          /* Escape clears a query before it closes anything. With no query
+             it steps back a view, as it does everywhere else in the panel:
+             re-dispatched on the popup, whose own handler owns exactly that,
+             where this one has already stopped the native event reaching it.
+             Home and End in here stay the text's own; ArrowUp and ArrowDown
+             are the popup's, and walk the rows from the caret. */
+          if (event.key === "Escape") {
             event.preventDefault()
             event.stopPropagation()
-            search.onChange("")
+            if (search.value) search.onChange("")
+            else
+              (event.target as HTMLElement)
+                .closest<HTMLElement>('[data-slot="panel-content"]')
+                ?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
           }
         }}
         placeholder={`Search ${name}…`}
@@ -620,20 +710,49 @@ export function PanelContent({
     return () => cancelAnimationFrame(frame)
   })
 
+  /* The typeahead string lives here, over the popup rather than the view:
+     it dies with the panel, and a view opened by typing starts its own. */
+  const typeahead = React.useRef({ buffer: "", at: 0 })
   const keys = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (!state || event.defaultPrevented) return
+    /* A chord is somebody else's key — the palette, the sidebar, the browser.
+       Without this guard Ctrl+ArrowDown resized a pane and Alt+ArrowDown
+       walked the tab strip, each of them also moving the panel's caret. */
+    if (event.ctrlKey || event.metaKey || event.altKey) return
     const el = event.target instanceof HTMLElement ? event.target : null
-    /* Only from a row, the popup itself or a filter box: a card's own fields
-       keep their arrow keys. */
     const onRow = !!el?.closest("[data-panel-row]")
+    const onBack = !!el?.closest("[data-panel-back]")
     const inFilter = !!el?.closest("[data-panel-input]")
-    if (!onRow && !inFilter && el !== event.currentTarget) return
-    if (event.key === "ArrowLeft" && !inFilter && state.depth > 0) {
+    /* Only from a row, the back button, the popup itself or a filter box: a
+       card's own fields keep their arrow keys. The back button is in scope
+       from the first key, so the caret can leave it by arrow as well as by
+       Tab — it is a stop of the view it heads, not a place keys die. */
+    if (!onRow && !onBack && !inFilter && el !== event.currentTarget) return
+    const scope = layerOf(state.top)
+    const rows = [...(scope?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])]
+    const show = (index: number) => {
+      const row = rows[index]
+      if (!row) return
+      row.focus({ preventScroll: true })
+      row.scrollIntoView({ block: "nearest" })
+    }
+    const focusRow = (index: number) => {
+      if (rows.length === 0) return
+      event.preventDefault()
+      show(index)
+    }
+    /* Forward is the way into a view and back is the way out, and in a
+       right-to-left panel (the chevrons already mirror) "forward" is the
+       left-hand arrow. */
+    const rtl = scope?.closest("[dir]")?.getAttribute("dir") === "rtl"
+    const forwardKey = rtl ? "ArrowLeft" : "ArrowRight"
+    const backKey = rtl ? "ArrowRight" : "ArrowLeft"
+    if (event.key === backKey && !inFilter && state.depth > 0) {
       event.preventDefault()
       state.back()
       return
     }
-    if (event.key === "ArrowRight" && onRow) {
+    if (event.key === forwardKey && (onRow || onBack)) {
       const row = el?.closest("[data-panel-push]")
       if (row instanceof HTMLElement) {
         event.preventDefault()
@@ -641,22 +760,50 @@ export function PanelContent({
       }
       return
     }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return
-    if (inFilter && (event.key === "Home" || event.key === "End")) return
-    const rows = [...(layerOf(state.top)?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])]
-    if (rows.length === 0) return
-    event.preventDefault()
-    const at = rows.indexOf(document.activeElement as HTMLElement)
-    const next =
-      event.key === "Home"
-        ? 0
-        : event.key === "End"
-          ? rows.length - 1
-          : event.key === "ArrowDown"
-            ? (at + 1) % rows.length
-            : (at <= 0 ? rows.length : at) - 1
-    rows[next]?.focus()
-    rows[next]?.scrollIntoView({ block: "nearest" })
+    /* Tab cycles the stops of the view in front instead of leaving the panel
+       for whatever is behind it. From a filter box it only ever pulls the
+       caret in; leaving the panel is the reader's to ask for (Escape, or Tab
+       again from a stop that is not a row — the toggle, a card field). */
+    if (event.key === "Tab" && (onRow || onBack || inFilter)) {
+      const backButton = scope?.querySelector<HTMLElement>("[data-panel-back]")
+      const stops = [...(backButton ? [backButton] : []), ...rows]
+      if (stops.length === 0) return
+      const at = stops.indexOf(document.activeElement as HTMLElement)
+      const next = event.shiftKey
+        ? (at <= 0 ? stops.length - 1 : at - 1)
+        : at < 0
+          ? 0
+          : (at + 1) % stops.length
+      event.preventDefault()
+      stops[next]?.focus({ preventScroll: true })
+      stops[next]?.scrollIntoView({ block: "nearest" })
+      return
+    }
+    const navKeys = ["ArrowDown", "ArrowUp", "Home", "End", "PageDown", "PageUp"]
+    if (navKeys.includes(event.key)) {
+      /* Home and End in a filter box are the text's own. PageUp and PageDown
+         page the rows from anywhere in the view, filter box included. */
+      if (inFilter && (event.key === "Home" || event.key === "End")) return
+      typeahead.current.buffer = ""
+      const at = rows.indexOf(document.activeElement as HTMLElement)
+      focusRow(nextRow(event.key, at, rows.length))
+      return
+    }
+    /* Typing a row's name lands on it. From a card's own fields it never
+       fires — the words are the field's — and a query already in the filter
+       box owns the keys that go there. */
+    if (inFilter || !onRow || !isTypeaheadKey(event.key, { ctrl: event.ctrlKey, meta: event.metaKey, alt: event.altKey })) return
+    const now = Date.now()
+    const buffer = typeaheadBuffer(typeahead.current.buffer, event.key, typeahead.current.at, now)
+    typeahead.current = { buffer, at: now }
+    const labels = rows.map((row) =>
+      panelRowLabel(row.getAttribute("data-panel-typeahead") ?? undefined, row.textContent ?? "")
+    )
+    const found = typeaheadIndex(labels, buffer, rows.indexOf(document.activeElement as HTMLElement))
+    if (found >= 0) {
+      event.preventDefault()
+      show(found)
+    }
   }
 
   return (
@@ -741,7 +888,7 @@ export type PanelItemProps = Omit<React.ComponentPropsWithRef<"button">, "onClic
   variant?: "default" | "destructive"
   /** Accepted for a menu's shape; a panel row is always focusable. */
   nativeButton?: boolean
-  /** Accepted for a menu's shape (its typeahead label); unused here. */
+  /** Its typeahead label, when its words are not the name to find it by. */
   label?: string
 }
 
@@ -754,7 +901,7 @@ export function PanelItem({
   variant = "default",
   disabled,
   nativeButton: _nativeButton,
-  label: _label,
+  label,
   ref,
   ...props
 }: PanelItemProps) {
@@ -767,6 +914,7 @@ export function PanelItem({
       {
         ...(render ? {} : { type: "button" as const, disabled }),
         "aria-disabled": disabled || undefined,
+        ...(label ? { "data-panel-typeahead": label } : {}),
         className: cn(ITEM, className),
         onClick: (event: React.MouseEvent<HTMLElement>) => {
           if (disabled) return
@@ -977,6 +1125,7 @@ export function PanelBack({ title, action }: { title?: string; action?: React.Re
         <button
           type="button"
           onClick={state.back}
+          data-panel-back=""
           aria-label="Back"
           className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >

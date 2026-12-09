@@ -941,6 +941,18 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   (`composer/voice-button.tsx`): a dictated note and a call are picked behind the fold and a
   click runs the pick, because as two buttons which of them was drawn at all depended on the
   browser's speech API and on a backend being configured, and a mini line had room for neither.
+  **The note itself runs on whichever recogniser can answer** (`hooks/use-dictation.tsx`, the
+  engine choice pure in `lib/dictation.ts`): the install's transcription lane when it resolves to
+  a model (Settings › AI › Voice note), recorded with `MediaRecorder` and posted raw to
+  `/api/transcribe` on stop, else the browser's Web Speech phrase by phrase. One hook shape either
+  way, so the composer never learns which ran. The server path has no live preview — that is the
+  trade for the model somebody picked, and for a note in Firefox at all — so the placeholder says
+  *Recording… stop to transcribe* and then *Transcribing…*, and the key spins and refuses a second
+  start while the clip is out. **A failed transcription never loses the clip**: one sticky toast
+  (a fixed id, replaced rather than stacked) with Retry, which re-posts the same blob, and Attach
+  audio instead. Leaving the composer releases the microphone *without* sending. "Use the browser
+  on this device" (`ComposerPrefs.dictationEngine`) is device-local, and disabled where the
+  browser has no Web Speech, because honouring it there would mean no note at all.
   **The settings chip is a priority ladder read off the row it shares, never off the panel**
   (`PillLabel`, `--container-pill-md|lg|xl|2xl`): the model's name and the pair's marks, then
   the effort meter's word, then the permission mode's word, then the profile that owns the

@@ -10,6 +10,9 @@ const vibrancy = ipcRenderer.sendSync("get-window-translucent-sync") === true
 // Main runs electron-updater only when packaged against a built client.
 const updaterActive = ipcRenderer.sendSync("update-active-sync") === true
 
+// Where this run's client was loaded from (main.cjs "Where the client comes from").
+const clientSource = ipcRenderer.sendSync("client-source-sync")
+
 contextBridge.exposeInMainWorld("desktop", {
   isElectron: true,
   platform: process.platform,
@@ -46,6 +49,12 @@ contextBridge.exposeInMainWorld("desktop", {
   /** Whether the window has a native material behind it (next launch). */
   getWindowTranslucent: () => ipcRenderer.invoke("get-window-translucent"),
   setWindowTranslucent: (value) => ipcRenderer.invoke("set-window-translucent", value),
+  /** What this run loaded: "bundled", "remote" (a client URL) or "fallback"
+      (the URL failed and the bundled client opened instead). */
+  clientSource,
+  /** Read `{saved, running, dev}` or persist `{mode, url}` for the next launch. */
+  getClientSource: () => ipcRenderer.invoke("get-client-source"),
+  setClientSource: (value) => ipcRenderer.invoke("set-client-source", value),
   /** Open one thread in a window of its own (`?popout=1`). */
   openThreadWindow: (sessionId) => ipcRenderer.invoke("open-thread-window", sessionId),
   /** Close only the BrowserWindow that owns this renderer. */
@@ -102,6 +111,7 @@ contextBridge.exposeInMainWorld("desktop", {
     tab: (projectId, action, tabId, url) => ipcRenderer.invoke("browser:tab", { projectId, action, tabId, url }),
     devtools: (projectId) => ipcRenderer.invoke("browser:devtools", { projectId }),
     reclaim: (projectId) => ipcRenderer.invoke("browser:reclaim", { projectId }),
+    take: (projectId) => ipcRenderer.invoke("browser:take", { projectId }),
     onState: (handler) => {
       const listener = (_event, state) => handler(state)
       ipcRenderer.on("browser:state", listener)

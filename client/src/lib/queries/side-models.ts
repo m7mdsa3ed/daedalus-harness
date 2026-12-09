@@ -12,7 +12,7 @@ import { useServer } from "@/lib/server-context"
 import { sideModelKey } from "./keys"
 import { useApiMutation, useApiQuery } from "./helpers"
 
-export type SideLane = "completion" | "decision"
+export type SideLane = "completion" | "decision" | "transcription"
 
 /** One (profile, model) pair the lane could use. */
 export interface SideChoice {
@@ -33,14 +33,22 @@ export interface SideModel {
 }
 
 /** The door each lane answers on. The completion lane's is also its call. */
-const PATH: Record<SideLane, string> = { completion: "/api/fim", decision: "/api/decision" }
+const PATH: Record<SideLane, string> = {
+  completion: "/api/fim",
+  decision: "/api/decision",
+  transcription: "/api/transcription",
+}
 
 const EMPTY: SideModel = { default: null, source: null, candidates: [] }
 
-export function useSideModel(lane: SideLane): SideModel {
+/** `enabled: false` for a lane the server may not have (`transcription` on
+    an older one): its GET would 404 on every mount, and "not asked" already
+    draws as EMPTY. */
+export function useSideModel(lane: SideLane, options?: { enabled?: boolean }): SideModel {
   const settings = useServer()
   const { data } = useApiQuery<SideModel>(sideModelKey(settings, lane), PATH[lane], {
     staleTime: 30_000,
+    enabled: options?.enabled ?? true,
   })
   /* A persisted dump can hold a body of the wrong shape (`queries/persist.ts`);
      empty is what "not yet" already draws. */
@@ -106,6 +114,43 @@ export function useSetDecisionThresholds(question: DecisionQuestion) {
     [sideModelKey(settings, `${question}-decision`)],
     (s: ServerSettings, input) =>
       api<DecisionThresholds>(s, thresholdsPath(question), { method: "PUT", body: JSON.stringify(input) }),
+  )
+}
+
+/* Which decision model each question is asked of (`GET/PUT
+   /api/decision/routing`, feature `decisionRouting`): null is auto, the
+   decision lane's pair. `combine` asks questions that share a model in one
+   call; off, every question is its own call. Server state, like the lane. */
+export interface DecisionRouting {
+  combine: boolean
+  questions: Record<DecisionQuestion, SideChoice | null>
+}
+
+export type DecisionRoutingPatch = {
+  combine?: boolean
+  questions?: Partial<Record<DecisionQuestion, { profileId: string; model: string } | null>>
+}
+
+const ROUTING_EMPTY: DecisionRouting = { combine: true, questions: { persona: null, model: null, project: null } }
+
+export function useDecisionRouting(enabled: boolean): DecisionRouting {
+  const settings = useServer()
+  const { data } = useApiQuery<DecisionRouting>(sideModelKey(settings, "decision-routing"), "/api/decision/routing", {
+    enabled,
+    staleTime: 30_000,
+  })
+  if (!data || typeof data !== "object") return ROUTING_EMPTY
+  return {
+    combine: data.combine !== false,
+    questions: { ...ROUTING_EMPTY.questions, ...(data.questions ?? {}) },
+  }
+}
+
+export function useSetDecisionRouting() {
+  const settings = useServer()
+  return useApiMutation<DecisionRoutingPatch, DecisionRouting>(
+    [sideModelKey(settings, "decision-routing")],
+    (s: ServerSettings, input) => api<DecisionRouting>(s, "/api/decision/routing", { method: "PUT", body: JSON.stringify(input) }),
   )
 }
 

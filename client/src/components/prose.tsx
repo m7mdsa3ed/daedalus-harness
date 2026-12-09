@@ -28,15 +28,43 @@ import { useCoarsePointer } from "@/hooks/use-device"
 import { FileLink } from "@/components/file-link"
 import { USER_CHIP_COMPONENTS, remarkUserChips } from "@/components/thread-items/user-chips"
 import { LinkChip } from "@/components/inline-chip"
+import { dominantTextDir } from "@/lib/text-direction"
+
+/* ── Direction, per block ──
+   Every prose block (paragraph, heading, list item, quote, table cell) gets an
+   explicit `dir` from `dominantTextDir` of its OWN text. `dir="auto"` cannot
+   do this: it reads only the FIRST strong character, so an Arabic sentence
+   that opens with a Latin identifier (`JSONRaw …`) resolves LTR and every
+   line hugs the left edge — the exact failure this exists to prevent. Counting
+   letters (`lib/text-direction`, the same reading the thread bubbles already
+   pin) makes mixed prose follow its dominant script. Runs at the hast level,
+   after highlight: component props can't see a block's text once ranges have
+   split it into spans. `pre` is never touched — fenced code (and the
+   `dir="ltr"` wrapper around it) stays LTR. */
+const BLOCK_TAGS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "figcaption", "summary", "table", "th", "td"])
+type HastNode = { type: string; tagName?: string; value?: string; children?: HastNode[]; properties?: Record<string, unknown> }
+function hastText(node: HastNode): string {
+  if (node.type === "text") return node.value ?? ""
+  return (node.children ?? []).map(hastText).join("")
+}
+function rehypeBlockDir() {
+  const visit = (node: HastNode): void => {
+    if (node.tagName && BLOCK_TAGS.has(node.tagName)) {
+      node.properties = { ...(node.properties ?? {}), dir: dominantTextDir(hastText(node)) }
+    }
+    for (const child of node.children ?? []) visit(child)
+  }
+  return (tree: HastNode) => visit(tree)
+}
 
 /** The plain pass. Exported for the one other place a fenced block is
     highlighted without being prose (a tool call's code preview). */
-export const REHYPE = [rehypeHighlight] as never
+export const REHYPE = [rehypeHighlight, rehypeBlockDir] as never
 /* The same pass with the sweep's tail wrapper appended, for the one row being
    written. Held as a constant rather than built per render, since a new array
    identity would make react-markdown rebuild its processor on every revealed
    word — the opposite of what the pacing is for. */
-const REHYPE_STREAM = [rehypeHighlight, rehypeStreamWords] as never
+const REHYPE_STREAM = [rehypeHighlight, rehypeBlockDir, rehypeStreamWords] as never
 
 const rehypeFor = (stream: StreamEffect | undefined) => (needsTail(stream) ? REHYPE_STREAM : REHYPE)
 const REMARK = [remarkGfm]
@@ -71,12 +99,12 @@ const MarkdownLink = ({
         <LinkChip url={href ?? ""} text={children} />
       ) : (
         <a {...props} href={href} target="_blank" rel="noreferrer noopener">
-          {children}
+          <bdi dir="auto" className="unicode-bidi-isolate">{children}</bdi>
         </a>
       )
     : (
         <a {...props} href={href}>
-          {children}
+          <bdi dir="auto" className="unicode-bidi-isolate">{children}</bdi>
         </a>
       )
 
@@ -115,7 +143,7 @@ const MarkdownPre = ({
   }
 
   return (
-    <div className="group/code relative">
+    <div className="group/code relative" dir="ltr">
       {pretty.text !== null && language ? (
         /* The laid-out text goes back through the same highlighter, in a plain
            <pre> so the copy and pretty buttons are not drawn a second time. */
@@ -127,7 +155,7 @@ const MarkdownPre = ({
         language={language}
         pretty={pretty}
         source={() => ref.current?.textContent ?? ""}
-        className="right-8"
+        className="end-8"
       />
       <Button
         type="button"
@@ -137,7 +165,7 @@ const MarkdownPre = ({
         title={copied ? "Copied" : "Copy"}
         onClick={() => void copy()}
         className={cn(
-          "absolute top-1 right-1 bg-popover",
+          "absolute top-1 end-1 bg-popover",
           coarse ? "opacity-100" : "opacity-0 group-hover/code:opacity-100 focus-visible:opacity-100",
         )}
       >
@@ -158,21 +186,61 @@ const MarkdownCode = ({
   children,
   ...props
 }: React.ComponentProps<"code"> & { node?: unknown }) => {
-  const code = <code className={className} {...props}>{children}</code>
+  /* Inline code is bidi-isolated (`dir="auto"` keeps an LTR token LTR inside RTL
+     prose — and an RTL word inside an LTR sentence keeps its own marks in
+     place) while a fenced block's <pre> stays LTR in `MarkdownPre`. The chip
+     is an inline element of the line, so it takes the line's direction, never
+     a block of its own. */
+  const code = <code dir="auto" className={className} {...props}>{children}</code>
   if (className || typeof children !== "string") return code
   const path = children.replace(/:\d+(?:[-:]\d+)?$/, "")
   return ABS_PATH_RE.test(path) ? <FileLink path={path}>{code}</FileLink> : code
 }
 
+/* ── Per-block direction ──
+   The wrappers below used to carry `dir="auto"`; direction now comes from
+   `rehypeBlockDir` above, which sets an explicit dominant-script `dir` on the
+   hast node before these components ever spread their props — so a component
+   that restates one would only fight the plugin's reading. Kept as pass-throughs
+   so `MARKDOWN_COMPONENTS` still names every block it dresses. */
+const AutoP = ({ node: _node, ...props }: React.ComponentProps<"p"> & { node?: unknown }) => <p {...props} />
+const AutoHeading = (level: number) => ({ node: _node, ...props }: React.ComponentProps<"h1"> & { node?: unknown }) => {
+  const Tag = `h${level}` as "h1"
+  return <Tag {...props} />
+}
+const AutoLi = ({ node: _node, ...props }: React.ComponentProps<"li"> & { node?: unknown }) => <li {...props} />
+const AutoBlockquote = ({ node: _node, ...props }: React.ComponentProps<"blockquote"> & { node?: unknown }) => (
+  <blockquote {...props} />
+)
+const AutoCaption = ({ node: _node, ...props }: React.ComponentProps<"figcaption"> & { node?: unknown }) => (
+  <figcaption {...props} />
+)
+const AutoSummary = ({ node: _node, ...props }: React.ComponentProps<"summary"> & { node?: unknown }) => <summary {...props} />
+const AutoTh = ({ node: _node, ...props }: React.ComponentProps<"th"> & { node?: unknown }) => <th {...props} />
+const AutoTd = ({ node: _node, ...props }: React.ComponentProps<"td"> & { node?: unknown }) => <td {...props} />
+
 /* Exported so the one markdown pass can be reused outside the transcript — the
    changelog dialog renders a release's own markdown, and a table or a link there
    should be the same box and the same target `Prose` gives it. */
 export const MARKDOWN_COMPONENTS = {
+  p: AutoP,
+  h1: AutoHeading(1),
+  h2: AutoHeading(2),
+  h3: AutoHeading(3),
+  h4: AutoHeading(4),
+  h5: AutoHeading(5),
+  h6: AutoHeading(6),
+  li: AutoLi,
+  blockquote: AutoBlockquote,
+  figcaption: AutoCaption,
+  summary: AutoSummary,
   table: ({ node: _node, ...props }: React.ComponentProps<"table"> & { node?: unknown }) => (
     <div className="harness-table">
       <table {...props} />
     </div>
   ),
+  th: AutoTh,
+  td: AutoTd,
   a: MarkdownLink,
   code: MarkdownCode,
   pre: MarkdownPre,
@@ -188,9 +256,7 @@ const MENTION_COMPONENTS = {
 } as never
 
 const INLINE_MARKDOWN_COMPONENTS = {
-  p: ({ node: _node, ...props }: React.ComponentProps<"span"> & { node?: unknown }) => (
-    <span {...props} />
-  ),
+  p: ({ node: _node, ...props }: React.ComponentProps<"span"> & { node?: unknown }) => <span {...props} />,
   a: ({
     node: _node,
     href: _href,
@@ -251,6 +317,7 @@ export const Prose = React.memo(function Prose({
   }
   return (
     <div
+      dir={dominantTextDir(text)}
       className={cn("prose prose-sm max-w-none", className)}
       data-stream={stream && stream !== "none" ? stream : undefined}
     >
@@ -293,7 +360,7 @@ const MarkdownBlock = React.memo(function MarkdownBlock({ text, rehype }: { text
    panel instead of writing a hash to the app's URL — which the dock reads as
    the active tab's route. `harness-doc` widens the heading scale for a whole
    outline (index.css). */
-const REHYPE_DOCUMENT = [rehypeHighlight, rehypeHeadingIds] as never
+const REHYPE_DOCUMENT = [rehypeHighlight, rehypeBlockDir, rehypeHeadingIds] as never
 
 function decodeHash(hash: string): string {
   try {
@@ -329,7 +396,7 @@ export const MarkdownDocument = React.memo(function MarkdownDocument({
     target.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" })
   }
   return (
-    <div ref={ref} onClick={onClick} className={cn("prose prose-sm harness-doc max-w-none", className)}>
+    <div ref={ref} dir={dominantTextDir(text)} onClick={onClick} className={cn("prose prose-sm harness-doc max-w-none", className)}>
       <Markdown remarkPlugins={REMARK} rehypePlugins={REHYPE_DOCUMENT} components={MARKDOWN_COMPONENTS}>
         {text}
       </Markdown>
@@ -363,15 +430,17 @@ export const InlineMarkdown = React.memo(function InlineMarkdown({
     [components]
   )
   return (
-    <Markdown
-      remarkPlugins={REMARK}
-      rehypePlugins={REHYPE}
-      components={set}
-      allowedElements={INLINE_MARKDOWN_ELEMENTS}
-      unwrapDisallowed
-    >
-      {text}
-    </Markdown>
+    <span dir={dominantTextDir(text)} className="unicode-bidi-isolate">
+      <Markdown
+        remarkPlugins={REMARK}
+        rehypePlugins={REHYPE}
+        components={set}
+        allowedElements={INLINE_MARKDOWN_ELEMENTS}
+        unwrapDisallowed
+      >
+        {text}
+      </Markdown>
+    </span>
   )
 })
 InlineMarkdown.displayName = "InlineMarkdown"
@@ -387,7 +456,7 @@ export const ProsePreview = React.memo(function ProsePreview({
   className?: string;
 }) {
   return (
-    <span className={cn("prose prose-sm max-w-none", className)}>
+    <span dir={dominantTextDir(text)} className={cn("prose prose-sm max-w-none", className)}>
       <InlineMarkdown text={text} />
     </span>
   )

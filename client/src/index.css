@@ -1005,11 +1005,19 @@
 [data-send-label="always"] [data-slot="send-verb"] { display: inline; }
 
 /* ── Elevation and focus (every boxed layout) ── */
+/* Elevation replaces the card's *drop* shadow, never its ring: Tailwind draws
+   `ring-1` (the hairline edge and the focus ring) through `box-shadow`, so a
+   bare `box-shadow: none` took the edge with it. Dark never showed it, because
+   its composer is a lighter fill than the page; in light the composer is the
+   page's own white and a flat card had no outline at all. The ring layers are
+   kept in every elevation and only the depth after them changes. */
 [data-composer-layout][data-elevation="flat"] {
-  box-shadow: none !important;
+  box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000) !important;
 }
 [data-composer-layout][data-elevation="lifted"] {
-  box-shadow: 0 1px 0 0 rgb(0 0 0 / 0.04), 0 24px 48px -22px rgb(0 0 0 / 0.5) !important;
+  box-shadow:
+    var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000),
+    0 1px 0 0 rgb(0 0 0 / 0.04), 0 24px 48px -22px rgb(0 0 0 / 0.5) !important;
 }
 [data-composer-layout][data-accent-focus]:has(.composer-editor:focus-within) {
   --tw-ring-color: color-mix(in oklab, var(--primary) 55%, transparent);
@@ -1062,6 +1070,37 @@
 [data-slot="composer-strip"][data-join="separate"] [data-strip-footer] {
   padding-bottom: 0 !important;
   border-radius: var(--radius-composer);
+}
+
+/* The shelf's own edge. Its fill is one small step off the page, which in a
+   light palette is no edge at all: the sides and the rounded corner dissolved
+   into the transcript while the card above wore a hairline. The same hairline
+   as the card's (`ring-edge`), drawn outside the box so it lines up with the
+   card's ring in a joined strip; the top is tucked behind the card (z-10), so
+   only the sides and the floor show. */
+:is([data-slot="composer-strip-below"], [data-slot="composer-strip"] [data-strip-footer]) {
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--foreground) var(--app-edge), transparent);
+}
+
+/* …except across the tuck, where that ring is drawn a second time.
+   The shelf's floor carries 16px of padding that sits behind the card (`TUCK`
+   in composer-strip.tsx, the `pb-4` above it) so the two read as one object.
+   The card paints its own ring over exactly that band, and a hairline drawn
+   outside the box lines up with it pixel for pixel — so for 16px the side edge
+   was *two* hairlines stacked, a visibly brighter (dark) or darker (light)
+   run against the single line above and below it. It read as a seam of light
+   down the composer's flank.
+   Clip the ring out of the band the card covers. `-1px` on the other three
+   sides keeps the ring itself, which is drawn outside the box. Each side is
+   clipped by the same unit its own tuck is spelled in, so the two cannot drift
+   apart: the footer's is `pb-4`/`-mb-4`, which is `--spacing * 4` and moves
+   with a UI scale; the strip below is `-1rem`, which does not. Separate never
+   tucks, so it is never clipped. */
+[data-slot="composer-strip"][data-join="joined"] [data-strip-footer] {
+  clip-path: inset(-1px -1px calc(var(--spacing) * 4) -1px);
+}
+[data-slot="composer-strip-below"][data-join="joined"] {
+  clip-path: inset(1rem -1px -1px -1px);
 }
 
 /* ── Strip below the card ──
@@ -1280,7 +1319,13 @@
 /* ── Composer run effects (components/composer/run-effect.tsx) ──
    The non-smoke choices for what the composer wears while a turn runs. Each
    is one span over the card (`inset: 0`, the card's own corner) drawing on
-   its edge, never over the text. Paused holds and dims; reduced motion holds. */
+   its edge or under the text, never over it. Paused holds and dims; reduced
+   motion holds. The three that are made of parts (spectrum, embers, sonar)
+   get their `<i>`s from the component with `--r` and `--q` (two independent
+   0-1 spreads, so no two parts share a clock), `--c` (a chart hue) and, for
+   the bars, `--e` (a height envelope). Their delays are negative, so a held
+   frame (paused, calm or reduced motion) is a scene mid-flight, not the
+   start of one. */
 @property --run-angle {
   syntax: "<angle>";
   inherits: false;
@@ -1288,38 +1333,6 @@
 }
 .composer-run {
   z-index: 0;
-}
-/* Rail: a bright segment travelling the top edge. */
-.composer-run[data-run-effect="rail"]::before {
-  content: "";
-  position: absolute;
-  inset-inline: var(--radius-composer, 1rem);
-  top: 0;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--primary), transparent) no-repeat;
-  background-size: 30% 100%;
-  animation: composer-rail 1.6s ease-in-out infinite;
-}
-@keyframes composer-rail {
-  from { background-position: -40% 0; }
-  to { background-position: 140% 0; }
-}
-/* Pulse: the edge breathes in the accent, a slow inhale and exhale. */
-.composer-run[data-run-effect="pulse"] {
-  animation: composer-pulse 2.4s ease-in-out infinite;
-}
-@keyframes composer-pulse {
-  0%, 100% { box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 18%, transparent), 0 0 0 0 color-mix(in oklab, var(--primary) 0%, transparent); }
-  50% { box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 55%, transparent), 0 0 18px 2px color-mix(in oklab, var(--primary) 18%, transparent); }
-}
-/* Border: a conic sweep travelling the whole outline, masked to a 1.5px ring. */
-.composer-run[data-run-effect="border"] {
-  padding: 1.5px;
-  background: conic-gradient(from var(--run-angle), transparent 0 70%, var(--primary) 85%, transparent 100%);
-  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  animation: composer-run-spin 2.2s linear infinite;
 }
 @keyframes composer-run-spin {
   to { --run-angle: 360deg; }
@@ -1336,23 +1349,6 @@
   filter: blur(0.5px) saturate(1.3);
   opacity: 0.85;
   animation: composer-run-spin 4s linear infinite;
-}
-/* Comet: one bright point with a long fading tail round the outline. The
-   conic is mostly transparent, so the ring shows only where the comet is. */
-.composer-run[data-run-effect="comet"] {
-  padding: 1.5px;
-  background: conic-gradient(
-    from var(--run-angle),
-    transparent 0 62%,
-    color-mix(in oklab, var(--primary) 25%, transparent) 80%,
-    var(--primary) 97%,
-    #fff 99%,
-    transparent 100%
-  );
-  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  animation: composer-run-spin 1.8s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
 }
 /* Aurora: slow chart-hue light drifting across the card's own ground, under
    the text (z-index 0, the card's children paint after it). Faint on purpose:
@@ -1377,74 +1373,80 @@
   50% { translate: 6% -6%; rotate: 4deg; }
   100% { translate: 12% 4%; rotate: -3deg; }
 }
-/* Scan: a soft vertical beam crossing the box and back. */
-.composer-run[data-run-effect="scan"] {
+/* Spectrum: an equaliser along the bottom edge. Each bar is its own height
+   (the envelope swells toward the middle) on its own clock, in the chart hue
+   for its place across the card, and the band fades out upward. */
+.composer-run[data-run-effect="spectrum"] {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding-inline: var(--radius-composer, 1rem);
+  overflow: hidden;
+  opacity: 0.6;
+  mask-image: linear-gradient(to top, #000 30%, transparent);
+}
+.composer-run[data-run-effect="spectrum"] > i {
+  width: 3px;
+  height: calc(0.7rem + var(--e) * 1.5rem);
+  border-radius: 9999px 9999px 0 0;
+  background: linear-gradient(to top, var(--c), color-mix(in oklab, var(--c) 0%, transparent));
+  transform-origin: bottom;
+  animation: composer-eq calc(0.55s + var(--r) * 0.9s) ease-in-out calc(var(--q) * -2s) infinite alternate;
+}
+@keyframes composer-eq {
+  0% { scale: 1 0.12; }
+  40% { scale: 1 0.65; }
+  100% { scale: 1 1; }
+}
+/* Embers: sparks lifting off the bottom edge through the box, swaying as they
+   rise and burning out before the top. Each is a tall, thin track whose
+   background is the spark, so the climb is a background-position move and not
+   a layout one. */
+.composer-run[data-run-effect="embers"] {
   overflow: hidden;
 }
-.composer-run[data-run-effect="scan"]::before {
-  content: "";
+.composer-run[data-run-effect="embers"] > i {
+  --s: calc(3px + var(--r) * 4px);
   position: absolute;
   inset-block: 0;
-  width: 28%;
-  background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--primary) 12%, transparent), transparent);
-  animation: composer-scan 2.6s ease-in-out infinite alternate;
+  left: calc(2% + var(--q) * 94%);
+  width: var(--s);
+  background: radial-gradient(circle closest-side, var(--c) 20%, color-mix(in oklab, var(--c) 0%, transparent)) 50% 105% / 100% var(--s) no-repeat;
+  animation:
+    composer-ember calc(2.4s + var(--r) * 2.6s) linear calc(var(--q) * -5s) infinite,
+    composer-sway calc(1.2s + var(--q) * 1.4s) ease-in-out calc(var(--r) * -2s) infinite alternate;
 }
-@keyframes composer-scan {
-  from { left: -28%; }
-  to { left: 100%; }
+@keyframes composer-ember {
+  0% { background-position: 50% 105%; opacity: 0; }
+  12% { opacity: 0.95; }
+  70% { opacity: 0.6; }
+  100% { background-position: 50% -5%; opacity: 0; }
 }
-/* Halo: a wide accent glow under the card, breathing. Outside the box, so
-   it is a light the card stands in rather than a change to its edge. */
-.composer-run[data-run-effect="halo"] {
-  z-index: -1;
-  inset: 8% 4% -6%;
-  border-radius: inherit;
-  background: color-mix(in oklab, var(--primary) 30%, transparent);
-  filter: blur(22px);
-  animation: composer-halo 2.8s ease-in-out infinite;
+@keyframes composer-sway {
+  from { translate: -7px 0; }
+  to { translate: 7px 0; }
 }
-@keyframes composer-halo {
-  0%, 100% { opacity: 0.25; scale: 0.96; }
-  50% { opacity: 0.7; scale: 1.02; }
-}
-/* Bar: an indeterminate progress line on the bottom edge, inside the corner. */
-.composer-run[data-run-effect="bar"] {
+/* Sonar: rings leaving the send key and widening until the card's edge takes
+   them. Each is one big disc scaled up from the key, so the ring thickens as
+   it travels; three of them a third of a cycle apart keep one always in
+   flight. */
+.composer-run[data-run-effect="sonar"] {
   overflow: hidden;
 }
-.composer-run[data-run-effect="bar"]::before {
-  content: "";
+.composer-run[data-run-effect="sonar"] > i {
   position: absolute;
-  bottom: 0;
-  height: 2px;
-  width: 35%;
+  right: var(--run-pad, 1.1rem);
+  bottom: var(--run-pad, 1.1rem);
+  width: 40rem;
+  height: 40rem;
+  translate: 50% 50%;
   border-radius: 9999px;
-  background: var(--primary);
-  animation: composer-bar 1.4s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+  background: radial-gradient(circle closest-side, transparent 86%, color-mix(in oklab, var(--primary) 45%, transparent) 96%, transparent);
+  animation: composer-sonar 3.6s cubic-bezier(0.2, 0.6, 0.4, 1) calc(var(--i) * -1.2s) infinite;
 }
-@keyframes composer-bar {
-  0% { left: -35%; width: 20%; }
-  50% { width: 45%; }
-  100% { left: 100%; width: 20%; }
-}
-/* Dots: three marks in the top-right corner, a beat apart. */
-.composer-run[data-run-effect="dots"] {
-  display: flex;
-  justify-content: flex-end;
-  gap: 3px;
-  padding: 7px 10px;
-}
-.composer-run[data-run-effect="dots"] > i {
-  width: 4px;
-  height: 4px;
-  border-radius: 9999px;
-  background: var(--primary);
-  animation: composer-dot 1.2s ease-in-out infinite;
-}
-.composer-run[data-run-effect="dots"] > i:nth-child(2) { animation-delay: 0.15s; }
-.composer-run[data-run-effect="dots"] > i:nth-child(3) { animation-delay: 0.3s; }
-@keyframes composer-dot {
-  0%, 60%, 100% { opacity: 0.25; translate: 0 0; }
-  30% { opacity: 1; translate: 0 -2px; }
+@keyframes composer-sonar {
+  from { scale: 0.01; opacity: 1; }
+  to { scale: 1; opacity: 0; }
 }
 
 .composer-run[data-paused],
@@ -1455,10 +1457,46 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .composer-run,
-  .composer-run::before {
+  .composer-run::before,
+  .composer-run > i {
     animation: none;
   }
+  /* A bar with no animation is a full-height one; hold it at a rest height. */
+  .composer-run[data-run-effect="spectrum"] > i { scale: 1 0.5; }
 }
+
+/* ── Screen run effects (components/composer/run-effect.tsx) ──
+   The same pick drawn at the foot of the screen instead of (or as well as)
+   on the card: a fixed band, full width, fading out upward, behind the work
+   (z-index 0; the dock and its panels paint over it) and never over the
+   words. The drawings are the card's own — aurora's light, spectrum's bars,
+   embers' sparks — so only the frame and the fades are new here. Smoke needs
+   no rules: its band is the SmokeGlow component stretched along this edge. */
+.screen-run {
+  overflow: hidden;
+  mask-image: linear-gradient(to top, #000 55%, transparent);
+}
+/* Aurora at this width is a horizon: the light pools along the bottom and
+   thins upward, where on the card it drifted across the whole ground. */
+.screen-run[data-run-effect="aurora"] { opacity: 0.7; }
+.screen-run[data-run-effect="aurora"]::before {
+  inset: auto -10% -45% -10%;
+  height: 160%;
+  -webkit-mask-image: linear-gradient(to top, #000 45%, transparent);
+  mask-image: linear-gradient(to top, #000 45%, transparent);
+}
+/* Spectrum's bars run the full width and stand taller; the card's upward
+   fade is the band's, so the bars keep their own. */
+.screen-run[data-run-effect="spectrum"] {
+  padding-inline: 1.5rem;
+  opacity: 0.75;
+  mask-image: none;
+}
+.screen-run[data-run-effect="spectrum"] > i {
+  width: 4px;
+  height: calc(1.4rem + var(--e) * 3rem);
+}
+.screen-run[data-run-effect="embers"] { opacity: 0.85; }
 
 @keyframes harness-shimmer {
   to { background-position: 0 0; }
@@ -3153,7 +3191,7 @@ html[data-window-controls-overlay="true"] {
   @apply bg-muted/50;
 }
 .prose :where(.harness-table th) {
-  @apply text-left font-medium;
+  @apply text-start font-medium;
 }
 /* Rules stay, but weighted: the header separates firmly, rows only enough to
    track across one. Cells wrap and align to the top, so without a row line a
@@ -3593,12 +3631,27 @@ html .dv-groupview > .dv-content-container {
 
    **A group is a tray, not a label beside some tabs.** Dockview's own answer
    was a 2px underline at 60%, which on a strip of bare titles read as a stray
-   rule and said nothing about where the run ended. So the run's cells — the
-   chip's wrapper and every grouped `.dv-tab` — share one faint wash of the
-   group's colour, rounded at the two ends, concentric with the slabs inside it
-   (their round plus the 2px of air). The chip is the tray's head, a step
-   stronger; a folded group is a tray of one. Wide strips only: a phone draws
-   one tab and no chip. */
+   rule and said nothing about where the run ended. So the run — the chip and
+   every grouped tab — shares one faint wash of the group's colour, rounded at
+   the two ends. The chip is the tray's head, a step stronger; a folded group
+   is a tray of one. Wide strips only: a phone draws one tab and no chip.
+
+   **The tray stands on the tabs' line, not the cells'.** The wash used to be
+   the cells' own background, and a cell is the strip's full height: the tray
+   touched the top and bottom of the row while every tab beside it kept its air,
+   and its ends stood 2px proud of the slabs inside it. It is a `::before` on
+   each cell now, as tall as a slab (`--dock-tab-h`) and centred like one,
+   starting on the chip's edge and ending on the last tab's, so a tray and a
+   loose tab are the same height, the same round and the same 4px apart.
+
+   **And the run is one attached control, an input group.** A row of separate
+   pills on a wash still read as a label and some tabs. So inside a tray the
+   gutters go: the chip is the leading segment and each tab the next, flush,
+   square where two meet and round only at the tray's two ends, with one edge
+   around the whole and a hairline between segments, both in the group's
+   colour. A tab that is not in front is bare on the tray; the one in front
+   keeps the tab-in-front material, squared to its segment. A folded group is
+   still the chip alone, a whole pill. */
 html .tab-group-chip {
   --frame-r: calc(var(--dock-tab-h) / 2);
   display: inline-flex;
@@ -3612,9 +3665,15 @@ html .tab-group-chip {
   font-weight: 500;
   line-height: 1rem;
   white-space: nowrap;
-  color: var(--foreground);
-  background-color: color-mix(in oklab, var(--dv-tab-group-color, var(--muted-foreground)) 22%, transparent);
-  transition: background-color 150ms ease;
+  /* Positioned, so it paints over the tray's `::before` behind it. */
+  position: relative;
+  /* The tray's head, not a second slab on it, and quieter than the tabs it
+     heads: a muted name and the small dot are the only colour, and the menu
+     arrow shows only on hover, focus or touch. A tinted, bold, always-armed
+     chip pulled the eye off the tab in front. */
+  color: var(--muted-foreground);
+  background-color: transparent;
+  transition: background-color 150ms ease, color 150ms ease;
   user-select: none;
   touch-action: none;
 }
@@ -3628,38 +3687,120 @@ html .dv-tabs-container > .dv-react-part:has(> .tab-group-chip) {
 }
 html .tab-group-chip:hover,
 html .tab-group-chip[data-open] {
-  background-color: color-mix(in oklab, var(--dv-tab-group-color, var(--muted-foreground)) 32%, transparent);
+  color: var(--foreground);
+  background-color: color-mix(in oklab, var(--foreground) 6%, transparent);
 }
 
 @media (width >= 48rem) {
   html .dv-tabs-container:not(.dock-nested *) {
-    --tab-tray-r: calc(var(--dock-tab-h) / 2 + 0.125rem);
+    /* A slab's own round: the tray is a slab's height. */
+    --tab-tray-r: calc(var(--dock-tab-h) / 2);
   }
   html .dv-tabs-container:not(.dock-nested *) > .dv-react-part:has(> .tab-group-chip),
   html .dv-tabs-container:not(.dock-nested *) > .dv-tab.dv-tab--grouped:not(.dv-tab-ghost-drag) {
+    position: relative;
+    /* The group's edge and the hairline between its segments. Stated on the
+       cell, where the group's colour is in scope, and inherited by the pieces. */
+    /* Quiet on purpose: the dot carries the colour, the tray only says where
+       the run starts and ends. */
+    --tab-tray-edge: color-mix(in oklab, var(--dv-tab-group-color, var(--muted-foreground)) 14%, transparent);
     /* Over dockview's per-group tab grounds (six classes deep, all transparent
        in our theme), which would otherwise cut a hole at the tab in front. */
-    background-color: color-mix(in oklab, var(--dv-tab-group-color, var(--muted-foreground)) 10%, transparent) !important;
+    background-color: transparent !important;
+  }
+  /* The wash, one piece per cell. Every box property is stated: dockview draws
+     its own divider on `.dv-tab::before` (1px wide, full height, z-index 5).
+     z-index 0 keeps it under the slab and the chip, which are positioned and
+     later in the tree. */
+  html .dv-tabs-container:not(.dock-nested *) > .dv-react-part:has(> .tab-group-chip)::before,
+  html .dv-tabs-container:not(.dock-nested *) > .dv-tab.dv-tab--grouped:not(.dv-tab-ghost-drag)::before {
+    content: "";
+    position: absolute;
+    inset-block: calc((100% - var(--dock-tab-h)) / 2);
+    inset-inline: 0;
+    width: auto;
+    height: auto;
+    z-index: 0;
+    border-radius: 0;
+    pointer-events: none;
+    background-color: color-mix(in oklab, var(--dv-tab-group-color, var(--muted-foreground)) 4%, transparent);
+    /* The group's one edge: top and bottom on every piece, the sides on the
+       two end pieces below. */
+    border: 0 solid var(--tab-tray-edge);
+    border-block-width: 1px;
     transition: background-color 150ms ease;
   }
-  html .dv-tabs-container:not(.dock-nested *) > .dv-react-part:has(> .tab-group-chip) {
-    margin-inline-start: 0.25rem;
+  /* It starts on the chip's edge (the chip's own 2px gutter in) ... */
+  html .dv-tabs-container:not(.dock-nested *) > .dv-react-part:has(> .tab-group-chip)::before {
+    inset-inline-start: 0.125rem;
+    border-inline-start-width: 1px;
     border-start-start-radius: var(--tab-tray-r);
     border-end-start-radius: var(--tab-tray-r);
   }
-  /* The tray ends at the run's last tab — or at the chip, when the run is folded. */
-  html .dv-tabs-container:not(.dock-nested *) > .dv-react-part:has(> .tab-group-chip[data-collapsed]),
-  html .dv-tabs-container:not(.dock-nested *) > .dv-tab.dv-tab--group-last {
-    margin-inline-end: 0.25rem;
+  /* ... and ends on the last tab's — or on the chip's, when the run is folded. */
+  html .dv-tabs-container:not(.dock-nested *) > .dv-react-part:has(> .tab-group-chip[data-collapsed])::before,
+  html .dv-tabs-container:not(.dock-nested *) > .dv-tab.dv-tab--group-last:not(.dv-tab-ghost-drag)::before {
+    inset-inline-end: 0.125rem;
+    border-inline-end-width: 1px;
     border-start-end-radius: var(--tab-tray-r);
     border-end-end-radius: var(--tab-tray-r);
   }
-  html .dv-tabs-container:not(.dock-nested *) > .dv-react-part:first-child:has(> .tab-group-chip) {
-    margin-inline-start: 0;
+
+  /* ── The segments ──
+     The chip gives up its trailing gutter and corners to the first tab ... */
+  html .dv-tabs-container:not(.dock-nested *) > .dv-react-part > .tab-group-chip:not([data-collapsed]) {
+    margin-inline-end: 0;
+    border-start-end-radius: 0;
+    border-end-end-radius: 0;
   }
-  /* The tray's edges are boundaries already: no divider between the chip and
-     the first tab, nor just past the run's end. */
-  html .dv-tab.dv-tab--group-first .dock-tab:not(.dock-nested *)::before,
+  /* ... each tab gives up both, bar the last one's trailing end, which is the
+     tray's own and keeps the 2px a loose tab keeps there. The tab in the hand
+     (`dv-tab-ghost-drag`) stays a whole pill. */
+  html .dv-tabs-container:not(.dock-nested *) > .dv-tab.dv-tab--grouped:not(.dv-tab-ghost-drag) .dock-tab {
+    margin-inline: 0;
+    border-radius: 0;
+  }
+  html .dv-tabs-container:not(.dock-nested *) > .dv-tab.dv-tab--group-last:not(.dv-tab-ghost-drag) .dock-tab {
+    margin-inline-end: 0.125rem;
+    border-start-end-radius: var(--frame-r);
+    border-end-end-radius: var(--frame-r);
+  }
+  /* The hairline between two segments, on the tab's leading edge. The flush
+     layout's own short divider is this same pseudo-element, restated here in
+     full. Opacity is left alone, so that layout's rules hiding it beside a
+     hovered or selected tab still apply. */
+  html .dv-tabs-container:not(.dock-nested *) > .dv-tab.dv-tab--grouped:not(.dv-tab-ghost-drag) .dock-tab::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    border-radius: 0;
+    background-color: color-mix(in oklab, var(--foreground) 8%, transparent);
+    pointer-events: none;
+    transition: opacity 120ms ease;
+  }
+  /* None where an edge is drawn already: after the chip (a step of tint), and
+     either side of the tab in front (its own ring). */
+  html .dv-tabs-container:not(.dock-nested *) > .dv-tab.dv-tab--grouped.dv-tab--group-first:not(.dv-tab-ghost-drag) .dock-tab::before,
+  html .dv-tabs-container:not(.dock-nested *) > .dv-tab.dv-tab--grouped.dv-active-tab:not(.dv-tab-ghost-drag) .dock-tab::before,
+  html .dv-tabs-container:not(.dock-nested *) > .dv-tab.dv-active-tab + .dv-tab.dv-tab--grouped:not(.dv-tab-ghost-drag) .dock-tab::before {
+    opacity: 0;
+  }
+  /* A segment that is not in front is bare on the tray. The inset layout gives
+     every resting tab a wash and a ring of its own, and two rings side by side
+     are a 2px line; the flush layout's tabs are bare already, so this is the
+     inset layout's alone and leaves that one's middle weight be. */
+  html[data-sidebar-layout="inset"] .dv-tabs-container:not(.dock-nested *) > .dv-tab.dv-tab--grouped:not(.dv-tab-ghost-drag) .dock-tab:not([data-active]) {
+    background-color: transparent;
+    box-shadow: none;
+  }
+  html[data-sidebar-layout="inset"] .dv-tabs-container:not(.dock-nested *) > .dv-tab.dv-tab--grouped:not(.dv-tab-ghost-drag) .dock-tab:not([data-active]):hover {
+    background-color: color-mix(in oklab, var(--foreground) 8%, transparent);
+  }
+
+  /* Just past the run's end the tray's edge is the boundary: no divider there. */
   html .dv-tab.dv-tab--group-last + .dv-tab .dock-tab:not(.dock-nested *)::before,
   html .dv-tab.dv-tab--group-collapsed + .dv-tab .dock-tab:not(.dock-nested *)::before,
   html .dv-react-part:has(> .tab-group-chip) + .dv-tab .dock-tab:not(.dock-nested *)::before {
@@ -3680,6 +3821,7 @@ html .dv-tab-group-chip-continuation {
    ground, edge and lift — with the group's name as a small lead-in and the
    tab's title after it, at a tab's width. */
 html .tab-group-chip[data-front]:not(.dock-nested *) {
+  color: var(--foreground);
   background-color: var(--background);
   box-shadow:
     inset 0 0 0 1px color-mix(in oklab, var(--foreground) var(--app-edge), transparent),
@@ -3695,15 +3837,12 @@ html .tab-group-chip-name {
   flex: none;
   max-width: 7rem;
   font-size: var(--text-xs);
-  font-weight: 600;
-  color: color-mix(in oklab, var(--dv-tab-group-color, var(--muted-foreground)) 55%, var(--foreground));
+  font-weight: 500;
+  color: var(--muted-foreground);
 }
 html .tab-group-chip-front {
   min-width: 0;
   font-weight: 500;
-}
-html .tab-group-chip[data-front] .tab-group-chip-arrow {
-  border-inline-start-color: color-mix(in oklab, var(--foreground) var(--app-edge), transparent);
 }
 
 /* The menu's mark for the tab in front: the group's colour, as a dot. */
@@ -3728,18 +3867,19 @@ html .tab-group-chip-label {
   gap: 0.375rem;
   min-width: 0;
   max-width: 14rem;
-  padding-inline: calc(var(--frame-r) - 7px) 0.375rem;
+  /* A tab's own leading inset (`--tab-pad`), so the dot stands where a tab's mark does. */
+  padding-inline: calc(var(--frame-r) - 6px) 0.125rem;
+  font-weight: 500;
   border-start-end-radius: 0 !important;
   border-end-end-radius: 0 !important;
 }
 html .tab-group-chip-untitled {
-  color: var(--muted-foreground);
-  font-style: italic;
+  color: color-mix(in oklab, var(--muted-foreground) 75%, transparent);
 }
 html .tab-group-chip-dot {
   flex: none;
-  width: 0.5rem;
-  height: 0.5rem;
+  width: 0.375rem;
+  height: 0.375rem;
   border-radius: 9999px;
   background-color: var(--dv-tab-group-color, var(--muted-foreground));
 }
@@ -3751,28 +3891,40 @@ html .tab-group-chip-count {
   line-height: 0.875rem;
   font-variant-numeric: tabular-nums;
   text-align: center;
-  background-color: color-mix(in oklab, var(--foreground) 10%, transparent);
+  background-color: color-mix(in oklab, var(--foreground) 7%, transparent);
 }
+/* A round icon button inside the pill's end, the size and inset of a tab's
+   own ✕, rather than a full-height block cut off by a hairline. */
 html .tab-group-chip-arrow {
+  --chip-arrow: 1.25rem;
   justify-content: center;
-  /* The round end of the pill: as wide as the corner is deep, so the chevron
-     sits in its centre the way a tab's ✕ sits in its `--frame-p` inset. */
-  width: max(1.5rem, var(--frame-r));
-  padding-inline-end: 0.125rem;
+  align-self: center;
+  flex: none;
+  width: var(--chip-arrow);
+  height: var(--chip-arrow);
+  margin-inline: 0.125rem calc((var(--dock-tab-h) - var(--chip-arrow)) / 2);
+  border-radius: 9999px !important;
   color: var(--muted-foreground);
-  border-start-start-radius: 0 !important;
-  border-end-start-radius: 0 !important;
-  border-inline-start: 1px solid color-mix(in oklab, var(--dv-tab-group-color, var(--border)) 35%, transparent);
-  transition: color 150ms ease, background-color 150ms ease;
+  opacity: 0;
+  transition: color 150ms ease, background-color 150ms ease, opacity 150ms ease;
+}
+html .tab-group-chip:hover .tab-group-chip-arrow,
+html .tab-group-chip:focus-within .tab-group-chip-arrow,
+html .tab-group-chip[data-open] .tab-group-chip-arrow {
+  opacity: 1;
 }
 html .tab-group-chip-arrow:hover,
 html .tab-group-chip[data-open] .tab-group-chip-arrow {
   color: var(--foreground);
-  background-color: color-mix(in oklab, var(--foreground) 6%, transparent);
+  background-color: color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+html .tab-group-chip-arrow:focus-visible {
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 70%, transparent) !important;
 }
 @media (pointer: coarse) {
   html .tab-group-chip-arrow {
-    width: max(2rem, var(--frame-r));
+    --chip-arrow: 1.75rem;
+    opacity: 1;
   }
 }
 
@@ -3890,7 +4042,11 @@ html .dock-nested .dock-tab[data-active] {
 html .dock-nested .dv-groupview.dv-groupview-edge > .dv-tabs-and-actions-container {
   padding: 4px 0;
   border-bottom: 0;
-  border-right: 1px solid var(--border);
+  /* No rule on the rail's inner edge. The panes beside it are floating cards
+     with their own border and a gutter either side, so a hairline here was a
+     second edge for a surface that already has one - the same reason the
+     outer strip draws no line under its tabs. */
+  border-right: 0;
 }
 
 /* The strip's actions box is `height: 100%` so a horizontal strip's + is
@@ -3955,8 +4111,8 @@ html .dv-tab {
 
      The ceiling gives a thread's name room to distinguish it from the next:
      two names truncated to the same few words are two identical tabs. Keep it
-     at 18rem, wide enough for the paired agent and project marks plus a useful
-     slice of the title, without making the strip scroll sooner than needed.
+     at 18rem, wide enough for the mark plus a useful slice of the title,
+     without making the strip scroll sooner than needed.
 
      **Tabs share the strip down to a floor, then it scrolls.** Up to 18rem
      each, every tab shrinks evenly to fit; at 9rem (enough of a title to tell
@@ -4363,6 +4519,10 @@ html .dock-tab {
      three circles read as a different kind of control. */
   --frame-r: calc(var(--dock-tab-h) / 2);
   --frame-p: calc((var(--dock-tab-h) - var(--dock-control-h)) / 2);
+  /* The content's inset, the same at both ends: the round less 6px, which is
+     12px on a two-row tab and 10px on a one-row one. Read off the round so a
+     taller slab keeps its content clear of a deeper curve. */
+  --tab-pad: calc(var(--frame-r) - 6px);
   border-radius: var(--frame-r);
   background-color: transparent;
 }
@@ -5275,8 +5435,8 @@ html[data-sidebar-layout="inset"] .dv-render-overlay:not(.dock-nested *) {
   padding-right: env(safe-area-inset-right, 0px);
 }
 
-/* A pinned tab asked to go somewhere: it stays, the place opens beside it, and
-   the pin says why with one pulse (`flashPin` in `dock.tsx`). */
+/* A pinned tab asked to go somewhere: it stays, the place opens in a new tab
+   at the end of the strip, and the pin says why with one pulse (`flashPin`). */
 @keyframes tab-pin-flash {
   0%,
   100% {

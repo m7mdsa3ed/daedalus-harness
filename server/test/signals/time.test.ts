@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cronDue, nextCronTime, parseCron } from "../../src/signals/cron.js";
+import { cronDue, jitterOffset, nextCronTime, parseCron } from "../../src/signals/cron.js";
 import { validateDefinition } from "../../src/signals/validate.js";
 import { zonedTimeToUtc } from "../../src/signals/calendar.js";
 import { MemoryStore } from "../../src/signals/memoryStore.js";
@@ -47,6 +47,52 @@ test("cron catchup: absent runs any missed minute, once within a week, none only
   const now = cairo("2026-11-10", "12:00");
   assert.equal(cronDue(monthly, lastRun, now, TZ), true, "absent: still due");
   assert.equal(cronDue(monthly, lastRun, now, TZ, "once"), false, "once: older than a week is dropped");
+});
+
+test("cron jitter: a slot lands once, at a random minute inside the span, and not before", () => {
+  const jitter = { minutes: 60, seed: "sg1:daily" };
+  const slot = cairo("2026-12-01", "12:00");
+  const offset = jitterOffset(slot, jitter);
+  assert.ok(offset >= 0 && offset < 60, `offset ${offset} inside 0..59`);
+  assert.equal(jitterOffset(slot, jitter), offset, "the same slot keeps the offset it drew, through every pass and a restart");
+  const lands = slot + offset * 60_000;
+
+  // Nothing fires on the cron's own minute when the offset is later.
+  assert.equal(cronDue("0 12 * * *", cairo("2026-12-01", "11:00"), slot, TZ, undefined, jitter), offset === 0);
+  assert.equal(cronDue("0 12 * * *", cairo("2026-12-01", "11:00"), lands, TZ, undefined, jitter), true, "due when the slot lands");
+  assert.equal(cronDue("0 12 * * *", lands, lands + 5 * 60_000, TZ, undefined, jitter), false, "once, not every tick after");
+  assert.equal(cronDue("0 12 * * *", cairo("2026-12-01", "12:59"), cairo("2026-12-01", "13:00"), TZ, undefined, jitter), false, "the next day is a new slot");
+  // A late slot is late by the same test without jitter: catchup none still drops an hour.
+  assert.equal(cronDue("0 12 * * *", null, lands + 3_600_000, TZ, "none", jitter), false);
+  // A different seed draws independently.
+  const other = jitterOffset(slot, { minutes: 60, seed: "sg2:daily" });
+  assert.ok(other >= 0 && other < 60);
+});
+
+test("cron jitter: every occurrence draws its own minute, not one per day or per run", () => {
+  const jitter = { minutes: 120, seed: "sg1:daily" };
+  // Twenty consecutive days of one daily slot: each is a fresh draw, so the
+  // sequence moves instead of repeating whatever the day hashed to.
+  const days = Array.from({ length: 20 }, (_, i) => jitterOffset(cairo(`2026-12-${String(i + 1).padStart(2, "0")}`, "12:00"), jitter));
+  assert.ok(days.every((d) => d >= 0 && d < 120));
+  assert.ok(new Set(days).size >= 10, `20 days inside a 120-minute span should spread out, got ${JSON.stringify(days)}`);
+  assert.ok(new Set(days).size > 1, "not the same minute every day");
+  // Every minute of the span is reachable, so the span really is the window.
+  const seen = new Set(Array.from({ length: 200 }, (_, i) => jitterOffset(cairo("2027-01-01", "12:00") + i * 86_400_000, jitter)));
+  assert.ok(seen.size >= 60, `a 120-minute span over 200 days should cover most of it, covered ${seen.size}`);
+});
+
+test("cron jitter: a span outside 1..1440 minutes is refused", () => {
+  const definition = (jitterMinutes: unknown): SignalDefinition =>
+    ({
+      triggers: [{ id: "daily", type: "schedule", cron: "0 12 * * *", jitterMinutes }],
+      nodes: [{ id: "done", type: "end", config: {} }],
+      edges: [],
+    }) as unknown as SignalDefinition;
+  assert.deepEqual(validateDefinition(definition(60)).filter((i) => i.level === "error"), []);
+  assert.equal(validateDefinition(definition(0)).some((i) => /jitterMinutes/.test(i.message)), true);
+  assert.equal(validateDefinition(definition(1441)).some((i) => /jitterMinutes/.test(i.message)), true);
+  assert.equal(validateDefinition(definition(1.5)).some((i) => /jitterMinutes/.test(i.message)), true);
 });
 
 test("schedule triggers validate their cron expression", () => {

@@ -12,6 +12,7 @@ import {
   type PausedNotification,
   type RetryNotification,
 } from "../../src/hold.js";
+import { connectLocal } from "../../src/local.js";
 import type { UpdateParams } from "../../src/types.js";
 
 export function testEnv(overrides: Partial<AgentEnv> = {}): AgentEnv {
@@ -27,6 +28,7 @@ export function testEnv(overrides: Partial<AgentEnv> = {}): AgentEnv {
     modelWindows: {},
     modelModalities: {},
     modelRoles: [],
+    models: [],
     personaFile: null,
     /* Off by default in tests: the scan walks to the filesystem root and reads
        the *real* ~/.claude/CLAUDE.md, so leaving it on would make every prompt
@@ -229,43 +231,19 @@ export function makeClient(options: ClientOptions = {}): { app: acp.ClientApp; h
   return { app, harness };
 }
 
-/* The kinds the SDK's closed SessionUpdate union does not carry. The RFD's
-   `subagent_update` is in it and travels on `session/update` itself. */
-const RFD_KINDS = new Set(["_daedalus/subagent_usage", "_daedalus/model_call"]);
-
-/* Connects agent and client over message streams with the same re-addressing
-   the server's `agentStream` does: the SDK's SessionUpdateRouter validates
-   every `session/update` against its closed union before any handler, so the
-   harness's own kinds (`_daedalus/subagent_usage`, `_daedalus/model_call` —
-   one per model call on every turn) have to travel under a private method name. Direct `connectWith`
-   composition offers no seam for that — this is the seam. */
+/* Connects agent and client in-process with the same re-addressing the
+   server's `agentStream` does — the seam lives in `src/local.ts`, which the
+   CLI runs on too. */
 export async function connectPair(
   agent: acp.AgentApp,
   client: acp.ClientApp,
   op: (ctx: acp.ClientContext) => Promise<void>,
 ): Promise<void> {
-  const readdress = (msg: unknown): unknown => {
-    const m = msg as { method?: string; params?: { update?: { sessionUpdate?: string } } };
-    if (
-      m?.method === "session/update" &&
-      m.params?.update?.sessionUpdate &&
-      RFD_KINDS.has(m.params.update.sessionUpdate)
-    ) {
-      return { ...m, method: "_daedalus/subagent_update" };
-    }
-    return msg;
-  };
-  const a2c = new TransformStream<unknown, unknown>({
-    transform: (msg, controller) => controller.enqueue(readdress(msg)),
-  });
-  const c2a = new TransformStream<unknown, unknown>();
-  const agentConn = agent.connect({ writable: a2c.writable, readable: c2a.readable } as acp.Stream);
-  const clientConn = client.connect({ writable: c2a.writable, readable: a2c.readable } as acp.Stream);
+  const pair = connectLocal(agent, client);
   try {
-    await op(clientConn.agent);
+    await op(pair.agent);
   } finally {
-    clientConn.close();
-    agentConn.close();
+    pair.close();
   }
 }
 

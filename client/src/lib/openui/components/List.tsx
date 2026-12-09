@@ -26,6 +26,7 @@ import { z } from "zod/v4"
 import { ArrowRight, ArrowUpRight, Check, Circle, Loader, Minus, TriangleAlert, X, type LucideIcon } from "lucide-react"
 import { defineComponent } from "@openuidev/react-lang"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 import { BODY, Box, CodeWell, LIST_ROW, META, TONE_TEXT, ToneChip, TONES } from "@/lib/openui/kit"
 import { LinkAnchor, linkTarget, RichText } from "@/lib/openui/rich-text"
 
@@ -33,13 +34,13 @@ type Tone = (typeof TONES)[number]
 
 /** The status words drawn as a glyph, and the tone each implies when the
     model gave none. `dim` is work that no longer asks to be read. */
-const GLYPHS: Record<string, { Icon: LucideIcon; tone: Tone; spin?: boolean; dim?: boolean }> = {}
+const GLYPHS: Record<string, { Icon: LucideIcon; tone: Tone; spin?: boolean; dim?: boolean; flip?: boolean }> = {}
 for (const [words, glyph] of [
   [["done", "pass", "passed", "ok", "yes", "success", "complete", "completed", "fixed"], { Icon: Check, tone: "success", dim: true }],
   [["fail", "failed", "error", "no", "blocked", "broken"], { Icon: X, tone: "error" }],
   [["warn", "warning", "partial", "flaky"], { Icon: TriangleAlert, tone: "warn" }],
   [["running"], { Icon: Loader, tone: "info", spin: true }],
-  [["active", "in progress", "doing", "next"], { Icon: ArrowRight, tone: "info" }],
+  [["active", "in progress", "doing", "next"], { Icon: ArrowRight, tone: "info", flip: true }],
   [["pending", "todo", "to do", "queued"], { Icon: Circle, tone: "neutral" }],
   [["skip", "skipped", "n/a"], { Icon: Minus, tone: "neutral", dim: true }],
 ] as const)
@@ -87,7 +88,7 @@ export const List = defineComponent({
               ) : glyph ? (
                 <glyph.Icon
                   aria-hidden
-                  className={cn("mt-[0.2em] size-4 shrink-0", TONE_TEXT[tone ?? "neutral"], glyph.spin && "motion-safe:animate-spin")}
+                  className={cn("mt-[0.2em] size-4 shrink-0", TONE_TEXT[tone ?? "neutral"], glyph.spin && "motion-safe:animate-spin", glyph.flip && "rtl:-scale-x-100")}
                   strokeWidth={2.5}
                 />
               ) : props.numbered ? (
@@ -97,7 +98,7 @@ export const List = defineComponent({
               ) : (
                 <span aria-hidden className="mt-[0.6em] size-1 shrink-0 rounded-full bg-muted-foreground/60" />
               )}
-              <div className="min-w-0 flex-1 space-y-0.5">
+              <div dir={dominantTextDir(item.text)} className="min-w-0 flex-1 space-y-0.5">
                 <span className={cn(BODY, "flex min-w-0 flex-wrap items-baseline gap-x-2", rich && "font-medium", glyph?.dim && "text-muted-foreground")}>
                   {glyph && <span className="sr-only">{item.state}: </span>}
                   {url ? (
@@ -109,11 +110,11 @@ export const List = defineComponent({
                       <RichText text={item.text} />
                     </span>
                   )}
-                  {url && <ArrowUpRight aria-hidden className="size-3 shrink-0 text-muted-foreground" />}
+                  {url && <ArrowUpRight aria-hidden className="size-3 shrink-0 text-muted-foreground rtl:-scale-x-100" />}
                   {item.state && !glyph && <ToneChip text={item.state} tone={tone} />}
                 </span>
                 {item.meta && (
-                  <span className={cn(META, "block text-pretty")}>
+                  <span dir={dominantTextDir(item.meta)} className={cn(META, "block text-pretty")}>
                     <RichText text={item.meta} />
                   </span>
                 )}

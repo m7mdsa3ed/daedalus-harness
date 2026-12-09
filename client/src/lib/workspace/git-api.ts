@@ -94,6 +94,8 @@ export interface GitRepo {
   branch: string | null
   /** A linked worktree (`git worktree add`), not a main checkout. */
   worktree: boolean
+  /** Uncommitted tracked changes against HEAD. Absent from an older server. */
+  changes?: { files: number; additions: number; deletions: number }
 }
 
 /** Every repository this project can see, the project's own first. */

@@ -6,8 +6,11 @@
    select, and that is the caller's business, not the row's. */
 import type * as acp from "@daedalus/acp"
 import * as React from "react"
-import { CheckIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from "lucide-react"
+import { CheckIcon, ChevronsUpDownIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import {
+  Panel,
+  PanelContent,
   PanelItem,
   PanelNote,
   PanelRow,
@@ -16,6 +19,7 @@ import {
   PanelSeparator,
   PanelSkeletonRow,
   PanelSubmenu,
+  PanelTrigger,
   panelFilter,
   usePanel,
 } from "@/components/ui/panel"
@@ -191,22 +195,24 @@ export function CostNote({ cost }: { cost?: ConfigCost }) {
   )
 }
 
-export function MenuRow({
+/** The choices of one pick, filed under their group headings — the body of a
+    composer submenu, and of a standalone `ChoicePanel`. `onPicked` runs
+    first, so the caller leaves the view (back, or close) before the value moves. */
+export function ChoiceList({
   label,
   value,
   choices,
   onSelect,
-  add,
-  cost,
-}: ChoicePick) {
-  const panel = usePanel()
-  const current = choices.find((choice) => choice.value === value)
-  const [query, setQuery] = React.useState("")
-  const searchable = choices.length > SEARCH_THRESHOLD
-  const shown = searchable ? menuFilter(choices, query) : choices
-
-  const sections = groupChoices(shown)
-
+  onPicked,
+}: {
+  label: string
+  value: string
+  /** Already filtered by the caller's search box. */
+  choices: Choice[]
+  onSelect: (value: string) => void
+  onPicked?: () => void
+}) {
+  const sections = groupChoices(choices)
   const renderChoice = (choice: Choice) => (
     <PanelRow
       key={choice.value}
@@ -230,11 +236,40 @@ export function MenuRow({
       }
       selected={choice.value === value}
       onSelect={() => {
-        panel?.back()
+        onPicked?.()
         if (choice.value && choice.value !== value) onSelect(choice.value)
       }}
     />
   )
+  return (
+    <>
+      <div role="radiogroup" aria-label={label}>
+        {sections.map((section) => (
+          <PanelSection key={section.group ?? "ungrouped"} label={section.group}>
+            {section.choices.map(renderChoice)}
+          </PanelSection>
+        ))}
+      </div>
+      {/* Absence is said, because a filter that matches nothing and a
+          catalog that is empty look identical as a blank view. */}
+      {choices.length === 0 && <PanelNote>No match</PanelNote>}
+    </>
+  )
+}
+
+export function MenuRow({
+  label,
+  value,
+  choices,
+  onSelect,
+  add,
+  cost,
+}: ChoicePick) {
+  const panel = usePanel()
+  const current = choices.find((choice) => choice.value === value)
+  const [query, setQuery] = React.useState("")
+  const searchable = choices.length > SEARCH_THRESHOLD
+  const shown = searchable ? menuFilter(choices, query) : choices
 
   return (
     <PanelSubmenu
@@ -252,18 +287,65 @@ export function MenuRow({
       search={searchable ? { label, value: query, onChange: setQuery } : undefined}
     >
       <CostNote cost={cost} />
-      <div role="radiogroup" aria-label={label}>
-        {sections.map((section) => (
-          <PanelSection key={section.group ?? "ungrouped"} label={section.group}>
-            {section.choices.map(renderChoice)}
-          </PanelSection>
-        ))}
-      </div>
-      {/* Absence is said, because a filter that matches nothing and a
-          catalog that is empty look identical as a blank view. */}
-      {shown.length === 0 && <PanelNote>No match</PanelNote>}
+      <ChoiceList label={label} value={value} choices={shown} onSelect={onSelect} onPicked={() => panel?.back()} />
       {add && <ConfigAddRow add={add} />}
     </PanelSubmenu>
+  )
+}
+
+/**
+ * One pick as its own panel, for a form rather than the composer's menu: a
+ * field-shaped trigger naming the current choice, opening the same grouped,
+ * searchable list `MenuRow` draws as a submenu. Picking closes it.
+ */
+export function ChoicePanel({
+  label,
+  value,
+  choices,
+  onSelect,
+  placeholder,
+  className,
+}: Pick<ChoicePick, "label" | "value" | "choices" | "onSelect"> & {
+  /** The trigger's words when nothing listed is the value. */
+  placeholder?: string
+  className?: string
+}) {
+  const [open, setOpen] = React.useState(false)
+  const [query, setQuery] = React.useState("")
+  React.useEffect(() => {
+    if (!open) setQuery("")
+  }, [open])
+  const current = choices.find((choice) => choice.value === value)
+  const searchable = choices.length > SEARCH_THRESHOLD
+  const shown = searchable ? menuFilter(choices, query) : choices
+  return (
+    <Panel open={open} onOpenChange={setOpen}>
+      <PanelTrigger
+        render={
+          <Button
+            variant="outline"
+            className={cn("w-full justify-start gap-2 px-3 font-normal", className)}
+            aria-label={label}
+            title={current?.name ?? placeholder}
+          >
+            {current?.icon}
+            <span className={cn("min-w-0 flex-1 truncate text-start", !current && "text-muted-foreground")}>
+              {current?.name ?? placeholder ?? label}
+            </span>
+            <ChevronsUpDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          </Button>
+        }
+      />
+      <PanelContent
+        align="start"
+        sideOffset={6}
+        aria-label={label}
+        className="w-[min(20rem,calc(100vw-2rem))]"
+        search={searchable ? { label, value: query, onChange: setQuery } : undefined}
+      >
+        <ChoiceList label={label} value={value} choices={shown} onSelect={onSelect} onPicked={() => setOpen(false)} />
+      </PanelContent>
+    </Panel>
   )
 }
 

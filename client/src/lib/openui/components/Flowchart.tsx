@@ -7,6 +7,7 @@ import { z } from "zod/v4"
 import { Maximize2 } from "lucide-react"
 import { defineComponent } from "@openuidev/react-lang"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 import { Button as UiButton } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { VIEWER } from "@/components/ui/responsive-dialog"
@@ -61,7 +62,7 @@ function GraphFigure({ props }: { props: z.infer<typeof graphProps> }) {
         <div className="relative rounded-md">
           <InteractiveFlowchart {...chart} />
           <DialogTrigger
-            render={<UiButton type="button" variant="outline" size="icon-sm" title="Full screen" className="absolute top-2 right-2 z-10 bg-background" />}
+            render={<UiButton type="button" variant="outline" size="icon-sm" title="Full screen" className="absolute top-2 end-2 z-10 bg-background" />}
           >
             <Maximize2 aria-hidden />
             <span className="sr-only">Full screen</span>
@@ -72,8 +73,8 @@ function GraphFigure({ props }: { props: z.infer<typeof graphProps> }) {
           <InteractiveFlowchart {...chart} fill />
         </DialogContent>
       </Dialog>
-      {props.caption && <p className={cn(META, "text-pretty px-1")}>{props.caption}</p>}
-      <p className={cn(META, "text-pretty px-1")}>
+      {props.caption && <p dir={dominantTextDir(props.caption)} className={cn(META, "text-pretty px-1")}>{props.caption}</p>}
+      <p dir={dominantTextDir("Open full screen to move, connect or delete nodes. Drag nodes to move them.")} className={cn(META, "text-pretty px-1")}>
         {coarse
           ? "Open full screen to move, connect or delete nodes."
           : "Drag nodes to move them, or from a node's dot to connect. Delete removes the selection; the reset button restores the layout."}

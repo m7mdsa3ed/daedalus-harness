@@ -1,7 +1,7 @@
 # Plan: prewarm a draft's agent process, hand it over at create
 
 Status: **shipped** (steps 0-5, and 6 in part): `server/src/prewarm.ts` (the
-registry: `specKeyFor`, `claim`, `drop`, `sweepPrewarm`, `prewarmEnabled`),
+registry: `specKeyFor`, `claim`, `drop`, `sweepPrewarm`, `drainPrewarm`),
 `server/src/routes/prewarm.ts` (`POST /api/prewarm`, `DELETE /api/prewarm/:id`, feature
 `draftPrewarm` in `server/src/compat.ts`, wired in `index.ts`), the claim in
 `SessionManager.start` (`takePrewarmed`, `server/src/sessions.ts:1749`) and the rowless gateway
@@ -171,9 +171,12 @@ the process never learned it.
   Never trusted — the TTL is the guarantee, and this is only promptness.
 - **Process exits on its own**: the entry goes with it, as `AcpPool.adopt`'s `forget` does.
 - **Server restart**: the registry is in memory and dies with the process. A hosted host that
-  outlives the restart is *not* adopted by boot adoption, because there is no row naming it —
-  which is why **prewarm is gated off under `DAEDALUS_SANDBOX=hosted` in v1**. `direct` is the
-  default, and a leftover direct child dies with its parent.
+  outlives the restart is *not* adopted by boot adoption, because there is no row naming it.
+  v1 gated prewarm off under `DAEDALUS_SANDBOX=hosted` for that reason; it is now on in both
+  modes. A warm connection holds back its `agent_processes` row (`holdRow`) until `claim`
+  releases it, shutdown kills every unclaimed entry (`drainPrewarm`), and anything that escapes
+  (a crash, a boot still in its handshake) is a host with no saved state, which boot's reconcile
+  ends. A leftover direct child dies with its parent, as before.
 - **Claimed but create fails**: `start`'s existing `catch` retires the process and deletes the
   row (`server/src/sessions.ts:1837-1845`). A warm process is not special there.
 

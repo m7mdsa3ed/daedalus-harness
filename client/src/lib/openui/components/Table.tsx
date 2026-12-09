@@ -35,6 +35,7 @@ import { z } from "zod/v4"
 import { Check, Minus, X } from "lucide-react"
 import { defineComponent } from "@openuidev/react-lang"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 import { Table as UiTable, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { BODY, Box, CELL_STATES, LABEL, PAD_ROW, readStateCell, readVerdict, RecordList, TITLE, ToneChip, VERDICT_STATE } from "@/lib/openui/kit"
 import { plainText, RichText } from "@/lib/openui/rich-text"
@@ -69,7 +70,7 @@ function VerdictCell({ raw }: { raw: string | undefined }) {
       )}
       <span className="sr-only">{word}</span>
       {note && (
-        <span className={cn("min-w-0", state === "na" && "text-muted-foreground")}>
+        <span dir={dominantTextDir(note)} className={cn("min-w-0", state === "na" && "text-muted-foreground")}>
           <RichText text={note} />
         </span>
       )}
@@ -88,14 +89,15 @@ function chipOf(raw: string | undefined, tones?: boolean) {
     the chip's width. A cell that is only a chip is that chip and nothing else. */
 function ToneCell({ raw, tones, verdicts }: { raw: string | undefined; tones?: boolean; verdicts?: boolean }) {
   if (verdicts) return <VerdictCell raw={raw} />
-  const { note } = readStateCell(raw)
   const chip = chipOf(raw, tones)
-  if (!chip) return <RichText text={note} />
+  // Unchipped, the leading word is part of the text: `yes` alone is the whole cell.
+  if (!chip) return <RichText text={(raw ?? "").trim()} />
+  const { note } = readStateCell(raw)
   if (!note) return <ToneChip text={chip.word} tone={chip.tone} />
   return (
     <span className="flex min-w-0 flex-col items-start gap-1">
       <ToneChip text={chip.word} tone={chip.tone} />
-      <span className="min-w-0">
+      <span dir={dominantTextDir(note)} className="min-w-0">
         <RichText text={note} />
       </span>
     </span>
@@ -105,8 +107,8 @@ function ToneCell({ raw, tones, verdicts }: { raw: string | undefined; tones?: b
 /** Whether the block shape stacks a value under its label instead of putting it
     at the end of the label's line: a sentence of prose, or the note under a
     verdict's glyph. A word, or a verdict with nothing after it, stays inline. */
-function isParagraph(raw: string | undefined, verdicts?: boolean) {
-  const { note } = verdicts ? readVerdict(raw) : readStateCell(raw)
+function isParagraph(raw: string | undefined, tones?: boolean, verdicts?: boolean) {
+  const { note } = verdicts ? readVerdict(raw) : tones ? readStateCell(raw) : { note: (raw ?? "").trim() }
   return plainText(note).length > INLINE_MAX
 }
 
@@ -146,6 +148,19 @@ function columnWidths(columns: string[], rows: string[][]) {
   return weights.map((weight) => `${((weight / total) * 100).toFixed(2)}%`)
 }
 
+/** The name column's floor, in `ch`. A percentage share is relative to prose
+    columns that can be ten times longer, which squeezed "Cost to build" to one
+    word per line. So the column is held at its longest single word, and at its
+    longest name up to `NAME_MAX` past that, so a short name stays on one line
+    and a long one wraps at phrase width instead of word width. */
+const NAME_MAX = 16
+function nameFloor(column: string, rows: string[][]) {
+  const names = [column, ...rows.map((row) => row[0] ?? "")].map((name) => plainText(name.trim()))
+  const longestWord = Math.max(0, ...names.flatMap((name) => name.split(/\s+/)).map((word) => word.length))
+  const longestName = Math.max(0, ...names.map((name) => name.length))
+  return Math.max(longestWord, Math.min(longestName, NAME_MAX)) + 1
+}
+
 export const Table = defineComponent({
   name: "Table",
   description: "A grid of text cells. `columns` names the headings and each entry of `rows` is one row. `tones: true` draws a cell that opens with a state word (yes, no, partial, n/a, pass, fail, warn, blocked, done, running, skip, pending) as a coloured chip with the rest of the cell after it.",
@@ -170,6 +185,7 @@ export const Table = defineComponent({
     // them would put a column label above every row for nothing.
     const stacked = props.columns.length > 2
     const widths = columnWidths(props.columns, props.rows)
+    const nameMin = `${nameFloor(props.columns[0] ?? "", props.rows)}ch`
     return (
       <Box>
         {/* Narrow: one block per row. The name is the block's head, and a column
@@ -183,17 +199,27 @@ export const Table = defineComponent({
                 .slice(1)
                 .filter((fact) => fact.value !== "")
               return (
-                <li key={rowIndex} className={cn("min-w-0 space-y-1.5", PAD_ROW)}>
-                  <p className={cn(TITLE, muted && "text-muted-foreground")}>
+                /* The grid's name rail, turned on its side: the row's name is a
+                   tinted strip over its facts, so a block reads as one row. */
+                <li key={rowIndex} className="min-w-0">
+                  <p
+                    dir={dominantTextDir((row[0] ?? "").trim())}
+                    className={cn(
+                      TITLE,
+                      "bg-wash/60 font-medium",
+                      PAD_ROW,
+                      muted && "text-muted-foreground"
+                    )}
+                  >
                     {(row[0] ?? "").trim() ? <ToneCell raw={row[0]} tones={props.tones} verdicts={props.verdicts} /> : "–"}
                   </p>
                   {facts.length > 0 && (
-                    <dl className="min-w-0 space-y-1">
+                    <dl className={cn("min-w-0 space-y-2.5", PAD_ROW, "py-3")}>
                       {facts.map((fact) => {
                         /* A word sits at the end of its label's line; a
                            paragraph goes under the label at the label's own
                            left edge (the doc comment's whole argument). */
-                        const block = isParagraph(fact.value, props.verdicts)
+                        const block = isParagraph(fact.value, props.tones, props.verdicts)
                         return (
                           <div
                             key={fact.index}
@@ -202,11 +228,13 @@ export const Table = defineComponent({
                               block ? "flex flex-col gap-0.5" : "flex flex-wrap items-baseline justify-between gap-x-3"
                             )}
                           >
-                            <dt className={cn(LABEL, "min-w-0")}>{fact.column}</dt>
+                            <dt dir={dominantTextDir(fact.column)} className={cn(LABEL, "min-w-0 font-normal text-muted-foreground/80")}>{fact.column}</dt>
                             <dd
+                              dir={numeric[fact.index] && !block ? "ltr" : dominantTextDir(fact.value)}
                               className={cn(
                                 BODY,
                                 "min-w-0",
+                                !muted && "text-foreground/85",
                                 block
                                   ? "text-start"
                                   : cn(
@@ -249,7 +277,15 @@ export const Table = defineComponent({
                   {props.columns.map((column, index) => (
                     <TableHead
                       key={index}
-                      className={cn(LABEL, "h-8 px-3 whitespace-normal @panel-sm:px-4", numeric[index] ? "text-end" : "text-start")}
+                      dir={numeric[index] ? "ltr" : dominantTextDir(column)}
+                      scope="col"
+                      style={index === 0 ? { minWidth: nameMin } : undefined}
+                      className={cn(
+                        LABEL,
+                        "h-10 px-3 align-bottom pb-2 whitespace-normal @panel-sm:px-4",
+                        index === 0 && "bg-wash/60",
+                        numeric[index] ? "text-end" : "text-start"
+                      )}
                     >
                       {column}
                     </TableHead>
@@ -259,25 +295,39 @@ export const Table = defineComponent({
             )}
             <TableBody>
               {props.rows.map((row, rowIndex) => (
-                <TableRow key={rowIndex} className="border-rule hover:bg-wash">
-                  {props.columns.map((_, cellIndex) => (
-                    <TableCell
+                /* Hairlines between rows and nothing between columns: the row
+                   is the unit a comparison is read in, and the tinted name rail
+                   is what keeps it aligned. Hover washes the whole row. */
+                <TableRow key={rowIndex} className="group/row border-rule/70 hover:bg-wash">
+                  {props.columns.map((_, cellIndex) => {
+                    /* The first column names the row, so it is the row's header
+                       for a screen reader as well as for the eye. */
+                    const Cell = cellIndex === 0 ? "th" : TableCell
+                    return (
+                    <Cell
                       key={cellIndex}
+                      dir={numeric[cellIndex] && !toned(row, cellIndex) ? "ltr" : dominantTextDir((row[cellIndex] ?? "").trim())}
+                      scope={cellIndex === 0 ? "row" : undefined}
+                      style={cellIndex === 0 ? { minWidth: nameMin } : undefined}
                       className={cn(
                         BODY,
-                        "px-3 py-2.5 align-top break-words whitespace-normal @panel-sm:px-4",
+                        "px-3 py-3.5 text-start align-top font-normal break-words text-pretty whitespace-normal @panel-sm:px-4",
+                        cellIndex === 0
+                          ? "bg-wash/60 transition-colors group-hover/row:bg-wash-strong"
+                          : !muted && "text-foreground/85",
                         /* An end-aligned figure is a word and may keep its line;
                            prose gets `break-words` and the cell's own edge. */
                         numeric[cellIndex] &&
                           !toned(row, cellIndex) &&
                           "text-end whitespace-nowrap tabular-nums",
                         muted && "text-muted-foreground",
-                        cellIndex === 0 && !muted && "font-semibold"
+                        cellIndex === 0 && !muted && "font-medium text-foreground"
                       )}
                     >
                       <ToneCell raw={row[cellIndex]} tones={props.tones} verdicts={props.verdicts} />
-                    </TableCell>
-                  ))}
+                    </Cell>
+                    )
+                  })}
                 </TableRow>
               ))}
             </TableBody>

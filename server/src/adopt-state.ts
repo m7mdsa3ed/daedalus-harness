@@ -87,9 +87,10 @@ export async function saveProcessState(s: ProcessState): Promise<void> {
     .onConflictDoUpdate({ target: agentProcesses.hostId, set: { ...row, createdAt: undefined } });
 }
 
-/** Update only what advances (the init answer is not re-sent). */
-export async function saveProcessProgress(hostId: string, p: ProgressState): Promise<void> {
-  await db
+/** Update only what advances (the init answer is not re-sent). False = there
+    was no row to update: something deleted it under a live process. */
+export async function saveProcessProgress(hostId: string, p: ProgressState): Promise<boolean> {
+  const rows = await db
     .update(agentProcesses)
     .set({
       nextRequestId: p.nextRequestId,
@@ -99,7 +100,9 @@ export async function saveProcessProgress(hostId: string, p: ProgressState): Pro
       ...(p.sessions ? { sessions: p.sessions } : {}),
       updatedAt: Date.now(),
     })
-    .where(eq(agentProcesses.hostId, hostId));
+    .where(eq(agentProcesses.hostId, hostId))
+    .returning({ hostId: agentProcesses.hostId });
+  return rows.length > 0;
 }
 
 export async function loadProcessStates(): Promise<ProcessState[]> {

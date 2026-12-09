@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge"
 import { CodeBlockCopyButton } from "@/components/ui/code-block"
 import { highlightTokens } from "@/lib/highlight"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 
 /** A thing's name. Tight leading and a touch of negative tracking, so a two-line
     title reads as one block rather than as two paragraphs. */
@@ -87,7 +88,7 @@ const PAGE_FRAME = "frame-2xl [--frame-p:0px] bg-card text-card-foreground borde
 export function BoxHeader({ title, meta }: { title: ReactNode; meta?: ReactNode }) {
   return (
     <header className={cn("min-w-0 space-y-0.5 border-b border-rule", PAD_ROW)}>
-      <div className={cn(TITLE, "[&_a]:font-semibold")}>{title}</div>
+      <div dir={dominantTextDir(typeof title === "string" ? title : undefined)} className={cn(TITLE, "[&_a]:font-semibold")}>{title}</div>
       {meta && <div className={cn(META, "text-pretty")}>{meta}</div>}
     </header>
   )
@@ -162,7 +163,7 @@ export function ToneChip({ text, tone }: { text: string; tone?: keyof typeof TON
         TONE_CHIP[tone ?? "neutral"]
       )}
     >
-      <span className="min-w-0 break-words">{text}</span>
+      <span dir={dominantTextDir(text)} className="min-w-0 break-words">{text}</span>
     </Badge>
   )
 }
@@ -263,7 +264,7 @@ export function readStateCell(raw: string | undefined): { state?: string; note: 
 export function CodeBand({ start }: { start?: ReactNode }) {
   return (
     <div className={cn("flex min-w-0 items-center gap-2 border-b border-rule py-1.5", PAD_ROW)}>
-      <span className={cn(LABEL, "min-w-0 flex-1 font-mono")}>{start}</span>
+      <span dir={typeof start === "string" ? dominantTextDir(start) : undefined} className={cn(LABEL, "min-w-0 flex-1 font-mono")}>{start}</span>
     </div>
   )
 }

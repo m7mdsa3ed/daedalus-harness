@@ -12,6 +12,7 @@ import { IssueList, PanelSection } from "./panels"
 import { fmtStepTime, stepOutcome, type SimulationReview } from "./simulation"
 import { quietButtonClass, textButtonClass } from "./styles"
 import { useSavedSimulations, useSimulationAction } from "./hooks"
+import { useMcpServerName } from "./option-hooks"
 import { WorkflowApiError, workflowsApi, type SavedSimulation, type ValidationIssue, type WorkflowDefinition } from "./workflows-api"
 import { cn } from "@/lib/utils"
 
@@ -199,6 +200,7 @@ export function SimulatePanel({
   const [scenario, setScenario] = React.useState<string | null>(null)
   const [running, setRunning] = React.useState(false)
   const scenarios = useFeature("signalSimulations")
+  const serverName = useMcpServerName()
   const { result, steps, cursor, verdicts, reviewing, stepwise } = review
 
   const pick = (s: SavedSimulation | null) => {
@@ -389,7 +391,7 @@ export function SimulatePanel({
                 <Collapsible key={i} className="rounded-md border border-[var(--wf-line)] px-2 py-1">
                   <CollapsibleTrigger asChild>
                     <Button type="button" variant="ghost" size="xs" className="h-auto w-full justify-start px-0 font-normal hover:bg-transparent dark:hover:bg-transparent">
-                      <span className="text-[var(--wf-ink-3)]">{fmtStepTime(t.at)}</span> <span className="wf-mono">{t.server}.{t.tool}</span>
+                      <span className="text-[var(--wf-ink-3)]">{fmtStepTime(t.at)}</span> <span className="wf-mono">{serverName(t.server)}.{t.tool}</span>
                     </Button>
                   </CollapsibleTrigger>
                   <CollapsibleContent>

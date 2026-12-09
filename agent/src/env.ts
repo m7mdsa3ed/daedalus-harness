@@ -53,6 +53,12 @@ export interface AgentEnv {
       assignment change costs a respawn like any spawn-time profile fact. Empty
       when the profile names none, and the `task` tool then advertises none. */
   modelRoles: ModelRole[];
+  /** Extra model ids the session's model select offers (`DAEDALUS_AGENT_MODELS`,
+      a JSON array or a comma list). The harness never sets it — it offers
+      models through the allowlist it materializes into the workspace
+      (`readModelAllowlist`) — so this is the standalone door: the CLI's
+      configured catalog, or a hand-written spawn. */
+  models: string[];
   personaFile: string | null;
   /** Path to the model-prompt library (`{version, entries:[{match, prompt}]}`),
       re-read every turn so a library edit or a live model change lands on the
@@ -206,6 +212,23 @@ function roles(v: string | undefined): ModelRole[] {
   }
 }
 
+/* A JSON array of ids, or a plain comma list for a hand-typed env. Anything
+   that is not a non-empty string is dropped rather than failing the spawn. */
+function modelList(v: string | undefined): string[] {
+  const s = str(v);
+  if (s === null) return [];
+  let raw: unknown = null;
+  if (s.trimStart().startsWith("[")) {
+    try {
+      raw = JSON.parse(s);
+    } catch {
+      return [];
+    }
+  }
+  const items = Array.isArray(raw) ? raw : s.split(",");
+  return items.filter((m): m is string => typeof m === "string").map((m) => m.trim()).filter(Boolean);
+}
+
 export function readEnv(env: NodeJS.ProcessEnv = process.env): AgentEnv {
   const model = str(env.DAEDALUS_AGENT_MODEL) ?? "";
   const effortRaw = str(env.DAEDALUS_AGENT_EFFORT);
@@ -221,6 +244,7 @@ export function readEnv(env: NodeJS.ProcessEnv = process.env): AgentEnv {
     modelWindows: windows(env.DAEDALUS_AGENT_MODEL_WINDOWS),
     modelModalities: modalities(env.DAEDALUS_AGENT_MODEL_WINDOWS),
     modelRoles: roles(env.DAEDALUS_AGENT_MODEL_ROLES),
+    models: modelList(env.DAEDALUS_AGENT_MODELS),
     personaFile: str(env.DAEDALUS_AGENT_PERSONA_FILE),
     modelPromptsFile: str(env.DAEDALUS_AGENT_MODEL_PROMPTS_FILE),
     projectInstructions: !["0", "false", "off"].includes(

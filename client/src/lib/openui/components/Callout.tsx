@@ -11,6 +11,7 @@ import { z } from "zod/v4"
 import { CircleCheck, CircleX, Info, TriangleAlert, type LucideIcon } from "lucide-react"
 import { defineComponent } from "@openuidev/react-lang"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 import { BODY, Box, PAD, TITLE, TONE_TEXT, TONE_TINT, TONES } from "@/lib/openui/kit"
 import { RichText } from "@/lib/openui/rich-text"
 
@@ -46,12 +47,12 @@ export const Callout = defineComponent({
           <Glyph aria-hidden className={cn("mt-[0.2em] size-4 shrink-0", lead && "@panel-sm:mt-[0.3em]", TONE_TEXT[tone])} strokeWidth={2.25} />
           <div className="min-w-0 flex-1 space-y-1">
             {title && (
-              <p className={cn(TITLE, "text-balance", lead && "text-base tracking-[-0.015em] @panel-sm:text-lg")}>
+              <p dir={dominantTextDir(title)} className={cn(TITLE, "text-balance", lead && "text-base tracking-[-0.015em] @panel-sm:text-lg")}>
                 <RichText text={title} />
               </p>
             )}
             {text && (
-              <p className={cn(BODY, "text-pretty", title && "text-muted-foreground")}>
+              <p dir={dominantTextDir(text)} className={cn(BODY, "text-pretty", title && "text-muted-foreground")}>
                 <RichText text={text} />
               </p>
             )}

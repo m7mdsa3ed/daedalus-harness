@@ -57,17 +57,20 @@ export function ServerSwitcher({
             aria-label={`Show threads from: ${label}`}
             title={current?.offline ? `${label} - offline` : `${label} · ${plural(count)}`}
             className={cn(
-              "flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-xs outline-none transition-colors",
+              "flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-3 text-xs outline-none transition-colors",
               "text-sidebar-foreground hover:bg-sidebar-accent data-[popup-open]:bg-sidebar-accent",
               "focus-visible:ring-2 focus-visible:ring-sidebar-ring pointer-coarse:h-9",
               "group-data-[collapsible=icon]:hidden"
             )}
           >
-            {current ? (
-              <ServerDot name={current.name} offline={current.offline} />
-            ) : (
-              <Layers aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-            )}
+            {/* A row icon's 16px slot, so the label starts on the rows' column. */}
+            <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">
+              {current ? (
+                <ServerDot name={current.name} offline={current.offline} />
+              ) : (
+                <Layers className="size-3.5 text-muted-foreground" />
+              )}
+            </span>
             <span className={cn("min-w-0 flex-1 truncate text-left font-medium", current?.offline && "opacity-60")}>
               {label}
             </span>

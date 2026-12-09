@@ -61,6 +61,7 @@ import { splitOpenuiFences } from "@/lib/openui/fences"
 import { FileLink } from "@/components/file-link"
 import { ShellOutput } from "@/components/shell-output"
 import { Prose, REHYPE } from "@/components/prose"
+import { FirePayload, splitFirePayload } from "@/components/signal-payload"
 import { FilePreviewContext, projectPath } from "@/lib/file-preview"
 
 export const KIND_LABELS: Record<string, string> = {
@@ -563,20 +564,39 @@ export function ProseWithOpenui({
       in progress rather than a fence the model forgot to close. */
   streaming?: boolean
 }) {
+  /* A prompt a run was given carries its caller's payload under a fixed
+     wrapper. Drawn as data below the prose rather than blurred into it: the
+     wrapper's preamble says the block is untrusted, and the reader has to be
+     able to see where the sentence they are reading ends and the data begins. */
+  const fire = React.useMemo(() => splitFirePayload(text), [text])
+  const body = fire ? fire.before : text
   const parts = React.useMemo(() => {
-    if (text.includes("```")) {
-      const split = splitOpenuiFences(text, streaming)
+    if (body.includes("```")) {
+      const split = splitOpenuiFences(body, streaming)
       if (split.some((part) => typeof part !== "string")) return { kind: "parts" as const, split }
     }
     if (!streaming) {
-      const recovered = recoverUnfencedOpenui(text)
+      const recovered = recoverUnfencedOpenui(body)
       if (recovered) return { kind: "recovered" as const, ...recovered }
     }
     return null
-  }, [text, streaming])
-  if (!parts) return <Prose text={text} stream={stream} className={className} />
+  }, [body, streaming])
+
+  /* The payload, when there is one, always sits under the prose it came with —
+     one component, so the two never drift apart. */
+  const withPayload = (content: React.ReactNode) =>
+    fire ? (
+      <div className={cn("flex min-w-0 flex-col gap-3", className)}>
+        {content}
+        <FirePayload payload={fire.payload} />
+      </div>
+    ) : (
+      content
+    )
+
+  if (!parts) return withPayload(<Prose text={body} stream={stream} className={fire ? undefined : className} />)
   if (parts.kind === "recovered") {
-    return (
+    return withPayload(
       <div className={cn("flex min-w-0 flex-col gap-2", className)}>
         <Notice tone="info" size="sm" title="Recovered OpenUI view">
           This reply looked like an unfenced OpenUI program. It was recovered for display; the original reply is unchanged.
@@ -588,7 +608,7 @@ export function ProseWithOpenui({
   }
   const split = parts.split
 
-  return (
+  return withPayload(
     /* The same gap the view's own sections keep, so prose and a drawn view
        sit as one rhythm instead of touching. */
     <div className={cn("flex min-w-0 flex-col gap-3", className)}>

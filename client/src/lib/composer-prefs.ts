@@ -26,6 +26,13 @@ export interface ComposerPrefs extends ScreenRecordPrefs {
       default: it is the one that ends with words in the box, and the one that
       needs nothing set up. */
   voiceMode: "note" | "call" | "screen"
+  /** Which recogniser a voice note runs on, on this device: `auto` is the
+      install's transcription model when one is chosen (Settings › AI › Voice
+      note), else the browser's; `browser` keeps the browser's own even when a
+      model exists — for a machine where Web Speech is good enough, or a clip
+      should not leave the browser for the server. Device-local because it is
+      about this browser, not the install (`hooks/use-dictation.tsx`). */
+  dictationEngine: "auto" | "browser"
   /** What a plain send does while a turn is running: wait in the queue for the
       turn to end, or steer into it. The steer chord always does the other one. */
   busySend: "queue" | "steer"
@@ -50,6 +57,7 @@ export const CONFIG_STEER_CHOICES = [null, 0, 2_000, 5_000, 10_000, 15_000, 30_0
 export const COMPOSER_DEFAULTS: ComposerPrefs = {
   enterSends: true,
   voiceMode: "note",
+  dictationEngine: "auto",
   busySend: "queue",
   steerGraceMs: 5_000,
   configSteerMs: 5_000,
@@ -63,6 +71,7 @@ const store = createLocalStore<ComposerPrefs>(
     return {
       enterSends: typeof obj.enterSends === "boolean" ? obj.enterSends : COMPOSER_DEFAULTS.enterSends,
       voiceMode: obj.voiceMode === "call" || obj.voiceMode === "screen" ? obj.voiceMode : "note",
+      dictationEngine: obj.dictationEngine === "browser" ? "browser" : "auto",
       busySend: obj.busySend === "steer" ? "steer" : "queue",
       steerGraceMs: STEER_GRACE_CHOICES.includes(obj.steerGraceMs as (typeof STEER_GRACE_CHOICES)[number])
         ? (obj.steerGraceMs as number)

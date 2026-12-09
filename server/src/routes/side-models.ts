@@ -7,7 +7,9 @@ import { modelQuestion } from "../classify/model.js";
 import { listProfiles } from "../profiles.js";
 import {
   DECISION_QUESTIONS,
+  readDecisionRouting,
   readDecisionThresholds,
+  setDecisionRouting,
   setDecisionThresholds,
   sideCandidates,
   sideDefault,
@@ -33,6 +35,8 @@ const ChoiceSchema = z.object({
 const PATHS: Record<SideLane, string> = {
   completion: "/api/fim",
   decision: "/api/decision",
+  /* The lane's choice. Its call is `POST /api/transcribe` (`routes/transcription.ts`). */
+  transcription: "/api/transcription",
 };
 
 export function sideModelRoutes(app: Hono): void {
@@ -70,6 +74,22 @@ export function sideModelRoutes(app: Hono): void {
       return c.json(await setDecisionThresholds(question, parsed.data));
     });
   }
+
+  /* Which decision model each question is asked of (null = auto, the lane's
+     pair above) and whether questions on the same model share one call
+     (`side-models.ts` "Each question's decision model"). A PUT names only
+     what it changes. */
+  const PairSchema = ChoiceSchema.nullable();
+  const RoutingSchema = z.object({
+    combine: z.boolean().optional(),
+    questions: z.object({ persona: PairSchema.optional(), model: PairSchema.optional(), project: PairSchema.optional() }).optional(),
+  });
+  app.get("/api/decision/routing", async (c) => c.json(await readDecisionRouting()));
+  app.put("/api/decision/routing", async (c) => {
+    const parsed = RoutingSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "combine is a boolean; each question is { profileId, model } or null" }, 400);
+    return c.json(await setDecisionRouting(parsed.data));
+  });
 
   /* What the decision model is sent, built by the same functions the pipeline
      uses, from the library and the catalogue as they stand now. The project and

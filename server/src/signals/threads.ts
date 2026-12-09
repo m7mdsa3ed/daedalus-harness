@@ -20,9 +20,9 @@
  *   journal when it ended, waited on when an adopted process still runs it,
  *   and failed ("server restarted") otherwise.
  */
-import { and, asc, desc, eq, gt, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
 import type { AutonomyPolicy } from "../autonomy.js";
-import { db, sessionEvents, signalThreads, signals as signalsTable } from "../db/index.js";
+import { db, signalThreads, signals as signalsTable } from "../db/index.js";
 import { readLinks, SIGNAL_LINKS } from "../db/links.js";
 import { getProfile } from "../profiles.js";
 import { getProject, type Project } from "../projects.js";
@@ -340,7 +340,7 @@ export class SignalThreads implements ThreadCapability {
         continue;
       }
       const schema = await schemaOf(store, inst!.versionId, row.nodeId);
-      const ended = await journaledEnd(row.sessionId, turnId);
+      const ended = await this.manager.turnEnd(row.sessionId, turnId, TEXT_MAX);
       if (ended) {
         const base = { turnId, sessionId: row.sessionId, text: ended.text, tokens: ended.tokens };
         let done: AgentTurnCompleted;
@@ -390,33 +390,4 @@ async function schemaOf(store: SignalStore, versionId: string, nodeId: string): 
   const version = await store.getVersion(versionId);
   const schema = version?.definition.nodes.find((n) => n.id === nodeId)?.config?.schema;
   return schema && typeof schema === "object" && !Array.isArray(schema) ? (schema as Record<string, unknown>) : null;
-}
-
-/**
- * A turn's end as the journal has it: its error, its tokens and the thread's
- * own prose between its `turn_started` and `turn_ended`. Null when no
- * `turn_ended` was journaled for it.
- */
-async function journaledEnd(sessionId: string, turnId: string): Promise<{ error: string | null; text: string; tokens: number } | null> {
-  const bound = (kind: "turn_started" | "turn_ended") =>
-    db
-      .select({ seq: sessionEvents.seq, payload: sessionEvents.payload })
-      .from(sessionEvents)
-      .where(and(eq(sessionEvents.sessionId, sessionId), eq(sessionEvents.kind, kind), sql`${sessionEvents.payload}->>'turnId' = ${turnId}`))
-      .limit(1);
-  const [[end], [start]] = await Promise.all([bound("turn_ended"), bound("turn_started")]);
-  if (!end) return null;
-  const p = end.payload as { error?: { message?: string }; usage?: { totalTokens?: number } | null };
-  const rows = await db
-    .select({ payload: sessionEvents.payload })
-    .from(sessionEvents)
-    .where(and(eq(sessionEvents.sessionId, sessionId), eq(sessionEvents.kind, "update"), gt(sessionEvents.seq, start?.seq ?? -1), lt(sessionEvents.seq, end.seq)))
-    .orderBy(asc(sessionEvents.seq));
-  let text = "";
-  for (const { payload } of rows) {
-    const e = payload as { sessionId?: string; update?: { sessionUpdate?: string; content?: { type?: string; text?: string } } };
-    if (e.sessionId || e.update?.sessionUpdate !== "agent_message_chunk" || e.update.content?.type !== "text") continue;
-    if (text.length < TEXT_MAX) text += e.update.content.text ?? "";
-  }
-  return { error: p.error?.message ?? null, text: text.trim(), tokens: p.usage?.totalTokens ?? 0 };
 }

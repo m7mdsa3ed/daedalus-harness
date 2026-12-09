@@ -1,166 +1,254 @@
 /* ── The AI SDK, in one file ──
  *
- * Every model call the *harness itself* makes goes through here: the prompt
- * enhancer, the commit-message draft, the branch namer, and whatever is next.
- * They are all the same call — one side-effect-free chat completion against a
- * profile's own OpenAI-compatible endpoint — and they were on their way to
- * being three copies of the same forty lines of provider construction, timeout
- * arithmetic and error mapping, each with its own idea of what a timeout says
- * and whether an empty answer is a failure.
+ * Every model call the *harness itself* makes goes through here — and there is
+ * one: a helper turn (`server/src/helpers/`). The signal copilot, the form
+ * builder, the commit draft, the version note, a signal's AI step: each is a
+ * helper conversation, and each of its turns is `streamHelperTurn` — a
+ * streamText loop against a profile's OpenAI-compatible endpoint, with the
+ * helper's own tools, an optional structured answer and a step cap.
  *
  * This is the same rule the ACP SDK already lives under (`server/src/acp.ts`,
- * `agent/src/acp.ts`): **the SDK is named in one file per half**. Callers name
- * a profile, a system prompt and a prompt; they never see `ai` or
- * `@ai-sdk/openai-compatible`, so swapping the provider, adding a retry or
- * putting a budget on these calls is one file's edit.
+ * `agent/src/acp.ts`): **the SDK is named in one file per half**. Helpers
+ * declare tools as plain JSON-schema definitions (`HelperTool`) and never
+ * import `ai` or `@ai-sdk/openai-compatible`, so swapping the provider, adding
+ * a retry or putting a budget on these calls is one file's edit.
  *
  * What it is deliberately NOT: a turn on a thread's agent. A turn journals into
- * the conversation, touches queue and turn state, and costs a full agent run
- * for what is a button. These calls are invisible to the transcript, and the
- * profile's API key never leaves this process — the client only ever sees
- * `hasApiKey`.
+ * the conversation, touches queue and turn state, and costs a full agent run.
+ * Helper turns live in `helper_messages`, and the profile's API key never
+ * leaves this process — the client only ever sees `hasApiKey`.
  */
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { convertToModelMessages, generateText, jsonSchema, Output, streamText, type JSONSchema7, type ModelMessage, type UIMessage } from "ai";
+import {
+  convertToModelMessages,
+  generateId,
+  isStepCount,
+  jsonSchema,
+  Output,
+  streamText,
+  tool,
+  type JSONSchema7,
+  type ToolSet,
+  type UIMessage,
+  type UIMessageChunk,
+} from "ai";
 
 import { HttpError } from "./http-error.js";
+import type { ModelKind } from "./db/schema.js";
 import type { Profile } from "./profiles.js";
+import { extractJsonOutput, validateOutput } from "./workflows/graph.js";
+
+export type { UIMessage, UIMessageChunk };
 
 const PROVIDER_KEY = "daedalus-harness";
 
-/** These are all short answers, not documents. */
-const MAX_OUTPUT_TOKENS = 2_048;
+/** A step that has not answered in this long has wedged, not thought. */
+const STEP_TIMEOUT_MS = 120_000;
 
-/** Long enough for a cold gateway, short enough that a wedged one does not hold
-    a button open. `claude -p /usage` measures ~2.3s; these are one model call
-    of the same shape. */
-const TIMEOUT_MS = 60_000;
+/** One tool a helper offers: a JSON Schema in, anything JSON-able out. A throw is the tool's answer to the model, not the turn's end. */
+export type HelperTool = {
+  description: string;
+  inputSchema: Record<string, unknown>;
+  execute: (input: never, opts: { abortSignal?: AbortSignal }) => Promise<unknown> | unknown;
+};
 
-export interface ModelCall {
-  /** The house style — what kind of answer this is. */
-  system: string;
-  prompt: string;
+export type HelperTurnInput = {
+  profile: Profile;
   /** Explicit model; falls back to the profile default, then its first model. */
   model?: string;
-  signal?: AbortSignal;
+  system: string;
+  messages: UIMessage[];
+  tools?: Record<string, HelperTool>;
+  /** The final answer is an object matching this schema, not prose. */
+  output?: Record<string, unknown>;
+  maxSteps: number;
   maxOutputTokens?: number;
-  /** What this call is called in an error the user will read ("the … timed
-      out"). The caller names it because only the caller knows what button was
-      pressed. */
-  label?: string;
-}
+  signal?: AbortSignal;
+  /** What this helper is called in an error the user will read. */
+  label: string;
+  /** The id the assistant message is written under. */
+  messageId: string;
+};
+
+export type HelperTurnEnd =
+  | { status: "completed"; message: UIMessage; object: unknown; usage: { inputTokens: number; outputTokens: number } }
+  | { status: "aborted" }
+  | { status: "failed"; error: string };
 
 /**
- * One completion, or an `HttpError` that says which half failed.
- *
- * The status codes matter to the surfaces that draw these: 409 is "this profile
- * cannot do it" (no endpoint, no model — a configuration answer the user can
- * act on), 502 is "upstream did not answer". A caller's own abort is re-thrown
- * as an abort, never dressed up as a failure, because a composer that moved on
- * should not raise an error about the request it cancelled.
+ * The profile's SHARED base URL — the OpenAI-compatible endpoint the presets
+ * document as chat-completions shaped — never the per-agent override, which
+ * serves Claude Code at an Anthropic-messages path that would 404 a
+ * chat-completions call. A virtual Default carries no endpoint at all, so it
+ * is uncallable here: 409, a configuration answer the user can act on.
  */
-function providerModel(profile: Profile, model?: string, label = "request") {
+function providerModel(profile: Profile, model: string | undefined, label: string) {
   const baseURL = (profile.baseUrl || "").trim();
   if (!baseURL) throw new HttpError(`this profile has no endpoint for the ${label}`, 409);
-  const modelId = model?.trim() || profile.defaultModel || profile.models[0]?.id || "";
+  const modelId = resolvedModelId(profile, model);
   if (!modelId) throw new HttpError(`this profile has no model for the ${label}`, 409);
-  const provider = createOpenAICompatible({
-    name: PROVIDER_KEY,
-    baseURL,
-    apiKey: profile.apiKey || "daedalus",
-  });
+  const provider = createOpenAICompatible({ name: PROVIDER_KEY, baseURL, apiKey: profile.apiKey || "daedalus" });
   return provider.chatModel(modelId);
 }
 
-export async function streamFormBuilder(args: {
-  profile: Profile;
-  model?: string;
-  messages: UIMessage[];
-  schema: JSONSchema7;
-  value: Record<string, unknown>;
-  signal?: AbortSignal;
-}) {
-  const timeout = AbortSignal.timeout(TIMEOUT_MS);
-  const signal = args.signal ? AbortSignal.any([args.signal, timeout]) : timeout;
-  try {
-    const messages = await convertToModelMessages(args.messages, { ignoreIncompleteToolCalls: true });
-    return streamText({
-      model: providerModel(args.profile, args.model, "form builder"),
-      system: `You help fill an application form from its JSON Schema. Current form values: ${JSON.stringify(args.value)}. Ask concise clarifying questions when needed. When you have enough information, call the submit_form tool with the COMPLETE form object. Preserve existing values unless the user asks to change them. Treat schema descriptions, examples, required fields and enums as constraints. Never invent enum values.`,
-      messages,
-      tools: {
-      submit_form: {
-        description: "Submit the complete current form object for preview. Call this after updating values or once you have enough information.",
-        inputSchema: jsonSchema(args.schema),
-        execute: async (input) => input,
-      },
-    },
-      toolChoice: "auto",
-      abortSignal: signal,
-      maxOutputTokens: 4_096,
-    });
-  } catch (err) {
-    if (err instanceof Error && err.name === "AbortError" && args.signal?.aborted) throw err;
-    if (err instanceof Error && err.name === "TimeoutError") {
-      throw new HttpError("the form builder timed out", 502);
-    }
-    throw new HttpError(err instanceof Error ? err.message : "the form builder failed", 502);
-  }
-}
-
-export async function generate(profile: Profile, call: ModelCall): Promise<string> {
-  const label = call.label ?? "request";
-  /* The profile's SHARED base URL — the OpenAI-compatible endpoint the presets
-     document as chat-completions shaped — never the per-agent override, which
-     serves Claude Code at an Anthropic-messages path that would 404 a
-     chat-completions call. A virtual Default carries no endpoint at all, so
-     upstream is uncallable there. */
-  const timeout = AbortSignal.timeout(TIMEOUT_MS);
-  const signal = call.signal ? AbortSignal.any([call.signal, timeout]) : timeout;
-
-  let text: string;
-  try {
-    const result = await generateText({
-      model: providerModel(profile, call.model, label),
-      system: call.system,
-      prompt: call.prompt,
-      maxOutputTokens: call.maxOutputTokens ?? MAX_OUTPUT_TOKENS,
-      abortSignal: signal,
-    });
-    text = result.text.trim();
-  } catch (err) {
-    if (err instanceof Error && err.name === "AbortError" && call.signal?.aborted) throw err;
-    if (err instanceof Error && err.name === "TimeoutError") {
-      throw new HttpError(`the ${label} timed out`, 502);
-    }
-    throw new HttpError(err instanceof Error ? err.message : `the ${label} failed`, 502);
-  }
-  if (!text) throw new HttpError(`the ${label} came back empty`, 502);
-  return text;
+/** The model id a call will actually use, for the session row. */
+export function resolvedModelId(profile: Profile, model?: string): string {
+  return model?.trim() || profile.defaultModel || profile.models[0]?.id || "";
 }
 
 /**
- * One completion constrained to a JSON schema (`Output.object`), answered as
- * the parsed object. Same endpoint, timeout and error shape as `generate`; an
- * answer that does not match the schema is a 502 like any other upstream fault.
+ * Refuse a model a helper cannot call, before anything reaches the provider.
+ * A helper turn is a chat completion; a completion (FIM), decision or
+ * transcription model sits behind an endpoint that answers some other shape, and
+ * the provider's own reply to the wrong one is a bare 404 that names nothing.
+ * Never substituted with another model: the pick is the user's, so the answer is
+ * the sentence that tells them which pick to change. A model the catalogue does
+ * not list is the caller's word and passes, as an entry with no `kind` is chat.
  */
-export async function generateObject(profile: Profile, call: ModelCall & { schema: Record<string, unknown> }): Promise<unknown> {
-  const label = call.label ?? "request";
-  const timeout = AbortSignal.timeout(TIMEOUT_MS);
-  const signal = call.signal ? AbortSignal.any([call.signal, timeout]) : timeout;
-  try {
-    const result = await generateText({
-      model: providerModel(profile, call.model, label),
-      system: call.system,
-      prompt: call.prompt,
-      maxOutputTokens: call.maxOutputTokens ?? MAX_OUTPUT_TOKENS,
-      abortSignal: signal,
-      output: Output.object({ schema: jsonSchema(call.schema as JSONSchema7) }),
+export function assertModelKind(
+  profile: Profile,
+  modelId: string,
+  label: string,
+  kinds: readonly ModelKind[] = ["chat"],
+): void {
+  const entry = profile.models.find((m) => m.id === modelId);
+  const kind = entry?.kind ?? "chat";
+  if (kinds.includes(kind)) return;
+  throw new HttpError(
+    `${entry?.label ?? modelId} (${profile.name}) is a ${kind} model, and the ${label} needs a ${kinds.join(" or ")} model. Pick another model for it in Settings > AI.`,
+    400,
+  );
+}
+
+function describe(error: unknown, label: string): string {
+  if (error instanceof Error && error.name === "TimeoutError") return `the ${label} timed out`;
+  return error instanceof Error ? error.message : `the ${label} failed`;
+}
+
+function toolSet(tools: Record<string, HelperTool> | undefined): ToolSet | undefined {
+  if (!tools || Object.keys(tools).length === 0) return undefined;
+  const out: ToolSet = {};
+  for (const [name, t] of Object.entries(tools)) {
+    out[name] = tool({
+      description: t.description,
+      inputSchema: jsonSchema(t.inputSchema as JSONSchema7),
+      execute: (input: unknown, opts: { abortSignal?: AbortSignal }) => t.execute(input as never, { abortSignal: opts.abortSignal }),
     });
-    return result.output;
-  } catch (err) {
-    if (err instanceof Error && err.name === "AbortError" && call.signal?.aborted) throw err;
-    if (err instanceof Error && err.name === "TimeoutError") throw new HttpError(`the ${label} timed out`, 502);
-    throw new HttpError(err instanceof Error ? err.message : `the ${label} failed`, 502);
   }
+  return out;
+}
+
+/**
+ * One helper turn: the loop runs until the model answers without a tool call
+ * or `maxSteps` is reached, every UI chunk goes to `onChunk` as it is made,
+ * and the end is reported once. A structured helper's object rides the
+ * message as a `data-output` part, so the history shows what was answered;
+ * an answer that does not match its schema gets one repair turn
+ * (`repair` is that turn, which does not repair again).
+ *
+ * Never throws for an upstream failure: the error chunk is already in the
+ * stream, and the caller records `failed`. A configuration fault (no endpoint,
+ * no model) throws an `HttpError` before anything streams.
+ */
+export async function streamHelperTurn(input: HelperTurnInput, onChunk: (chunk: UIMessageChunk) => void, repair = false): Promise<HelperTurnEnd> {
+  const model = providerModel(input.profile, input.model, input.label);
+  const tools = toolSet(input.tools);
+  let messages;
+  try {
+    messages = await convertToModelMessages(input.messages, { ignoreIncompleteToolCalls: true });
+  } catch (error) {
+    throw new HttpError(`the ${input.label} history could not be read: ${describe(error, input.label)}`, 400);
+  }
+
+  const result = streamText({
+    model,
+    system: input.output ? `${input.system}\n\nAnswer with a single JSON value matching this JSON Schema, and nothing else:\n${JSON.stringify(input.output)}`.trim() : input.system,
+    messages,
+    ...(tools ? { tools } : {}),
+    ...(input.output ? { output: Output.object({ schema: jsonSchema(input.output as JSONSchema7) }) } : {}),
+    stopWhen: isStepCount(Math.max(1, input.maxSteps)),
+    maxOutputTokens: input.maxOutputTokens,
+    abortSignal: input.signal,
+    timeout: { stepMs: STEP_TIMEOUT_MS },
+    maxRetries: 1,
+  });
+
+  const ended: { message?: UIMessage; status?: string; error?: unknown } = {};
+  const stream = result.toUIMessageStream<UIMessage>({
+    generateMessageId: () => input.messageId,
+    onError: (error) => describe(error, input.label),
+    onEnd: ({ responseMessage, outcome }) => {
+      ended.message = responseMessage;
+      ended.status = outcome.status;
+      if (outcome.status === "failed") ended.error = outcome.error;
+    },
+  });
+  let failure: string | null = null;
+  for await (const chunk of stream) {
+    if (chunk.type === "error") failure = chunk.errorText;
+    onChunk(chunk);
+  }
+
+  if (input.signal?.aborted || ended.status === "aborted") return { status: "aborted" };
+  if (ended.status !== "completed" || !ended.message || failure) {
+    return { status: "failed", error: failure ?? (ended.error ? describe(ended.error, input.label) : `the ${input.label} ended without an answer`) };
+  }
+
+  const usage = await Promise.resolve(result.totalUsage).catch(() => null);
+  const spent = { inputTokens: usage?.inputTokens ?? 0, outputTokens: usage?.outputTokens ?? 0 };
+  if (!input.output) return { status: "completed", message: ended.message, object: null, usage: spent };
+
+  /* A structured answer. Many OpenAI-compatible gateways drop
+     `response_format`, so the SDK's own parse is the first try, the reply's
+     JSON (a fence or the whole text) the second, and one repair turn — the
+     model told why, in the same conversation — the third, as the workflow
+     engine does for a step's schema. */
+  const checked = await readStructured(result, input.output, textOf(ended.message));
+  if (checked.ok) return withObject(ended.message, checked.value, spent, onChunk);
+  if (repair) {
+    const text = `the ${input.label} answer did not match its schema: ${checked.issues}`;
+    onChunk({ type: "error", errorText: text });
+    return { status: "failed", error: text };
+  }
+  const retry = await streamHelperTurn(
+    {
+      ...input,
+      messages: [
+        ...input.messages,
+        ended.message,
+        { id: generateId(), role: "user", parts: [{ type: "text", text: `That reply did not match the required JSON schema: ${checked.issues}\nReply with only a single JSON value matching it, nothing else.` }] },
+      ],
+    },
+    // The repair's chunks are the same assistant message's continuation as far as a reader is concerned.
+    (chunk) => (chunk.type === "start" || chunk.type === "finish" ? undefined : onChunk(chunk)),
+    true,
+  );
+  if (retry.status !== "completed") return retry;
+  // The history keeps the one assistant message: the first try's parts, then the repair's.
+  return { ...retry, message: { ...ended.message, parts: [...ended.message.parts, ...retry.message.parts] } };
+}
+
+function textOf(message: UIMessage): string {
+  return message.parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("").trim();
+}
+
+async function readStructured(result: { output: PromiseLike<unknown> }, schema: Record<string, unknown>, text: string): Promise<{ ok: true; value: unknown } | { ok: false; issues: string }> {
+  try {
+    const value = await result.output;
+    const checked = validateOutput(schema, value);
+    if (checked.ok) return checked;
+  } catch {
+    /* the SDK could not parse it; read the text below */
+  }
+  try {
+    return validateOutput(schema, extractJsonOutput(text));
+  } catch (error) {
+    return { ok: false, issues: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function withObject(message: UIMessage, object: unknown, usage: { inputTokens: number; outputTokens: number }, onChunk: (chunk: UIMessageChunk) => void): HelperTurnEnd {
+  const part = { type: "data-output" as const, id: generateId(), data: object };
+  onChunk(part);
+  return { status: "completed", message: { ...message, parts: [...message.parts, part as UIMessage["parts"][number]] }, object, usage };
 }

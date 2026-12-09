@@ -40,11 +40,12 @@ import type { CallDoor, ModelCall, NotificationRef, ToolUse } from "../protocol.
 /** What a model *is*, so it is offered in the right place and called the right
     way. Absent means "chat", which is every entry from before kinds existed.
     A "decision" model answers typed questions (Jev, Kev); a "completion" model
-    fills the gap between `prompt` and `suffix` (Codestral, DeepSeek). Neither
-    can drive a turn: the spawn path never reads this, the pickers filter on it,
+    fills the gap between `prompt` and `suffix` (Codestral, DeepSeek); a
+    "transcription" model turns a recording into text (Whisper, gpt-4o-transcribe,
+    Cohere Transcribe 2 under vLLM). None of them can drive a turn: the spawn path never reads this, the pickers filter on it,
     and `probe.ts`/models.dev enrichment stay chat-only.
     See docs/plans/model-kinds.md. */
-export const MODEL_KINDS = ["chat", "decision", "completion"] as const;
+export const MODEL_KINDS = ["chat", "decision", "completion", "transcription"] as const;
 export type ModelKind = (typeof MODEL_KINDS)[number];
 
 /** The peak-schedule row shape, named here so a model's `peak` and the parser
@@ -97,8 +98,10 @@ export interface AgentBehavior {
     `/v1beta/decisions` (`x-goog-api-key`, the context named `input`);
     `openai-completions` is the legacy completions shape
     with `suffix`, which DeepSeek's `/beta` base and Mistral's
-    `/v1/fim/completions` both speak. */
-export const MODEL_WIRES = ["systemone", "systemone-gateway", "gemini", "openai-completions"] as const;
+    `/v1/fim/completions` both speak; `openai-transcriptions` is OpenAI's
+    multipart `{base}/audio/transcriptions`, which Groq, Cohere's API and
+    vLLM's audio server answer too (`transcription.ts`). */
+export const MODEL_WIRES = ["systemone", "systemone-gateway", "gemini", "openai-completions", "openai-transcriptions"] as const;
 export type ModelWire = (typeof MODEL_WIRES)[number];
 
 /** One model in a profile's catalog. Nested, and only ever read as a whole.
@@ -2640,4 +2643,51 @@ export const signalCommands = pgTable(
       .references(() => commands.id, { onDelete: "cascade" }),
   },
   (t) => [primaryKey({ columns: [t.signalId, t.commandId] })],
+);
+
+/*
+ * AI helper conversations (`server/src/helpers/`): the harness's own model
+ * loop — the signal copilot, the form builder, the commit draft, the AI step —
+ * never an agent thread. Nothing that reads `sessions` reads these: no
+ * sidebar, no journal, no `/events`. `scope` groups a helper's conversations
+ * (`signal:<id>`, `project:<id>`, `run:<instance>:<node>`) for listing and
+ * retention; `signal_id` is the one scope that must go with its owner.
+ */
+export const helperSessions = pgTable(
+  "helper_sessions",
+  {
+    id: text("id").primaryKey(),
+    helper: text("helper").notNull(),
+    scope: text("scope").notNull().default(""),
+    signalId: text("signal_id").references(() => signals.id, { onDelete: "cascade" }),
+    profileId: text("profile_id").notNull(),
+    model: text("model").notNull(),
+    title: text("title").notNull().default(""),
+    /** What this conversation asks beyond its helper's definition — an AI step's own system prompt and answer schema — so a follow-up asks the same. */
+    overrides: jsonb("overrides").$type<{ system?: string; output?: Record<string, unknown> }>().notNull().default({}),
+    /** The run streaming right now, for a reload to resume; null when idle. */
+    activeRunId: text("active_run_id"),
+    /** A person sent a message after the first: exempt from pruning. */
+    followedUp: boolean("followed_up").notNull().default(false),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("helper_sessions_scope").on(t.helper, t.scope, t.updatedAt), index("helper_sessions_signal").on(t.signalId)],
+);
+
+/** One UIMessage of a helper conversation, in order. A failed or cancelled turn writes no assistant row. */
+export const helperMessages = pgTable(
+  "helper_messages",
+  {
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => helperSessions.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    id: text("id").notNull(),
+    role: text("role").$type<"user" | "assistant">().notNull(),
+    parts: jsonb("parts").$type<unknown[]>().notNull(),
+    metadata: jsonb("metadata").$type<Record<string, unknown> | null>(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.sessionId, t.seq] })],
 );

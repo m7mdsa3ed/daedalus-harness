@@ -18,6 +18,7 @@ import { z } from "zod/v4"
 import { defineComponent } from "@openuidev/react-lang"
 import { Tabs as UiTabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 import { Box, FLOW, WELL_PAD } from "@/lib/openui/kit"
 
 export const Tabs = defineComponent({
@@ -38,7 +39,7 @@ export const Tabs = defineComponent({
         >
           {props.tabs.map((tab, index) => (
             <TabsTrigger key={index} value={index} className="min-w-0 flex-none px-0 text-sm font-medium pointer-coarse:h-10">
-              {tab.label}
+              <span dir={dominantTextDir(tab.label)}>{tab.label}</span>
             </TabsTrigger>
           ))}
         </TabsList>

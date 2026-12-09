@@ -8,6 +8,7 @@
 import { z } from "zod/v4"
 import { defineComponent } from "@openuidev/react-lang"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 import { BODY, LABEL, META, TITLE } from "@/lib/openui/kit"
 import { RichText } from "@/lib/openui/rich-text"
 
@@ -78,6 +79,7 @@ export const Heading = defineComponent({
     return (
       <div
         role="heading"
+        dir={dominantTextDir(props.text)}
         aria-level={level + 1}
         className={cn(
           "w-full min-w-0 text-balance",
@@ -105,6 +107,7 @@ export const Text = defineComponent({
   }),
   component: ({ props }) => (
     <p
+      dir={dominantTextDir(props.text)}
       className={cn(
         "w-full min-w-0 text-pretty",
         props.size === "small" ? META : BODY,

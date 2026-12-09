@@ -28,7 +28,7 @@
 import { uuid } from "@/lib/uuid"
 import { equalizeAround, watchSplits } from "@/components/workspace/dock-sizes"
 import * as React from "react"
-import type { DockviewApi, DockviewGroupPanel, IDockviewPanel, SerializedDockview } from "dockview-react"
+import { getPanelData, type DockviewApi, type DockviewGroupPanel, type IDockviewPanel, type SerializedDockview } from "dockview-react"
 
 import {
   descriptorOf,
@@ -85,6 +85,7 @@ import {
   groupStripByProject,
   hasAutoName,
   releaseTabGroup,
+  slotOutsideTabGroups,
   suggestGroupName,
   UNTITLED,
   type ProjectName,
@@ -319,9 +320,10 @@ export function useWorkspaceDock(): DockController {
      and otherwise follows the reader's `tabNavigation`: a tab already showing
      the place comes forward ("switch", the default), else the tab in front
      *becomes* it, in the same spot, with where it was on its Back stack.
-     "replace" skips the look-up; "newTab" opens beside instead of replacing. A
-     pinned tab is never navigated: the place opens beside it and the pin says
-     why. **`openTab(path)`** is a new tab, always — the strip's +, "New tab" —
+     "replace" skips the look-up; "newTab" opens at the end of the strip
+     instead of replacing. A pinned tab is never navigated: the place opens
+     in a new tab at the end, and the pin says why. **`openTab(path)`** is a
+     new tab, always, at the end of the strip — the strip's +, "New tab" —
      on the New tab page (`/`) unless it is told where. */
   const addTab = React.useCallback(
     (
@@ -353,14 +355,30 @@ export function useWorkspaceDock(): DockController {
       const side = place?.side
       const strip = named ?? api.activeGroup
       const split = side && strip && isGrid(strip) && !isNarrow() ? strip : undefined
-      /* An index said by the caller (a drop between two tabs, a reopen where
-         the tab stood) wins over "right after the tab in front". */
-      const index =
+      /* A new tab opens at the end of its strip, like a browser's. An index
+         said by the caller (a drop between two tabs, a reopen where the tab
+         stood) still wins, and a tab standing in another's place keeps that
+         place — neither is a new tab in the strip's own sense. `anchor` is
+         still read for the strip it stands in when no strip was named. */
+      const replaced = place?.replace
+      const asked =
         group && place?.index !== undefined
           ? Math.max(0, Math.min(place.index, group.panels.length))
-          : anchor && group?.panels.includes(anchor)
+          : replaced && anchor && group?.panels.includes(anchor)
             ? group.panels.indexOf(anchor) + 1
             : undefined
+      /* A tab standing in another's place takes its tab group with the place;
+         any other new tab lands outside every group's run — at the nearer
+         edge when a slot was named, and at the end (past every run) when it
+         was not. */
+      const inherit =
+        replaced && group && replaced.group === group
+          ? api.getTabGroupForPanel({ groupId: group.id, panelId: replaced.id })
+          : undefined
+      const index =
+        group && asked !== undefined && !inherit
+          ? slotOutsideTabGroups(api, group, asked, place?.index !== undefined ? "nearest" : "after")
+          : asked
       const added = api.addPanel({
         id,
         component: desc.kind,
@@ -373,7 +391,13 @@ export function useWorkspaceDock(): DockController {
             : undefined,
       })
       if (added && place?.history) setHistory(added.id, place.history)
-      const replaced = place?.replace
+      if (added && inherit && group && replaced)
+        api.addPanelToTabGroup({
+          groupId: group.id,
+          tabGroupId: inherit.id,
+          panelId: added.id,
+          index: inherit.indexOfPanel(replaced.id) + 1,
+        })
       if (replaced) {
         releaseDraft(replaced, api)
         silently(() => api.removePanel(replaced))
@@ -733,8 +757,8 @@ export function useWorkspaceDock(): DockController {
           siblings[0] ??
           api.activeGroup?.activePanel)
       /* ── Opening never splits ──
-         Every panel arrives the way a new thread does: a tab beside what you
-         are looking at. The side a caller asked for is read as "and do not
+         Every panel arrives the way a new thread does: a new tab at the end
+         of its strip. The side a caller asked for is read as "and do not
          replace what is in front of me" and nothing more. Splitting is asked
          for by name (`splitActive`). */
       const newTab = options?.newTab || !!options?.direction
@@ -754,12 +778,25 @@ export function useWorkspaceDock(): DockController {
       const replace = navigates || (!!current && current.api.component === panel.kind && !newTab && panel.kind !== "chat")
       const anchor = aim?.beside ? api.getPanel(aim.beside) : undefined
       const beside = anchor && anchor.group === group ? anchor : undefined
+      const replaced = navigates ? active : current
+      /* Taking a grouped tab's place takes its tab group; a tab opened beside
+         one joins it below. Anything else lands outside every group's run. */
+      const inherit =
+        replace && !beside && replaced && group && replaced.group === group
+          ? api.getTabGroupForPanel({ groupId: group.id, panelId: replaced.id })
+          : undefined
+      /* A new tab goes at the end of the strip (`undefined` would append,
+         but said out loud so the tab-group rule below never reads it as a
+         slot inside a run). A replacement keeps the replaced tab's place,
+         still outside every group's run unless it inherits the group. */
       const index = group
         ? beside
           ? group.panels.indexOf(beside) + 1
           : replace
-            ? group.panels.indexOf((navigates ? active : current) as IDockviewPanel) + 1
-            : undefined
+            ? inherit
+              ? group.panels.indexOf(replaced as IDockviewPanel) + 1
+              : slotOutsideTabGroups(api, group, group.panels.indexOf(replaced as IDockviewPanel) + 1)
+            : slotOutsideTabGroups(api, group, group.panels.length)
         : undefined
 
       api.addPanel({
@@ -770,8 +807,14 @@ export function useWorkspaceDock(): DockController {
         inactive: options?.background,
         position: group ? { referenceGroup: group.id, direction: "within" as const, index } : undefined,
       })
+      if (inherit && group && replaced)
+        api.addPanelToTabGroup({
+          groupId: group.id,
+          tabGroupId: inherit.id,
+          panelId: id,
+          index: inherit.indexOfPanel(replaced.id) + 1,
+        })
 
-      const replaced = navigates ? active : current
       if (replace && replaced && !beside) {
         releaseDraft(replaced, api)
         silently(() => api.removePanel(replaced))
@@ -943,7 +986,10 @@ export function useWorkspaceDock(): DockController {
       const next = group.panels.indexOf(panel) + delta
       const over = group.panels[next]
       if (!over || isPanelPinned(panel.id) !== isPanelPinned(over.id)) return false
-      panel.api.moveTo({ group, index: next })
+      /* A loose tab steps over a tab group's run whole, never into it. */
+      const api = apiRef.current
+      const index = api ? slotOutsideTabGroups(api, group, next, delta < 0 ? "before" : "after", panel.id) : next
+      panel.api.moveTo({ group, index })
       return true
     },
     []
@@ -1538,13 +1584,42 @@ export function useWorkspaceDock(): DockController {
          burst (a restore, a move that removes then adds) is read once settled,
          and never while a layout is being restored. */
       let tidyQueued = false
+      /* The project pass joining tabs is ours, never a drop's. */
+      let filing = false
+      /* The tab in the hand, from its drag's start to its end. Dockview clears
+         its own drag data inside the drop, before the join is announced, so
+         the join below cannot ask it. Both events on the document: a drag
+         that ends in another strip, or outside any, still ends here. With it,
+         the tab group it was lifted from: dockview's drop takes a tab out and
+         puts it back, so a member reordered inside its own run rejoins it, and
+         that is a reorder, not a join. */
+      let dragging: { panelId: string; from?: string } | null = null
+      const onDragStart = () => {
+        const data = getPanelData()
+        const panel = data?.panelId ? api.getPanel(data.panelId) : undefined
+        dragging = panel
+          ? { panelId: panel.id, from: api.getTabGroupForPanel({ groupId: panel.group.id, panelId: panel.id })?.id }
+          : null
+      }
+      const onDragEnd = () => {
+        dragging = null
+      }
+      document.addEventListener("dragstart", onDragStart)
+      document.addEventListener("dragend", onDragEnd)
       const tidy = () => {
         if (tidyQueued) return
         tidyQueued = true
         queueMicrotask(() => {
           tidyQueued = false
           if (silentRef.current > 0 || apiRef.current !== api) return
-          if (layoutOptionsNow().autoGroupTabs) groupByProject()
+          if (layoutOptionsNow().autoGroupTabs) {
+            filing = true
+            try {
+              groupByProject()
+            } finally {
+              filing = false
+            }
+          }
           for (const strip of api.groups) {
             for (const tabGroup of api.getTabGroups({ groupId: strip.id })) {
               if (!hasAutoName(tabGroup)) continue
@@ -1562,6 +1637,23 @@ export function useWorkspaceDock(): DockController {
         /* A tab of another project joined a project's group by hand: the group
            is the person's from here on, or the next pass would pull it out. */
         api.onDidAddPanelToTabGroup(({ tabGroup, panelId: added }) => {
+          /* A tab dropped among a group's tabs is joined to it by dockview's
+             own drop. Joining is said by name — the tab's menu, opening beside
+             a grouped tab — so a drag's join is taken back and the tab stands
+             at the run's nearer edge — undone a microtask later, outside
+             dockview's own mutation. */
+          if (!filing && dragging?.panelId === added && dragging.from !== tabGroup.id) {
+            queueMicrotask(() => {
+              const panel = api.getPanel(added)
+              if (!panel || !tabGroup.containsPanel(added)) return
+              const strip = panel.group
+              api.removePanelFromTabGroup({ groupId: strip.id, panelId: added })
+              const at = strip.panels.indexOf(panel)
+              const slot = slotOutsideTabGroups(api, strip, at, "nearest", added)
+              if (slot !== at) panel.api.moveTo({ group: strip, index: slot })
+            })
+            return
+          }
           const project = autoProjectOf(tabGroup)
           const panel = api.getPanel(added)
           const descriptor = panel ? descriptorOf(panel) : null
@@ -1584,6 +1676,8 @@ export function useWorkspaceDock(): DockController {
         clearTimeout(saveTimerRef.current)
         saveTimerRef.current = undefined
         window.removeEventListener("pagehide", flushSave)
+        document.removeEventListener("dragstart", onDragStart)
+        document.removeEventListener("dragend", onDragEnd)
         stopSplits()
         tidyRef.current = null
         disposables.forEach((disposable) => disposable.dispose())

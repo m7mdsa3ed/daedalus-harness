@@ -46,8 +46,12 @@
    a card there separated only by its own fill.
    Labels for these live in DEPTH_PRESETS (src/lib/custom-themes.ts). */
 :root {
-  --depth-flat-glass: none;
-  --depth-flat-glass-lg: none;
+  /* Flat is a transparent zero shadow, never `none`: these are composed after
+     a hairline (`inset 0 0 0 1px …, var(--shadow-glass)`), and `none` inside a
+     list is invalid, which drops the whole declaration — the active tab lost
+     its edge and stood as a bare grey block on every flat theme. */
+  --depth-flat-glass: 0 0 #0000;
+  --depth-flat-glass-lg: 0 0 #0000;
   --depth-subtle-glass: 0 1px 2px oklch(0 0 0 / 5%);
   --depth-subtle-glass-lg: 0 2px 6px oklch(0 0 0 / 7%);
   --depth-soft-glass: 0 8px 32px oklch(0 0 0 / 6%), 0 1px 4px oklch(0 0 0 / 4%);

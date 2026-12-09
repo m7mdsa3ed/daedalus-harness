@@ -28,6 +28,7 @@
    That is a real, reachable install, so it is reported as `manual` with
    instructions rather than lumped in with "you cannot install this". */
 import { useSyncExternalStore } from "react"
+import { isNativeApp } from "@/lib/native"
 
 /** Not in TypeScript's DOM lib — it is a Chrome extension to the spec. */
 interface BeforeInstallPromptEvent extends Event {
@@ -78,7 +79,8 @@ function publish(next: InstallStatus): void {
 function computeStatus(): InstallStatus {
   // The desktop shell IS the installed app; it ships no service worker (see
   // lib/pwa.ts) and must never offer to install a second copy of itself.
-  if (window.desktop?.isElectron) return "installed"
+  // The Android shell is the same: it is the installed app.
+  if (window.desktop?.isElectron || isNativeApp()) return "installed"
   if (isStandalone()) return "installed"
   if (deferred) return "available"
   if (isIos()) return "manual"

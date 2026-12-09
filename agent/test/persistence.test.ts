@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
+import type { ModelMessage } from "ai";
 import { buildAgentApp } from "../src/app.js";
-import { SessionStore } from "../src/persistence.js";
+import { oneResultPerCall, SessionStore } from "../src/persistence.js";
 import type { UpdateParams } from "../src/types.js";
 import {
   connectPair,
@@ -432,6 +434,103 @@ let sessionId = "";
   b.flushIndex();
   assert.equal(new SessionStore(home).index.has("s3"), false, "a deleted row does not come back on another's flush");
   console.log("persistence: index merge across processes ok");
+}
+
+// --- a stream that sends its ending twice keeps one result per tool call ---
+{
+  /* 9router's claude->openai bridge repeats the tail of every Anthropic stream:
+     after `message_stop` it sends the last block's delta, `content_block_stop`,
+     `message_delta` and `message_stop` again. The SDK reads that second ending
+     as a second `tool-call` and runs the tool twice, and the step came back
+     with two `tool-result`s for one id. Saved as it was, it was a history that
+     a provider refused with "Duplicate function_call_output" on the next turn. */
+  const input = JSON.stringify({ todos: [{ content: "Trace it", status: "in_progress" }] });
+  const sse = (events: object[]) =>
+    events.map((e) => `event: ${(e as { type: string }).type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
+  const toolStep = sse([
+    { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "m", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "call_dup", name: "write_todos", input: {} } },
+    { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: input } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { input_tokens: 20, output_tokens: 8 } },
+    { type: "message_stop" },
+    // the repeated ending
+    { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: input } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { input_tokens: 20, output_tokens: 8 } },
+    { type: "message_stop" },
+  ]);
+  const textStep = sse([
+    { type: "message_start", message: { id: "msg_2", type: "message", role: "assistant", model: "m", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } } },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Done." } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { input_tokens: 30, output_tokens: 2 } },
+    { type: "message_stop" },
+  ]);
+  const bodies: string[] = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      bodies.push(body);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(bodies.length === 1 ? toolStep : textStep);
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  const anthropicEnv = testEnv({ protocol: "anthropic", baseUrl: `http://127.0.0.1:${port}/v1` });
+  const resultIds = (messages: ModelMessage[]) =>
+    messages.flatMap((m) =>
+      Array.isArray(m.content)
+        ? (m.content as { type: string; toolCallId?: string }[]).filter((p) => p.type === "tool-result").map((p) => p.toolCallId)
+        : [],
+    );
+
+  let sid = "";
+  try {
+    const agent = buildAgentApp({ env: anthropicEnv });
+    const { app: client } = makeClient();
+    await connectPair(agent, client, async (ctx) => {
+      await initialize(ctx);
+      sid = (await ctx.request("session/new", { cwd, mcpServers: [] })).sessionId;
+      await ctx.request("session/set_mode", { sessionId: sid, modeId: "bypassPermissions" });
+      await ctx.request("session/prompt", { sessionId: sid, prompt: promptOf("plan it") });
+    });
+  } finally {
+    server.close();
+  }
+  assert.ok(bodies.length >= 1, "the turn reached the gateway");
+  // The saved history holds one result, so a load hands the provider a valid conversation.
+  const saved = new SessionStore(anthropicEnv.home).read(sid);
+  assert.ok(saved);
+  assert.deepEqual(resultIds(saved.messages), ["call_dup"], "the JSONL keeps one result per call");
+
+  /* A history saved before this fix still holds the duplicate: the read drops
+     it, so a thread corrupted that way loads clean instead of failing forever. */
+  const store = new SessionStore(anthropicEnv.home);
+  store.create("corrupt", cwd);
+  const result = { type: "tool-result", toolCallId: "call_old", toolName: "write_todos", output: { type: "text", value: "Todo list updated." } };
+  store.appendMessages("corrupt", [
+    { role: "user", content: "plan it" },
+    { role: "assistant", content: [{ type: "tool-call", toolCallId: "call_old", toolName: "write_todos", input: {} }] },
+    { role: "tool", content: [result, result] } as ModelMessage,
+  ]);
+  const loaded = new SessionStore(anthropicEnv.home).read("corrupt");
+  assert.ok(loaded);
+  assert.deepEqual(resultIds(loaded.messages), ["call_old"], "a duplicate already on disk is dropped on read");
+  assert.equal(loaded.messages.length, 3, "and no message is lost with it");
+  /* An id reused by a later step is a new call with its own result, not a
+     repeat: a model that numbers calls per step answers `call-1` every time. */
+  const reused: ModelMessage[] = [
+    { role: "assistant", content: [{ type: "tool-call", toolCallId: "call-1", toolName: "write_todos", input: {} }] },
+    { role: "tool", content: [{ ...result, toolCallId: "call-1" }] } as ModelMessage,
+    { role: "assistant", content: [{ type: "tool-call", toolCallId: "call-1", toolName: "write_todos", input: {} }] },
+    { role: "tool", content: [{ ...result, toolCallId: "call-1" }] } as ModelMessage,
+  ];
+  assert.equal(oneResultPerCall(reused), reused, "a reused id across steps keeps both results");
+  console.log("persistence: repeated stream ending keeps one tool result ok");
 }
 
 console.log("persistence.test.ts passed");

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getAgent } from "../registry.js";
 import { resolveProfileAgent, getProfile } from "../profiles.js";
 import { getProject } from "../projects.js";
-import { drop, prewarm, prewarmEnabled } from "../prewarm.js";
+import { drop, prewarm } from "../prewarm.js";
 import type { SessionManager } from "../sessions.js";
 import { UUID_RE } from "./helpers.js";
 
@@ -63,12 +63,6 @@ export function prewarmRoutes(app: Hono, deps: { sessions: SessionManager }): vo
      is started before the answer is written, so a client that sends immediately
      after — which is the whole case — always finds it in flight. */
   app.post("/api/prewarm", async (c) => {
-    /* A hosted agent outlives the server and boot adoption resurrects it by the
-       row that names it; a prewarmed one has no row, so it would be left running
-       with no thread and no reader. The routes still answer, in the same shape,
-       so the client needs no second code path — it is simply never warm. */
-    if (!prewarmEnabled()) return c.json({ ok: false } satisfies Answer);
-
     const parsed = WarmSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "id, profileId and projectId are required" }, 400);
     const { id, profileId, agentId: askedAgent, projectId, model, effort, helperModels } = parsed.data;
@@ -123,7 +117,7 @@ export function prewarmRoutes(app: Hono, deps: { sessions: SessionManager }): vo
      about any of those. Never trusted as the guarantee either — the TTL and the
      cap in `prewarm.ts` are — so this is promptness only. */
   app.delete("/api/prewarm/:id", (c) => {
-    if (prewarmEnabled()) drop(c.req.param("id"));
+    drop(c.req.param("id"));
     return c.json({ ok: true } satisfies Answer);
   });
 }

@@ -151,7 +151,7 @@ import { BranchGutter, gutterWidth } from "@/components/thread-items/branch-gutt
 import { layoutRun } from "@/lib/tool-graph"
 import { batchSpanOf, burstMs, gapMinMs, layoutBatches, type BatchSpan, type StepBatch } from "@/lib/tool-batches"
 import { useRowState } from "@/lib/row-open"
-
+import { useToolCardRenderer } from "@/lib/tool-cards"
 
 /* One empty set for every fold that is not the tail, so its memoised children
    do not see a new identity per render. */
@@ -342,6 +342,10 @@ export const ToolRun = React.memo(function ToolRun({
   const framed = parallel === true || script !== undefined
   const laneNow = useElapsed(0, framed && active)
   const scriptHeading = script ? toolHeading(script).title : null
+  /* A host's cards for the calls in this run (`lib/tool-cards`), drawn under
+     the run rather than inside its rail, so folding the work keeps them. */
+  const renderCard = useToolCardRenderer()
+  const cards = renderCard && !nested ? tools.map((tool) => ({ id: tool.id, card: renderCard(tool) })).filter((entry) => entry.card) : []
   return (
     <StepDirContext.Provider value={dir}>
     {/* A batch is highlighted as a wash, the calls on the run's rail like any
@@ -526,6 +530,11 @@ export const ToolRun = React.memo(function ToolRun({
         )}
       </AnimatePresence>
     </div>
+    {cards.map((entry) => (
+      <div key={entry.id} className="pt-1.5 pb-1">
+        {entry.card}
+      </div>
+    ))}
     </StepDirContext.Provider>
   )
 })
@@ -1247,6 +1256,7 @@ export const ThreadItemView = React.memo(function ThreadItemView({
   streaming?: boolean
 }) {
   const view = useLayoutOptionsContext()
+  const renderCard = useToolCardRenderer()
   /* Read here rather than in the one case that prints it: a switch is not a
      place a hook can live. Only a thought uses it — a tool row draws its own
      inside ToolStep, and the other kinds are not steps. */
@@ -1396,7 +1406,7 @@ export const ThreadItemView = React.memo(function ThreadItemView({
       return (
         <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
           <span aria-hidden className={cn("h-px bg-border", wraps ? "min-w-3 flex-1 @panel-sm:min-w-6" : "flex-1")} />
-          <span className={cn(wraps ? "min-w-0 max-w-[85%] text-center text-balance wrap-anywhere" : "shrink-0")}>
+          <span dir={dominantTextDir(item.text)} className={cn(wraps ? "min-w-0 max-w-[85%] text-center text-balance wrap-anywhere" : "shrink-0")}>
             {item.text}
           </span>
           {showTimestamps && <Timestamp at={item.at} />}
@@ -1489,8 +1499,15 @@ export const ThreadItemView = React.memo(function ThreadItemView({
         />
       )
     }
-    case "tool":
-      return <ToolStep item={item} showTimestamp={showTimestamps} />
+    case "tool": {
+      const card = renderCard?.(item)
+      return (
+        <>
+          <ToolStep item={item} showTimestamp={showTimestamps} />
+          {card && <div className="pt-1.5 pb-1">{card}</div>}
+        </>
+      )
+    }
     case "plan":
       return <PlanStep item={item} />
     case "compaction":

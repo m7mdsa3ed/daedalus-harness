@@ -69,6 +69,33 @@ export type TriggerDef = TriggerLayout &
        * in signal_trigger_state, never in the definition. Default token.
        */
       auth?: "token" | "hmac";
+      /**
+       * HMAC triggers only: how the sender signs. `body` (default) is
+       * HMAC-SHA256 of the raw body, in `X-Signature` / `X-Hub-Signature-256`,
+       * optionally prefixed `sha256=`. `timestamp-body` signs
+       * `v0:{timestamp}:{raw body}` (Zoom's `x-zm-signature` +
+       * `x-zm-request-timestamp`, in the `prefix=` form): the header names do
+       * not matter, the signed string is the capability a sender may need.
+       */
+      signature?: "body" | "timestamp-body";
+      /**
+       * Answer a sender's registration handshake instead of starting a run:
+       * when the body is a JSON object whose `event` equals `whenEvent`, reply
+       * `{ [tokenField]: <body[tokenField]>, [responseField]: HMAC-SHA256(secret, body[tokenField]) }`
+       * (Zoom's `endpoint.url_validation`: `plainToken` → `encryptedToken`)
+       * and start nothing. The handshake is unsigned by the sender, so it is
+       * answered only on a trigger whose stored secret is minted; an unknown
+       * token field answers 400. Null/absent: no handshake lane.
+       */
+      validationChallenge?: { whenEvent: string; tokenField: string; responseField: string } | null;
+      /**
+       * Template install prompt only (editor-only otherwise): the wording for
+       * this trigger's secret when a template installer asks for the values
+       * the template needs. `{ label, hint? }` — e.g. Zoom's "Webhook Secret
+       * Token". The value itself is never stored here; it lands in
+       * signal_trigger_state like any minted credential.
+       */
+      secretPrompt?: { label: string; hint?: string } | null;
       /** JSON Schema of the body; a body that does not match is refused (422). */
       payloadSchema?: Record<string, unknown> | null;
       /** Subject the run is for: expressions over `body` (and `headers`). */
@@ -117,6 +144,16 @@ export type TriggerDef = TriggerLayout &
       tz?: string;
       /** Cron only: a minute missed while the server was off. once: run the latest if within 7 days; none: skip it; absent: run it however old. */
       catchup?: "once" | "none";
+      /**
+       * Cron only: a random offset of 0..N-1 minutes after the cron's own
+       * minute, so the slot lands somewhere inside the span instead of always
+       * on the minute. **Every occurrence draws its own offset** — it is keyed
+       * by the slot, not by the day or by the run, so two days in a row are
+       * unrelated while one slot keeps the offset it drew for its whole life.
+       * `0 12 * * *` with `jitterMinutes: 60` fires once a day somewhere in
+       * 12:00-12:59 local.
+       */
+      jitterMinutes?: number;
       /** Only fire inside this window (subject-less, so in this timezone). */
       window?: { start: string; end: string; days?: number[]; tz: string };
       subject?: { type: string; id: string };

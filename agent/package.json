@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "type": "module",
   "bin": {
-    "daedalus-agent": "dist/index.js"
+    "daedalus-agent": "dist/index.js",
+    "daedalus": "dist/cli.js"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",

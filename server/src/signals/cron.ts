@@ -1,4 +1,5 @@
 import { localParts } from "./calendar.js";
+import { seededRandom } from "./runtime/base.js";
 
 /**
  * Cron schedules for triggers (mawared docs/workflow-engine-v2-plan.md, WS6): five
@@ -75,15 +76,52 @@ export const CRON_LATE_MS = 120_000;
 export const CRON_CATCHUP_WINDOW_MS = 7 * 24 * 3600_000;
 
 /**
+ * How far after its own minute a jittered cron slot lands: a whole number of
+ * minutes in `0 .. minutes - 1`.
+ *
+ * The draw is **fresh for every occurrence**, keyed by the occurrence itself
+ * (`seed:slot`) rather than by the day: two days in a row must not repeat a
+ * time just because they hash alike, and tomorrow's time must not be readable
+ * off today's. What repeating the key does give is stability — the same slot
+ * always draws the same offset, so a scheduler pass that looks at a slot five
+ * times before it lands cannot move it, and a restart cannot either.
+ */
+export function jitterOffset(minuteMs: number, jitter: { minutes: number; seed: string }): number {
+  const span = Math.floor(jitter.minutes);
+  if (!(span > 0)) return 0;
+  return Math.floor(seededRandom(`${jitter.seed}:${minuteMs}`) * span);
+}
+
+/**
  * Whether a cron trigger is due: a matching minute lies in (lastRunAt, now].
  * `catchup` bounds how far back a missed minute still counts: absent, any
  * (the original behaviour); `once`, within a week; `none`, only an on-time one.
  * Missed minutes past the bound are dropped, and the next one fires as usual.
+ *
+ * `jitter` moves each slot a random number of minutes after its own minute
+ * (`jitterOffset`); the window stays the same, measured against when the slot
+ * actually lands, so `catchup: "none"` still means "late by less than
+ * CRON_LATE_MS" and a jittered slot is not simply missed.
  */
-export function cronDue(expr: string, lastRunAt: number | null, now: number, tz: string, catchup?: "once" | "none"): boolean {
+export function cronDue(expr: string, lastRunAt: number | null, now: number, tz: string, catchup?: "once" | "none", jitter?: { minutes: number; seed: string }): boolean {
   let from = lastRunAt ?? now - 60_000;
   if (catchup === "once") from = Math.max(from, now - CRON_CATCHUP_WINDOW_MS);
   if (catchup === "none") from = Math.max(from, now - CRON_LATE_MS);
-  const next = nextCronTime(expr, from, tz);
-  return next !== null && next <= now;
+  if (!jitter || !(jitter.minutes >= 1)) {
+    const next = nextCronTime(expr, from, tz);
+    return next !== null && next <= now;
+  }
+  // A slot lands up to `span` minutes after its own minute, so the first one
+  // that can still land after `from` starts that many minutes early. Every
+  // candidate at or before `now` is checked; the first one whose landing time
+  // falls inside (from, now] makes the trigger due.
+  const span = Math.floor(jitter.minutes);
+  const spec = parseCron(expr);
+  let at = nextCronTime(spec, from - span * 60_000, tz);
+  for (let i = 0; i < 500 && at !== null && at <= now; i++) {
+    const lands = at + jitterOffset(at, jitter) * 60_000;
+    if (lands > from && lands <= now) return true;
+    at = nextCronTime(spec, at, tz);
+  }
+  return false;
 }

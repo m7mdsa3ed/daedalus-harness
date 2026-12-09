@@ -72,13 +72,16 @@ import {
   useSaveWorkflow,
   useSetWorkflowStatus,
   useWorkflow,
+  useWorkflowCatalog,
   useWorkflowInstance,
   useInstanceSchedule,
   workflowKeys,
 } from "./hooks"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useTheme } from "@/lib/theme"
-import { workflowsApi, type EditOp, type LayoutDirection, type NodeTypeInfo, type ValidationIssue, type WorkflowDefinition, type WorkflowDetail, type WorkflowNode, type WorkflowTrigger } from "./workflows-api"
+import { useMcpServers } from "@/lib/queries/catalog"
+import type { McpServerDef } from "@/lib/settings"
+import { workflowsApi, type EditOp, type FieldSource, type LayoutDirection, type NodeTypeInfo, type ValidationIssue, type WorkflowDefinition, type WorkflowDetail, type WorkflowNode, type WorkflowTrigger } from "./workflows-api"
 import { cn } from "@/lib/utils"
 import { CANVAS_ISLAND as ISLAND, CanvasIconButton as IconButton, CanvasTopBar as TopBar, canvasHeaderButtonClass as headerButtonClass } from "@/components/canvas-toolbar"
 import "./workflows.css"
@@ -228,7 +231,9 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
   const [initial] = React.useState<{ loaded: Snapshot }>(() => ({ loaded: { definition: wf.draft, settings: wf.settings } }))
   const history = useHistory(initial.loaded)
   const { definition, settings } = history.present
-  const typeMap = React.useMemo(() => nodeTypeMap(nodeTypes.data?.nodeTypes), [nodeTypes.data])
+  const mcpServers = useMcpServers()
+  const catalogSignals = useWorkflowCatalog().data?.workflows
+  const typeMap = React.useMemo(() => nodeTypeMap(nodeTypes.data?.nodeTypes, mcpServers, catalogSignals ?? []), [nodeTypes.data, mcpServers, catalogSignals])
   const effects = React.useMemo(() => effectSummary(definition, typeMap), [definition, typeMap])
   const [savedSnapshot, setSavedSnapshot] = React.useState<Snapshot>(initial.loaded)
   const dirty = savedSnapshot !== history.present
@@ -608,7 +613,6 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
         <AssistantPanel
           workflowId={wf.id}
           workflowName={wf.name}
-          projectId={wf.projectId}
           definition={definition}
           settings={settings}
           onApply={applyProposal}
@@ -644,21 +648,10 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
       return { title: t.label, icon: t.icon }
     })()
   const openPanel = (p: SheetId) => dockRef.current?.open(p)
-  /* The island's buttons follow the canvas's width (container queries); the
-     run menu is portalled out of that container, so it reads the same width
-     here to offer exactly the buttons the island hid. 28rem / 32rem are @md / @lg. */
-  const [canvasW, setCanvasW] = React.useState(0)
-  const canvasRef = React.useRef<HTMLDivElement>(null)
-  React.useEffect(() => {
-    const el = canvasRef.current
-    if (!el) return
-    const ro = new ResizeObserver(([e]) => setCanvasW(e.contentRect.width))
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-  const rem = 16
-  const canvasWide = canvasW >= 28 * rem
-  const canvasRoomy = canvasW >= 32 * rem
+  /* The header's islands and the run menu both answer to container queries now,
+     so the menu's rows are matched to the header's breakpoints (`@md`, `@lg`) in
+     CSS rather than measured here. The ResizeObserver that this page once kept
+     to read the canvas's width in pixels is gone with that need. */
   /** A header button: opens its panel, or closes it when it is open. */
   const toggleSheet = (p: SheetId) => (openPanels.has(p) ? dockRef.current?.close(p) : openPanel(p))
   const sheetActive = (p: SheetId) => openPanels.has(p)
@@ -677,7 +670,6 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
           render={renderPanel}
           canvas={
         <div
-          ref={canvasRef}
           className="wf-canvas @container relative h-full min-h-0 min-w-0 flex-1"
           // Right-hand overlays (minimap, trace pill) move clear of the side sheet.
           style={{ "--wf-panel-offset": "0px" } as React.CSSProperties}
@@ -696,9 +688,11 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
           }}
         >
       {/* ── Controls: floating islands over the canvas (a panel card beside it is never under them). ── */}
-      <TopBar>
-        {/* One line, the height of every other island: back, name, a status dot, the live version. The slug is the name's tooltip. */}
-        <div className={cn(ISLAND, "max-w-[min(24rem,50%)] gap-1 pr-1")}>
+      <TopBar className="flex-wrap content-start gap-y-1.5">
+        {/* One line, the height of every other island: back, name, a status dot, the live version. The slug is the name's tooltip.
+            On a narrow canvas the whole bar wraps rather than pushing its last island under Save and Publish — the controls
+            below are what somebody on a laptop reaches for, and `Settings` clipped to `Settin` was the first thing to go. */}
+        <div className={cn(ISLAND, "max-w-full gap-1 pr-1 @2xl:max-w-[min(24rem,50%)]")}>
           <Button asChild variant="ghost" size="icon-xs" className="size-6 rounded-md text-[var(--wf-ink-3)] hover:bg-[var(--wf-panel-2)] hover:text-[var(--wf-ink)] dark:hover:bg-[var(--wf-panel-2)]">
             <Link to="/signals" aria-label="All signals">
               <ArrowLeftIcon className="size-3.5" />
@@ -750,7 +744,9 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
           )}
         </div>
 
-        <div className="pointer-events-none ml-auto flex min-w-0 items-start gap-2">
+        {/* The run, panel and publish islands: `ml-auto` right-aligns them, and the wrap keeps every one of them
+            reachable when they no longer fit on one line beside the name. */}
+        <div className="pointer-events-none ml-auto flex min-w-0 max-w-full flex-wrap items-start justify-end gap-1.5 @2xl:gap-2">
 
           <div className={cn(ISLAND, "hidden @md:flex")}>
             <IconButton label="Undo" shortcut="⌘Z" onClick={history.undo} disabled={!history.canUndo}>
@@ -793,15 +789,19 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
               </PopoverContent>
             </Popover>
           </div>
-          <div className={ISLAND}>
-            <Button type="button" variant="ghost" size="sm" aria-pressed={sheetActive("assistant")} onClick={() => toggleSheet("assistant")} className={cn(headerButtonClass(sheetActive("assistant")), "hidden @lg:inline-flex")}>
+          {/* Below @md the islands' buttons are all hidden and this one menu stands
+              for them: three labelled buttons could not fit beside Save and
+              Publish at that width, and clipping the third is how `Settings`
+              became `Settin`. Menu items below carry the same set. */}
+          <div className={cn(ISLAND, "hidden @md:flex")}>
+            <Button type="button" variant="ghost" size="sm" aria-pressed={sheetActive("assistant")} onClick={() => toggleSheet("assistant")} className={cn(headerButtonClass(sheetActive("assistant")), "hidden @md:inline-flex")}>
               <SparklesIcon className="size-3.5" />
               <span className="hidden @3xl:inline">Assistant</span>
             </Button>
             {/* Test: simulating the draft and the real runs, each in the sheet. */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button type="button" variant="ghost" size="sm" className={cn(headerButtonClass(sheetActive("simulate") || sheetActive("runs")), "hidden @lg:inline-flex")}>
+                <Button type="button" variant="ghost" size="sm" aria-label="Test and runs" className={cn(headerButtonClass(sheetActive("simulate") || sheetActive("runs")), "hidden @md:inline-flex")}>
                   <FlaskConicalIcon className="size-3.5" />
                   <span className="hidden @3xl:inline">Test</span>
                   <ChevronDownIcon className="size-3 opacity-60" />
@@ -827,7 +827,9 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
           </div>
           {/* Save and Publish stand on their own: a button group is already a frame, so no island around it. */}
           <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
-          <Button type="button" variant="outline" size="sm" className="hidden h-8 gap-1.5 rounded-lg border-border bg-card px-3 text-xs font-medium shadow-[0_1px_2px_oklch(0_0_0/6%)] hover:bg-muted @md:inline-flex [&_svg:not([class*='size-'])]:size-3.5" disabled={!dirty || save.isPending} onClick={() => void doSave()}>
+            {/* Save is the one control that disappears before it gets clipped: the run menu carries it on a
+                narrow canvas (the run menu's Save row appears below `@lg`), so nothing is lost by hiding it here. */}
+          <Button type="button" variant="outline" size="sm" className="hidden h-8 gap-1.5 rounded-lg border-border bg-card px-3 text-xs font-medium shadow-[0_1px_2px_oklch(0_0_0/6%)] hover:bg-muted @lg:inline-flex [&_svg:not([class*='size-'])]:size-3.5" disabled={!dirty || save.isPending} onClick={() => void doSave()}>
             {save.isPending ? <Loader2Icon className="size-3.5 animate-spin" /> : null}
             {dirty ? "Save" : "Saved"}
           </Button>
@@ -835,6 +837,7 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
             <Button
               type="button"
               size="sm"
+              aria-label="Publish"
               className="h-8 gap-1.5 rounded-l-lg px-3 text-xs font-medium has-[>svg]:px-3"
               disabled={publish.isPending}
               onClick={() => setPublishing(true)}
@@ -865,12 +868,12 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
                 <DropdownMenuItem onSelect={() => openPanel("versions")}>
                   <HistoryIcon /> Versions
                 </DropdownMenuItem>
-                <DropdownMenuItem className={cn(canvasWide && "hidden")} disabled={!dirty || save.isPending} onSelect={() => void doSave()}>
+                <DropdownMenuItem className="@lg:hidden" disabled={!dirty || save.isPending} onSelect={() => void doSave()}>
                   <SaveIcon /> {dirty ? "Save draft" : "Saved"}
                 </DropdownMenuItem>
                 {/* Phones: the header's sheet buttons are hidden, so they live here. */}
                 {SHEETS.filter((t) => t.id !== "versions").map((t) => (
-                  <DropdownMenuItem key={t.id} className={cn(canvasRoomy && "hidden")} onSelect={() => openPanel(t.id)}>
+                  <DropdownMenuItem key={t.id} className="@md:hidden" onSelect={() => openPanel(t.id)}>
                     <t.icon /> {t.label}
                   </DropdownMenuItem>
                 ))}
@@ -1057,8 +1060,24 @@ function readCopiedStep(): WorkflowNode | null {
   }
 }
 
-function nodeTypeMap(list: NodeTypeInfo[] | undefined): Map<string, NodeTypeInfo> {
-  return new Map((list ?? []).map((t) => [t.type, t]))
+/**
+ * Step types by name, each carrying the names its stored values are said as:
+ * a field that picks an MCP server or a signal may hold the row's id (the
+ * runtime takes an id as well as a name or slug), and the card says the row's
+ * name. Rides on the type's info because that is what every card measurement
+ * and drawing already receives.
+ */
+function nodeTypeMap(list: NodeTypeInfo[] | undefined, servers: McpServerDef[], signals: Array<{ id: string; name: string }>): Map<string, NodeTypeInfo> {
+  const named: Partial<Record<FieldSource, Record<string, string>>> = {
+    mcpServers: Object.fromEntries(servers.map((s) => [s.id, s.name])),
+    signals: Object.fromEntries(signals.map((s) => [s.id, s.name])),
+  }
+  return new Map(
+    (list ?? []).map((t) => {
+      const labels = Object.fromEntries(t.fields.flatMap((f) => (f.source && named[f.source] ? [[f.key, named[f.source]!]] : [])))
+      return [t.type, Object.keys(labels).length ? { ...t, labels } : t]
+    }),
+  )
 }
 
 /** True when any two cards (steps or triggers) sit closer than `gap`, or a step has no position yet. */

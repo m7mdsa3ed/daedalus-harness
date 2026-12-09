@@ -18,7 +18,7 @@ import { compact, needsCompaction, windowFor } from "./compaction.js";
 import type { AgentEnv } from "./env.js";
 import { findInstructionFiles, readInstructions } from "./instructions.js";
 import { loadModelPrompts, modelPromptLayer } from "./model-prompts.js";
-import type { SessionStore } from "./persistence.js";
+import { oneResultPerCall, type SessionStore } from "./persistence.js";
 import { stepOptions, type ModelFactory } from "./provider.js";
 import {
   PAUSED_NOTIFICATION,
@@ -486,7 +486,7 @@ export async function handlePrompt(
            `responseMessages` is the accumulated list across all steps. */
         let generated: ModelMessage[] = [];
         try {
-          generated = await result.responseMessages;
+          generated = oneResultPerCall(await result.responseMessages);
           stepsTaken = generated.filter((m) => m.role === "assistant").length;
           if (generated.length === 0 && !outcome.aborted && outcome.error === undefined) {
             process.stderr.write("warning: turn produced no response messages to keep\n");
@@ -1383,7 +1383,7 @@ async function runSubagent(
         }, { childId, sections }),
         onError: () => {},
         onStepEnd: async (step) => {
-          const candidate = [...settled, ...(step.response.messages as ModelMessage[])];
+          const candidate = oneResultPerCall([...settled, ...(step.response.messages as ModelMessage[])]);
           const safe = settledPrefix(candidate);
           if (safe.length !== candidate.length) return;
           const delta = candidate.slice(settled.length);
@@ -1429,7 +1429,7 @@ async function runSubagent(
           throw outcome.error;
         }
         if (outcome.aborted) throw new Error("subagent cancelled");
-        const generated = (await result.responseMessages) as ModelMessage[];
+        const generated = oneResultPerCall((await result.responseMessages) as ModelMessage[]);
         const complete = settledPrefix(generated);
         if (complete.length > settled.length) {
           const delta = complete.slice(settled.length);

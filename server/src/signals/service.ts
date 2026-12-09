@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { db, signalResources, signalTriggerState, signals as signalsTable } from "../db/index.js";
 import { decide } from "../decide.js";
-import { generate as generateCompletion, generateObject } from "../ai.js";
+import { callHelper } from "../helpers/call.js";
 import { HttpError } from "../http-error.js";
 import { mcpServers as mcpLibrary } from "../library.js";
 import { invokeMcp } from "../mcp-check.js";
@@ -76,7 +76,7 @@ async function resolveServer(signal: SignalRecord | null, server: string) {
   if (skipped.length) throw new Error(`MCP server "${row.name}" needs to be connected first (Settings > MCP servers)`);
   const def = servers[0];
   if (!def) throw new Error(`MCP server "${row.name}" cannot be called from a signal (a built-in that only exists inside a thread)`);
-  return { id: row.id, def };
+  return { id: row.id, name: row.name, def };
 }
 
 const projectCache = new Map<string, string>();
@@ -133,27 +133,31 @@ export function harnessAdapters(deps: SignalServiceDeps, store: PgStore): Runtim
   return {
     async callTool(server, tool, args, caller) {
       const signal = caller ? await store.getSignal(caller.signalId) : null;
-      const { id, def } = await resolveServer(signal, server);
+      // Errors name the row, not the step's spelling of it: a step may hold the row's id.
+      const { id, name, def } = await resolveServer(signal, server);
       const res = await Promise.race([
         invokeMcp(id, def, { kind: "tool", name: tool, args }),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`${server}.${tool} timed out after ${MCP_TIMEOUT_MS / 1000}s`)), MCP_TIMEOUT_MS).unref()),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`${name}.${tool} timed out after ${MCP_TIMEOUT_MS / 1000}s`)), MCP_TIMEOUT_MS).unref()),
       ]);
-      if (!res.ok) throw new Error(res.error ?? `${server}.${tool} failed`);
+      if (!res.ok) throw new Error(res.error ?? `${name}.${tool} failed`);
       const result = res.result as { isError?: boolean } | undefined;
-      if (result?.isError) throw new Error(`${server}.${tool}: ${String(mcpAnswer(result)).slice(0, 2000)}`);
+      if (result?.isError) throw new Error(`${name}.${tool}: ${String(mcpAnswer(result)).slice(0, 2000)}`);
       return mcpAnswer(result);
     },
-    async generate(input) {
-      const target = await sideTargetFor("completion", input.profileId, input.model, true);
-      if (input.schema) {
-        const object = await generateObject(target.profile, { system: input.system ?? "", prompt: input.prompt, model: target.model, schema: input.schema, label: "AI step" });
-        return { text: JSON.stringify(object), object };
-      }
-      const text = await generateCompletion(target.profile, { system: input.system ?? "", prompt: input.prompt, model: target.model, label: "AI step" });
-      return { text, object: null };
+    async generate(input, caller) {
+      if (!!input.profileId !== !!input.model) throw new HttpError("an AI step names both a profile and a model, or neither", 400);
+      const answer = await callHelper("ai-step", { prompt: input.prompt }, {
+        // Scoped to the run and step, and cascaded with the signal: the run page can open what the step was asked.
+        scope: caller ? `run:${caller.instanceId}:${caller.nodeId ?? ""}` : "",
+        signalId: caller?.signalId ?? null,
+        profileId: input.profileId,
+        model: input.model,
+        overrides: { ...(input.system ? { system: input.system } : {}), ...(input.schema ? { output: input.schema } : {}) },
+      });
+      return input.schema ? { text: JSON.stringify(answer.object), object: answer.object } : { text: answer.text, object: null };
     },
     async classify(input) {
-      const target = await sideTargetFor("decision", input.profileId, input.model, false);
+      const target = await decisionTarget(input.profileId, input.model);
       const decided = await decide(target.profile, { model: target.model, state: input.state, questions: toDecisionQuestions(input.questions) });
       return { model: decided.model, answers: fromDecisionAnswers(input.questions, decided.answers), usage: { inputTokens: 0, outputTokens: 0, cost: 0 } };
     },
@@ -173,20 +177,9 @@ export function harnessAdapters(deps: SignalServiceDeps, store: PgStore): Runtim
   };
 }
 
-/**
- * The (profile, model) a side-lane call runs on: both named, or the lane's default.
- * A chat call with neither gets a clear error when the completion lane has
- * none — that lane is a FIM lane.
- */
-async function sideTargetFor(lane: "completion" | "decision", profileId: string | null | undefined, model: string | null | undefined, chat: boolean) {
-  if (profileId || model) return sideTarget(lane, { profileId: profileId ?? undefined, model: model ?? undefined });
-  if (!chat) return sideTarget(lane, {});
-  try {
-    return await sideTarget(lane, {});
-  } catch (err) {
-    if (!(err instanceof HttpError)) throw err;
-    throw new HttpError("an AI step needs a profile and a model (set them on the step)", 409);
-  }
+/** The (profile, model) a classify step runs on: both named, or the decision lane's default. */
+async function decisionTarget(profileId: string | null | undefined, model: string | null | undefined) {
+  return sideTarget("decision", { profileId: profileId ?? undefined, model: model ?? undefined });
 }
 
 /** Trigger bookkeeping: last run, last error, poll revisions, credentials. */
@@ -336,7 +329,10 @@ export class SignalService {
 
   private async triggerDue(signalId: string, trigger: Extract<TriggerDef, { type: "schedule" | "poll" }>, now: number): Promise<boolean> {
     const row = await triggerRow(signalId, trigger.id);
-    if (trigger.type === "schedule" && trigger.cron) return cronDue(trigger.cron, row?.lastRunAt ?? null, now, trigger.tz || defaultTimezone(), trigger.catchup);
+    if (trigger.type === "schedule" && trigger.cron) {
+      const jitter = trigger.jitterMinutes && trigger.jitterMinutes >= 1 ? { minutes: trigger.jitterMinutes, seed: `${signalId}:${trigger.id}` } : undefined;
+      return cronDue(trigger.cron, row?.lastRunAt ?? null, now, trigger.tz || defaultTimezone(), trigger.catchup, jitter);
+    }
     return !row?.lastRunAt || now - row.lastRunAt >= Math.max(1, Number(trigger.everyMinutes ?? 0)) * 60_000;
   }
 

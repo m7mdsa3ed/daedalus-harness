@@ -48,4 +48,6 @@ export function untilLabel(at: number, now = Date.now()): string {
 
 export const signalsPath = (tab?: string) => `/signals${tab && tab !== "signals" ? `?tab=${tab}` : ""}`
 export const signalPath = (id: string) => `/signals/${encodeURIComponent(id)}`
+/** The signal's settings on a page of their own, outside the builder. */
+export const signalSettingsPath = (id: string) => `/signals/${encodeURIComponent(id)}/settings`
 export const signalRunPath = (id: string, runId: string) => `/signals/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`

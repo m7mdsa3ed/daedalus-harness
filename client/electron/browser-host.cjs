@@ -61,6 +61,8 @@ class Host {
     this.clients = new Map()
     this.activity = {}
     this.claim = "connecting"
+    /** Threads mid-turn on the server's browser that a waiting claim is behind. */
+    this.waitingOn = []
     this.ws = null
     this.retry = null
     this.disposed = false
@@ -123,7 +125,16 @@ class Host {
       this.clients.delete(frame.id)
     } else if (frame.t === "activity") {
       this.showActivity(frame.tabId, frame.activity)
+    } else if (frame.t === "claim") {
+      // Absolute: a server that holds the claim back until an agent's turn ends.
+      this.waitingOn = frame.state === "waiting" && Array.isArray(frame.sessions) ? frame.sessions.filter((id) => typeof id === "string") : []
+      this.setClaim(frame.state === "waiting" ? "waiting" : "held")
     }
+  }
+
+  /** Land a waiting claim now, moving the agent mid-turn. */
+  take() {
+    if (this.claim === "waiting") this.toServer({ t: "take" })
   }
 
   toServer(frame) {
@@ -417,6 +428,7 @@ class Host {
     return {
       projectId: this.projectId,
       claim: this.claim,
+      waitingOn: this.claim === "waiting" ? this.waitingOn : [],
       front: this.front,
       still: this.occluded ? this.still : null,
       activity: this.activity,
@@ -508,6 +520,7 @@ function installBrowserHost(ipcMain) {
   })
   ipcMain.handle("browser:devtools", (event, { projectId }) => get(event, projectId)?.openDevTools())
   ipcMain.handle("browser:reclaim", (event, { projectId }) => get(event, projectId)?.reclaim())
+  ipcMain.handle("browser:take", (event, { projectId }) => get(event, projectId)?.take())
 }
 
 module.exports = { installBrowserHost, safeUrl }

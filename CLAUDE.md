@@ -175,7 +175,9 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   without a second `initialize`. **An adopted session is attached, never re-opened**: the bridge is
   rebuilt from the row's saved session (`SavedSession`, `BridgeOptions.attach`) and the agent is sent
   no `session/resume`/`load`, which a runtime may answer by replacing a live session and ending its
-  turn. A change to spawn, stdio or turn settlement must hold under both.
+  turn. Adoption reconciles rows with hosts **only under a durable sandbox**: under `direct` an
+  empty `list()` is not an observation, and treating it as one let a second server delete the
+  running one's rows. A change to spawn, stdio or turn settlement must hold under both.
   Loopback keys are derived from `data/loopback-secret`, so they survive a restart.
   → `docs/protocol.md` "Durable agent processes".
 - **A draft creates nothing; a prewarmed process is the one thing that exists early**
@@ -184,8 +186,11 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   the handshake is one thread's picks, which the draft is still changing. **It is claimed only
   when the spawn it would have done is byte-identical** (`specKeyFor` over the spec `start` has
   already resolved, compared at `sessions.ts:1749`); a mismatch kills it and the thread spawns
-  cold, which is also what a runtime that cannot be prewarmed, a hosted sandbox, and every
-  failure simply do. **A runtime whose threads share one process is warmed in the pool instead**
+  cold, which is also what a runtime that cannot be prewarmed and every failure simply do.
+  **Under a hosted sandbox an unclaimed process has no `agent_processes` row** (`holdRow`,
+  released by the claim), shutdown ends them (`drainPrewarm`), and boot's reconcile ends any
+  host that escapes, so a restart never adopts a process with no thread.
+  **A runtime whose threads share one process is warmed in the pool instead**
   (`warmShared`), because `start` spawns it keyed on a spec without the thread's env — the env
   rides `_meta` — so a draft-keyed entry could never be claimed; the pool entry is what its own
   `pool.acquire` finds.
@@ -314,6 +319,17 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   plans are named there and backfilled once at boot, matched on the leaf id; Anthropic, OpenAI
   and Mistral are deliberately absent — Anthropic removed its peak-hour reduction on 2026-05-06
   and the other two vary by tier rather than by hour.
+- **A transcriber is a profile model, and the voice note's engine is a side lane.**
+  `ModelDef.kind: "transcription"` with wire `openai-transcriptions` (OpenAI's multipart
+  `{base}/audio/transcriptions`, which Groq, Cohere's API and vLLM answer) is chosen on the
+  `transcription` lane in `side-models.ts`, beside `completion` and `decision`, never in a
+  provider table of its own: one key store, one editor, and `servesChat` already keeps a
+  transcription-only profile out of every thread picker. `POST /api/transcribe` takes **raw
+  audio**, no multipart, and owns no retry, because the client holds the clip; a failure keeps
+  it (Retry, Attach audio). **No lane answer means the browser's Web Speech**, and the device pick
+  (`ComposerPrefs.dictationEngine`) is a preference, never an off switch: it is not honoured into
+  no note at all. Non-OpenAI hosts get webm remuxed to ogg and an explicit placeholder key, so the
+  SDK never reads the operator's `OPENAI_API_KEY`. → `docs/plans/dictation-providers.md`.
 - **The profile decides who owns the model — and only the model and the effort.** Every other
   agent option passes through untouched and stays live.
 - **Being env at spawn does not mean being env forever.** `POST /api/sessions/:id/config` is
@@ -507,7 +523,8 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   (our removed `/bm` tools) are still read. **On the desktop app the panel is a native browser**
   (WebContentsViews over the panel, `electron/browser-host.cjs`), and while it holds the
   project's claim (`/browser-host`, newest wins) the relay routes agents to it instead of the
-  server's Chrome; the app answers CDP itself (`cdp-browser.cjs`), so **Electron still opens no
+  server's Chrome — **but a claim never moves an agent mid-turn**: it waits until no thread with a
+  relay on the project has a turn running, unless the person presses Take now; the app answers CDP itself (`cdp-browser.cjs`), so **Electron still opens no
   debugging port**. A tab view is hidden with `setVisible`, never detached (a detached view has
   no viewport, and every input to it times out). Preview still only draws files and diffs.
   → `docs/mcp-and-workflows.md` "Driving the browser", `docs/client.md` "The Browser panel".
@@ -773,7 +790,7 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   the theme's `rounded-key`, set apart by its fill, never by being bigger. The shelf draws no ring: its seam with the page is
   the two grounds meeting.
 - **The send row has one voice key, and the modes are behind it**
-  (`composer/voice-button.tsx`): a dictated note (`Mic`, the browser's own speech API) and a
+  (`composer/voice-button.tsx`): a dictated note (`Mic`, the transcription lane or the browser's speech API) and a
   call (`AudioLines`, a configured backend) are the same gesture at different lengths, and as
   two buttons **which one existed depended on two unrelated facts** — and a mini line had
   room for neither. **A click runs the pick and never opens the menu**: the fold beside it

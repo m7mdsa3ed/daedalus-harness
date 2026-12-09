@@ -195,7 +195,12 @@ const profileRowId = (p: Profile) => p.id
 /** The kinds a catalogue can hold, in the order they are drawn: a thread's own
     model first, then the two lanes that answer something else. */
 const KINDS: ModelKind[] = ["chat", "decision", "completion"]
-const KIND_LABEL: Record<ModelKind, string> = { chat: "Chat", decision: "Decision", completion: "Completion" }
+const KIND_LABEL: Record<ModelKind, string> = {
+  chat: "Chat",
+  decision: "Decision",
+  completion: "Completion",
+  transcription: "Transcription",
+}
 
 /** What this provider can be asked for, and how much of it — the one fact a
     catalogue's length hides. `kind` is absent on every model saved before kinds

@@ -227,6 +227,63 @@ test("a connection writes its routes' sessions when one changes, read off the ro
   await tick(80);
 });
 
+test("a row deleted under a live process is written whole again by its next write", async () => {
+  const h = new StubHandle("heal1");
+  const conn = new AcpConnection("a", asHandle(h), false);
+  await tick();
+  h.say({ jsonrpc: "2.0", id: h.sent[0]!.id, result: INIT });
+  await conn.initialized;
+  await conn.flush();
+  const row = async () => (await loadProcessStates()).find((s) => s.hostId === "heal1");
+  assert.ok(await row());
+  await dropProcessState("heal1"); // another server's boot reconcile, a stray script
+  conn.sessionChanged();
+  await conn.flush();
+  const healed = await row();
+  assert.ok(healed, "the next write puts the row back");
+  assert.deepEqual(healed!.initResult, INIT, "…whole: an adopt needs the initialize answer");
+  assert.equal(healed!.nextRequestId, 1024, "…with the id reservation it had");
+  h.emit("exit", 0, null);
+  await tick(80);
+  assert.equal(await row(), undefined, "a process that is gone is not written back");
+});
+
+test("a held connection writes no row until released, then writes it whole with its offsets", async () => {
+  const h = new StubHandle("held1");
+  const conn = new AcpConnection("a", asHandle(h), false);
+  conn.holdRow(); // a prewarm: nobody owns this process yet
+  await tick();
+  h.say({ jsonrpc: "2.0", id: h.sent[0]!.id, result: INIT });
+  await conn.initialized;
+  await conn.flush();
+  const row = async () => (await loadProcessStates()).find((s) => s.hostId === "held1");
+  assert.equal(await row(), undefined, "an unowned process has no row a restart could adopt");
+  conn.sessionChanged();
+  await conn.flush();
+  assert.equal(await row(), undefined, "and nothing that marks it dirty writes one");
+  conn.releaseRow(); // the claim
+  await conn.flush();
+  const written = await row();
+  assert.ok(written, "the claim writes the row at once");
+  assert.deepEqual(written!.initResult, INIT, "with the initialize answer an adopt must not ask again");
+  assert.ok(written!.offset >= 1, "and the lines read while held: the ledger counted them all along");
+  h.emit("exit", 0, null);
+  await tick(80);
+  assert.equal(await row(), undefined);
+});
+
+test("a held connection that is killed leaves nothing behind", async () => {
+  const h = new StubHandle("held2");
+  const conn = new AcpConnection("a", asHandle(h), false);
+  conn.holdRow();
+  await tick();
+  h.say({ jsonrpc: "2.0", id: h.sent[0]!.id, result: INIT });
+  await conn.initialized;
+  conn.kill();
+  await conn.flush();
+  assert.equal((await loadProcessStates()).some((s) => s.hostId === "held2"), false);
+});
+
 test("reinject delivers a saved request once, even when the host replays it too", async () => {
   for (const replayFirst of [false, true]) {
     const l = new WireLedger({ nextRequestId: 0, offset: 0, prompts: [], requests: [PERM(5) as never] });

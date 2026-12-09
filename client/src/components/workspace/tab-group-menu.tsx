@@ -23,7 +23,11 @@
    close: trimmed on Enter or a click away, put back on Escape. A name typed
    here is the person's (`claimTabGroup`); the suggestion, picked with the wand,
    hands the name back to the tabs (`autoName`), so it follows them again. The
-   colours are one radio group: Left/Right move through it and pick as they go. */
+   colours are one radio group: Left/Right move through it and pick as they go.
+   Past the palette sit the reader's recent custom colours and a "+" that opens
+   the system colour picker; a custom colour is a hex written as the group's
+   colour (`tab-group-colours.ts`), previewed live while the picker is open
+   and remembered once it is chosen. */
 import * as React from "react"
 import type { DockviewApi, GetTabGroupChipContextMenuItemsParams, IDockviewPanel, ITabGroup } from "dockview-react"
 import {
@@ -31,6 +35,7 @@ import {
   FoldHorizontalIcon,
   FolderTreeIcon,
   PinIcon,
+  PlusIcon,
   UngroupIcon,
   UnfoldHorizontalIcon,
   WandSparklesIcon,
@@ -48,6 +53,7 @@ import { useCoarsePointer } from "@/hooks/use-device"
 import { usePanelPinned } from "@/lib/workspace/panel-pins"
 import { usePanelStatus } from "@/lib/workspace/panel-status"
 import { PANEL_SPECS, isPanelKind } from "@/lib/workspace/panels"
+import { isCustomColour, rememberCustomColour, useCustomColours } from "@/lib/workspace/tab-group-colours"
 import { claimTabGroup, hasAutoName, TAB_GROUP_NAME_MAX, UNTITLED } from "@/lib/workspace/tab-groups"
 import { cn } from "@/lib/utils"
 
@@ -127,6 +133,8 @@ function TabGroupMenu({ target, open }: { target: Target; open: boolean }) {
   const [source, setSource] = React.useState<"kept" | "typed" | "suggested">("kept")
   const inputRef = React.useRef<HTMLInputElement>(null)
   const swatches = React.useRef<HTMLDivElement>(null)
+  const pickerRef = React.useRef<HTMLInputElement>(null)
+  const recent = useCustomColours()
 
   /* The menu draws the group as it is now: a colour or collapse picked here,
      a tab joining or leaving, re-renders the rows. A group that goes away under
@@ -154,6 +162,21 @@ function TabGroupMenu({ target, open }: { target: Target; open: boolean }) {
   })
   const frontId = strip?.activePanel?.id
   const colour = TAB_GROUP_COLORS.find((entry) => entry.id === tabGroup.color)?.value ?? tabGroup.color
+  /* Every swatch the menu offers: the palette, then the recent custom colours,
+     with the group's own custom colour first when it has fallen off that list. */
+  const current = tabGroup.color?.toLowerCase()
+  const customs = isCustomColour(current) && !recent.includes(current) ? [current, ...recent] : recent
+  const swatchList = [...TAB_GROUP_COLORS, ...customs.map((hex) => ({ id: hex, value: hex, label: `Custom ${hex}` }))]
+  const openPicker = () => {
+    const input = pickerRef.current
+    if (!input) return
+    if (isCustomColour(current)) input.value = current
+    try {
+      input.showPicker()
+    } catch {
+      input.click()
+    }
+  }
   const tabsRef = React.useRef<HTMLDivElement>(null)
   /* The tab in front if it is one of these, else the first: where the list
      is read from. Asked at open, after the rows have mounted. */
@@ -201,8 +224,8 @@ function TabGroupMenu({ target, open }: { target: Target; open: boolean }) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
     const rtl = getComputedStyle(event.currentTarget).direction === "rtl"
     const forward = (event.key === "ArrowRight") !== rtl
-    const at = TAB_GROUP_COLORS.findIndex((entry) => entry.id === tabGroup.color)
-    const next = TAB_GROUP_COLORS[(Math.max(at, 0) + (forward ? 1 : -1) + TAB_GROUP_COLORS.length) % TAB_GROUP_COLORS.length]
+    const at = swatchList.findIndex((entry) => entry.id === current)
+    const next = swatchList[(Math.max(at, 0) + (forward ? 1 : -1) + swatchList.length) % swatchList.length]
     event.preventDefault()
     tabGroup.setColor(next.id)
     swatches.current?.querySelector<HTMLElement>(`[data-colour="${next.id}"]`)?.focus()
@@ -321,40 +344,68 @@ function TabGroupMenu({ target, open }: { target: Target; open: boolean }) {
           <p className="px-2.5 pb-1 text-xs text-muted-foreground">Named from its tabs. Type to keep a name of your own.</p>
         )}
         <PanelLabel id="tab-group-menu-colour">Colour</PanelLabel>
-        <div
-          ref={swatches}
-          role="radiogroup"
-          aria-labelledby="tab-group-menu-colour"
-          onKeyDown={stepColour}
-          className="flex flex-wrap gap-0.5 px-1 pb-1"
-        >
-          {TAB_GROUP_COLORS.map((entry, index) => {
-            const on = tabGroup.color === entry.id
-            /* One stop for the group: the picked colour, else the first. */
-            const stop = on || (index === 0 && !TAB_GROUP_COLORS.some((c) => c.id === tabGroup.color))
-            return (
-              <PanelItem
-                key={entry.id}
-                role="radio"
-                aria-checked={on}
-                aria-label={entry.label}
-                title={entry.label}
-                data-colour={entry.id}
-                tabIndex={stop ? 0 : -1}
-                closeOnClick={false}
-                onClick={() => tabGroup.setColor(entry.id)}
-                className="size-8 min-h-0 flex-none justify-center p-0 pointer-coarse:size-10"
-              >
-                <span
-                  style={{ "--swatch": entry.value } as React.CSSProperties}
-                  className={cn(
-                    "size-4.5 rounded-full bg-(--swatch) transition-shadow duration-150 motion-reduce:transition-none",
-                    on && "ring-2 ring-(--swatch) ring-offset-2 ring-offset-popover"
-                  )}
-                />
-              </PanelItem>
-            )
-          })}
+        <div className="relative flex flex-wrap items-center gap-0.5 px-1 pb-1">
+          <div
+            ref={swatches}
+            role="radiogroup"
+            aria-labelledby="tab-group-menu-colour"
+            onKeyDown={stepColour}
+            className="flex flex-wrap gap-0.5"
+          >
+            {swatchList.map((entry, index) => {
+              const on = current === entry.id
+              /* One stop for the group: the picked colour, else the first. */
+              const stop = on || (index === 0 && !swatchList.some((c) => c.id === current))
+              return (
+                <PanelItem
+                  key={entry.id}
+                  role="radio"
+                  aria-checked={on}
+                  aria-label={entry.label}
+                  title={entry.label}
+                  data-colour={entry.id}
+                  tabIndex={stop ? 0 : -1}
+                  closeOnClick={false}
+                  onClick={() => tabGroup.setColor(entry.id)}
+                  className="size-8 min-h-0 flex-none justify-center p-0 pointer-coarse:size-10"
+                >
+                  <span
+                    style={{ "--swatch": entry.value } as React.CSSProperties}
+                    className={cn(
+                      "size-4.5 rounded-full bg-(--swatch) transition-shadow duration-150 motion-reduce:transition-none",
+                      on && "ring-2 ring-(--swatch) ring-offset-2 ring-offset-popover"
+                    )}
+                  />
+                </PanelItem>
+              )
+            })}
+          </div>
+          <PanelItem
+            aria-label="Custom colour"
+            title="Custom colour"
+            closeOnClick={false}
+            onClick={openPicker}
+            className="size-8 min-h-0 flex-none justify-center p-0 text-muted-foreground hover:text-foreground pointer-coarse:size-10"
+          >
+            <span aria-hidden className="flex size-4.5 items-center justify-center rounded-full border border-dashed border-current">
+              <PlusIcon className="size-3" />
+            </span>
+          </PanelItem>
+          {/* The system picker, anchored under the swatches. Visually hidden,
+              never display:none, or the picker has nothing to open from. Input
+              previews on the group; change is the pick, and is remembered. */}
+          <input
+            ref={pickerRef}
+            type="color"
+            tabIndex={-1}
+            aria-hidden
+            onInput={(event) => tabGroup.setColor(event.currentTarget.value.toLowerCase())}
+            onChange={(event) => {
+              tabGroup.setColor(event.currentTarget.value.toLowerCase())
+              rememberCustomColour(event.currentTarget.value)
+            }}
+            className="pointer-events-none absolute bottom-0 end-1 size-px opacity-0"
+          />
         </div>
         <PanelSeparator />
         {renderMenuItems(items, { Item: PanelItem, Separator: PanelSeparator })}

@@ -5,7 +5,8 @@ import { SignalRuntime } from "../../src/signals/runtime.js";
 import { validateDefinition } from "../../src/signals/validate.js";
 import { schemaProblems } from "../../src/signals/settingsSchema.js";
 import { externalEmitProblem } from "../../src/signals/events.js";
-import { handleWebhook, hashToken, signBody, verifySignature, WebhookError } from "../../src/signals/webhooks.js";
+import { handleWebhook, hashToken, signBody, signTimestampedBody, validationChallengeAnswer, verifySignature, verifyTimestampedSignature, WebhookError } from "../../src/signals/webhooks.js";
+import { SIGNAL_TEMPLATES } from "../../src/signals/templates.js";
 import type { SignalDefinition } from "../../src/signals/types.js";
 import { unused } from "./helpers/harness.js";
 
@@ -157,6 +158,118 @@ test("validation: webhook triggers need a subject and a URL-safe id; auth is tok
   assert.ok(bad.some((m) => /needs a subject/.test(m)));
   assert.ok(bad.some((m) => /URL/.test(m)));
   assert.ok(errors([{ id: "m", type: "manual", inputSchema: [] }]).some((m) => /inputSchema must be a JSON Schema object/.test(m)));
+  const hooked = HOOKED.triggers[0] as Extract<SignalDefinition["triggers"][number], { type: "webhook" }>;
+  assert.ok(errors([{ ...hooked, signature: "sideways" }]).some((m) => /signature is body or timestamp-body/.test(m)));
+  assert.ok(errors([{ ...hooked, signature: "timestamp-body", auth: "token" }]).some((m) => /timestamp-body signature needs auth hmac/.test(m)));
+  assert.ok(errors([{ ...hooked, validationChallenge: { whenEvent: "x" } }]).some((m) => /needs whenEvent, tokenField and responseField/.test(m)));
+  assert.ok(errors([{ ...hooked, auth: "token", validationChallenge: { whenEvent: "x", tokenField: "plainToken", responseField: "encryptedToken" } }]).some((m) => /validation challenge needs auth hmac/.test(m)));
+  assert.deepEqual(errors([{ ...hooked, signature: "timestamp-body", validationChallenge: { whenEvent: "endpoint.url_validation", tokenField: "plainToken", responseField: "encryptedToken" } }]), [], "the timestamped + challenge pairing validates");
+});
+
+test("signatures: the timestamp-body scheme signs v0:{timestamp}:{body}", () => {
+  const sig = signTimestampedBody(SECRET, "{}", "1700000000");
+  assert.equal(verifyTimestampedSignature(SECRET, "{}", sig, "1700000000"), true);
+  assert.equal(verifyTimestampedSignature(SECRET, "{}", sig.slice(3), "1700000000"), true, "bare hex is accepted too");
+  assert.equal(verifyTimestampedSignature(SECRET, "{ }", sig, "1700000000"), false, "the body is inside the signed string");
+  assert.equal(verifyTimestampedSignature(SECRET, "{}", sig, "1700000001"), false, "and so is the timestamp");
+  assert.equal(verifyTimestampedSignature(SECRET, "{}", sig, null), false, "no timestamp, no verification");
+  assert.equal(verifyTimestampedSignature("another-secret-xx", "{}", sig, "1700000000"), false);
+});
+
+test("webhook: a timestamp-body trigger verifies Zoom's signature shape and refuses the plain-body one", async () => {
+  const trigger = HOOKED.triggers[0] as Extract<SignalDefinition["triggers"][number], { type: "webhook" }>;
+  const zoomed: SignalDefinition = { ...HOOKED, triggers: [{ ...trigger, signature: "timestamp-body", sync: false }] };
+  const ctx = setup(zoomed);
+  const signal = (await ctx.store.getSignal("1"))!;
+  const version = (await ctx.store.getVersion("v1"))!;
+  const ts = "1700000000";
+  const send = (signature: string | null, id: string, at = ts) =>
+    handleWebhook({ runtime: ctx.runtime, signal, version, triggerId: "order", rawBody: Buffer.from(JSON.stringify({ id })), credential: { signature, timestamp: at, stored: { tokenHash: null, hmacSecret: SECRET } }, headers: {} });
+  const raw = Buffer.from(JSON.stringify({ id: "Z1" }));
+  assert.equal((await send(signTimestampedBody(SECRET, raw, ts), "Z1")).status, "started");
+  assert.equal(await status(send(signBody(SECRET, raw), "Z1")), 404, "a bare-body signature does not satisfy a timestamp-body trigger");
+  assert.equal(await status(send(signTimestampedBody(SECRET, raw, ts), "Z1", "1700009999")), 404, "a replayed signature under a different timestamp fails");
+  assert.equal(await status(send(null, "Z1")), 404, "no signature, no run");
+});
+
+test("webhook: a validation challenge answers the handshake and starts nothing", async () => {
+  const challenge = { whenEvent: "endpoint.url_validation", tokenField: "plainToken", responseField: "encryptedToken" };
+  const notChallenge = Buffer.from(JSON.stringify({ event: "chat_message.sent", payload: { object: { message: "hi" } } }));
+  // Zoom nests the token (`payload.plainToken`); the answer echoes it at the
+  // top level and signs it — that proof is the whole handshake.
+  const top = Buffer.from(JSON.stringify({ event: "endpoint.url_validation", event_ts: 1654503849680, payload: { plainToken: "qgg8vlvZRS6UYooatFL8Aw" } }));
+  const answer = validationChallengeAnswer(challenge, SECRET, top);
+  assert.equal(answer?.plainToken, "qgg8vlvZRS6UYooatFL8Aw");
+  assert.match(answer?.encryptedToken ?? "", /^[0-9a-f]{64}$/);
+  assert.equal(validationChallengeAnswer(challenge, SECRET, notChallenge), null, "a non-challenge event is not answered here");
+  assert.throws(() => validationChallengeAnswer(challenge, null, top), (err: unknown) => err instanceof WebhookError && err.status === 404, "no minted secret: the handshake is refused like an unknown webhook");
+  assert.throws(() => validationChallengeAnswer(challenge, SECRET, Buffer.from(JSON.stringify({ event: "endpoint.url_validation" }))), (err: unknown) => err instanceof WebhookError && err.status === 400, "a challenge with no token is a bad request, named");
+
+  const trigger = HOOKED.triggers[0] as Extract<SignalDefinition["triggers"][number], { type: "webhook" }>;
+  const challenged: SignalDefinition = { ...HOOKED, triggers: [{ ...trigger, validationChallenge: challenge }] };
+  const ctx = setup(challenged);
+  const instancesBefore = ctx.store.instances.size;
+  const signal = (await ctx.store.getSignal("1"))!;
+  const version = (await ctx.store.getVersion("v1"))!;
+  const res = await handleWebhook({ runtime: ctx.runtime, signal, version, triggerId: "order", rawBody: top, credential: { stored: { tokenHash: null, hmacSecret: SECRET } }, headers: {} });
+  assert.equal(res.status, "challenge");
+  assert.equal(res.instanceId, null);
+  assert.equal((res.response as Record<string, string>).plainToken, "qgg8vlvZRS6UYooatFL8Aw");
+  assert.equal(ctx.store.instances.size, instancesBefore, "the handshake starts no run");
+});
+
+test("template zoom-team-chat: a signed Zoom message starts a per-channel run and the script step parses it", async () => {
+  const template = SIGNAL_TEMPLATES.find((t) => t.slug === "zoom-team-chat")!;
+  assert.ok(template, "the template ships");
+  const ctx = setup(template.definition);
+  const signal = (await ctx.store.getSignal("1"))!;
+  const version = (await ctx.store.getVersion("v1"))!;
+  const zoomBody = {
+    event: "chat_message.sent",
+    event_ts: 1700000000000,
+    payload: {
+      account_id: "acct-1",
+      operator: "boss@example.com",
+      operator_id: "user-9",
+      object: {
+        id: "msg-42",
+        type: "to_channel",
+        date_time: "2023-11-14T22:13:20Z",
+        timestamp: 1700000000,
+        session_id: "sess-1",
+        channel_id: "chan-7",
+        channel_name: "general",
+        message: "deploy is green",
+      },
+    },
+  };
+  const raw = Buffer.from(JSON.stringify(zoomBody));
+  const ts = "1700000000";
+  const res = await handleWebhook({
+    runtime: ctx.runtime,
+    signal,
+    version,
+    triggerId: "zoom-chat",
+    rawBody: raw,
+    credential: { signature: signTimestampedBody(SECRET, raw, ts), timestamp: ts, stored: { tokenHash: null, hmacSecret: SECRET } },
+    headers: {},
+  });
+  assert.equal(res.status, "started");
+  const inst = (await ctx.store.getInstance(res.instanceId!))!;
+  assert.deepEqual([inst.subjectType, inst.subjectId], ["zoom-channel", "chan-7"], "one run per channel, straight from the body");
+  await ctx.runtime.tick(5);
+  const parsed = inst.context.last as { text?: string; channelName?: string; sender?: string; action?: string } | null;
+  assert.equal(parsed?.text, "deploy is green", "the script step normalized the Zoom body");
+  assert.equal(parsed?.channelName, "general");
+  assert.equal(parsed?.sender, "boss@example.com");
+  assert.equal(parsed?.action, "sent");
+  // The same message, unsigned, is refused — and starts nothing new.
+  const before = ctx.store.instances.size;
+  assert.equal(
+    await status(handleWebhook({ runtime: ctx.runtime, signal, version, triggerId: "zoom-chat", rawBody: raw, credential: { stored: { tokenHash: null, hmacSecret: SECRET } }, headers: {} })),
+    404,
+  );
+  assert.equal(ctx.store.instances.size, before);
 });
 
 test("manual inputSchema: problems name the field", () => {

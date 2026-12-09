@@ -647,7 +647,7 @@ export function SignalRunPage({ signalId, runId }: { signalId: string; runId: st
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm">{title}</span>
                   <span className="block text-xs text-muted-foreground">
-                    {t.nodeId} · {t.mode} · {t.turnId ? "turn running" : t.settledAt ? `settled ${shortAge(t.settledAt, now)} ago` : "idle"}
+                    {nodeOf(t.nodeId)?.name ?? t.nodeId} · {t.mode} · {t.turnId ? "turn running" : t.settledAt ? `settled ${shortAge(t.settledAt, now)} ago` : "idle"}
                   </span>
                 </span>
               </button>

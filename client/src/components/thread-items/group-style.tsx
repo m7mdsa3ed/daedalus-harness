@@ -57,14 +57,20 @@ export interface GroupTreatment {
 export function groupTreatment(live: boolean, nested = false): GroupTreatment {
   return {
     frame: cn(
-      /* `pb-1` against `px-2`: the last step row carries its own vertical
-         padding and line box, so a matching `pb-2` read as twice the side
-         inset. This makes the visible gap even on all sides. */
-      "w-full rounded-xl border px-2 pt-2 pb-1 transition-[border-color,background-color] duration-300",
+      /* One inset on every side, measured to what the frame holds: `py-1`
+         against `px-2`, because the header and every step row carry a `-mx-1
+         px-1` hover bleed sideways and only `py-0.5` vertically. Their grounds
+         therefore land 4px inside the border on all four sides, and their text
+         8px. `pt-2` used to put the header 8px down but 4px in. */
+      "rounded-xl border px-2 py-1 transition-[border-color,background-color] duration-300",
       /* A group inside another group's frame keeps the edge but not the wash:
          two tinted grounds stacked read as two different surfaces, when it is
-         one kind of thing one level down. */
-      nested ? "border-foreground/[0.08] bg-transparent" : "border-foreground/10 bg-muted/30",
+         one kind of thing one level down. It also reaches 4px past the
+         parent's content box at the end, the same bleed a step row's hover
+         ground takes, so a nested card that ends its parent sits 4px from the
+         parent's edge at both the side and the bottom (it was 8 and 4). The
+         start edge is the rail's indent and stays put. */
+      nested ? "-me-1 w-[calc(100%+0.25rem)] border-foreground/[0.08] bg-transparent" : "w-full border-foreground/10 bg-muted/30",
       live && (nested ? "border-primary/25" : "border-primary/30 bg-primary/[0.04]")
     ),
   }

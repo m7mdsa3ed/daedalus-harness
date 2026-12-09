@@ -17,9 +17,10 @@ import {
   attachCdpRelay,
   openRelayCount,
   parseCdpRelayPath,
+  relaySessions,
   type CdpRelayDeps,
 } from "../src/browser-cdp.js";
-import { attachBrowserHost, closeBrowserHosts, isClaimed } from "../src/browser-hosts.js";
+import { attachBrowserHost, closeBrowserHosts, isClaimWaiting, isClaimed, recheckClaims, setClaimGate } from "../src/browser-hosts.js";
 import { locateChrome } from "../src/browser-status.js";
 import {
   IDLE_MS,
@@ -357,14 +358,14 @@ test("a browser that cannot launch closes the relay with its reason", async () =
 
 /** A desktop host on a real ws pair: answers every CDP request with {} and
     records what the server sent it. */
-async function desktopHost(projectId: string) {
+async function desktopHost(projectId: string, opts: { waits?: boolean } = {}) {
   const server = http.createServer();
   servers.push(server);
   const wss = new WebSocketServer({ server });
   wss.on("connection", (ws) => attachBrowserHost(projectId, ws));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}`);
-  const got: { t: string; id?: number; data?: string; tabId?: string; activity?: unknown }[] = [];
+  const got: { t: string; id?: number; data?: string; tabId?: string; activity?: unknown; state?: string; sessions?: string[] }[] = [];
   ws.on("message", (raw) => {
     const frame = JSON.parse(raw.toString()) as (typeof got)[number];
     got.push(frame);
@@ -378,7 +379,7 @@ async function desktopHost(projectId: string) {
   });
   const closed = new Promise<number>((resolve) => ws.on("close", (code) => resolve(code)));
   await new Promise<void>((resolve) => ws.once("open", () => resolve()));
-  for (let i = 0; i < 50 && !isClaimed(projectId); i++) await sleep(10);
+  for (let i = 0; i < 50 && !(opts.waits ? got.some((f) => f.t === "claim") : isClaimed(projectId)); i++) await sleep(10);
   return { ws, got, closed, stop: () => new Promise<void>((resolve) => { ws.close(); server.close(() => resolve()); }) };
 }
 
@@ -420,7 +421,77 @@ test("a newer claim replaces the older host with 4009", async () => {
   const second = await desktopHost("p-two");
   assert.equal(await first.closed, 4009);
   assert.ok(isClaimed("p-two"));
+  assert.ok(second.got.some((f) => f.t === "claim" && f.state === "held"), "a claim that lands says so");
   await second.stop();
+});
+
+/** Threads "mid-turn" for the claim gate, as index.ts reads `promptActive`. */
+const midTurn = new Set<string>();
+const midTurnGate = () => setClaimGate({ busy: (projectId) => relaySessions(projectId).filter((id) => midTurn.has(id)) });
+
+test("a claim made while an agent is mid-turn waits, and lands when the turn ends", async () => {
+  midTurnGate();
+  midTurn.clear();
+  try {
+    const client = await relayClient("p-wait", "thread-busy", deps());
+    assert.deepEqual((await client.call("Browser.getVersion")).result, {}, "on the server's Chrome");
+    midTurn.add("thread-busy");
+
+    const host = await desktopHost("p-wait", { waits: true });
+    const said = host.got.find((f) => f.t === "claim");
+    assert.equal(said?.state, "waiting");
+    assert.deepEqual(said?.sessions, ["thread-busy"], "names the thread it waits on");
+    assert.ok(!isClaimed("p-wait") && isClaimWaiting("p-wait"));
+    assert.deepEqual((await client.call("Browser.getVersion")).result, {}, "the agent stays on the server's Chrome");
+    assert.ok(!host.got.some((f) => f.t === "open"), "nothing reaches the waiting host");
+
+    // A recheck while the turn still runs changes nothing.
+    recheckClaims("p-wait");
+    assert.ok(isClaimWaiting("p-wait"));
+
+    midTurn.delete("thread-busy");
+    recheckClaims("p-wait");
+    assert.equal((await client.closed).code, 1001, "the turn over, the agent moves");
+    assert.ok(isClaimed("p-wait") && !isClaimWaiting("p-wait"));
+    assert.ok(host.got.some((f) => f.t === "claim" && f.state === "held"));
+
+    const next = await relayClient("p-wait", "thread-busy", deps());
+    assert.deepEqual((await next.call("Browser.getVersion")).result, { desktop: true }, "and reconnects to the desktop");
+    await host.stop();
+    await next.closed;
+  } finally {
+    setClaimGate(null);
+  }
+});
+
+test("Take now lands a waiting claim at once; a relay closing frees one too", async () => {
+  midTurnGate();
+  midTurn.clear();
+  try {
+    const client = await relayClient("p-take", "thread-take", deps());
+    await client.call("Browser.getVersion");
+    midTurn.add("thread-take");
+    const host = await desktopHost("p-take", { waits: true });
+    assert.ok(isClaimWaiting("p-take"));
+    host.ws.send(JSON.stringify({ t: "take" }));
+    assert.equal((await client.closed).code, 1001);
+    assert.ok(isClaimed("p-take"));
+    await host.stop();
+
+    const other = await relayClient("p-free", "thread-free", deps());
+    await other.call("Browser.getVersion");
+    midTurn.add("thread-free");
+    const waiter = await desktopHost("p-free", { waits: true });
+    assert.ok(isClaimWaiting("p-free"));
+    other.ws.close();
+    await other.closed;
+    for (let i = 0; i < 50 && !isClaimed("p-free"); i++) await sleep(10);
+    assert.ok(isClaimed("p-free"), "no relay left means no agent to move");
+    await waiter.stop();
+  } finally {
+    midTurn.clear();
+    setClaimGate(null);
+  }
 });
 
 // ---------------------------------------------------------------------------

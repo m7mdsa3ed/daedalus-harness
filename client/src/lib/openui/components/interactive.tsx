@@ -61,6 +61,7 @@ import { Slider as UiSlider } from "@/components/ui/slider"
 import { Textarea as UiTextarea } from "@/components/ui/textarea"
 import { BODY, FLOW, META } from "@/lib/openui/kit"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 
 /* Both are tagged rather than spelled out: a signature carrying
    `Record<string, any>` teaches nothing, and `ActionExpression` is the name the
@@ -134,6 +135,7 @@ const Button = defineComponent({
     const validation = useFormValidation()
     return (
       <UiButton
+        dir={dominantTextDir(props.label)}
         type="button"
         size="sm"
         variant={VARIANT[props.variant ?? "primary"]}
@@ -195,9 +197,9 @@ const FormControl = defineComponent({
        label is not a thing HTML has. The field names itself for a screen
        reader with its `name`. */
     <Field className="min-w-0 gap-1.5">
-      <FieldTitle className="text-xs leading-snug font-medium text-muted-foreground">{props.label}</FieldTitle>
+      <FieldTitle dir={dominantTextDir(props.label)} className="text-xs leading-snug font-medium text-muted-foreground">{props.label}</FieldTitle>
       {renderNode(props.children)}
-      {props.hint && <FieldDescription className="text-xs">{props.hint}</FieldDescription>}
+      {props.hint && <FieldDescription dir={dominantTextDir(props.hint)} className="text-xs">{props.hint}</FieldDescription>}
     </Field>
   ),
 })
@@ -219,6 +221,7 @@ const Input = defineComponent({
     return (
       <div className="min-w-0 space-y-1">
         <UiInput
+          dir="auto"
           name={props.name}
           aria-label={props.name}
           type={props.type ?? "text"}
@@ -248,6 +251,7 @@ const Textarea = defineComponent({
     return (
       <div className="min-w-0 space-y-1">
         <UiTextarea
+          dir="auto"
           name={props.name}
           aria-label={props.name}
           placeholder={props.placeholder}
@@ -267,7 +271,7 @@ const SelectItem = defineComponent({
   name: "SelectItem",
   description: "One option in a Select: the value it sends and the words the reader sees.",
   props: z.object({ value: z.string(), label: z.string() }),
-  component: ({ props }) => <UiSelectItem value={props.value}>{props.label}</UiSelectItem>,
+  component: ({ props }) => <UiSelectItem value={props.value}><span dir={dominantTextDir(props.label)}>{props.label}</span></UiSelectItem>,
 })
 
 /** The selected option's words, read off the node the program wrote — the
@@ -328,7 +332,7 @@ const Checkbox = defineComponent({
     return (
       <label className="flex min-w-0 items-center gap-2.5 pointer-coarse:min-h-11">
         <UiCheckbox checked={field.value === true} onCheckedChange={(checked) => field.set(checked === true)} />
-        <span className={BODY}>{props.label ?? props.name}</span>
+        <span dir={dominantTextDir(props.label ?? props.name)} className={BODY}>{props.label ?? props.name}</span>
       </label>
     )
   },
@@ -367,7 +371,7 @@ const RadioGroup = defineComponent({
           {options.map((option) => (
             <label key={option.value} className="flex min-w-0 cursor-pointer items-center gap-2.5 py-0.5 pointer-coarse:min-h-11">
               <RadioGroupItem value={option.value} />
-              <span className={BODY}>{option.label}</span>
+              <span dir={dominantTextDir(option.label)} className={BODY}>{option.label}</span>
             </label>
           ))}
         </UiRadioGroup>
@@ -393,7 +397,7 @@ const Switch = defineComponent({
     const field = useField(props.name, props.value)
     return (
       <label className="flex min-w-0 cursor-pointer items-center justify-between gap-3 pointer-coarse:min-h-11">
-        <span className={BODY}>{props.label ?? props.name}</span>
+        <span dir={dominantTextDir(props.label ?? props.name)} className={BODY}>{props.label ?? props.name}</span>
         <UiSwitch checked={field.value === true} onCheckedChange={(checked) => field.set(checked === true)} />
       </label>
     )
@@ -488,7 +492,7 @@ const DatePicker = defineComponent({
             }
           >
             <CalendarIcon aria-hidden className="text-muted-foreground" />
-            <span className="truncate">{label}</span>
+            <span dir={dominantTextDir(label)} className="truncate">{label}</span>
           </PanelTrigger>
           <PanelContent layout="card" align="start" className="w-auto p-0">
             {range ? (

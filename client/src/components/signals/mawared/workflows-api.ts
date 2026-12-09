@@ -283,6 +283,8 @@ export type NodeTypeInfo = {
   simulate?: { kind: string; as?: Array<{ kind: string; when: Record<string, unknown> }> } | null
   /** Lucide icon name, summary template ({{path}}), dynamic ports rule. */
   ui?: { icon?: string; summary?: string; ports?: DynamicPortsUi } | null
+  /** Filled by the builder, never sent by the server: per field key, the name a stored value is said as (an MCP library row's id as the server's name). */
+  labels?: Record<string, Record<string, string>>
 }
 
 export type InstanceRow = {

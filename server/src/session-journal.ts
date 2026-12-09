@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, lt, or, sql, type SQL } from "drizzle-orm";
 import { db as defaultDb, scrubJson, sessionEvents as eventsTable } from "./db/index.js";
 import { deleteSearchIndex, indexEventRow } from "./search.js";
 import {
@@ -20,6 +20,14 @@ export interface JournalOwner {
 }
 
 type DbHandle = typeof defaultDb;
+
+/** A settled turn as the journal has it (`SessionJournal.turnEnd`). */
+export interface TurnEnd {
+  error: string | null;
+  /** The thread's own prose in the turn, trimmed. */
+  text: string;
+  tokens: number;
+}
 
 /**
  * The event-journal concern, on its own: the buffered writes, the reads that
@@ -543,6 +551,39 @@ export class SessionJournal {
       }
     }
     return ticks;
+  }
+
+  /**
+   * A turn's end as the journal has it: its error, its tokens and the thread's
+   * own prose between its `turn_started` and `turn_ended`, up to `maxChars`.
+   * Null when no `turn_ended` was journaled for it. For a caller that was not
+   * listening when the turn ran: a turn that ended, or began, under a server
+   * that has since restarted. A subagent's chunks carry the child's session id
+   * and are skipped, as everywhere else.
+   */
+  async turnEnd(sessionId: string, turnId: string, maxChars: number): Promise<TurnEnd | null> {
+    await this.flush();
+    const bound = (kind: "turn_started" | "turn_ended") =>
+      this.db
+        .select({ seq: eventsTable.seq, payload: eventsTable.payload })
+        .from(eventsTable)
+        .where(and(eq(eventsTable.sessionId, sessionId), eq(eventsTable.kind, kind), sql`${eventsTable.payload}->>'turnId' = ${turnId}`))
+        .limit(1);
+    const [[end], [start]] = await Promise.all([bound("turn_ended"), bound("turn_started")]);
+    if (!end) return null;
+    const p = end.payload as { error?: { message?: string }; usage?: { totalTokens?: number } | null };
+    const rows = await this.db
+      .select({ payload: eventsTable.payload })
+      .from(eventsTable)
+      .where(and(eq(eventsTable.sessionId, sessionId), eq(eventsTable.kind, "update"), gt(eventsTable.seq, start?.seq ?? -1), lt(eventsTable.seq, end.seq)))
+      .orderBy(asc(eventsTable.seq));
+    let text = "";
+    for (const { payload } of rows) {
+      const e = payload as { sessionId?: string; update?: { sessionUpdate?: string; content?: { type?: string; text?: string } } };
+      if (e.sessionId || e.update?.sessionUpdate !== "agent_message_chunk" || e.update.content?.type !== "text") continue;
+      if (text.length < maxChars) text += e.update.content.text ?? "";
+    }
+    return { error: p.error?.message ?? null, text: text.trim(), tokens: p.usage?.totalTokens ?? 0 };
   }
 
   /* ---- rewind ---- */

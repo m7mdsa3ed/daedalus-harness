@@ -68,6 +68,7 @@ export const ThreadRow = React.memo(function ThreadRow({
   project,
   agentIcon,
   projectIcon,
+  projectSlot = projectIcon,
   projectLogo,
   showAge,
   projectLabel,
@@ -103,6 +104,10 @@ export const ThreadRow = React.memo(function ThreadRow({
       so a row says which workspace as well as which runtime. Off for a sub
       thread, which sits under a parent that is already its project. */
   projectIcon: boolean
+  /** Whether the list reserves the project mark's slot — on for every top-level
+      row while the project mark is shown, including a row with no project to
+      draw, so its title lines up with its neighbours'. Defaults to `projectIcon`. */
+  projectSlot?: boolean
   /** Its logo URL; "" draws the initial, like every other project mark. */
   projectLogo?: string
   showAge: boolean
@@ -161,15 +166,21 @@ export const ThreadRow = React.memo(function ThreadRow({
      a second line per row halved how many threads fit. */
   const age = shortAge(activityAt(session))
   const childKind = childKindOf(session)
+  /* How many marks the *list* draws, not this row: a row whose project has no
+     mark ("Other") keeps the slot empty, so every title in the list starts on
+     one column. One mark is a nav row's icon column (title at the same x as
+     "New tab"); a pair is one mark plus the overlapped second. */
+  const markSlots = (agentIcon ? 1 : 0) + (projectSlot ? 1 : 0)
   const row = (
     <span className="flex min-w-0 flex-1 items-center gap-2">
       {/* Two marks, a pair: the runtime and the workspace, overlapped the way a
           chat tab's face is, so the two read as one object rather than as two
           glyphs side by side. */}
-      {(agentIcon || projectIcon) && (
-        /* Negative margin equal to the overlap, so the gap to the title is the
-           row's own whether one mark is drawn or two. */
-        <span className="inline-flex shrink-0 items-center -me-1 -space-x-1">
+      {markSlots > 0 && (
+        <span
+          aria-hidden
+          className={cn("inline-flex shrink-0 items-center -space-x-1", markSlots === 2 ? "w-7" : "w-4")}
+        >
           {agentIcon && <AgentIcon agentId={session.agentId} className="size-4 shrink-0" />}
           {projectIcon && <ProjectIcon project={{ name: project, logoUrl: projectLogo }} className="size-4 shrink-0" />}
         </span>

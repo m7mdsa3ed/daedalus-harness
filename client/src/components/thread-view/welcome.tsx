@@ -14,7 +14,19 @@ import { cn } from "@/lib/utils"
     rather than a thread already open, so it gets the mark and a heading with
     room to be a heading. The sentences stay the same, which is what keeps the
     two surfaces from describing the same state two ways. */
-export function ThreadWelcome({ draft, landing }: { draft?: boolean; landing?: boolean }) {
+export function ThreadWelcome({
+  draft,
+  landing,
+  title,
+  body,
+}: {
+  draft?: boolean
+  landing?: boolean
+  /** A conversation that is not a thread (the signal Assistant) says its own
+      two sentences in the same dress. */
+  title?: string
+  body?: string
+}) {
   return (
     <div
       className={cn(
@@ -31,7 +43,7 @@ export function ThreadWelcome({ draft, landing }: { draft?: boolean; landing?: b
           landing ? "text-xl tracking-tight @panel-sm:text-2xl" : "text-base"
         )}
       >
-        {draft ? "What are we working on?" : "Thread ready"}
+        {title ?? (draft ? "What are we working on?" : "Thread ready")}
       </p>
       <p
         className={cn(
@@ -39,9 +51,10 @@ export function ThreadWelcome({ draft, landing }: { draft?: boolean; landing?: b
           landing ? "max-w-sm" : "max-w-xs"
         )}
       >
-        {draft
-          ? "Nothing is running yet — the agent starts when you send the first message."
-          : "Send the first message — tool calls, plans and thinking stream in here as steps."}
+        {body ??
+          (draft
+            ? "Nothing is running yet — the agent starts when you send the first message."
+            : "Send the first message — tool calls, plans and thinking stream in here as steps.")}
       </p>
     </div>
   )

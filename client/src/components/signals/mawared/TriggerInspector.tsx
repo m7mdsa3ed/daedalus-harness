@@ -1,10 +1,13 @@
+import * as React from "react"
 import { CopyIcon, PlayIcon, Trash2Icon } from "lucide-react"
+import { Input } from "@/components/ui/input"
 import { toast } from "@/lib/toast"
 import { Textarea } from "@/components/ui/textarea"
 import { Button } from "./ui-compat"
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui-compat"
 import { useScopeEnv, type ExprScope } from "./completion"
 import { FALLBACK_ICON, TRIGGER_ICON, TRIGGER_KINDS, fmtTime, triggerKindLabel, triggerTarget } from "./node-meta"
+import { CodeEditor } from "./CodeEditor"
 import { StepGuidePanel } from "./StepGuide"
 import { SchemaValueEditor } from "./schema-form"
 import { quietButtonClass } from "./styles"
@@ -56,6 +59,7 @@ export function TriggerInspector({
   const wf = data.workflow
   const state = data.triggerState.find((s) => s.triggerId === trigger.id)
   const recurring = trigger.type === "schedule" || trigger.type === "poll"
+  const manual = trigger.type === "manual" ? trigger : null
   const guide = TRIGGER_KINDS.find((k) => k.type === trigger.type)?.guide
 
   return (
@@ -127,6 +131,16 @@ export function TriggerInspector({
             ))}
           </ul>
         ) : null}
+        {manual ? (
+          <div className="grid gap-2 rounded-md border border-[var(--wf-line)] px-3 py-2 text-[13px]">
+            <span className="text-xs text-[var(--wf-ink-3)]">
+              {manual.inputSchema
+                ? "Start a run by hand with the values its Input schema asks for."
+                : "Start a run by hand. Give it a subject to run for; anything goes."}
+            </span>
+            <ManualStart workflowId={wf.id} trigger={manual} disabled={!wf.activeVersionId} />
+          </div>
+        ) : null}
         {recurring ? (
           <div className="flex items-center gap-2 rounded-md border border-[var(--wf-line)] px-3 py-2 text-[13px]">
             <span className="text-xs text-[var(--wf-ink-3)]">Last run {fmtTime(state?.lastRunAt)}</span>
@@ -179,6 +193,72 @@ export function TriggerInspector({
           }}
         />
       </div>
+    </div>
+  )
+}
+
+/**
+ * Start a run by hand (`POST /api/signals/:id/start`), which is what a `manual`
+ * trigger exists for. The engine has always taken a subject and an input; the
+ * builder offered no way to give it one, so a signal with a manual trigger
+ * could only be started by curl.
+ *
+ * The fields are the trigger's own `inputSchema` when it declares one — the
+ * server checks that schema on start, so inventing a form that contradicts it
+ * would only produce a 422. Without one, a subject and free-form JSON are
+ * enough, which is also the whole surface the route takes.
+ */
+function ManualStart({ workflowId, trigger, disabled }: { workflowId: string; trigger: WorkflowTrigger; disabled?: boolean }) {
+  const [subject, setSubject] = React.useState("manual")
+  const [input, setInput] = React.useState("{}")
+  const [busy, setBusy] = React.useState(false)
+  const schema = trigger.inputSchema as { properties?: Record<string, unknown> } | undefined
+  const fields = React.useMemo(() => Object.keys(schema?.properties ?? {}), [schema])
+  // One field per declared property, shown as a key of the input object.
+  const [values, setValues] = React.useState<Record<string, string>>({})
+
+  const start = async () => {
+    setBusy(true)
+    try {
+      let payload: unknown
+      if (fields.length > 0) {
+        payload = Object.fromEntries(fields.filter((k) => values[k] !== undefined && values[k] !== "").map((k) => [k, values[k]]))
+      } else {
+        payload = input.trim() ? JSON.parse(input) : {}
+      }
+      const { instance } = await workflowsApi.start(workflowId, { subject: { type: "manual", id: subject.trim() || "manual" }, input: payload })
+      toast.success(`Started a run for ${subject || "manual"}`)
+      void instance
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="grid gap-2">
+      <label className="grid gap-1">
+        <span className="text-[11px] text-[var(--wf-ink-3)]">Subject</span>
+        <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="manual" className="h-8" />
+      </label>
+      {fields.length > 0 ? (
+        fields.map((key) => (
+          <label key={key} className="grid gap-1">
+            <span className="wf-mono text-[11px] text-[var(--wf-ink-3)]">{key}</span>
+            <Input value={values[key] ?? ""} onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.value }))} className="h-8" />
+          </label>
+        ))
+      ) : (
+        <label className="grid gap-1">
+          <span className="text-[11px] text-[var(--wf-ink-3)]">Input (JSON, optional)</span>
+          <CodeEditor value={input} onChange={setInput} minLines={3} />
+        </label>
+      )}
+      <Button type="button" size="xs" className="h-7 self-start px-2" disabled={disabled || busy} onClick={() => void start()}>
+        <PlayIcon className="size-3" /> Start now
+      </Button>
+      {disabled ? <span className="text-[11px] text-[var(--wf-ink-3)]">Publish the signal first.</span> : null}
     </div>
   )
 }

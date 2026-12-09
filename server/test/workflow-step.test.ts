@@ -40,6 +40,8 @@ interface Rig {
   journal: { key: string; payload: JournalPayload }[];
   abort(): void;
   childEvents(fn: (emit: (e: unknown) => void) => void): void;
+  /** The turn adoption took back ends by itself, with this outcome. */
+  endAdopted(outcome: { error?: { code: number; message: string }; interrupted: boolean }): void;
   manager: Record<string, unknown>;
   child: FakeChild;
   created: { id: string | undefined }[];
@@ -66,6 +68,10 @@ type Behaviour = {
   onPrompt?(ctx: { emit(e: unknown): void; child: FakeChild; settle(): void; text: string }): void;
   /** The thread already exists with a turn still open (a resume at boot). */
   openTurn?: boolean;
+  /** The agent outlived the restart and boot adoption took that open turn back (`manager.takeAdoptedTurn`). */
+  adopted?: boolean;
+  /** The abort is a server shutdown (`ctx.detached`). */
+  detached?: boolean;
   recovered?: { sessionId: string; attempt: number } | null;
   /** A child an earlier RUN left for this call (`StepContext.resume`). */
   resume?: { sessionId: string; attempt: number } | null;
@@ -74,6 +80,8 @@ type Behaviour = {
   cancelReason?: () => string | null;
   /** Never resolve `whenTurnSettled` (a turn that ended before the waiter registered). */
   neverSettle?: boolean;
+  /** What the journal holds for a settled turn (`manager.turnEnd`); absent = no such turn. */
+  journaled?: { text: string; error?: string };
 };
 
 function rig(b: Behaviour = {}): Rig {
@@ -135,6 +143,14 @@ function rig(b: Behaviour = {}): Rig {
     whenTurnSettled: (_id: string, turnId: string) => (b.neverSettle ? new Promise<{ interrupted: boolean }>(() => {}) : new Promise<{ interrupted: boolean }>((resolve) => waiters.push({ turnId, resolve }))),
     retire: () => log.push("retire"),
     emitOn: () => undefined,
+    turnEnd: async () => (b.journaled ? { error: b.journaled.error ?? null, text: b.journaled.text, tokens: 0 } : null),
+    takeAdoptedTurn: () => (b.adopted ? (log.push("take-adopted"), { turnId: "t-old", outcome: adoptedOutcome }) : null),
+  };
+  let resolveAdopted!: (o: { error?: { code: number; message: string }; interrupted: boolean }) => void;
+  const adoptedOutcome = new Promise<{ error?: { code: number; message: string }; interrupted: boolean }>((resolve) => (resolveAdopted = resolve));
+  const endAdopted: Rig["endAdopted"] = (outcome) => {
+    child.bridge.promptActive = false;
+    resolveAdopted(outcome);
   };
   const parent = { id: "parent", profileId: b.profileId ?? profile.id, agentId: "stub", projectId: project.id, model: "m", effort: "", links: {}, bridge: child.bridge, askProfiles: {} };
   const ctx: StepContext = {
@@ -143,7 +159,7 @@ function rig(b: Behaviour = {}): Rig {
     manager: manager as never,
     parent: parent as never,
     signal: ac.signal,
-    detached: () => false,
+    detached: () => b.detached === true,
     ...(b.cancelReason ? { cancelReason: b.cancelReason } : {}),
     ask: null,
     defaultTimeoutSec: 5,
@@ -164,7 +180,7 @@ function rig(b: Behaviour = {}): Rig {
     track: () => undefined,
     untrack: () => undefined,
   };
-  return { ctx, log, journal, abort: () => ac.abort(), childEvents: (fn) => fn(emit), manager, child, created, prompts };
+  return { ctx, log, journal, abort: () => ac.abort(), childEvents: (fn) => fn(emit), endAdopted, manager, child, created, prompts };
 }
 
 const text = (t: string) => ({ ev: "update", seq: 0, historyReplay: false, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: t } } });
@@ -214,7 +230,43 @@ await test("a step resumed from an earlier run whose thread is gone starts over 
   assert.ok(r.log.includes("create"), "it falls back to a new thread");
 });
 
-await test("R2: a resumed child whose turn is still open is cancelled and awaited before the prompt", async () => {
+await test("R2: a step whose turn survived the restart waits for it: no cancel, no second prompt", async () => {
+  /* The agent outlived the server and is still working on the step's prompt.
+     Cancelling that turn to send "continue" threw away exactly what a durable
+     process is for. The output is the turn's whole prose, which only the
+     journal has: what streamed before the restart reached no subscriber. */
+  const r = rig({ openTurn: true, adopted: true, recovered: { sessionId: "child-1", attempt: 1 }, journaled: { text: "the whole answer" } });
+  const running = runAgentStep(r.ctx, spec, "k#0", "s");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(r.prompts.length, 0, "nothing is sent into a turn that is still working");
+  r.childEvents((emit) => (emit(text("its tail")), emit({ ...ended, turnId: "t-old" })));
+  r.endAdopted({ interrupted: false });
+  const out = await running;
+  assert.equal(out.output, "the whole answer", "not only the part that streamed after the restart");
+  assert.equal(r.log.includes("cancel"), false, r.log.join(","));
+  assert.equal(r.prompts.length, 0);
+  assert.equal(kinds(r).at(-1), "step_completed");
+});
+
+await test("R2: a surviving turn that fails is retried like any other failed attempt", async () => {
+  const r = rig({
+    openTurn: true,
+    adopted: true,
+    recovered: { sessionId: "child-1", attempt: 1 },
+    onPrompt: ({ emit, settle }) => (emit(text("second go")), emit(ended), settle()),
+  });
+  const retrying = { ...(spec as object), retry: { max: 1, backoffSec: 0 } } as never;
+  const running = runAgentStep(r.ctx, retrying, "k#0", "s");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  r.endAdopted({ error: { code: -32603, message: "boom" }, interrupted: true });
+  const out = await running;
+  assert.equal(out.output, "second go");
+  assert.equal(r.prompts.length, 1);
+  assert.match(r.prompts[0]!, /Your previous attempt failed: boom/);
+});
+
+await test("R2: a resumed child whose open turn was NOT taken back is cancelled and awaited before the prompt", async () => {
+  // The fallback: the bind failed, or the thread was revived onto a new process.
   const r = rig({
     openTurn: true,
     recovered: { sessionId: "child-1", attempt: 1 },
@@ -254,6 +306,17 @@ await test("N2: a cancel journals the engine's reason, defaulting to 'cancelled'
   };
   assert.equal(await run(() => "stopped by the user"), "stopped by the user");
   assert.equal(await run(undefined), "cancelled");
+});
+
+await test("a shutdown leaves the step's child running: no cancel, no retire, nothing journaled", async () => {
+  /* Under a durable sandbox the agent keeps working and the next boot attaches
+     to it. Retiring the child here killed its host's connection and dropped the
+     row adoption finds it by, so the next boot ended the host as a stray. */
+  const r = rig({ detached: true, onPrompt: () => setTimeout(() => r.abort(), 5) });
+  await assert.rejects(runAgentStep(r.ctx, spec, "k#0", "s"));
+  assert.equal(r.log.includes("retire"), false, r.log.join(","));
+  assert.equal(r.log.includes("cancel"), false, r.log.join(","));
+  assert.deepEqual(kinds(r), ["step_started"], "the open step_started is what tells the next boot it was in flight");
 });
 
 await test("N3: a config error still journals step_started first, so the agent is counted", async () => {

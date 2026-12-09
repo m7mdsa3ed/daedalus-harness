@@ -41,6 +41,8 @@ import { lazyPage } from "@/lib/lazy-page"
 import { settingsRootPath, signalsRootPath } from "@/lib/router"
 import type { Actions } from "@/lib/actions"
 import { useAllProjects } from "@/lib/queries/catalog"
+import { useSignals } from "@/lib/queries/signals"
+import { useFeature } from "@/lib/queries/surfaces"
 import type { ServerSettings } from "@/lib/settings"
 
 export interface PageHeading {
@@ -58,6 +60,7 @@ const SettingsOverviewPage = lazyPage(
 
 const ProjectPage = lazyPage(() => import("@/components/project-page"), "ProjectPage")
 const SignalsPage = lazyPage(() => import("@/components/signals/page"), "SignalsPage")
+const SignalSettingsPage = lazyPage(() => import("@/components/signals/settings-page"), "SignalSettingsPage")
 const NotificationsInboxPage = lazyPage(
   () => import("@/components/notifications/page"),
   "NotificationsInboxPage"
@@ -102,9 +105,10 @@ const SETTINGS_ROUTES = (
     in two sizes. */
 export function usePageHeading(): (path: string) => PageHeading | null {
   const projects = useAllProjects()
+  const signals = useSignals({ enabled: useFeature("signals") }).data?.signals
   return (path) => {
     const pathname = path.split("?")[0]
-    const [, first = "", seg = ""] = pathname.split("/")
+    const [, first = "", seg = "", sub = ""] = pathname.split("/")
     if (first === "settings") {
       const which = sectionOf(seg)
       return {
@@ -115,6 +119,13 @@ export function usePageHeading(): (path: string) => PageHeading | null {
     if (first === "board") return { crumb: "Workspace", title: "Tasks" }
     if (first === "notifications") return { crumb: "Workspace", title: "Inbox" }
     if (first === "graph") return { crumb: "Workspace", title: "Thread graph" }
+    if (first === "signals") {
+      if (!seg) return { crumb: "Workspace", title: "Signals" }
+      const name = signals?.find((s) => s.id === seg)?.name
+      if (sub === "runs") return { crumb: name ?? "Signals", title: "Run" }
+      if (sub === "settings") return { crumb: name ?? "Signals", title: "Settings" }
+      return { crumb: "Signals", title: name ?? "Signal" }
+    }
     if (first === "projects")
       return { crumb: "Projects", title: projects.find((p) => p.id === seg)?.name ?? "Project" }
     if (!first) return { title: "New tab" }
@@ -169,6 +180,17 @@ export function pageRoutes({
           is wide: a canvas beside its rail. */}
       {/* The builder fills the panel edge to edge, like /graph: no page frame. */}
       <Route path="/signals/:signalId" element={<SignalsPage actions={actions} />} />
+      {/* A signal's settings on a page of their own — the same schema-driven
+          form as the builder's Settings panel, for the values somebody changes
+          without touching the graph. Framed like the rest of the pages. */}
+      <Route
+        path="/signals/:signalId/settings"
+        element={
+          <PageFrame width="wide">
+            <SignalSettingsPage />
+          </PageFrame>
+        }
+      />
       {["/signals", "/signals/:signalId/runs/:runId"].map((path) => (
         <Route
           key={path}

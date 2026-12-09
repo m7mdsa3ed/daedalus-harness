@@ -1,6 +1,4 @@
 import * as React from "react"
-import { useChat } from "@ai-sdk/react"
-import { DefaultChatTransport } from "ai"
 import { Bot, Send, Sparkles, WandSparkles } from "lucide-react"
 
 import { Empty } from "@/components/empty"
@@ -23,6 +21,7 @@ import { useProfiles } from "@/lib/queries/catalog"
 import { aiCapable, formBuilderPick } from "@/lib/ai-picks"
 import { useServer } from "@/lib/server-context"
 import { captureError } from "@/lib/errors"
+import { openHelperSession, useHelperChat } from "@/lib/helpers"
 import { cn } from "@/lib/utils"
 
 type JsonSchema = Record<string, unknown>
@@ -115,31 +114,64 @@ function BuilderDialog({
   model: string
   server: ServerSettings
 }) {
+  /* Each opening is a fresh helper conversation (`form-builder`), on the
+     profile and model picked in Settings › AI helpers; the schema and the
+     values travel with every message, so the server holds nothing else. */
+  const [sessionId, setSessionId] = React.useState<string | null>(null)
+  const [openError, setOpenError] = React.useState<string | null>(null)
+  React.useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    setSessionId(null)
+    setOpenError(null)
+    openHelperSession(server, "form-builder", { profileId, model, title: `Fill ${title}` })
+      .then((s) => !cancelled && setSessionId(s.id))
+      .catch((err: unknown) => !cancelled && setOpenError(err instanceof Error ? err.message : String(err)))
+    return () => {
+      cancelled = true
+    }
+    // A fresh builder starts with the current form draft each time it opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+
+  return (
+    <ResponsiveDialog open={open} onOpenChange={onOpenChange} tall>
+      {sessionId ? (
+        <BuilderChat key={sessionId} sessionId={sessionId} server={server} title={title} schema={schema} value={value} onApply={onApply} />
+      ) : (
+        <ResponsiveDialogContent className="sm:max-w-md">
+          <ResponsiveDialogHeader>
+            <ResponsiveDialogTitle className="flex items-center gap-2">
+              <Sparkles className="size-4 text-primary" /> Build {title}
+            </ResponsiveDialogTitle>
+            <ResponsiveDialogDescription>{openError ? "The assistant could not start." : "Starting the assistant…"}</ResponsiveDialogDescription>
+          </ResponsiveDialogHeader>
+          {openError ? <p className="px-4 pb-4 text-sm text-destructive">{openError}</p> : null}
+        </ResponsiveDialogContent>
+      )}
+    </ResponsiveDialog>
+  )
+}
+
+function BuilderChat({
+  sessionId,
+  server,
+  title,
+  schema,
+  value,
+  onApply,
+}: FormBuilderProps & { sessionId: string; server: ServerSettings }) {
   const [input, setInput] = React.useState("")
   const [preview, setPreview] = React.useState<Record<string, unknown>>(value)
-  const authHeader = React.useMemo(() => ({ authorization: `Bearer ${server.token}` }), [server.token])
-  const transport = React.useMemo(
-    () => new DefaultChatTransport({
-      api: new URL("/api/form-builder", server.url).toString(),
-      headers: authHeader,
-      body: { schema, value, profileId, model },
-    }),
-    [server.url, authHeader, schema, value, profileId, model],
-  )
-  const chat = useChat({ transport, onError: (error) => console.error("Form builder chat failed", error) })
+  const chat = useHelperChat({
+    server,
+    sessionId,
+    initialMessages: [],
+    resume: false,
+    data: () => ({ schema, value }),
+    onError: (error) => console.error("Form builder chat failed", error),
+  })
   const busy = chat.status === "submitted" || chat.status === "streaming"
-
-  React.useEffect(() => {
-    if (open) {
-      setPreview(value)
-      chat.setMessages([])
-      setInput("")
-    } else {
-      void chat.stop()
-    }
-  // A fresh builder starts with the current form draft each time it opens.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
 
   const send = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -187,7 +219,6 @@ function BuilderDialog({
   )
 
   return (
-    <ResponsiveDialog open={open} onOpenChange={onOpenChange} tall>
       <ResponsiveDialogContent
         className="h-[min(calc(var(--float-h)-2rem),54rem)] sm:max-w-5xl"
         bodyClassName="gap-0 overflow-hidden p-0"
@@ -228,7 +259,7 @@ function BuilderDialog({
             <form onSubmit={send} className="flex items-end gap-2 border-t p-3">
               <Textarea value={input} onChange={(event) => setInput(event.target.value)} rows={2} placeholder="Describe the values or ask for a change…" className="max-h-28 min-h-10 resize-y" />
               {busy ? (
-                <Button type="button" variant="outline" className="pointer-coarse:h-11" onClick={() => void chat.stop()}>Stop</Button>
+                <Button type="button" variant="outline" className="pointer-coarse:h-11" onClick={chat.stop}>Stop</Button>
               ) : (
                 <Button type="submit" size="icon" className="pointer-coarse:size-11" aria-label="Send message" disabled={!input.trim()}><Send /></Button>
               )}
@@ -251,6 +282,5 @@ function BuilderDialog({
           <Button type="button" onClick={apply} disabled={!canApply || schemaErrors.length > 0}>Apply values</Button>
         </ResponsiveDialogFooter>
       </ResponsiveDialogContent>
-    </ResponsiveDialog>
   )
 }

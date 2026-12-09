@@ -105,7 +105,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { ComposerRunEffect } from "@/components/composer/run-effect"
+import { ComposerRunEffect, SCREEN_RUN_EFFECTS } from "@/components/composer/run-effect"
 import { Empty } from "@/components/empty"
 import { STREAM_SPEEDS } from "@/lib/stream-pace"
 import { BATCH_BURSTS, GAP_MINS } from "@/lib/tool-batches"
@@ -127,6 +127,7 @@ import {
   type LayoutOptions,
   type ShellLayout,
   type ComposerLayout,
+  type RunScope,
 } from "@/lib/layout-options"
 import { SHELL_LAYOUT_LIST, SHELL_LAYOUTS } from "@/lib/shell-layouts"
 
@@ -218,16 +219,11 @@ const COMPOSER_LAYOUT_LIST: { id: ComposerLayout; label: string; hint: string }[
 
 const RUN_EFFECT_LIST: { id: LayoutOptions["composerRunEffect"]; label: string; hint: string }[] = [
   { id: "smoke", label: "Smoke", hint: "Blurred puffs of the accent drifting along the top edge." },
-  { id: "rail", label: "Rail", hint: "A bright segment travelling the top edge." },
-  { id: "pulse", label: "Pulse", hint: "The outline breathes in the accent." },
-  { id: "border", label: "Border", hint: "A light runs round the whole outline." },
   { id: "orbit", label: "Orbit", hint: "The chart colours chase each other round the outline." },
-  { id: "comet", label: "Comet", hint: "One bright point with a fading tail travels the outline." },
   { id: "aurora", label: "Aurora", hint: "Slow coloured light drifts across the ground under the text." },
-  { id: "scan", label: "Scan", hint: "A soft vertical beam sweeps across the box, side to side." },
-  { id: "halo", label: "Halo", hint: "A wide glow of the accent breathes under the whole card." },
-  { id: "bar", label: "Bar", hint: "A thin indeterminate progress line runs along the bottom edge." },
-  { id: "dots", label: "Dots", hint: "Three small dots pulse in the top corner, like someone typing." },
+  { id: "spectrum", label: "Spectrum", hint: "An equaliser of coloured bars dances along the bottom edge." },
+  { id: "embers", label: "Embers", hint: "Sparks lift off the bottom edge and drift up through the box." },
+  { id: "sonar", label: "Sonar", hint: "Rings ripple out from the send key across the card." },
   { id: "none", label: "None", hint: "Nothing; the Stop key and the transcript say a turn is running." },
 ]
 
@@ -834,6 +830,25 @@ const INTERFACE_GROUPS: Category[] = [
           preview: () => <RunEffectPreview effect={entry.id} />,
         })),
       },
+      {
+        key: "runScope",
+        icon: Sparkles,
+        title: "Where it is drawn",
+        description: (options) =>
+          options.composerRunEffect === "none"
+            ? "No effect is showing, so there is nowhere to draw one. Pick an effect above and this places it."
+            : SCREEN_RUN_EFFECTS.includes(options.composerRunEffect)
+              ? "Composer keeps it on the card. Screen draws it along the bottom of the window instead, behind the work. Both draws it in both places."
+              : "Orbit and Sonar are shapes of the card itself, so on the screen they stay on the card. Screen and Both draw the same there; Composer is the honest label for it.",
+        when: (options) => options.composerRunEffect !== "none",
+        options: (options) =>
+          (["composer", "screen", "both"] as RunScope[]).map((scope) => ({
+            value: scope,
+            label: scope === "composer" ? "Composer" : scope === "screen" ? "Screen" : "Both",
+            preview: () => <RunScopePreview effect={options.composerRunEffect} scope={scope} />,
+          })),
+        tiles: true,
+      },
     ],
   },
   {
@@ -1184,6 +1199,26 @@ function StreamEffectPreview({ effect }: { effect: LayoutOptions["streamEffect"]
             </React.Fragment>
           )
         })}
+      </span>
+    </span>
+  )
+}
+
+/** Where the effect sits: the card, the foot of the window, or both. The bar
+ *  is the window's bottom edge; the box above it is the composer. Orbit and
+ *  Sonar have no screen form, so their Screen tile draws the card's effect —
+ *  the same fallback the real layer makes. */
+function RunScopePreview({ effect, scope }: { effect: LayoutOptions["composerRunEffect"]; scope: RunScope }) {
+  const onScreen = scope !== "composer" && SCREEN_RUN_EFFECTS.includes(effect)
+  const onCard = effect !== "none" && !(scope === "screen" && onScreen)
+  return (
+    <span aria-hidden className="relative flex h-12 flex-col justify-end overflow-hidden rounded-md bg-background px-1.5 pt-3 pb-1.5">
+      {onScreen && (
+        <span className="absolute inset-x-0 bottom-0 h-2.5 bg-gradient-to-t from-primary/50 to-transparent" />
+      )}
+      <span className={cn("relative mx-auto w-3/4 rounded-md bg-muted px-1.5 py-1 ring-1 ring-muted-foreground/15", onScreen && "mb-1")}>
+        {onCard && <ComposerRunEffect effect={effect} />}
+        <span className="h-1 w-1/2 rounded-full bg-muted-foreground/35" />
       </span>
     </span>
   )

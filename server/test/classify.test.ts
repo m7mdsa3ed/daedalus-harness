@@ -117,6 +117,7 @@ const deps = (answers: DecisionResult["answers"] | Error): PipelineDeps => ({
     return { answers, model: "jev-1.13.0" };
   },
   lane: async () => ({ profile, model: "judge" }),
+  combine: async () => true,
   personas: async () => personas,
   thresholds: async (name) => DECISION_DEFAULTS[name],
 });
@@ -194,6 +195,40 @@ const bug = await classifyFirstMessage(base, {}, deps(new TypeError("boom")));
 console.error = error;
 assert.match(bug.persona.said ?? "", /internal error/);
 assert.equal(logged.length, 1, "a bug of our own is logged");
+
+/* ── Each question on its own decision model ── */
+const judgeB = { ...profile, id: "q" } as Profile;
+const routed = (lane: PipelineDeps["lane"], combine: boolean): PipelineDeps => ({
+  ...deps({ persona: { choice: { writer: 0.9, none: 0.1 } }, model: { choice: { big: 0.9, keep: 0.1 } } }),
+  call: async (p, call) => {
+    calls.push({ ...call, model: `${p.id}/${call.model}` });
+    const all = { persona: { choice: { writer: 0.9, none: 0.1 } }, model: { choice: { big: 0.9, keep: 0.1 } } };
+    return { answers: Object.fromEntries(Object.keys(call.questions).map((k) => [k, all[k as keyof typeof all]])), model: call.model };
+  },
+  lane,
+  combine: async () => combine,
+});
+// An override puts its question on another model: two calls, each answered.
+calls.length = 0;
+const split = await classifyFirstMessage(
+  base,
+  {},
+  routed(async (q) => (q === "model" ? { profile: judgeB, model: "strong" } : { profile, model: "judge" }), true),
+);
+assert.deepEqual(calls.map((c) => [c.model, Object.keys(c.questions)]).sort(), [["p/judge", ["persona"]], ["q/strong", ["model"]]]);
+assert.equal(split.persona.picked, "writer");
+assert.equal(split.model.picked, "big");
+// Combining off: one call per question even on one model.
+calls.length = 0;
+await classifyFirstMessage(base, {}, routed(async () => ({ profile, model: "judge" }), false));
+assert.equal(calls.length, 2, "uncombined, each question is its own call");
+assert.ok(calls.every((c) => Object.keys(c.questions).length === 1));
+// One question with no model at all is said; the other is still asked.
+calls.length = 0;
+const partial = await classifyFirstMessage(base, {}, routed(async (q) => (q === "model" ? null : { profile, model: "judge" }), true));
+assert.match(partial.model.said ?? "", /no decision model is available/);
+assert.equal(partial.persona.picked, "writer");
+assert.equal(calls.length, 1);
 
 /* ── Ahead of the send ── */
 const facts: AheadFacts = { profileId: "p", agentId: "a", projectId: "j", draftModel: "", draftPersonaId: null, text: "hello there world", image: false };

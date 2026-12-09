@@ -13,6 +13,7 @@
 import type { ReactNode } from "react"
 import { toast } from "@/lib/toast"
 import { registerSW } from "virtual:pwa-register"
+import { isNativeApp } from "@/lib/native"
 
 /** A long-lived tab never navigates, so it would never notice a deploy — and
     with a prompt-mode worker, never offer the update either. An hour is often
@@ -307,8 +308,9 @@ export function registerPwa(): void {
      a worker would happily install there. It should not: the files are already
      local, so the precache buys nothing, and the update offer would tell
      someone who just installed a new build of the app that a new version is
-     ready. Electron updates through electron-builder, not through Workbox. */
-  if (window.desktop?.isElectron) return
+     ready. Electron updates through electron-builder, not through Workbox.
+     The Android shell is the same case: dist is bundled in the APK. */
+  if (window.desktop?.isElectron || isNativeApp()) return
   // Sequential, not concurrent — see unregisterRetiredWorkers.
   void unregisterRetiredWorkers().then(registerAppWorker)
 }
@@ -357,7 +359,7 @@ export async function pushRegistration(): Promise<ServiceWorkerRegistration | un
   if (!("serviceWorker" in navigator)) return undefined
   // Nothing was registered there (see registerPwa), so `ready` would only burn
   // the timeout below before answering what is already known.
-  if (window.desktop?.isElectron) return undefined
+  if (window.desktop?.isElectron || isNativeApp()) return undefined
   try {
     // `ready` never settles when registration failed or was never attempted —
     // off https, say — so it cannot be the only thing setupPush waits on. The

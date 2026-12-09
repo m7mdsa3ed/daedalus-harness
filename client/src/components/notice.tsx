@@ -29,6 +29,7 @@ import { CircleCheckIcon, InfoIcon, TriangleAlertIcon } from "lucide-react"
 import { Alert } from "@/components/ui/alert"
 import { CopyButton } from "@/components/ui/copy-button"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 
 type Tone = "neutral" | "info" | "success" | "warn" | "error"
 
@@ -81,11 +82,21 @@ export function Notice({
   const end = action ?? (copyText ? <CopyButton text={copyText} size="icon-xs" /> : null)
   const Icon = TONE_ICON[t]
   const glyph = icon === false ? null : (icon ?? <Icon />)
+  /* Direction is per line, from each line's dominant script — never a
+     box-wide `dir="auto"`, which reads only the first strong character of the
+     whole box (often the glyph's neighbours, or a Latin identifier the body
+     opens with) and then lays Arabic prose out LTR. A string body carries its
+     own dir; rich children keep theirs. */
+  const body =
+    typeof children === "string" ? (
+      <span dir={dominantTextDir(children)} className="unicode-bidi-isolate">{children}</span>
+    ) : (
+      children
+    )
   return (
     <Alert
       variant={t === "error" ? "destructive" : "default"}
       role={t === "warn" || t === "error" ? "alert" : "status"}
-      dir="auto"
       className={cn(
         "flex items-start gap-2.5",
         size === "md" ? "px-4 py-3" : "px-3 py-2",
@@ -96,8 +107,12 @@ export function Notice({
     >
       {glyph && <span className="mt-0.5 shrink-0 leading-none [&>svg]:size-4">{glyph}</span>}
       <div className="min-w-0 flex-1 space-y-1">
-        {title && <p className="font-medium text-pretty">{title}</p>}
-        {children}
+        {title && (
+          <p dir={typeof title === "string" ? dominantTextDir(title) : undefined} className="font-medium text-pretty">
+            {title}
+          </p>
+        )}
+        {body}
       </div>
       {end && <div className="shrink-0 self-center">{end}</div>}
     </Alert>

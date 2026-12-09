@@ -17,11 +17,6 @@ import { derive } from "../loopback-secret.js";
 import { harnessMcpServer, type Session, type StdioMcpServer } from "../sessions.js";
 import { schemaProblems } from "./settingsSchema.js";
 import { newId, type SignalService } from "./service.js";
-import { copilot, CopilotError } from "./copilot.js";
-import { EditError } from "./edits.js";
-import { describeNodeTypes } from "./nodes/registry.js";
-import { EXPRESSION_ROOTS, FUNCTION_DOCS } from "./functionDocs.js";
-import { listEvents } from "./events.js";
 
 export const SIGNALS_SERVER_NAME = "signals";
 
@@ -42,8 +37,6 @@ async function ownerOf(sessionId: string) {
 /** The `signals` server for a thread a signal spawned; null for every other thread. */
 export async function signalsServerFor(session: Pick<Session, "id">, port: number): Promise<StdioMcpServer | null> {
   const url = { name: "SIGNALS_URL", value: `http://127.0.0.1:${port}/sx/${keyFor(session.id)}/${session.id}` };
-  /* A builder's copilot thread: the draft-editing tools instead of the run's. */
-  if (copilot.signalOf(session.id)) return harnessMcpServer(SIGNALS_SERVER_NAME, "signals-mcp", [url, { name: "SIGNALS_MODE", value: "copilot" }]);
   if (!(await ownerOf(session.id))) return null;
   return harnessMcpServer(SIGNALS_SERVER_NAME, "signals-mcp", [url]);
 }
@@ -74,53 +67,6 @@ export function agentDoorRoutes(app: Hono, deps: { service: SignalService }): vo
     );
     service.kick();
     return c.json({ ok: true, delivered: res.delivered.length });
-  });
-
-  // ── copilot mode ──
-  app.post("/sx/:key/:sessionId/draft", async (c) => {
-    const sessionId = c.req.param("sessionId");
-    if (!keyMatches(c.req.param("key"), sessionId)) return c.json({ error: "not found" }, 404);
-    const signalId = copilot.signalOf(sessionId);
-    if (!signalId) return c.json({ error: "this thread is not a signal copilot" }, 404);
-    const copy = copilot.workingCopy(signalId);
-    if (!copy) return c.json({ error: "the builder is not open on this signal; ask the person to open it" }, 409);
-    const pending = copilot.list(signalId).filter((p) => p.status === "pending").length;
-    return c.json({ signalId, ...copy, pendingProposals: pending, note: pending ? "This includes your proposals the person has not applied yet." : undefined });
-  });
-
-  app.post("/sx/:key/:sessionId/reference", async (c) => {
-    const sessionId = c.req.param("sessionId");
-    if (!keyMatches(c.req.param("key"), sessionId) || !copilot.signalOf(sessionId)) return c.json({ error: "not found" }, 404);
-    const body = (await c.req.json().catch(() => ({}))) as { type?: string };
-    const types = describeNodeTypes();
-    if (body.type) {
-      const one = types.find((t) => t.type === body.type);
-      return one ? c.json(one) : c.json({ error: `no step type "${body.type}"` }, 404);
-    }
-    return c.json({
-      stepTypes: types.map((t) => ({ type: t.type, category: t.category, label: t.label, description: t.description, handlerSafe: t.handlerSafe })),
-      roots: EXPRESSION_ROOTS,
-      functions: FUNCTION_DOCS.map((f) => f.signature),
-      events: listEvents().map((e) => ({ name: e.name, description: e.description, owner: e.owner })),
-    });
-  });
-
-  app.post("/sx/:key/:sessionId/propose", async (c) => {
-    const sessionId = c.req.param("sessionId");
-    if (!keyMatches(c.req.param("key"), sessionId)) return c.json({ error: "not found" }, 404);
-    const body = (await c.req.json().catch(() => ({}))) as { summary?: unknown; ops?: unknown };
-    try {
-      const p = copilot.propose(sessionId, String(body.summary ?? ""), body.ops);
-      return c.json({
-        proposal: p.id,
-        changes: p.changes,
-        issues: p.issues,
-        note: "Shown to the person as a card; they apply it into the editor. Later proposals build on this one.",
-      });
-    } catch (err) {
-      if (err instanceof EditError || err instanceof CopilotError) return c.json({ error: err.message }, 422);
-      throw err;
-    }
   });
 
   app.post("/sx/:key/:sessionId/plan", async (c) => {

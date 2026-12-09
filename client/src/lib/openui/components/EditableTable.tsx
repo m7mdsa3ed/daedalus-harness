@@ -35,6 +35,7 @@ import { BODY, Box, LABEL, META, PAD_ROW, RecordList, TITLE } from "@/lib/openui
 import { numericColumns } from "@/lib/openui/components/Table"
 import { plainText } from "@/lib/openui/rich-text"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 
 type Kind = { type: "text" | "number" | "date" } | { type: "select"; options: string[] }
 
@@ -97,6 +98,7 @@ function CellField({
   }
   return (
     <UiInput
+      dir={kind.type === "number" ? "ltr" : "auto"}
       type={kind.type === "date" ? "date" : "text"}
       /* Not `type="number"`: it refuses "$1,200" and "12%", which are figures
          `numericColumns` counts as numbers. The keypad is all a phone needs. */
@@ -173,11 +175,11 @@ export const EditableTable = defineComponent({
           <RecordList className="@panel-sm:hidden">
             {props.rows.map((_, r) => (
               <li key={r} className={cn("min-w-0 space-y-2", PAD_ROW)}>
-                <p className={TITLE}>{rowName(r)}</p>
+                <p dir={dominantTextDir(rowName(r))} className={TITLE}>{rowName(r)}</p>
                 <div className="grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-center gap-x-3 gap-y-1.5">
                   {props.columns.slice(1).map((column, offset) => (
                     <div key={offset} className="contents">
-                      <span className={LABEL}>{column}</span>
+                      <span dir={dominantTextDir(column)} className={LABEL}>{column}</span>
                       {field(r, offset + 1)}
                     </div>
                   ))}
@@ -193,6 +195,7 @@ export const EditableTable = defineComponent({
                 {props.columns.map((column, c) => (
                   <TableHead
                     key={c}
+                    dir={numeric[c] ? "ltr" : dominantTextDir(column)}
                     className={cn(LABEL, "h-8 px-3 whitespace-normal @panel-sm:px-4", numeric[c] ? "text-end" : "text-start")}
                   >
                     {column}
@@ -203,7 +206,7 @@ export const EditableTable = defineComponent({
             <TableBody>
               {props.rows.map((_, r) => (
                 <TableRow key={r} className="border-rule hover:bg-wash">
-                  <TableCell className={cn(BODY, "min-w-24 px-3 py-1.5 font-semibold break-words whitespace-normal @panel-sm:px-4")}>
+                  <TableCell dir={dominantTextDir(rowName(r))} className={cn(BODY, "min-w-24 px-3 py-1.5 font-semibold break-words whitespace-normal @panel-sm:px-4")}>
                     {rowName(r)}
                   </TableCell>
                   {props.columns.slice(1).map((_, offset) => (

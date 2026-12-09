@@ -61,6 +61,44 @@ export function claimTabGroup(tabGroup: ITabGroup): void {
   dropParams(tabGroup, ["auto", "autoName"])
 }
 
+/** The tab group whose run strictly contains strip slot `index` (between two of
+    its tabs), with the run's first and last strip index. `skip` is a panel to
+    read the strip without — the one being moved. */
+function runAround(api: DockviewApi, strip: DockviewGroupPanel, index: number, skip?: string) {
+  const panels = strip.panels.filter((panel) => panel.id !== skip)
+  const before = panels[index - 1]
+  const after = panels[index]
+  if (!before || !after) return undefined
+  const tabGroup = api.getTabGroupForPanel({ groupId: strip.id, panelId: before.id })
+  if (!tabGroup?.containsPanel(after.id)) return undefined
+  const members = panels.flatMap((panel, at) => (tabGroup.containsPanel(panel.id) ? [at] : []))
+  return { tabGroup, first: members[0], last: members[members.length - 1] }
+}
+
+/**
+ * Strip slot `index`, moved out of any tab group's run it falls inside. A tab
+ * group's tabs are one run, and joining one is said by name (the tab's menu,
+ * opening beside a grouped tab) — so a tab put between two of its tabs any
+ * other way would split the run. `"after"` lands past the run's end, where a
+ * tab opened from inside it — or at the end of the strip — belongs; `"before"` ahead of its start, for a tab
+ * stepped leftward into it; `"nearest"` takes the closer edge, for a slot
+ * somebody pointed at. `skip` reads the strip without the tab being moved, so
+ * the answer is the index `moveTo` takes.
+ */
+export function slotOutsideTabGroups(
+  api: DockviewApi,
+  strip: DockviewGroupPanel,
+  index: number,
+  side: "before" | "after" | "nearest" = "after",
+  skip?: string
+): number {
+  const run = runAround(api, strip, index, skip)
+  /* A member moving inside its own run is a reorder, not a join. */
+  if (!run || (skip && run.tabGroup.containsPanel(skip))) return index
+  if (side === "before" || (side === "nearest" && index - run.first <= run.last + 1 - index)) return run.first
+  return run.last + 1
+}
+
 const PLURAL: Record<PanelKind, string> = {
   chat: "Threads",
   terminal: "Terminals",

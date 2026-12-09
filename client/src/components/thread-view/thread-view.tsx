@@ -54,6 +54,7 @@ import { RowView, StepGap } from "@/components/thread-items/rows"
 import type { TurnSources } from "@/lib/sources"
 import { buildRows, proseGapAfter, rowTailId, separatorAfterRun, shareRows, streamingRowIds, type Row } from "@/lib/transcript-rows"
 import { Composer, type ComposerHandle } from "@/components/composer/composer"
+import { ScreenRunEffect, effectOnScreen } from "@/components/composer/run-effect"
 import { ThreadRail } from "@/components/thread-rail"
 import { RewindDialog, type RewindScope } from "@/components/rewind-dialog"
 import { useAgents } from "@/lib/queries/catalog"
@@ -147,7 +148,7 @@ type RowHandlers = {
 /** A row's entrance, decided once, when it mounts. Toggling the class on a
     mounted row would start the animation there and then, so a thread that
     finished replaying would rise in whole a second time. */
-function Entrance({ animate, children }: { animate: boolean; children: React.ReactNode }) {
+export function Entrance({ animate, children }: { animate: boolean; children: React.ReactNode }) {
   const [on] = React.useState(animate)
   return (
     <div className={on ? "harness-item-in" : undefined} style={on ? stagger(0) : undefined}>
@@ -1302,6 +1303,13 @@ export function ThreadView({
           slower dismiss (340ms) is not matched, which would take script to
           tell an open from a close. `translate` so it stays on the
           compositor. */}
+      {/* The same running-turn effect at the foot of the screen, when the
+          reader's scope asks for it (View options > Composer): a fixed band
+          behind the work, fading upward. Decorative, like the card's. */}
+      {(thread.turnActive || (thread.canPause && thread.paused)) &&
+        effectOnScreen(options.composerRunEffect, options.runScope) && (
+          <ScreenRunEffect effect={options.composerRunEffect} paused={thread.paused} calm={options.calmMotion} />
+        )}
       <div
         ref={composerRef}
         className={cn(

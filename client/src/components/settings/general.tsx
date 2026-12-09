@@ -22,7 +22,7 @@ import { InstallGroup, SecurityGroup, SiteDataGroup } from "./app"
 import { DataTable, TitleCell } from "@/components/ui/data-table"
 import type { ColumnDef } from "@/lib/table"
 import type { TableAction } from "@/components/ui/data-table"
-import { Group, PageHeader, Row, Section, StatusBadge } from "./primitives"
+import { Group, PageHeader, Row, Section, Segmented, StatusBadge } from "./primitives"
 import { errorText } from "@/lib/errors"
 import { useAppMeta } from "@/lib/queries"
 import { SERVER_UPDATE_COMMAND } from "@/lib/compat"
@@ -31,7 +31,17 @@ import { CopyButton } from "@/components/ui/copy-button"
 import { sectionMeta } from "./sections"
 import { useSettingsPage } from "./layout"
 import { useTableFilter } from "@/lib/use-table-filter"
-import { checkDesktopUpdate, hasDesktopUpdater, installDesktopUpdate, useDesktopUpdateProgress } from "@/lib/desktop"
+import {
+  checkDesktopUpdate,
+  getClientSource,
+  hasDesktopUpdater,
+  installDesktopUpdate,
+  runsRemoteClient,
+  setClientSource,
+  useDesktopUpdateProgress,
+} from "@/lib/desktop"
+import { Input } from "@/components/ui/input"
+import { toast } from "@/lib/toast"
 import { formatBytes } from "@/lib/attachments"
 import { Progress } from "@/components/ui/progress"
 
@@ -264,6 +274,7 @@ function AboutStrip() {
         <Row title="Client" subtitle="The build this device is running.">
           <StatusBadge tone="info" dot={false}>{__APP_VERSION__}</StatusBadge>
         </Row>
+        {hasDesktopUpdater() && <ClientSourceRows />}
         {hasDesktopUpdater() && <DesktopUpdateRow />}
         <Row title="Update the server" subtitle="Run on the server host, in the harness checkout.">
           <span className="flex min-w-0 items-center gap-1">
@@ -330,7 +341,9 @@ function DesktopUpdateRow() {
     : state.phase === "current" ? "This is the newest published build."
     : state.phase === "ready" ? `Version ${state.version ?? "?"} is downloaded. Restart to install it.`
     : state.phase === "failed" ? state.error
-    : "Checks the update feed now. It also checks on its own every six hours."
+    : runsRemoteClient()
+      ? "Checks the update feed for a new desktop shell. The client itself comes from the client URL."
+      : "Checks the update feed now. It also checks on its own every six hours."
   return (
     <Row title="Desktop app" subtitle={subtitle}>
       {state.phase === "ready" ? (
@@ -343,6 +356,100 @@ function DesktopUpdateRow() {
         </Button>
       )}
     </Row>
+  )
+}
+
+/* Where the desktop shell loads the client from (main.cjs "Where the client
+   comes from"): the build it shipped with, which the update feed replaces, or a
+   deployed web client by URL, which is as new as that deployment. Saved for
+   the next launch; each source is its own origin, so its own stored servers. */
+const CLIENT_SOURCES: { value: DesktopClientSource["mode"]; label: string }[] = [
+  { value: "bundled", label: "Update feed" },
+  { value: "remote", label: "Client URL" },
+]
+
+function ClientSourceRows() {
+  const [saved, setSaved] = React.useState<DesktopClientSource | null>(null)
+  const [running, setRunning] = React.useState<DesktopClientSourceRunning | null>(null)
+  const [mode, setMode] = React.useState<DesktopClientSource["mode"]>("bundled")
+  const [url, setUrl] = React.useState("")
+  const [saving, setSaving] = React.useState(false)
+
+  React.useEffect(() => {
+    let active = true
+    void getClientSource().then(
+      (answer) => {
+        if (!active || !answer) return
+        setSaved(answer.saved)
+        setRunning(answer.running)
+        setMode(answer.saved.mode)
+        setUrl(answer.saved.url)
+      },
+      (error: unknown) => active && toast.error("Couldn't read the client source", { description: errorText(error) })
+    )
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const save = async (next: DesktopClientSource) => {
+    setSaving(true)
+    try {
+      const error = await setClientSource(next)
+      if (error) {
+        toast.error("Couldn't save the client source", { description: error })
+        return
+      }
+      setSaved(next)
+      toast("Client source saved", { description: "Restart Daedalus to apply the change." })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const choose = (next: DesktopClientSource["mode"]) => {
+    setMode(next)
+    // Bundled needs nothing more; a URL is saved once it is typed.
+    if (next === "bundled") void save({ mode: "bundled", url })
+  }
+
+  const subtitle =
+    running?.mode === "fallback"
+      ? `${running.url} did not load (${running.error}), so this run opened the bundled client.`
+      : mode === "remote"
+        ? "Load the client from a deployed web client, so it is as new as that deployment. Each source keeps its own servers and settings. Takes effect after a restart."
+        : "Use the client bundled with this app, updated through the desktop update feed. Takes effect after a restart."
+  const dirty = !saved || saved.mode !== mode || saved.url !== url.trim()
+
+  return (
+    <>
+      <Row title="Client updates from" subtitle={subtitle}>
+        <Segmented label="Client updates from" disabled={saved === null || saving} options={CLIENT_SOURCES} value={mode} onChange={choose} />
+      </Row>
+      {mode === "remote" && (
+        <Row title="Client URL" subtitle="Where the web client is deployed, e.g. https://daedalus.example.com.">
+          <form
+            className="flex min-w-0 items-center gap-2"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void save({ mode: "remote", url: url.trim() })
+            }}
+          >
+            <Input
+              type="url"
+              value={url}
+              onChange={(event) => setUrl(event.target.value)}
+              placeholder="https://"
+              aria-label="Client URL"
+              className="min-w-0 sm:w-64"
+            />
+            <Button type="submit" size="sm" className="pointer-coarse:h-11" disabled={saving || !dirty || !url.trim()}>
+              Save
+            </Button>
+          </form>
+        </Row>
+      )}
+    </>
   )
 }
 

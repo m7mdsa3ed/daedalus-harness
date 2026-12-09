@@ -190,6 +190,7 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
       mcpHooks(session, client, {
         env,
         makeModel: deps.makeModel,
+        store,
         caps: clientCaps,
         onPromptsChanged: () => {
           session.commands = [...fileCommands, ...(session.mcp?.prompts ?? [])];

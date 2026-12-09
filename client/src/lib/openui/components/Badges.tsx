@@ -9,6 +9,7 @@
 import { z } from "zod/v4"
 import { defineComponent } from "@openuidev/react-lang"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { initials, META, ToneChip, TONES } from "@/lib/openui/kit"
 
@@ -45,7 +46,7 @@ export const Badges = defineComponent({
     const rest = items.length - shown.length
     return (
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-        <div role="img" aria-label={items.map((item) => item.text).join(", ")} className="flex items-center">
+        <div role="img" dir={dominantTextDir(items.map((item) => item.text).join(" "))} aria-label={items.map((item) => item.text).join(", ")} className="flex items-center">
           {shown.map((item, index) => (
             <Avatar key={index} title={item.text} className={cn("size-7 ring-2 ring-background", index > 0 && "-ms-2")}>
               <AvatarFallback className="text-2xs">{initials(item.text)}</AvatarFallback>
@@ -57,7 +58,7 @@ export const Badges = defineComponent({
             </span>
           )}
         </div>
-        {props.caption && <span className={cn(META, "min-w-0")}>{props.caption}</span>}
+        {props.caption && <span dir={dominantTextDir(props.caption)} className={cn(META, "min-w-0")}>{props.caption}</span>}
       </div>
     )
   },

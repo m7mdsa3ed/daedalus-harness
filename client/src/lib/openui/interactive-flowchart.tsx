@@ -26,6 +26,7 @@ import { CircleCheck, RotateCcw } from "lucide-react"
 import { PANEL_SM, useCoarsePointer } from "@/hooks/use-device"
 import { layoutFlow } from "@/lib/openui/flow-layout"
 import { FLOW_ICONS } from "@/lib/openui/icons"
+import { dominantTextDir } from "@/lib/text-direction"
 
 /** The five tones a generated view spells; on a node they tint a card, on an
     edge its label pill. Distinct from `tone`, which is a run step's state. */
@@ -236,14 +237,15 @@ function FlowNodeView({ data, selected, isConnectable }: NodeProps<FlowNode>) {
   }
 
   const body = (
-    <span className="relative min-w-0 [overflow-wrap:anywhere]">
+    <span dir={dominantTextDir(data.label)} className="relative min-w-0 [overflow-wrap:anywhere]">
       {data.label}
-      {data.hint && <span className="block text-xs text-muted-foreground">{data.hint}</span>}
+      {data.hint && <span dir={dominantTextDir(data.hint)} className="block text-xs text-muted-foreground">{data.hint}</span>}
       {data.updates && data.updates.length > 0 && (
         <span className="mt-1 block space-y-px border-t pt-1 text-start text-xs text-muted-foreground">
           {data.updates.map((update, i) => (
             <span
               key={i}
+              dir={dominantTextDir(update)}
               className={`block truncate ${i === data.updates!.length - 1 ? "text-foreground/80 harness-shimmer" : "opacity-70"}`}
             >
               {update}
@@ -295,22 +297,22 @@ function FlowNodeView({ data, selected, isConnectable }: NodeProps<FlowNode>) {
           <span className="fx-node-chip size-5 shrink-0">
             <span className="size-1.5 rounded-full bg-current" />
           </span>
-          <span className="min-w-0 flex-1 text-[12.5px] font-semibold [overflow-wrap:anywhere]">{data.label}</span>
+          <span dir={dominantTextDir(data.label)} className="min-w-0 flex-1 text-[12.5px] font-semibold [overflow-wrap:anywhere]">{data.label}</span>
         </div>
         {extra ? (
           <div className="fx-node-body px-2.5 py-1.5">
-            {data.hint && <span className="block text-[11px] text-muted-foreground">{data.hint}</span>}
+            {data.hint && <span dir={dominantTextDir(data.hint)} className="block text-[11px] text-muted-foreground">{data.hint}</span>}
             {data.updates && data.updates.length > 0 && (
               <span className="block space-y-px text-[11px] text-muted-foreground">
                 {data.updates.map((update, i) => (
-                  <span key={i} className={`block truncate ${i === data.updates!.length - 1 ? "text-foreground/80 harness-shimmer" : "opacity-70"}`}>
+                  <span key={i} dir={dominantTextDir(update)} className={`block truncate ${i === data.updates!.length - 1 ? "text-foreground/80 harness-shimmer" : "opacity-70"}`}>
                     {update}
                   </span>
                 ))}
               </span>
             )}
             {data.result && (
-              <span className={`line-clamp-3 text-[11px] ${data.tone === "failed" ? "text-destructive" : "text-muted-foreground"}`} title={data.result}>
+              <span dir={dominantTextDir(data.result)} className={`line-clamp-3 text-[11px] ${data.tone === "failed" ? "text-destructive" : "text-muted-foreground"}`} title={data.result}>
                 {data.result}
               </span>
             )}
@@ -353,12 +355,12 @@ function FlowCardView({ data, selected, handles }: { data: FlowNodeData; selecte
           </span>
         ) : null}
         <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-          <div className="text-sm leading-snug font-semibold text-card-foreground">{data.label}</div>
-          {data.text && <div className="mt-1 line-clamp-3 text-xs leading-snug text-muted-foreground">{data.text}</div>}
+          <div dir={dominantTextDir(data.label)} className="text-sm leading-snug font-semibold text-card-foreground">{data.label}</div>
+          {data.text && <div dir={dominantTextDir(data.text)} className="mt-1 line-clamp-3 text-xs leading-snug text-muted-foreground">{data.text}</div>}
           {data.facts && data.facts.length > 0 && (
             <ul className="mt-2 flex flex-wrap gap-1" aria-label="Details">
               {data.facts.map((fact, i) => (
-                <li key={i} className="max-w-full truncate rounded-md bg-muted px-1.5 py-0.5 text-[11px] leading-4 text-muted-foreground">
+                <li key={i} dir={dominantTextDir(fact)} className="max-w-full truncate rounded-md bg-muted px-1.5 py-0.5 text-[11px] leading-4 text-muted-foreground">
                   {fact}
                 </li>
               ))}
@@ -369,7 +371,7 @@ function FlowCardView({ data, selected, handles }: { data: FlowNodeData; selecte
       {data.items && data.items.length > 0 && (
         <ul className="fx-node-body space-y-1.5 p-3">
           {data.items.map((item, i) => (
-            <li key={i} className="flex items-start gap-2 text-xs leading-5 text-card-foreground [overflow-wrap:anywhere]">
+            <li key={i} dir={dominantTextDir(item)} className="flex items-start gap-2 text-xs leading-5 text-card-foreground [overflow-wrap:anywhere]">
               <CircleCheck aria-hidden className="mt-0.5 size-4 shrink-0 text-success" />
               <span className="min-w-0">{item}</span>
             </li>

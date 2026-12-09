@@ -8,4 +8,4 @@ export const sandbox: Sandbox = process.env.DAEDALUS_SANDBOX === "hosted" ? new 
 export type { Handle, HandleInfo, Sandbox, SpawnSpec } from "./types.js";
 /** Whether agents outlive this server (hosted): shutdown then detaches them and
     keeps their `agent_processes` rows instead of killing. */
-export const durable = sandbox instanceof HostedSandbox;
+export const durable = sandbox.durable;

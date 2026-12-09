@@ -62,6 +62,7 @@ import {
   renderMenuItems,
   type MenuItemSpec,
 } from "@/components/item-context-menu"
+import { AgentIcon } from "@/components/entity-icon"
 import { PanelIcon } from "@/components/workspace/panel-kinds"
 import { PanelStatusDot } from "@/components/workspace/panel-status-dot"
 import { useDock, useDockOpeners, type TabGroupRow } from "@/components/workspace/dock-context"
@@ -82,6 +83,7 @@ import { usePanelStatus } from "@/lib/workspace/panel-status"
 import { useTabHistory } from "@/lib/workspace/tab-history"
 import { useRunHelper } from "@/lib/workspace/use-run-helper"
 import { PANEL_SPECS, isPanelKind, parsePanel } from "@/lib/workspace/panels"
+import { TAB_GROUP_NAME_MAX } from "@/lib/workspace/tab-groups"
 import { useBrowserAvailable } from "@/lib/queries/browser"
 import { cn } from "@/lib/utils"
 
@@ -339,12 +341,25 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
   /* The tab's second row: the facts a title cannot carry. A thread names its
      project and the model it runs on (its agent is the mark); a page names the
      section it is in; a shell its directory and a preview its address. Short on
-     purpose — the hover card has the rest. */
+     purpose — the hover card has the rest.
+
+     **Nothing on it is said twice.** A tab group filed by project is named for
+     that project, so the chip at the head of the run already says it, and
+     repeating it on every tab spent the row on the one fact they all share
+     while the model — the fact that differs — was truncated to `cc/cl…`. So
+     the project is dropped where the chip is drawn and names it (never on a
+     phone, which draws no chip), and the model is its leaf: the part after the
+     provider's prefix, which is the part a reader recognises. The whole id is
+     in the hover card. */
   const headingFor = usePageHeadingFor()
+  const isMobile = useIsMobile()
+  const groupLabel = neighbours.tabGroups.groups.find((group) => group.id === neighbours.tabGroups.current)?.label
+  const projectSaid = !isMobile && !!project && groupLabel === project.name.slice(0, TAB_GROUP_NAME_MAX)
+  const modelLeaf = meta?.model ? meta.model.slice(meta.model.lastIndexOf("/") + 1) || meta.model : undefined
   const subtitle = !options.showTabDetails
     ? ""
     : descriptor?.kind === "chat"
-      ? [meta?.draft ? "Draft" : undefined, project?.name, meta?.model].filter(Boolean).join(" · ")
+      ? [meta?.draft ? "Draft" : undefined, projectSaid ? undefined : project?.name, modelLeaf].filter(Boolean).join(" · ")
       : descriptor?.kind === "page"
         ? (headingFor(descriptor.path)?.crumb ?? (pageKey(descriptor.path) === "home" ? "Quick actions" : ""))
         : descriptor?.kind === "terminal"
@@ -406,12 +421,14 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
           2px inset, which is what `py-0.5` here and `h-full` + `m-0.5` below
           add up to.
 
-          Concentric with the pill (`--frame-r`, half the slab): the leading
-          side is the corner less half the 14px mark, so the mark sits in the
-          round end rather than against it; the trailing side is the inset the
-          floating ⋮ and ✕ sit at (`--frame-p`, index.css), so the age ends
-          where they begin. Both are read off the slab's height, so a taller
-          strip (the phone's) keeps them. */}
+          **One inset, both ends** (`--tab-pad`, index.css): read off the pill's
+          round, so the mark stands in the leading end's curve and the reading
+          and the age stand as far from the trailing one. It was two numbers —
+          the corner less half a mark in front, the floating controls' own
+          inset behind — and the tab's content sat off-centre in its own shape,
+          hard against the curve on the side with the least to say. The ⋮ and
+          ✕ keep `--frame-p`: they are circles concentric with the corner and
+          float over the content, so they answer to the shape and not to it. */}
       <div className="flex h-full min-w-0 flex-1 items-center py-0.5">
         <div
           /* The ref lives here and not on the box above, which is the one
@@ -430,7 +447,7 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
             /* Fully round (`--dock-corner` is the pill, `index.css`), the same
                shape as the sidebar toggle and the strip's own buttons — a
                control on the strip's line, not a miniature card. */
-            "dock-tab relative mx-0.5 flex h-[var(--dock-tab-h)] min-w-0 flex-1 items-center gap-1.5 ps-[calc(var(--frame-r)-7px)] pe-(--frame-p) py-0 text-sm leading-4",
+            "dock-tab relative mx-0.5 flex h-[var(--dock-tab-h)] min-w-0 flex-1 items-center gap-2 px-(--tab-pad) py-0 text-sm leading-4",
             active ? "text-foreground" : "text-muted-foreground hover:text-foreground"
           )}
         >
@@ -453,12 +470,21 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
               and the section a page tab belongs to. The reader can turn it off
               (`tabAgentIcon`), because a strip of marks beside a strip of titles
               is a taste and not a fact about the thread. */}
-          {/* Every panel's own mark (`PanelIcon`): a thread's agent, a page's
-              section, a terminal's kind — so a page tab is not the one bare
-              title in a strip of marked ones. */}
+          {/* Every panel's own mark: a thread's agent, a page's section, a
+              terminal's kind — so a page tab is not the one bare title in a
+              strip of marked ones. **One mark, never a pair**: `PanelIcon`
+              draws a thread as its agent overlapped with its project, which is
+              right in a list row with room for it and was two glyphs wedged
+              into a pill's round end here. The project is the group's chip and
+              the second row's; the agent alone is the face, at the size the
+              two rows beside it add up to. */}
           {options.tabAgentIcon && descriptor && (
             <span data-tab-mark aria-hidden className="flex shrink-0 items-center">
-              <PanelIcon panel={descriptor} className="size-3.5" />
+              {descriptor.kind === "chat" ? (
+                <AgentIcon agentId={meta?.agentId} className="size-4 shrink-0" />
+              ) : (
+                <PanelIcon panel={descriptor} className="size-4" />
+              )}
             </span>
           )}
           <span data-tab-title className="flex min-w-0 flex-1 flex-col justify-center">
@@ -484,9 +510,9 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
               <PanelStatusDot status={status} aria-hidden role={undefined} title={undefined} />
             </span>
             {subtitle && (
-              <span className="flex min-w-0 items-center gap-1.5 text-xs leading-3 font-normal text-muted-foreground">
+              <span className="flex min-w-0 items-center gap-2 text-xs leading-3.5 font-normal text-muted-foreground">
                 <span className="min-w-0 flex-1 truncate">{subtitle}</span>
-                {age && <span className="shrink-0 tabular-nums">{age}</span>}
+                {age && <span className="shrink-0 tabular-nums opacity-80">{age}</span>}
               </span>
             )}
           </span>

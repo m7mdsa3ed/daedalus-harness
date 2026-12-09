@@ -18,12 +18,17 @@
  * name, "Runs on X · Y", chevron) whose tap opens the helper's own page
  * (`AiHelperPage`) holding the same two pickers — a select in a 320px row has
  * no room to be a target.
+ *
+ * The one thing below the table is a line, not a card: first-message
+ * classification is a property of the decision lane and is set on that row's
+ * page, so a page of *pickers* keeps only a pointer to it.
  */
 import * as React from "react"
 import { Navigate, useNavigate, useParams } from "react-router"
-import { ChevronRight, FileJson2, GitBranchIcon, Scale, Sparkles, SquareTerminal, type LucideIcon } from "lucide-react"
+import { ChevronRight, FileJson2, GitBranchIcon, Mic, Scale, Sparkles, SquareTerminal, type LucideIcon } from "lucide-react"
 
-import { ProfileIcon } from "@/components/entity-icon"
+import { ModelIcon, ProfileIcon } from "@/components/entity-icon"
+import { ChoicePanel, modelChoiceDetails } from "@/components/config-menu"
 import {
   Select,
   SelectContent,
@@ -38,15 +43,22 @@ import { aiCapable, enhancePick, formBuilderPick, gitPick, modelPickLabel, type 
 import { useFeature } from "@/lib/queries/surfaces"
 import {
   useDecisionPrompt,
+  useDecisionRouting,
   useDecisionThresholds,
+  useSetDecisionRouting,
   useSetDecisionThresholds,
   useSetSideModel,
   useSideModel,
   type DecisionQuestion,
   type SideLane,
 } from "@/lib/queries/side-models"
+import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
+import { hasWebSpeech } from "@/hooks/use-dictation"
+import { setComposerPrefs, useComposerPrefs } from "@/lib/composer-prefs"
+import { api, ApiError, chatModels, type ModelKind, type Profile } from "@/lib/settings"
+import { useServer } from "@/lib/server-context"
 import { ErrorNote } from "@/components/error-note"
 import { inlineFromQuery } from "@/lib/errors"
 import { toast } from "@/lib/toast"
@@ -54,7 +66,7 @@ import { useProfiles } from "@/lib/queries/catalog"
 import type { ColumnDef } from "@/lib/table"
 import { cn } from "@/lib/utils"
 import { settingsFormPath, settingsPath } from "@/lib/router"
-import { Field, FormActions, FormPageHeader, FormSection, INSET, PageForm, PageHeader, Row, Section, StatusBadge } from "./primitives"
+import { CARD, Field, FormActions, FormPageHeader, FormSection, INSET, PageForm, PageHeader, Row, Section, StatusBadge } from "./primitives"
 import { sectionMeta } from "./sections"
 
 /** One helper: where it shows up, what it does, and the pick that decides what
@@ -117,6 +129,16 @@ const HELPERS: Helper[] = [
     modelTitle: "Decision model",
   },
   {
+    id: "transcription",
+    label: "Voice note",
+    icon: Mic,
+    lane: "transcription",
+    name: "Turn a voice note into text",
+    subtitle:
+      "The speech-to-text model the composer's voice note sends its recording to — any profile model of kind transcription (OpenAI, Groq, Cohere, or a local vLLM). With none in any profile the note stays the browser's own recogniser.",
+    modelTitle: "Transcription model",
+  },
+  {
     id: "git",
     label: "Source control",
     icon: GitBranchIcon,
@@ -140,24 +162,32 @@ function useResolved(pick: AiPick) {
   return { profiles, picked, modelId, capable: aiCapable(profiles) }
 }
 
+/** A device helper calls chat models only. The model it would run on that is
+    not one — the pick, or the profile default it falls to — is said here and on
+    the server (`assertModelKind`), never swapped for another model. */
+function wrongKind(picked: Profile | null, modelId: string): ModelKind | null {
+  if (!picked) return null
+  const id = modelId || picked.defaultModel || picked.models[0]?.id
+  const kind = picked.models.find((m) => m.id === id)?.kind ?? "chat"
+  return kind === "chat" ? null : kind
+}
+
 function DeviceProfileSelect({ helper, className }: { helper: DeviceHelper; className?: string }) {
   const { picked, capable } = useResolved(helper.pick)
   return (
-    <Select value={picked?.id} onValueChange={(id) => helper.pick.setProfileId(id)}>
-      <SelectTrigger className={cn("w-full", className)} aria-label={`Profile for ${helper.name}`}>
-        <SelectValue>{picked?.name ?? "Pick a profile"}</SelectValue>
-      </SelectTrigger>
-      <SelectContent>
-        {capable.map((p) => (
-          <SelectItem key={p.id} value={p.id}>
-            <span className="flex min-w-0 items-center gap-2">
-              <ProfileIcon profile={p} className="size-4 shrink-0" />
-              <span className="truncate">{p.name}</span>
-            </span>
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <ChoicePanel
+      label={`Profile for ${helper.name}`}
+      placeholder="Pick a profile"
+      value={picked?.id ?? ""}
+      choices={capable.map((p) => ({
+        value: p.id,
+        name: p.name,
+        icon: <ProfileIcon profile={p} className="size-4" />,
+        note: chatModels(p.models).length === 0 && p.models.length > 0 ? "No chat model" : undefined,
+      }))}
+      onSelect={(id) => helper.pick.setProfileId(id)}
+      className={className}
+    />
   )
 }
 
@@ -168,28 +198,39 @@ function DeviceModelSelect({ helper, className }: { helper: DeviceHelper; classN
     return <span className="text-sm text-muted-foreground">Profile default</span>
   }
   return (
-    <Select
-      value={modelId || "__default__"}
-      onValueChange={(id) => helper.pick.setModelId(!id || id === "__default__" ? "" : id)}
-    >
-      <SelectTrigger className={cn("w-full", className)} aria-label={helper.modelTitle}>
-        <SelectValue>{modelPickLabel(picked, modelId)}</SelectValue>
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value="__default__">Profile default</SelectItem>
-        {picked.models.map((m) => (
-          <SelectItem key={m.id} value={m.id}>
-            <span className="truncate">{m.label}</span>
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <ChoicePanel
+      label={helper.modelTitle}
+      value={modelId || DEFAULT_MODEL}
+      choices={[
+        { value: DEFAULT_MODEL, name: "Profile default" },
+        ...picked.models.map((m) => ({
+          value: m.id,
+          name: m.label,
+          icon: <ModelIcon iconUrl={m.iconUrl} className="size-4" />,
+          group: m.group || undefined,
+          details: modelChoiceDetails(m),
+          note: (m.kind ?? "chat") === "chat" ? undefined : "Not a chat model",
+        })),
+      ]}
+      onSelect={(id) => helper.pick.setModelId(id === DEFAULT_MODEL ? "" : id)}
+      className={className}
+    />
   )
 }
 
+const DEFAULT_MODEL = "__default__"
+
 function DeviceStatus({ helper }: { helper: DeviceHelper }) {
-  const { picked } = useResolved(helper.pick)
-  return picked ? <StatusBadge tone="ok">Ready</StatusBadge> : <StatusBadge tone="warn">No profile</StatusBadge>
+  const { picked, modelId } = useResolved(helper.pick)
+  if (!picked) return <StatusBadge tone="warn">No profile</StatusBadge>
+  const kind = wrongKind(picked, modelId)
+  return kind ? (
+    <span title={`A ${kind} model cannot answer this helper; pick a chat model.`}>
+      <StatusBadge tone="warn">Not chat</StatusBadge>
+    </span>
+  ) : (
+    <StatusBadge tone="ok">Ready</StatusBadge>
+  )
 }
 
 /** "Runs on X · Y" — the narrow row's status line. */
@@ -213,6 +254,7 @@ function LaneProfileSelect({ helper, className }: { helper: LaneHelper; classNam
   const lane = helper.lane
   const model = useSideModel(lane)
   const set = useSetSideModel(lane)
+  const catalog = useProfiles()
   const profiles = React.useMemo(() => {
     const seen = new Map<string, string>()
     for (const candidate of model.candidates) {
@@ -225,26 +267,22 @@ function LaneProfileSelect({ helper, className }: { helper: LaneHelper; classNam
     return <span className="text-sm text-muted-foreground">No {lane} model in any profile</span>
   }
   return (
-    <Select
-      value={model.default?.profileId}
-      onValueChange={(id: string | null) => {
+    <ChoicePanel
+      label={`Profile for ${helper.name}`}
+      placeholder="Pick a profile"
+      value={model.default?.profileId ?? ""}
+      choices={profiles.map((profile) => {
+        const row = catalog.find((p) => p.id === profile.id)
+        return { value: profile.id, name: profile.name, icon: row ? <ProfileIcon profile={row} className="size-4" /> : undefined }
+      })}
+      onSelect={(id) => {
         /* A profile's first callable model is the pair a profile pick means;
            the model row below narrows it when the profile serves more than one. */
         const first = model.candidates.find((candidate) => candidate.profileId === id)
         if (first) set.mutate({ profileId: first.profileId, model: first.model })
       }}
-    >
-      <SelectTrigger className={cn("w-full", className)} aria-label={`Profile for ${helper.name}`}>
-        <SelectValue>{model.default?.profileName ?? "Pick a profile"}</SelectValue>
-      </SelectTrigger>
-      <SelectContent>
-        {profiles.map((profile) => (
-          <SelectItem key={profile.id} value={profile.id}>
-            <span className="truncate">{profile.name}</span>
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+      className={className}
+    />
   )
 }
 
@@ -252,29 +290,33 @@ function LaneModelSelect({ helper, className }: { helper: LaneHelper; className?
   const lane = helper.lane
   const model = useSideModel(lane)
   const set = useSetSideModel(lane)
+  const catalog = useProfiles()
   const mine = model.candidates.filter((candidate) => candidate.profileId === model.default?.profileId)
   if (mine.length === 0) {
     return <span className="text-sm text-muted-foreground">{model.default?.label ?? "No model"}</span>
   }
+  const entries = catalog.find((p) => p.id === model.default?.profileId)?.models ?? []
   return (
-    <Select
-      value={model.default?.model}
-      onValueChange={(id: string | null) => {
+    <ChoicePanel
+      label={helper.modelTitle}
+      placeholder="Pick a model"
+      value={model.default?.model ?? ""}
+      choices={mine.map((candidate) => {
+        const entry = entries.find((m) => m.id === candidate.model)
+        return {
+          value: candidate.model,
+          name: candidate.label,
+          icon: entry ? <ModelIcon iconUrl={entry.iconUrl} className="size-4" /> : undefined,
+          group: entry?.group || undefined,
+          details: entry ? modelChoiceDetails(entry) : undefined,
+        }
+      })}
+      onSelect={(id) => {
         const hit = mine.find((candidate) => candidate.model === id)
         if (hit) set.mutate({ profileId: hit.profileId, model: hit.model })
       }}
-    >
-      <SelectTrigger className={cn("w-full", className)} aria-label={helper.modelTitle}>
-        <SelectValue>{model.default?.label ?? "Pick a model"}</SelectValue>
-      </SelectTrigger>
-      <SelectContent>
-        {mine.map((candidate) => (
-          <SelectItem key={candidate.model} value={candidate.model}>
-            <span className="truncate">{candidate.label}</span>
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+      className={className}
+    />
   )
 }
 
@@ -363,12 +405,18 @@ const COLUMNS: ColumnDef<Helper, unknown>[] = [
 ]
 
 /* ── First-message classification: the decision lane's consumer ──
-   The model is the lane's pair above — global, one for the install — and it
-   answers every question in one call (`server/src/classify/pipeline.ts`). Each
+   The model is the lane's pair above — global, one for the install — unless a
+   question names its own (`decisionRouting`); questions on the same model share
+   one call unless combining is off (`server/src/classify/pipeline.ts`). Each
    question has its own two numbers, its reading of its answer: a distribution
    is not a decision until it clears a floor and leads the runner-up. Written
    when the field is left, not per keystroke, and a value outside 0..1 is
-   refused here rather than stored and silently ignored. */
+   refused here rather than stored and silently ignored.
+
+   Drawn on the decision helper's **own** page and nowhere else: it is a
+   property of that one lane, and four cards of thresholds beside a table of
+   nine lane pickers read as a tenth helper. The helpers page keeps a one-line
+   pointer to this page (`ClassificationPointer`). */
 function ThresholdField({
   label,
   hint,
@@ -430,8 +478,72 @@ function QuestionThresholds({ question, noun }: { question: DecisionQuestion; no
   )
 }
 
+/** Which decision model one question is asked of: Auto (the lane's pair) or
+    any decision model a profile holds. Picked on the server, so every device
+    routes the same way. */
+function QuestionModel({ question, noun }: { question: DecisionQuestion; noun: string }) {
+  const lane = useSideModel("decision")
+  const routing = useDecisionRouting(true)
+  const set = useSetDecisionRouting()
+  const own = routing.questions[question]
+  const index = own ? lane.candidates.findIndex((c) => c.profileId === own.profileId && c.model === own.model) : -1
+  const auto = lane.default ? `Auto — ${lane.default.label}` : "Auto"
+  return (
+    <Field
+      label={`${noun[0]!.toUpperCase()}${noun.slice(1)}: decision model`}
+      hint={`Auto asks the decision model above. Pick another to ask the ${noun} question of it instead.`}
+    >
+      <Select
+        value={index >= 0 ? String(index) : "auto"}
+        onValueChange={(value: string | null) => {
+          const hit = value && value !== "auto" ? lane.candidates[Number(value)] : undefined
+          set.mutate(
+            { questions: { [question]: hit ? { profileId: hit.profileId, model: hit.model } : null } },
+            { onError: (err) => toast.error(err.message) },
+          )
+        }}
+      >
+        <SelectTrigger className="w-full pointer-coarse:h-11" aria-label={`Decision model for the ${noun} question`}>
+          <SelectValue>{own ? `${own.label} · ${own.profileName}` : auto}</SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="auto">{auto}</SelectItem>
+          {lane.candidates.map((c, i) => (
+            <SelectItem key={`${c.profileId}\u0000${c.model}`} value={String(i)}>
+              <span className="truncate">{c.label} · {c.profileName}</span>
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  )
+}
+
+/** One call for the questions that share a model, or one call each. */
+function CombineQuestions() {
+  const routing = useDecisionRouting(true)
+  const set = useSetDecisionRouting()
+  return (
+    <Row
+      title="Combine questions on the same model"
+      subtitle={
+        routing.combine
+          ? "Questions asked of the same decision model go in one call. Questions on different models are asked side by side."
+          : "Every question is its own call, even on the same model, so one question's labels never crowd another's."
+      }
+    >
+      <Switch
+        checked={routing.combine}
+        onCheckedChange={(combine: boolean) => set.mutate({ combine }, { onError: (err) => toast.error(err.message) })}
+        aria-label="Combine questions on the same model"
+      />
+    </Row>
+  )
+}
+
 function ClassificationSettings() {
   const lane = useSideModel("decision")
+  const perQuestion = useFeature("decisionRouting")
   const routing = useFeature("classifyAhead")
   const suggesting = useFeature("projectSuggest")
   const canShowPrompt = useFeature("personaPrompt")
@@ -443,6 +555,8 @@ function ClassificationSettings() {
       hint={
         lane.default
           ? `A new thread's first message is read by ${lane.default.label} on ${lane.default.profileName}${
+              perQuestion ? " (or the model a question names below)" : ""
+            }${
               routing ? ", while it is still being typed," : ""
             } to pick the persona${
               routing ? " and, among a profile's routable models, the model" : ""
@@ -452,8 +566,12 @@ function ClassificationSettings() {
           : "No decision model is available, so nothing is classified. Add a model of kind decision to a profile and pick it in the row above."
       }
     >
+      {perQuestion && <CombineQuestions />}
+      {perQuestion && <QuestionModel question="persona" noun="persona" />}
       <QuestionThresholds question="persona" noun="persona" />
+      {routing && perQuestion && <QuestionModel question="model" noun="model" />}
       {routing && <QuestionThresholds question="model" noun="model" />}
+      {suggesting && perQuestion && <QuestionModel question="project" noun="project" />}
       {suggesting && <QuestionThresholds question="project" noun="project" />}
       {canShowPrompt && (
         <Row
@@ -476,6 +594,138 @@ function ClassificationSettings() {
         </pre>
       )}
     </Section>
+  )
+}
+
+/* ── The voice note's own settings ──
+   Two things the lane's pickers cannot say. **Check** proves the chosen pair
+   with a second of silence (`POST /api/transcribe/check`) — reachable,
+   authenticated and serving that id — before anyone dictates into it; a
+   backend that ran and refused is a reading drawn here, not an error toast.
+   **Use the browser on this device** is a device pick (`ComposerPrefs`), so it
+   is said apart from the install's choice above it. */
+type CheckReading = { ok: boolean; ms: number; error: string | null }
+
+function TranscriptionSettings() {
+  const settings = useServer()
+  const lane = useSideModel("transcription")
+  const prefs = useComposerPrefs()
+  const [checking, setChecking] = React.useState(false)
+  const [reading, setReading] = React.useState<CheckReading | null>(null)
+  const [failure, setFailure] = React.useState<string | null>(null)
+  const pair = lane.default
+  /* A reading is about one pair; picking another makes it stale. */
+  const pairKey = pair ? `${pair.profileId}/${pair.model}` : ""
+  React.useEffect(() => {
+    setReading(null)
+    setFailure(null)
+  }, [pairKey])
+
+  const check = async () => {
+    if (!pair) return
+    setChecking(true)
+    setReading(null)
+    setFailure(null)
+    try {
+      const query = new URLSearchParams({ profileId: pair.profileId, model: pair.model })
+      setReading(await api<CheckReading>(settings, `/api/transcribe/check?${query}`, { method: "POST" }))
+    } catch (err) {
+      /* The pair cannot be called at all (gone, the wrong kind): not a reading. */
+      setFailure(err instanceof ApiError ? (err.serverMessage ?? err.message) : String(err))
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  const browserPick = prefs.dictationEngine === "browser"
+  return (
+    <Section
+      label="Voice note"
+      hint="The composer's voice note sends its recording to the model above. With none chosen it uses the browser's own recogniser."
+    >
+      <Row
+        title="Check the model"
+        subtitle={
+          !pair
+            ? "Pick a transcription model first."
+            : reading?.ok
+              ? `${pair.label} answered in ${(reading.ms / 1000).toFixed(1)}s.`
+              : reading
+                ? reading.error
+                : failure
+                  ? failure
+                  : `Sends a second of silence to ${pair.label} on ${pair.profileName}.`
+        }
+      >
+        {reading && <StatusBadge tone={reading.ok ? "ok" : "warn"}>{reading.ok ? "Works" : "Refused"}</StatusBadge>}
+        {failure && <StatusBadge tone="warn">Can't call</StatusBadge>}
+        <Button type="button" variant="outline" size="sm" disabled={!pair || checking} onClick={() => void check()}>
+          {checking ? "Checking…" : "Check"}
+        </Button>
+      </Row>
+      <Row
+        title="Use the browser on this device"
+        subtitle={
+          !hasWebSpeech
+            ? "This browser has no speech recognition, so its notes always use the model."
+            : browserPick
+              ? "Notes on this device stay in the browser, phrase by phrase, even with a model chosen."
+              : "Off: notes use the model when one is chosen. On keeps the browser's recogniser here."
+        }
+      >
+        <Switch
+          checked={browserPick}
+          disabled={!hasWebSpeech}
+          onCheckedChange={(on: boolean) => setComposerPrefs({ dictationEngine: on ? "browser" : "auto" })}
+          aria-label="Use the browser's speech recognition on this device"
+        />
+      </Row>
+    </Section>
+  )
+}
+
+/** The sentence the helpers page says where the classification card used to be.
+    It is a *property* of the decision lane, not a helper, so it is set on that
+    row's own page (`AiHelperPage`) and said here once rather than drawn here —
+    the thresholds, the per-question model and the prompt are four cards of
+    settings for one lane, which made them read as a tenth helper. */
+function ClassificationPointer() {
+  const navigate = useNavigate()
+  const lane = useSideModel("decision")
+  const decision = HELPERS.find((h) => h.id === "decision")!
+  return (
+    <Section>
+      <LinkRow
+        title="First-message classification"
+        subtitle={
+          lane.default
+            ? `What ${lane.default.label} on ${lane.default.profileName} does with a first message: its thresholds, the model each question is asked of, and the exact prompt. Set on the decision row above.`
+            : "No decision model is available, so nothing is classified. Add a model of kind decision to a profile and pick it in the row above; its thresholds are set on that row's page."
+        }
+        onClick={() => void navigate(settingsFormPath("ai", decision.id))}
+      />
+    </Section>
+  )
+}
+
+/** A row that goes somewhere, drawn like a `Row` so a section of links and a
+    section of settings read as the same object. The whole card is the target
+    rather than a trailing button, because there is nothing to change in place. */
+function LinkRow({ title, subtitle, onClick }: { title: string; subtitle: string; onClick: () => void }) {
+  return (
+    <div className={cn(CARD, "px-3 @panel-sm:px-4")}>
+      <button
+        type="button"
+        onClick={onClick}
+        className="flex min-h-12 w-full items-center justify-between gap-x-4 py-3 text-start"
+      >
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium">{title}</span>
+          <span className="mt-0.5 block text-sm break-words text-muted-foreground">{subtitle}</span>
+        </span>
+        <ChevronRight className="size-4 shrink-0 text-muted-foreground rtl:rotate-180" />
+      </button>
+    </div>
   )
 }
 
@@ -513,7 +763,14 @@ export function AiPage() {
     [navigate],
   )
 
-  const f = useTableFilter(HELPERS, {
+  /* The voice-note lane exists only on a server that has it; an older one
+     would answer its GET with a 404 drawn as "no model". */
+  const hasTranscription = useFeature("transcription")
+  const helpers = React.useMemo(
+    () => HELPERS.filter((h) => h.id !== "transcription" || hasTranscription),
+    [hasTranscription],
+  )
+  const f = useTableFilter(helpers, {
     text: (h) => `${h.name} ${h.label} ${h.subtitle}`,
     placeholder: "Search helpers…",
     fields: [{ id: "area", label: "Area", of: (h) => h.label }],
@@ -544,7 +801,7 @@ export function AiPage() {
           />
         </Section>
       )}
-      {capable.length > 0 && canClassify && <ClassificationSettings />}
+      {capable.length > 0 && canClassify && <ClassificationPointer />}
     </>
   )
 }
@@ -587,6 +844,7 @@ export function AiHelperPage() {
           </Field>
         </FormSection>
         {helper.id === "decision" && canClassify && <ClassificationSettings />}
+        {helper.id === "transcription" && <TranscriptionSettings />}
         <FormActions busy={false} done={back} />
       </PageForm>
     </>

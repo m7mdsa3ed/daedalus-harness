@@ -140,15 +140,31 @@ console.log("mcp-features: media reaches the next step ok");
     doStream: async () => ({ stream: convertArrayToReadableStream(scripts.shift()!) }),
   });
   const agent = buildAgentApp({ env: testEnv({}), makeModel: () => model });
-  const { app: client } = makeClient();
+  const { app: client, harness } = makeClient();
   await connectPair(agent, client, async (ctx) => {
     await initialize(ctx);
     const { sessionId } = await ctx.request("session/new", {
       cwd: process.cwd(),
       mcpServers: [{ name: "full", command: process.execPath, args: [FIXTURE], env: [] }],
     });
-    await ctx.request("session/set_mode", { sessionId, modeId: "bypassPermissions" });
+    /* Default mode: the tool call itself asks, then the sampling request asks
+       again — the scripted client allows both. */
     await ctx.request("session/prompt", { sessionId, prompt: promptOf("sample") });
+
+    /* The request is a transcript row of its own, announced before its ask
+       under the ask's id, and closed with the sampled text. */
+    const ask = harness.permissionRequests.find((p) => p.toolCall.title?.startsWith("full asks the model"));
+    assert.ok(ask, "the sampling request asks first");
+    const id = ask.toolCall.toolCallId;
+    const row = harness.updates
+      .map((u) => u.update as { sessionUpdate: string; toolCallId?: string; name?: string; status?: string; content?: unknown })
+      .filter((u) => u.toolCallId === id);
+    assert.deepEqual(
+      row.map((u) => `${u.sessionUpdate}:${u.status}`),
+      ["tool_call:pending", "tool_call_update:in_progress", "tool_call_update:completed"],
+    );
+    assert.equal(row[0]!.name, "mcp__full__sampling");
+    assert.match(JSON.stringify(row.at(-1)!.content), /pong/, "the row carries the sampled text");
     assert.equal(model.doGenerateCalls.length, 0, "sampling never makes a non-streaming call");
     const sampled = model.doStreamCalls[2]?.prompt ?? [];
     assert.deepEqual(

@@ -235,6 +235,8 @@ export interface GitRepo {
   /** A linked worktree (`git worktree add`) rather than a main checkout: its
       git dir is not the common one. */
   worktree: boolean;
+  /** Uncommitted tracked changes against HEAD (`diffStat`). */
+  changes: DiffStat;
 }
 
 /** How deep below the project a repository is still found. */
@@ -314,8 +316,8 @@ async function discoverRepositories(projectId: string): Promise<GitRepo[]> {
   return Promise.all(
     named.map(async (repo) => {
       const dir = join(root, repo.path.split("/").join(sep));
-      const { branch, worktree } = await repoMeta(dir);
-      return { ...repo, branch, worktree };
+      const [{ branch, worktree }, changes] = await Promise.all([repoMeta(dir), diffStat(dir)]);
+      return { ...repo, branch, worktree, changes };
     }),
   );
 }
@@ -346,11 +348,26 @@ async function repoMeta(dir: string): Promise<{ branch: string | null; worktree:
     list of forty threads in three projects is three reads, however often it polls.
     ponytail: tracked files only (untracked ones have no diff against HEAD), and
     two git calls per distinct cwd — a worktree-per-thread fleet pays per thread. */
-export interface DirSummary {
-  branch: string | null;
+export interface DiffStat {
   files: number;
   additions: number;
   deletions: number;
+}
+
+export interface DirSummary extends DiffStat {
+  branch: string | null;
+}
+
+/** Tracked files HEAD <-> disk differ by; all zero where there is no HEAD yet. */
+async function diffStat(dir: string): Promise<DiffStat> {
+  let stat = "";
+  try {
+    stat = (await run(dir, ["diff", "HEAD", "--shortstat", "--no-ext-diff"])).stdout;
+  } catch {
+    /* no HEAD yet: nothing to compare against */
+  }
+  const n = (re: RegExp) => Number(re.exec(stat)?.[1] ?? 0);
+  return { files: n(/(\d+) files? changed/), additions: n(/(\d+) insertions?/), deletions: n(/(\d+) deletions?/) };
 }
 
 const SUMMARY_TTL_MS = 5_000;
@@ -363,14 +380,7 @@ export function summaryOf(dir: string): Promise<DirSummary | null> {
     const branch = await currentBranch(dir);
     // Not a repository (or an unborn one): nothing to say, which is not an error.
     if (branch === null && !(await repoDirAt(dir))) return null;
-    let stat = "";
-    try {
-      stat = (await run(dir, ["diff", "HEAD", "--shortstat", "--no-ext-diff"])).stdout;
-    } catch {
-      /* no HEAD yet: the branch alone */
-    }
-    const n = (re: RegExp) => Number(re.exec(stat)?.[1] ?? 0);
-    return { branch, files: n(/(\d+) files? changed/), additions: n(/(\d+) insertions?/), deletions: n(/(\d+) deletions?/) };
+    return { branch, ...(await diffStat(dir)) };
   })();
   summaries.set(dir, { at: Date.now(), value });
   return value;

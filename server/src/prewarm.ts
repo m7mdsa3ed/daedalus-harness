@@ -130,17 +130,6 @@ export function specKeyFor(spec: SpawnSpec): string {
   return createHash("sha1").update(JSON.stringify([spec.command, spec.args, spec.cwd, env])).digest("hex");
 }
 
-/** Whether a warm process is worth starting at all. A hosted agent outlives the
-    server, and boot adoption resurrects it by the row that names it — a
-    prewarmed one has no row, so it would be left running with no thread and no
-    reader. Under `direct` (the default) a leftover is a child of this server
-    and dies with it. */
-export function prewarmEnabled(): boolean {
-  // Read per call rather than at import: the value is the deployment's, and a
-  // test that asks has to see what it set.
-  return process.env.DAEDALUS_SANDBOX !== "hosted";
-}
-
 /** What a prewarm is asked for: the draft, and the picks that are env at spawn.
     Everything else a thread spawns with (persona, rules, links) is read at
     create, so it is not this function's to know. */
@@ -170,7 +159,6 @@ export async function prewarm(
   project: Project,
   opts: { sessionId: string; model?: string; effort?: string; persona?: PersonaSpawn; helperModels?: { role: string; model: string }[]; shared?: boolean },
 ): Promise<void> {
-  if (!prewarmEnabled()) return;
   const { sessionId } = opts;
   // Single-flight: a second keystroke waits for the first process instead of
   // starting a second one. Once it has landed, the attempt below finds an entry
@@ -330,6 +318,14 @@ async function boot(agentId: string, sessionId: string, spec: SpawnSpec): Promis
     });
     const tail = () => (stderr.length ? `: ${stderr.join("").trim().slice(-400)}` : "");
     conn = deps.connect(agentId, child);
+    /* No `agent_processes` row while nobody owns it. Under a durable sandbox
+       (`DAEDALUS_SANDBOX=hosted`) the row is what boot adoption reattaches by,
+       so a warm host that outlives the server must have none: the next boot's
+       reconcile then ends it as a host nothing can drive, rather than adopting
+       a process with no thread. Synchronous with the construction, so it lands
+       before `initialize` can answer and trigger the first write. The claim
+       releases it (`claim`). */
+    conn.holdRow();
     const exited = new Promise<never>((_, reject) => {
       child.on("error", reject);
       child.on("exit", (code) => reject(new Error(`exited before answering (${code ?? "signal"})${tail()}`)));
@@ -376,6 +372,9 @@ export function claim(sessionId: string, specKey: string): AcpConnection | null 
     entry.conn.kill();
     return null;
   }
+  /* A thread owns it now, so it gets the row a cold spawn would have written
+     at `initialize` — from here a restart adopts it like any other process. */
+  entry.conn.releaseRow();
   return entry.conn;
 }
 
@@ -423,6 +422,20 @@ export function sweepPrewarm(now = Date.now()): void {
      aged here: a draft that never got a process must not keep answering for one
      forever. `boot` is bounded by the handshake ceiling, well inside this. */
   for (const [sessionId, pair] of pairs) if (now - pair.at >= PREWARM_TTL_MS) pairs.delete(sessionId);
+}
+
+/** End every warm process nobody has claimed — the server is going away.
+    Under `direct` they would die with it anyway; under a durable sandbox this
+    is what keeps a draft's agent from outliving the server at all, ahead of the
+    shutdown letting go of every other process. A boot still in its handshake is
+    not here yet and holds no row, so if it lands before the exit the next boot
+    ends it as a host with no saved state. */
+export function drainPrewarm(): void {
+  for (const [sessionId, entry] of warm) {
+    forget(sessionId);
+    entry.conn.kill();
+  }
+  pairs.clear();
 }
 
 /**

@@ -4,7 +4,7 @@
    - `workflows-api.ts`, `hooks.ts`, `meta.ts`: its API on `/api/signals/*`;
    - `ui-compat.tsx`: its Radix-shaped primitives on the harness's Base UI;
    - `options.tsx` / `option-hooks.ts`: live pickers from harness sources;
-   - `AssistantPanel.tsx`: the copilot as a harness thread with proposal cards.
+   - `AssistantPanel.tsx`: the copilot as a helper conversation with proposal cards.
    A lazy chunk: xyflow, ELK and the builder load only when a signal opens. */
 import * as React from "react"
 

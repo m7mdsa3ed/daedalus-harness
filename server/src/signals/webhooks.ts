@@ -39,6 +39,58 @@ export function signBody(secret: string, rawBody: Buffer | string): string {
   return "sha256=" + crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
 }
 
+/**
+ * The `timestamp-body` scheme: the sender signs `v0:{timestamp}:{raw body}`
+ * (Zoom) and sends the digest as `v0=<hex>` beside the timestamp header. The
+ * signed string is the capability; which header carries it is the route's
+ * business. A missing timestamp verifies nothing.
+ */
+export function verifyTimestampedSignature(secret: string, rawBody: Buffer | string, header: string | undefined | null, timestamp: string | undefined | null): boolean {
+  if (!header || !timestamp) return false;
+  const given = header.startsWith("v0=") ? header.slice(3) : header;
+  const body = Buffer.isBuffer(rawBody) ? rawBody.toString("utf8") : rawBody;
+  const expected = crypto.createHmac("sha256", secret).update(`v0:${timestamp}:${body}`).digest("hex");
+  const a = Buffer.from(given, "hex");
+  const b = Buffer.from(expected, "hex");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/** Sign a raw body the `timestamp-body` way (tests, and senders we drive). */
+export function signTimestampedBody(secret: string, rawBody: Buffer | string, timestamp: string): string {
+  const body = Buffer.isBuffer(rawBody) ? rawBody.toString("utf8") : rawBody;
+  return "v0=" + crypto.createHmac("sha256", secret).update(`v0:${timestamp}:${body}`).digest("hex");
+}
+
+type ValidationChallenge = NonNullable<Extract<TriggerDef, { type: "webhook" }>["validationChallenge"]>;
+
+/**
+ * A registration handshake, if this body is one: a JSON object whose `event`
+ * names the challenge event. The token is read at the top level or inside
+ * `payload` — senders differ (Zoom nests it: `payload.plainToken`). Answers
+ * `{ [tokenField]: token, [responseField]: HMAC-SHA256(secret, token) }` —
+ * proof the endpoint holds the secret, which is all a handshake asks.
+ * Returns null when the body is not a challenge; throws WebhookError(400)
+ * when it claims to be, names the trigger's event, and carries no token to
+ * answer; 404 when no secret is minted yet.
+ */
+export function validationChallengeAnswer(challenge: ValidationChallenge, secret: string | null | undefined, rawBody: Buffer): Record<string, string> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody.toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  if (record.event !== challenge.whenEvent) return null;
+  if (!secret) throw new WebhookError(404, "No such webhook");
+  const nested = record.payload && typeof record.payload === "object" && !Array.isArray(record.payload) ? (record.payload as Record<string, unknown>) : null;
+  const token = record[challenge.tokenField] ?? nested?.[challenge.tokenField];
+  if (typeof token !== "string" || !token) throw new WebhookError(400, "The validation challenge carries no token to answer");
+  const encrypted = crypto.createHmac("sha256", secret).update(token).digest("hex");
+  return { [challenge.tokenField]: token, [challenge.responseField]: encrypted };
+}
+
 /** sha-256 of a bearer token, as stored. */
 export function hashToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
@@ -56,8 +108,10 @@ export function tokenMatches(token: string, storedHash: string | null | undefine
 export type WebhookCredential = {
   /** A bearer token from `Authorization: Bearer` (or the path). */
   token?: string | null;
-  /** `X-Signature` or `X-Hub-Signature-256`. */
+  /** `X-Signature` / `X-Hub-Signature-256` (body scheme) or `x-zm-signature` (timestamp-body). */
   signature?: string | null;
+  /** The timestamp the `timestamp-body` signature was made over (`x-zm-request-timestamp`). */
+  timestamp?: string | null;
   /** The trigger's stored credential. */
   stored: { tokenHash: string | null; hmacSecret: string | null };
 };
@@ -79,17 +133,28 @@ export async function handleWebhook(input: {
   rawBody: Buffer;
   credential: WebhookCredential;
   headers: Record<string, string>;
-}): Promise<{ instanceId: string | null; status: "started" | "signalled" | "skipped"; response?: unknown }> {
+}): Promise<{ instanceId: string | null; status: "started" | "signalled" | "skipped" | "challenge"; response?: unknown }> {
   const trigger = input.version.definition.triggers.find((t): t is WebhookTrigger => t.id === input.triggerId && t.type === "webhook");
   if (!trigger) throw new WebhookError(404, "No such webhook");
-  const auth = trigger.auth ?? "token";
   const { stored } = input.credential;
+  // A registration handshake (URL validation) is unsigned by design: the
+  // answer itself proves the endpoint holds the secret. It starts no run and
+  // is answered before the trigger's payload schema, which it never matches.
+  if (trigger.validationChallenge) {
+    const answer = validationChallengeAnswer(trigger.validationChallenge, stored.hmacSecret, input.rawBody);
+    if (answer) return { instanceId: null, status: "challenge", response: answer };
+  }
+  const auth = trigger.auth ?? "token";
   if (auth === "token") {
     if (!stored.tokenHash) throw new WebhookError(404, "No such webhook");
     if (!tokenMatches(input.credential.token ?? "", stored.tokenHash)) throw new WebhookError(404, "No such webhook");
   } else {
     if (!stored.hmacSecret) throw new WebhookError(404, "No such webhook");
-    if (!verifySignature(stored.hmacSecret, input.rawBody, input.credential.signature)) throw new WebhookError(404, "No such webhook");
+    const signed =
+      trigger.signature === "timestamp-body"
+        ? verifyTimestampedSignature(stored.hmacSecret, input.rawBody, input.credential.signature, input.credential.timestamp)
+        : verifySignature(stored.hmacSecret, input.rawBody, input.credential.signature);
+    if (!signed) throw new WebhookError(404, "No such webhook");
   }
   if (input.signal.status !== "active" && input.signal.status !== "dry_run") throw new WebhookError(409, `Signal is ${input.signal.status}`);
   if (input.rawBody.length > WEBHOOK_MAX_BYTES) throw new WebhookError(413, "Body too large");

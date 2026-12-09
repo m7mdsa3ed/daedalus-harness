@@ -287,6 +287,10 @@ export interface SignalTemplateInfo {
   steps?: Array<{ name: string; type: string; notes: string }>
   details: string
   setup: string[]
+  /** The template's settings shape, when it has one: install asks for its required fields. Absent on an older server. */
+  settingsSchema?: Record<string, unknown> | null
+  /** Trigger secrets install asks for (label + hint only; the value is never sent back to the client). Absent on an older server. */
+  triggerSecrets?: Array<{ triggerId: string; label: string; hint: string | null }>
   existing: string | null
 }
 
@@ -327,9 +331,9 @@ const k = (s: ServerSettings, ...rest: unknown[]) => signalsKey(s).concat(rest)
 
 // ---- reads ----
 
-export function useSignals() {
+export function useSignals(options: { enabled?: boolean } = {}) {
   const s = useServer()
-  return useApiQuery<{ signals: SignalListRow[] }>(k(s, "list"), "/api/signals")
+  return useApiQuery<{ signals: SignalListRow[] }>(k(s, "list"), "/api/signals", options)
 }
 
 export function useSignal(id: string | undefined) {
@@ -438,8 +442,10 @@ export function useSignalWrites() {
     setResource: useApiMutation(inv, (st, { name, ...body }: { name: string; capacity: number; paused?: boolean }) =>
       put(st, `/api/signals/resources/${encodeURIComponent(name)}`, body)
     ),
-    install: useApiMutation(inv, (st, { slug, ...owner }: { slug: string; projectId: string }) =>
-      post<{ signal: Signal }>(st, `/api/signals/templates/${encodeURIComponent(slug)}/install`, owner)
+    install: useApiMutation(
+      inv,
+      (st, { slug, ...owner }: { slug: string; projectId: string; settings?: Record<string, unknown>; triggerSecrets?: Record<string, string> }) =>
+        post<{ signal: Signal }>(st, `/api/signals/templates/${encodeURIComponent(slug)}/install`, owner),
     ),
   }
 }

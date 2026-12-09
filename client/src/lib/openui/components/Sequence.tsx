@@ -15,6 +15,7 @@ import { z } from "zod/v4"
 import { RotateCw } from "lucide-react"
 import { defineComponent } from "@openuidev/react-lang"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 import { BODY, Box, META, PAD } from "@/lib/openui/kit"
 
 /** Two tracks per actor: actor `i`'s lifeline is grid line `2i + 2`. */
@@ -85,7 +86,7 @@ export const Sequence = defineComponent({
               >
                 {kind !== "note" && <RotateCw aria-hidden className="mt-[0.3em] size-3 shrink-0 text-muted-foreground" />}
                 <span className="sr-only">{kind === "note" ? `Note over ${who}: ` : `${who} to itself: `}</span>
-                <span className="min-w-0">{text}</span>
+                <span dir={dominantTextDir(text)} className="min-w-0">{text}</span>
               </div>
             </div>
           </li>,
@@ -95,7 +96,7 @@ export const Sequence = defineComponent({
       return [
         <li key={i} className="grid" style={columns}>
           <div className="flex min-w-0 flex-col gap-0.5" style={{ gridColumn: `${mid(Math.min(a, b))} / ${mid(Math.max(a, b))}` }}>
-            <span className={cn(kind === "reply" ? META : BODY, "px-1 text-center")}>
+            <span dir={dominantTextDir(text)} className={cn(kind === "reply" ? META : BODY, "px-1 text-center")}>
               <span className="sr-only">{kind === "reply" ? `${who}, reply: ` : `${who}: `}</span>
               {text}
             </span>
@@ -115,7 +116,7 @@ export const Sequence = defineComponent({
             <div aria-label="Actors" className="grid pb-1" style={columns}>
               {actors.map((actor, i) => (
                 <div key={i} className="flex min-w-0 justify-center" style={{ gridColumn: `${2 * i + 1} / span 2` }}>
-                  <span className="min-w-0 rounded-md bg-muted px-1.5 py-0.5 text-center text-xs leading-snug font-medium text-foreground [overflow-wrap:anywhere]">
+                  <span dir={dominantTextDir(actor)} className="min-w-0 rounded-md bg-muted px-1.5 py-0.5 text-center text-xs leading-snug font-medium text-foreground [overflow-wrap:anywhere]">
                     {actor}
                   </span>
                 </div>

@@ -7,7 +7,7 @@
    with the bell's own row. */
 import * as React from "react"
 import { useNavigate, useSearchParams } from "react-router"
-import { BellIcon, CheckCheckIcon, CheckIcon, PlusIcon, RadioTowerIcon, Trash2Icon, XIcon } from "lucide-react"
+import { BellIcon, CheckCheckIcon, CheckIcon, PlusIcon, RadioTowerIcon, Settings2Icon, Trash2Icon, XIcon } from "lucide-react"
 
 import { Empty } from "@/components/empty"
 import { ErrorNote } from "@/components/error-note"
@@ -42,7 +42,7 @@ import { shortAge } from "@/lib/time"
 import { toast } from "@/lib/toast"
 import { DeleteWorkflowDialog } from "./mawared/DeleteWorkflowDialog"
 import { NewSignalDialog } from "./new-dialog"
-import { RUN_STATUS, SIGNAL_STATUS, signalPath, signalRunPath, untilLabel, waitLabel } from "./status"
+import { RUN_STATUS, SIGNAL_STATUS, signalPath, signalRunPath, signalSettingsPath, untilLabel, waitLabel } from "./status"
 
 const TABS = ["signals", "runs", "scheduled", "asks", "events", "resources", "inbox"] as const
 type Tab = (typeof TABS)[number]
@@ -204,6 +204,7 @@ function SignalsTab({ onNew }: { onNew: () => void }) {
 
   const actions: ListAction<SignalListRow>[] = [
     { id: "open", label: "Open builder", icon: <RadioTowerIcon />, onClick: (s) => void navigate(signalPath(s.id)) },
+    { id: "settings", label: "Settings", icon: <Settings2Icon />, onClick: (s) => void navigate(signalSettingsPath(s.id)) },
     { id: "delete", label: "Delete", icon: <Trash2Icon />, tone: "danger", onClick: (s) => setDeleting(s) },
   ]
 

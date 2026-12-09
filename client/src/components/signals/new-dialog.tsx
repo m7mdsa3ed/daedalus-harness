@@ -21,16 +21,25 @@ import {
   RadioIcon,
   ScrollTextIcon,
   SearchIcon,
+  WebcamIcon,
   WebhookIcon,
   type LucideIcon,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/busy-button"
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import {
+  ResponsiveDialog,
+  ResponsiveDialogContent,
+  ResponsiveDialogDescription,
+  ResponsiveDialogFooter,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/ui/responsive-dialog"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { INSET } from "@/components/settings/primitives"
 import { reportError } from "@/lib/errors"
+import { useServer } from "@/lib/server-context"
 import { useProjects } from "@/lib/queries/catalog"
 import { useSignalTemplates, useSignalWrites, type SignalTemplateCategory } from "@/lib/queries/signals"
 import { toast } from "@/lib/toast"
@@ -51,6 +60,7 @@ const ICONS: Record<string, LucideIcon> = {
   "board-card-triage": KanbanIcon,
   "uptime-check": ActivityIcon,
   "webhook-agent": WebhookIcon,
+  "zoom-team-chat": WebcamIcon,
   "docs-drift": BookOpenIcon,
   "research-brief": SearchIcon,
 }
@@ -102,13 +112,36 @@ export function NewSignalDialog({ open, onOpenChange }: { open: boolean; onOpenC
 
   const chosen = templates.find((t) => t.slug === template)
   const slug = slugify(name || chosen?.slug || "")
-  const ready = !!projectId && (chosen ? true : slug.length >= 2)
+
+  // What install must ask for, from the template itself: its required settings
+  // (from its settingsSchema) and each trigger secret it listed. Values are
+  // kept per template so switching away and back does not lose typed values.
+  const server = useServer()
+  const [settingValues, setSettingValues] = React.useState<Record<string, Record<string, string>>>({})
+  const [secretValues, setSecretValues] = React.useState<Record<string, Record<string, string>>>({})
+  const schemaProps = (chosen?.settingsSchema?.properties ?? {}) as Record<string, { title?: string; description?: string; default?: unknown }>
+  const requiredSettings = ((chosen?.settingsSchema?.required ?? []) as string[]).filter((f) => f in schemaProps)
+  const askedSecrets = chosen?.triggerSecrets ?? []
+  const valuesFor = settingValues[template] ?? {}
+  const secretsFor = secretValues[template] ?? {}
+  // A base-URL setting (a public endpoint a sender must reach) starts from the
+  // server this client is connected to; the person edits it to their public URL.
+  const prefilled = (field: string) => {
+    const prop = schemaProps[field]
+    const looksLikeBaseUrl = /url/i.test(field) || /url/i.test(prop?.title ?? "") || /url/i.test(prop?.description ?? "")
+    return looksLikeBaseUrl && server.url ? server.url.replace(/\/$/, "") : ""
+  }
+  const settingsReady = requiredSettings.every((f) => (valuesFor[f] ?? prefilled(f)).trim().length > 0)
+  const secretsReady = askedSecrets.every((s) => (secretsFor[s.triggerId] ?? "").length === 0 || (secretsFor[s.triggerId] ?? "").length >= 16)
+  const ready = !!projectId && (chosen ? settingsReady && secretsReady : slug.length >= 2)
 
   const create = async () => {
     try {
       const owner = { projectId }
+      const settings = Object.fromEntries(requiredSettings.map((f) => [f, (valuesFor[f] ?? prefilled(f)).trim()]))
+      const triggerSecrets = Object.fromEntries(askedSecrets.map((s) => [s.triggerId, secretsFor[s.triggerId] ?? ""].filter(([, v]) => v.length > 0)))
       const res = chosen
-        ? await writes.install.mutateAsync({ slug: chosen.slug, ...owner })
+        ? await writes.install.mutateAsync({ slug: chosen.slug, ...owner, settings, triggerSecrets })
         : await writes.create.mutateAsync({ slug, name: name.trim(), ...owner })
       onOpenChange(false)
       void navigate(signalPath(res.signal.id))
@@ -136,13 +169,16 @@ export function NewSignalDialog({ open, onOpenChange }: { open: boolean; onOpenC
   )
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-3xl">
-        <DialogHeader>
-          <DialogTitle>New signal</DialogTitle>
-          <DialogDescription>A template is a starting point; every step stays editable in the builder.</DialogDescription>
-        </DialogHeader>
-        <div className="grid min-h-0 gap-3 @container">
+    <ResponsiveDialog open={open} onOpenChange={onOpenChange} tall>
+      {/* The responsive shell owns the layout (sheet on a phone, centred dialog on
+          desktop; header/footer pinned, body one scroll region) — this dialog only
+          supplies the content. `tall`: the template list plus step panel is long. */}
+      <ResponsiveDialogContent className="sm:max-w-3xl">
+        <ResponsiveDialogHeader>
+          <ResponsiveDialogTitle>New signal</ResponsiveDialogTitle>
+          <ResponsiveDialogDescription>A template is a starting point; every step stays editable in the builder.</ResponsiveDialogDescription>
+        </ResponsiveDialogHeader>
+        <div className="grid gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex flex-wrap gap-1" role="tablist" aria-label="Template category">
               {CATEGORIES.map((c) => (
@@ -167,7 +203,7 @@ export function NewSignalDialog({ open, onOpenChange }: { open: boolean; onOpenC
             </div>
           </div>
           {/* Padded by the ring's width (and pulled back by it) so a selected card's ring is not clipped by the scroller. */}
-          <div className="-m-1 grid max-h-[46vh] gap-2 overflow-y-auto p-1 @md:grid-cols-2">
+          <div className="-m-1 grid gap-2 p-1 @md:grid-cols-2">
             <button
               type="button"
               onClick={() => setTemplate("")}
@@ -229,6 +265,38 @@ export function NewSignalDialog({ open, onOpenChange }: { open: boolean; onOpenC
               {chosen.setup.length > 0 && <p className="text-[11px] text-muted-foreground">Needs: {chosen.setup.join("; ")}</p>}
             </div>
           )}
+          {chosen && (requiredSettings.length > 0 || askedSecrets.length > 0) && (
+            <div className={cn("grid gap-3 p-3", INSET)}>
+              <div className="text-xs font-medium text-foreground">What it needs</div>
+              {requiredSettings.map((field) => (
+                <label key={field} className="grid gap-1 text-xs text-muted-foreground">
+                  {schemaProps[field]?.title ?? field}
+                  <Input
+                    value={valuesFor[field] ?? prefilled(field)}
+                    onChange={(e) => setSettingValues((v) => ({ ...v, [template]: { ...(v[template] ?? {}), [field]: e.target.value } }))}
+                    placeholder={schemaProps[field]?.description}
+                  />
+                  {schemaProps[field]?.description && <span className="text-[11px]">{schemaProps[field].description}</span>}
+                </label>
+              ))}
+              {askedSecrets.map((s) => (
+                <label key={s.triggerId} className="grid gap-1 text-xs text-muted-foreground">
+                  {s.label}
+                  <Input
+                    type="password"
+                    autoComplete="off"
+                    value={secretsFor[s.triggerId] ?? ""}
+                    onChange={(e) => setSecretValues((v) => ({ ...v, [template]: { ...(v[template] ?? {}), [s.triggerId]: e.target.value } }))}
+                    placeholder="Paste it, or leave empty to add it later"
+                  />
+                  {s.hint && <span className="text-[11px]">{s.hint}</span>}
+                  {(secretsFor[s.triggerId] ?? "").length > 0 && (secretsFor[s.triggerId] ?? "").length < 16 && (
+                    <span className="text-[11px] text-destructive">At least 16 characters (the stored-secret rule).</span>
+                  )}
+                </label>
+              ))}
+            </div>
+          )}
         </div>
         <div className="grid gap-3 @panel-sm:grid-cols-2">
           {!chosen && (
@@ -241,15 +309,15 @@ export function NewSignalDialog({ open, onOpenChange }: { open: boolean; onOpenC
           {pick("Project", projectId, setProjectId, projects)}
           <p className="self-end text-[11px] text-muted-foreground">Each Agent turn step picks its own agent and profile; empty uses the project's default.</p>
         </div>
-        <DialogFooter>
+        <ResponsiveDialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button disabled={!ready} onClick={create}>
             Create draft
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </ResponsiveDialogFooter>
+      </ResponsiveDialogContent>
+    </ResponsiveDialog>
   )
 }

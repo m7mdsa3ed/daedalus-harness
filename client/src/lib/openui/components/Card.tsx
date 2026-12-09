@@ -8,6 +8,7 @@
 import { z } from "zod/v4"
 import { defineComponent } from "@openuidev/react-lang"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 import { Box, BoxHeader, FLOW, META, TONE_DOT, TONE_TINT, TONES, WELL_PAD } from "@/lib/openui/kit"
 import { RichText } from "@/lib/openui/rich-text"
 
@@ -32,7 +33,7 @@ export const Card = defineComponent({
             title={
               <span className="inline-flex min-w-0 items-center gap-1.5">
                 {tone !== "neutral" && <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[tone])} />}
-                <span className="min-w-0 text-balance">{props.title}</span>
+                <span dir={dominantTextDir(props.title)} className="min-w-0 text-balance">{props.title}</span>
               </span>
             }
             meta={props.subtitle}
@@ -40,7 +41,7 @@ export const Card = defineComponent({
         )}
         <div className={cn(FLOW, WELL_PAD, "flex-1")}>{renderNode(props.children)}</div>
         {props.footer && (
-          <div className={cn(META, "border-t border-rule", WELL_PAD)}>
+          <div dir={dominantTextDir(props.footer)} className={cn(META, "border-t border-rule", WELL_PAD)}>
             <RichText text={props.footer} />
           </div>
         )}

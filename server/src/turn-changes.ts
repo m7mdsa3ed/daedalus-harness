@@ -155,6 +155,33 @@ export class TurnChangesRecorder {
     })().catch(warn("turn end"));
   }
 
+  /**
+   * A turn boot closed (`closeOrphans`) that an adopted process is in fact
+   * still running (`DAEDALUS_SANDBOX=hosted`). The row is opened again, so the
+   * turn reads live until its real `turn_ended` measures it, and its writes are
+   * attributed again from here. What was written while the server was down was
+   * seen by no watcher: `annotate` already treats an unseen path as shared.
+   */
+  reopen(sessionId: string, turnId: string): void {
+    const key = `${sessionId}:${turnId}`;
+    if (this.starting.has(key)) return;
+    const work = (async () => {
+      const row = await this.row(sessionId, turnId);
+      if (!row) return null;
+      const dir = await this.repoDirOf(sessionId);
+      if (dir) this.track(key, sessionId, dir);
+      await db.update(sessionTurnChanges)
+        .set({ endedAt: null })
+        .where(and(eq(sessionTurnChanges.sessionId, row.sessionId), eq(sessionTurnChanges.turnId, turnId)));
+      this.deps.emit(sessionId, { turnId, files: row.files, ended: false, unavailable: row.startTree === null, startedAt: row.startedAt });
+      return row.startTree;
+    })().catch((err) => {
+      warn("turn reopen")(err);
+      return null;
+    });
+    this.starting.set(key, work);
+  }
+
   /** Every recorded turn of a thread, oldest first. */
   async list(sessionId: string): Promise<TurnChanges[]> {
     return (await db

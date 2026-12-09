@@ -542,7 +542,11 @@ export const StepRow = React.memo(function StepRow({
           only during this short transition; once open it returns to natural
           height and can stream or scroll normally. */}
       {belowContent && (
-        <div className={cn("harness-fade-in mb-1 min-w-0", !belowFlush && !plain && "ps-7")}>{belowContent}</div>
+        /* `empty:hidden`: `below` is often a component that renders nothing
+           for this call, which React cannot see from here — and an empty box
+           still kept its `mb-1`, 4px of blank under every such row, which is
+           what doubled a group card's bottom inset against its sides. */
+        <div className={cn("harness-fade-in mb-1 min-w-0 empty:hidden", !belowFlush && !plain && "ps-7")}>{belowContent}</div>
       )}
       <AnimatePresence initial={false}>
         {expandable && open && !plain && (

@@ -279,6 +279,8 @@ export const TRIGGERS_SCHEMA: JsonSchema = {
           id: { title: "ID", ...triggerId, description: "Unique within this signal; part of the URL (letters, digits, - and _)", examples: ["github", "stripe"] },
           type: tag("webhook", "Trigger kind: an incoming HTTP POST"),
           auth: { title: "Authentication", type: "string", enum: ["token", "hmac"], default: "token", description: "How a caller proves it may start a run", "x-enumDescriptions": ["Authorization: Bearer <token> header with the trigger's token", "X-Signature or X-Hub-Signature-256 HMAC over the raw body"], "x-hint": "GitHub and Stripe sign their bodies: pick hmac for them.", "x-fixed": true },
+          signature: { title: "Signature scheme", type: "string", enum: ["body", "timestamp-body"], default: "body", description: "HMAC triggers only: what the sender signs", "x-enumDescriptions": ["HMAC-SHA256 of the raw body (X-Signature / X-Hub-Signature-256)", "HMAC-SHA256 of `v0:{timestamp}:{raw body}` (Zoom's x-zm-signature + x-zm-request-timestamp)"], "x-hint": "Zoom signs v0:timestamp:body; GitHub and Stripe sign the body alone.", "x-fixed": true },
+          validationChallenge: { title: "Validation challenge", type: "object", description: "Answer the sender's registration handshake (proof the endpoint holds the secret) instead of starting a run. { whenEvent, tokenField, responseField }", examples: [{ whenEvent: "endpoint.url_validation", tokenField: "plainToken", responseField: "encryptedToken" }], "x-fixed": true },
           payloadSchema: { title: "Body schema", type: "object", "x-kind": "schema", description: "JSON Schema of the body; other bodies are refused (422)", "x-fixed": true },
           subject: { title: "Subject", ...subjectOf("body", true), properties: { type: { title: "Type", type: "string", description: "e.g. order", examples: ["order", "pr"] }, id: { title: "ID", type: "string", description: "e.g. =body.id", examples: ["=body.id", "=body.pull_request.number"] } } },
           input: { title: "Input", type: ANY_TYPE, description: "The instance's input (default: the body); expressions see body and headers", examples: [{ number: "=body.pull_request.number", repo: "=body.repository.full_name" }] },
@@ -319,6 +321,13 @@ export const TRIGGERS_SCHEMA: JsonSchema = {
           cron: { title: "Cron", type: "string", description: "minute hour day month weekday, e.g. 0 19 * * 1-5 (19:00 on weekdays). Overrides everyMinutes.", examples: ["0 9 * * 1-5", "*/30 * * * *", "0 0 * * 0"], "x-fixed": true },
           tz: { title: "Timezone", type: "string", description: "Timezone of the cron expression, e.g. Africa/Cairo", examples: ["UTC", "Africa/Cairo", "Europe/London"], "x-fixed": true },
           catchup: { title: "Catch up", type: "string", enum: ["once", "none"], description: "Cron only: a scheduled minute missed while the server was off. once: run the latest if it is within 7 days; none: skip it. Empty: run it however old.", "x-fixed": true },
+          jitterMinutes: {
+            title: "Random delay",
+            type: "integer",
+            description: "Cron only: fire 0 to this many minutes after the cron's own minute, drawn once a day, so it never lands on the same minute. 0 12 * * * with 60 fires once between 12:00 and 12:59.",
+            examples: [30, 60, 120],
+            "x-fixed": true,
+          },
           everyMinutes,
           window: {
             title: "Active window",

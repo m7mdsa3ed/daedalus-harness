@@ -10,14 +10,14 @@ import type { SavedLayout } from "@/lib/workspace/layout"
 import { parsePanel, type PanelDescriptor, type PanelKind } from "@/lib/workspace/panels"
 
 export interface OpenPanelOptions {
-  /** Add beside the current panel instead of replacing it. */
+  /** Add a new tab at the end of the strip instead of replacing it. */
   newTab?: boolean
   /**
    * Where the caller thinks this panel *belongs* — navigation left or streams
    * below, one panel at a time.
    *
    * **It no longer splits the dock, and reads as `newTab`.** Every panel opens
-   * the way a new thread does: a tab beside what you are looking at. Opening a
+   * the way a new thread does: a new tab at the end of its strip. Opening a
    * terminal used to cut the dock in half under the transcript, so the answer
    * to "open something" depended on
    * which something — and a layout the reader had arranged rearranged itself

@@ -19,9 +19,9 @@ import {
   __test,
   claim,
   draftPairOf,
+  drainPrewarm,
   drop,
   prewarm,
-  prewarmEnabled,
   specKeyFor,
   sweepPrewarm,
   type PrewarmDeps,
@@ -60,6 +60,9 @@ const spec = (over: Partial<SpawnSpec> = {}): SpawnSpec => ({
 interface FakeConn {
   conn: AcpConnection;
   killed: number;
+  /** `holdRow` / `releaseRow`: whether the process could have an adopt row. */
+  rowHeld: boolean;
+  rowReleased: number;
 }
 
 /**
@@ -86,11 +89,18 @@ function world(
       return handle as unknown as Handle;
     },
     connect: () => {
-      const fake: FakeConn = { killed: 0, conn: null as unknown as AcpConnection };
+      const fake: FakeConn = { killed: 0, rowHeld: false, rowReleased: 0, conn: null as unknown as AcpConnection };
       fake.conn = {
         initialized: over.init ? over.init(fake) : Promise.resolve({}),
         kill: () => {
           fake.killed += 1;
+        },
+        holdRow: () => {
+          fake.rowHeld = true;
+        },
+        releaseRow: () => {
+          fake.rowHeld = false;
+          fake.rowReleased += 1;
         },
       } as unknown as AcpConnection;
       conns.push(fake);
@@ -239,23 +249,55 @@ test("an agent that cannot resolve its spawn is invisible too", async () => {
   await warmOne("draft-11");
 });
 
-test("prewarm is gated off under a hosted sandbox, and starts nothing", async () => {
+/* ── a durable sandbox: no adopt row until a thread owns the process ──
+ *
+ * Under `DAEDALUS_SANDBOX=hosted` an agent outlives the server and boot
+ * adoption reattaches it by its `agent_processes` row; a host with no row is
+ * ended. So a warm process must have no row while it is unowned, and get one
+ * the moment a claim makes it a thread's. (The row itself is `AcpConnection`'s,
+ * tested in adopt-state.test.ts; this holds the registry to asking for it.)
+ */
+
+test("a warm process holds its adopt row until it is claimed, under either sandbox", async () => {
   const before = process.env.DAEDALUS_SANDBOX;
-  const spawned: SpawnSpec[] = [];
-  world({ spawned });
   try {
-    process.env.DAEDALUS_SANDBOX = "hosted";
-    assert.equal(prewarmEnabled(), false, "boot adoption would resurrect a host with no row naming it");
-    await warmOne("draft-12");
-    assert.equal(spawned.length, 0, "so nothing is spawned");
-    assert.equal(claim("draft-12", KEY()), null);
-    process.env.DAEDALUS_SANDBOX = "direct";
-    assert.equal(prewarmEnabled(), true, "direct is the default, and a leftover child dies with the server");
+    for (const mode of ["hosted", "direct"]) {
+      process.env.DAEDALUS_SANDBOX = mode;
+      const spawned: SpawnSpec[] = [];
+      const { conns } = world({ spawned });
+      await warmOne(`draft-12-${mode}`);
+      assert.equal(spawned.length, 1, `${mode}: warming is not gated on the sandbox`);
+      assert.equal(conns[0].rowHeld, true, `${mode}: an unowned process writes no row a restart could adopt`);
+      assert.equal(claim(`draft-12-${mode}`, KEY()), conns[0].conn);
+      assert.equal(conns[0].rowHeld, false, `${mode}: the claim lets the row be written`);
+      assert.equal(conns[0].rowReleased, 1);
+    }
   } finally {
     if (before === undefined) delete process.env.DAEDALUS_SANDBOX;
     else process.env.DAEDALUS_SANDBOX = before;
     __test(null);
   }
+});
+
+test("a refused claim never releases the row of the process it kills", async () => {
+  const { conns } = world();
+  await warmOne("draft-13");
+  assert.equal(claim("draft-13", specKeyFor(spec({ cwd: "/tmp/elsewhere" }))), null);
+  assert.equal(conns[0].rowReleased, 0, "a stale process is ended without ever being made adoptable");
+  assert.equal(conns[0].killed, 1);
+});
+
+test("shutdown's drain ends every unclaimed process and forgets the drafts", async () => {
+  const { conns } = world();
+  await warmOne("draft-14");
+  await warmOne("draft-15");
+  const claimed = claim("draft-15", KEY());
+  assert.notEqual(claimed, null);
+  await warmOne("draft-16");
+  drainPrewarm();
+  assert.deepEqual(conns.map((c) => c.killed), [1, 0, 1], "a claimed process is the thread's, and the shutdown's own path ends it");
+  assert.equal(claim("draft-14", KEY()), null, "nothing is left to claim");
+  assert.equal(draftPairOf("draft-16"), undefined, "and nothing is answered for at the gateway");
 });
 
 /* ── the draft's answer to the gateway, and the claim that takes it away ──

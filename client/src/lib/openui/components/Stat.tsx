@@ -14,6 +14,7 @@ import { useContext, useId } from "react"
 import { z } from "zod/v4"
 import { defineComponent } from "@openuidev/react-lang"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 import { Box, FIG, META, PAD, SurfaceContext } from "@/lib/openui/kit"
 
 export const Stat = defineComponent({
@@ -38,14 +39,14 @@ export const Stat = defineComponent({
     const trend = (props.values ?? []).filter(Number.isFinite)
     const body = (
       <div className={cn("flex w-full min-w-0 items-center justify-between gap-3", framed && PAD)}>
-        <div className="min-w-0 space-y-0.5">
+        <div dir={dominantTextDir(props.label)} className="min-w-0 space-y-0.5">
           {/* The app's own metric tile: a `text-sm` muted name over the figure
               and a `text-xs` hint under it, so a `Stat` in an answer and a
               tile on a project page are read the same way. */}
-          <p className="min-w-0 text-sm leading-snug break-words text-muted-foreground">{props.label}</p>
-          <p className={cn(FIG, "break-words")}>{props.value}</p>
+          <p dir={dominantTextDir(props.label)} className="min-w-0 text-sm leading-snug break-words text-muted-foreground">{props.label}</p>
+          <p dir={dominantTextDir(props.value)} className={cn(FIG, "break-words")}>{props.value}</p>
           {(d || props.hint) && (
-            <p className={cn(META, "flex flex-wrap items-baseline gap-x-2 text-pretty")}>
+            <p dir={dominantTextDir(props.hint ?? d)} className={cn(META, "flex flex-wrap items-baseline gap-x-2 text-pretty")}>
               {d && <span className={cn("font-medium tabular-nums", ink)}>{d}</span>}
               {props.hint && <span>{props.hint}</span>}
             </p>

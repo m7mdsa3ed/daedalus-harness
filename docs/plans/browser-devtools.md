@@ -115,6 +115,14 @@ chrome-devtools-mcp ──ws──▶ /cdp/<key>/<sid> ──▶ host socket ─
 - **A claim change moves the agent.** The relay closes every MCP connection for that project
   (1001), and the next call reconnects to the new backend. chrome-devtools-mcp reconnects on its own
   (phase 0) and tells the model page ids changed, so nothing restarts.
+- **But never mid-turn.** Moving is a different browser (other tabs, other logins), so a claim
+  made while a thread with an open relay on the project has a turn running (`promptActive`, a held
+  turn included) *waits*: the host hears `{t:"claim", state:"waiting", sessions}`, the relays stay
+  where they are, and the claim lands (`{t:"claim", state:"held"}`) when the last such turn ends,
+  its process goes or its relay closes (`recheckClaims`). The panel says "After this turn" with
+  **Take now** (`{t:"take"}`), the one door that moves a running agent. The gate is injected
+  (`setClaimGate`, index.ts) so `browser-hosts.ts` knows neither the relay nor the sessions.
+  Feature `browserClaimDefer`.
 - **The two backends are two browsers.** The desktop one browses from that computer, with its
   network, its `localhost` (WSL forwards a WSL dev server's ports) and its own logins. The server
   one has the server's. Logins do not follow a claim change. That is said in the panel, never

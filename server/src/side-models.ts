@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { appSettings, db, type ModelDef } from "./db/index.js";
 import { DECISION_WIRES } from "./decide.js";
+import { TRANSCRIPTION_WIRE } from "./transcription.js";
 import { HttpError } from "./http-error.js";
 import { getProfile, listProfiles, type Profile } from "./profiles.js";
 import type { DecisionThresholds } from "./classify/judge.js";
@@ -15,7 +16,7 @@ import type { DecisionThresholds } from "./classify/judge.js";
  * key per lane, every device reads the same answer, and — because a user-authored
  * single value is *data* — it travels in a backup bundle.
  *
- * One implementation, two lanes: the pair is chosen, validated, stored and
+ * One implementation, three lanes (the third turns a recording into text): the pair is chosen, validated, stored and
  * resolved identically, and what differs is the kind and the wire a lane
  * accepts. A third lane would be a row in `LANES`, not a second module.
  *
@@ -26,17 +27,20 @@ import type { DecisionThresholds } from "./classify/judge.js";
  * somebody deleted.
  */
 
-export type SideLane = "completion" | "decision";
+export type SideLane = "completion" | "decision" | "transcription";
 
 /** What a lane is, in the words its surfaces use. `key` is the `app_settings`
  *  row: `fim` is the completion lane's and predates the generalisation, so it
  *  keeps its name rather than moving a stored value for tidiness. */
-const LANES: Record<SideLane, { kind: "completion" | "decision"; wires: readonly string[]; key: string; noun: string }> = {
+const LANES: Record<SideLane, { kind: "completion" | "decision" | "transcription"; wires: readonly string[]; key: string; noun: string }> = {
   completion: { kind: "completion", wires: ["openai-completions"], key: "fim", noun: "completion" },
   /* Every wire `decide.ts` has an adapter for, read off its table: a list kept
      here by hand once left `systemone-gateway` unlisted while the editor
      offered it. */
   decision: { kind: "decision", wires: DECISION_WIRES, key: "decision", noun: "decision" },
+  /* The composer's voice note when it is not the browser's own recogniser
+     (`transcription.ts`, docs/plans/dictation-providers.md). */
+  transcription: { kind: "transcription", wires: [TRANSCRIPTION_WIRE], key: "transcription", noun: "transcription" },
 };
 
 export const SIDE_LANES = Object.keys(LANES) as SideLane[];
@@ -82,10 +86,10 @@ export async function sideCandidates(lane: SideLane): Promise<SideChoice[]> {
     .flatMap((p) => choicesOf(p, lane));
 }
 
-/** The stored choice, read defensively: a row somebody hand-edited is "nothing
- *  stored", not a crash on every keystroke. */
-async function readStored(lane: SideLane): Promise<{ profileId: string; model: string } | null> {
-  const row = (await db.select().from(appSettings).where(eq(appSettings.key, LANES[lane].key)).limit(1))[0];
+/** A stored (profile, model) pair under `key`, read defensively: a row somebody
+ *  hand-edited is "nothing stored", not a crash on every keystroke. */
+async function readPair(key: string): Promise<{ profileId: string; model: string } | null> {
+  const row = (await db.select().from(appSettings).where(eq(appSettings.key, key)).limit(1))[0];
   if (!row) return null;
   try {
     const parsed = JSON.parse(row.value) as { profileId?: unknown; model?: unknown };
@@ -95,6 +99,15 @@ async function readStored(lane: SideLane): Promise<{ profileId: string; model: s
   } catch {
     return null;
   }
+}
+
+const readStored = (lane: SideLane) => readPair(LANES[lane].key);
+
+async function putSetting(key: string, value: string): Promise<void> {
+  await db
+    .insert(appSettings)
+    .values({ key, value })
+    .onConflictDoUpdate({ target: appSettings.key, set: { value } });
 }
 
 /**
@@ -133,6 +146,17 @@ export async function setSideDefault(
     await db.delete(appSettings).where(eq(appSettings.key, spec.key));
     return await sideDefault(lane);
   }
+  await putSetting(spec.key, JSON.stringify(await checkedChoice(lane, choice)));
+  return await sideDefault(lane);
+}
+
+/** A pair this lane could call, or the reason it could not, in the words of
+    the person who picked it. */
+async function checkedChoice(
+  lane: SideLane,
+  choice: { profileId: string; model: string },
+): Promise<{ profileId: string; model: string }> {
+  const spec = LANES[lane];
   const profile = await getProfile(choice.profileId);
   if (!profile) throw new HttpError(`unknown profile: ${choice.profileId}`, 404);
   if (profile.virtual) throw new HttpError("the Default profile has no endpoint", 409);
@@ -146,13 +170,7 @@ export async function setSideDefault(
   if (!entry.wire || !spec.wires.includes(entry.wire)) {
     throw new HttpError(`"${choice.model}" has no ${spec.wires.join(" or ")} wire, so nothing here could call it`, 400);
   }
-
-  const value = JSON.stringify({ profileId: profile.id, model: entry.id });
-  await db
-    .insert(appSettings)
-    .values({ key: spec.key, value })
-    .onConflictDoUpdate({ target: appSettings.key, set: { value } });
-  return await sideDefault(lane);
+  return { profileId: profile.id, model: entry.id };
 }
 
 /**
@@ -247,10 +265,83 @@ export async function setDecisionThresholds(
     }
   }
   const merged = { ...(await readDecisionThresholds(question)), ...next };
-  const value = JSON.stringify(merged);
-  await db
-    .insert(appSettings)
-    .values({ key: DECISION_KEYS[question], value })
-    .onConflictDoUpdate({ target: appSettings.key, set: { value } });
+  await putSetting(DECISION_KEYS[question], JSON.stringify(merged));
   return merged;
+}
+
+/* ── Each question's decision model, and whether they share a call ──
+ *
+ * The lane's pair is "auto": every question is asked of it unless that question
+ * names a decision model of its own — a model question that wants a stronger
+ * judge, a project question on a cheaper one. Each override is its own
+ * `app_settings` key, resolved on every read like the lane's (a deleted profile
+ * reads as auto, never a failed call). Questions that land on the same pair go
+ * in one call unless `combine` is off, which asks each question on its own:
+ * a `choice` per call, so one question's labels never crowd another's.
+ */
+const questionModelKey = (question: DecisionQuestionName) => `decisionModel:${question}`;
+const COMBINE_KEY = "decisionCombine";
+
+export interface DecisionRouting {
+  /** Ask the questions that share a decision model in one call (the default). */
+  combine: boolean;
+  /** Each question's own pair; null = auto, the lane's. */
+  questions: Record<DecisionQuestionName, SideChoice | null>;
+}
+
+/** A question's own pair, when it still resolves to something the lane can call. */
+async function questionOverride(question: DecisionQuestionName): Promise<SideChoice | null> {
+  const stored = await readPair(questionModelKey(question));
+  if (!stored) return null;
+  const candidates = await sideCandidates("decision");
+  return candidates.find((c) => c.profileId === stored.profileId && c.model === stored.model) ?? null;
+}
+
+export async function readDecisionCombine(): Promise<boolean> {
+  const row = (await db.select().from(appSettings).where(eq(appSettings.key, COMBINE_KEY)).limit(1))[0];
+  if (!row) return true;
+  try {
+    return JSON.parse(row.value) !== false;
+  } catch {
+    return true;
+  }
+}
+
+export async function readDecisionRouting(): Promise<DecisionRouting> {
+  const entries = await Promise.all(DECISION_QUESTIONS.map(async (q) => [q, await questionOverride(q)] as const));
+  return {
+    combine: await readDecisionCombine(),
+    questions: Object.fromEntries(entries) as Record<DecisionQuestionName, SideChoice | null>,
+  };
+}
+
+/** Name a question's pair (`null` = back to auto) and/or the combine switch.
+    Every pair is checked before anything is written, so a bad one costs the
+    whole request rather than half of it. */
+export async function setDecisionRouting(patch: {
+  combine?: boolean;
+  questions?: Partial<Record<DecisionQuestionName, { profileId: string; model: string } | null>>;
+}): Promise<DecisionRouting> {
+  const checked: [DecisionQuestionName, { profileId: string; model: string } | null][] = [];
+  for (const [question, choice] of Object.entries(patch.questions ?? {}) as [DecisionQuestionName, { profileId: string; model: string } | null][]) {
+    if (!DECISION_QUESTIONS.includes(question)) throw new HttpError(`unknown question: ${question}`, 400);
+    checked.push([question, choice === null ? null : await checkedChoice("decision", choice)]);
+  }
+  for (const [question, choice] of checked) {
+    if (choice === null) await db.delete(appSettings).where(eq(appSettings.key, questionModelKey(question)));
+    else await putSetting(questionModelKey(question), JSON.stringify(choice));
+  }
+  if (patch.combine !== undefined) await putSetting(COMBINE_KEY, JSON.stringify(patch.combine));
+  return await readDecisionRouting();
+}
+
+/** Which pair one question is asked of: its own, else the lane's. Throws
+    `sideTarget`'s HttpError when neither resolves. */
+export async function decisionTarget(question: DecisionQuestionName): Promise<{ profile: Profile; model: string }> {
+  const own = await questionOverride(question);
+  if (own) {
+    const profile = await getProfile(own.profileId);
+    if (profile) return { profile, model: own.model };
+  }
+  return await sideTarget("decision", {});
 }

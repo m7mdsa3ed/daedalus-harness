@@ -167,7 +167,10 @@ export function SidebarNav({ onNewThread }: { onNewThread?: () => void } = {}) {
                     }
                   >
                     {item.icon}
-                    <span>{item.label}</span>
+                    {/* Truncated here, not by the primitive's `span:last-child`
+                        rule: a count or a chord follows the label, so in a
+                        narrow column it wrapped onto two lines instead. */}
+                    <span className="min-w-0 truncate">{item.label}</span>
                     {item.alert !== undefined && item.alert > 0 && <NavAlert count={item.alert} />}
                     {item.count !== undefined && <NavCount count={item.count} />}
                     {item.shortcut && <Kbd id={item.shortcut} />}

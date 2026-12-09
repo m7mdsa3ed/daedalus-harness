@@ -6,6 +6,7 @@ import { z } from "zod/v4"
 import { defineComponent } from "@openuidev/react-lang"
 import { Accordion as UiAccordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 import { Box, FLOW, PAD_ROW } from "@/lib/openui/kit"
 
 export const Accordion = defineComponent({
@@ -31,7 +32,7 @@ export const Accordion = defineComponent({
                 "rounded-md focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
               )}
             >
-              <span className="min-w-0 break-words">{item.title}</span>
+              <span dir={dominantTextDir(item.title)} className="min-w-0 break-words">{item.title}</span>
             </AccordionTrigger>
             {/* The registry panel pads `px-4` itself; the inner box needs only
                 the foot, or the content is inset twice. */}

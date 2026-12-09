@@ -257,6 +257,7 @@ export const ThreadList = React.memo(function ThreadList({
          would repeat the one already above it, so it is the top level's. A
          project the catalog does not know ("Other") has none to draw. */
       projectIcon={!sub && options.sidebarProjectIcon && projectNames.has(session.projectId)}
+      projectSlot={!sub && options.sidebarProjectIcon}
       showAge={sub ? options.sidebarSubAge : options.sidebarShowAge}
       projectLabel={options.sidebarShowProject}
       project={projectNames.get(session.projectId) ?? "Other"}

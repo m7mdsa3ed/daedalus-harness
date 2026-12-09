@@ -198,7 +198,7 @@ const InterruptNode = React.memo(function InterruptNode({ data }: NodeProps<Inte
     <div className="wf-node wf-event-card" data-cat="interrupt" style={{ width: EVENT_CARD_W, minHeight: interruptCardHeight(interrupt, gotoName) }} title="Click to edit in Events.">
       <EventCardHead icon={Icon} title={interruptTitle(interrupt, gotoName)} event={interrupt.event} kind="Interrupt" />
       {interrupt.when ? <EventCardWhen when={interrupt.when} /> : null}
-      <p className="wf-event-how">{interruptHow(interrupt)}</p>
+      <p className="wf-event-how">{interruptHow(interrupt, gotoName)}</p>
       {interrupt.action === "goto" ? <Handle id="out" type="source" position={Position.Bottom} isConnectable={false} /> : null}
     </div>
   )
@@ -891,19 +891,24 @@ export function WorkflowCanvas({ definition, nodeInfo, issues, activity, pending
   // Interrupt and handler cards can be moved (position is editor-only) but not selected, deleted or wired.
   const interruptCards: InterruptNodeType[] = React.useMemo(
     () =>
-      (definition.interrupts ?? []).map((i) => ({
-        id: interruptCardId(i.id),
-        type: "interrupt" as const,
-        position: floating.interrupts.get(i.id) ?? { x: 0, y: 0 },
-        initialWidth: EVENT_CARD_W,
-        initialHeight: interruptCardHeight(i),
-        measured: { width: EVENT_CARD_W, height: interruptCardHeight(i) },
-        draggable: !readOnly,
-        selectable: false,
-        deletable: false,
-        connectable: false,
-        data: { interrupt: i, gotoName: i.goto ? definition.nodes.find((n) => n.id === i.goto)?.name : undefined },
-      })),
+      (definition.interrupts ?? []).map((i) => {
+        // Measured with the step's name, as the card draws it.
+        const gotoName = i.goto ? definition.nodes.find((n) => n.id === i.goto)?.name : undefined
+        const height = interruptCardHeight(i, gotoName)
+        return {
+          id: interruptCardId(i.id),
+          type: "interrupt" as const,
+          position: floating.interrupts.get(i.id) ?? { x: 0, y: 0 },
+          initialWidth: EVENT_CARD_W,
+          initialHeight: height,
+          measured: { width: EVENT_CARD_W, height },
+          draggable: !readOnly,
+          selectable: false,
+          deletable: false,
+          connectable: false,
+          data: { interrupt: i, gotoName },
+        }
+      }),
     [definition.interrupts, definition.nodes, floating, readOnly],
   )
   const handlerCards: HandlerNodeType[] = React.useMemo(

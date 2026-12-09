@@ -26,6 +26,7 @@ export function ComposerAddMenu({
   coarse,
   onFiles,
   onLibraryFile,
+  canAttach = true,
   canMention,
   hasCommands,
   hasProjectCommands,
@@ -46,6 +47,8 @@ export function ComposerAddMenu({
   coarse: boolean
   onFiles: (files: Iterable<File>) => void
   onLibraryFile: (files: Iterable<File>) => void
+  /** Files can travel with the message (a thread; not a helper conversation). */
+  canAttach?: boolean
   /** A file can only be mentioned where there is a project to resolve it in. */
   canMention: boolean
   hasCommands: boolean
@@ -67,7 +70,7 @@ export function ComposerAddMenu({
   // Rebindable in Settings › Keyboard, so it is read rather than named here.
   const historyChords = useChords("historyPrev")
   const filePicker = React.useRef<HTMLInputElement>(null)
-  useShortcut("attachFile", () => filePicker.current?.click(), { scope: "composer" })
+  useShortcut("attachFile", () => filePicker.current?.click(), { scope: "composer", enabled: canAttach })
   const cameraPicker = React.useRef<HTMLInputElement>(null)
   const [library, setLibrary] = React.useState(false)
   const fileActions = useFileActions()
@@ -95,27 +98,31 @@ export function ComposerAddMenu({
           <Plus className={KEY_MARK} />
         </PanelTrigger>
         <PanelContent align="start" side="top" className={MENU_WIDTH}>
-          <PanelItem onClick={() => filePicker.current?.click()}>
-            <Paperclip />
-            Attach files
-          </PanelItem>
-          {/* The library's files, picked rather than re-uploaded from disk:
-              the bytes come back as a `File` and take the same road as any
-              other attachment. */}
-          <PanelItem onClick={() => setLibrary(true)}>
-            <FolderOpen />
-            From library
-          </PanelItem>
-          {/* The camera is a touch thing: a laptop's webcam is not what
-              "take a photo" means, and the picker on a desktop already
-              opens the file dialog. */}
-          {coarse && (
-            <PanelItem onClick={() => cameraPicker.current?.click()}>
-              <Camera />
-              Take a photo
-            </PanelItem>
+          {canAttach && (
+            <>
+              <PanelItem onClick={() => filePicker.current?.click()}>
+                <Paperclip />
+                Attach files
+              </PanelItem>
+              {/* The library's files, picked rather than re-uploaded from disk:
+                  the bytes come back as a `File` and take the same road as any
+                  other attachment. */}
+              <PanelItem onClick={() => setLibrary(true)}>
+                <FolderOpen />
+                From library
+              </PanelItem>
+              {/* The camera is a touch thing: a laptop's webcam is not what
+                  "take a photo" means, and the picker on a desktop already
+                  opens the file dialog. */}
+              {coarse && (
+                <PanelItem onClick={() => cameraPicker.current?.click()}>
+                  <Camera />
+                  Take a photo
+                </PanelItem>
+              )}
+              <PanelSeparator />
+            </>
           )}
-          <PanelSeparator />
           {canMention && (
             <PanelItem onClick={onMention}>
               <AtSign />

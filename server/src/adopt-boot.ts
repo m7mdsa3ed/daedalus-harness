@@ -20,16 +20,14 @@ import type { AdoptClaim } from "./sessions.js";
  * bridges and re-enters the turns; it runs once the server listens, because the
  * agent reaches back for its MCP servers over loopback while it resumes.
  *
- * What is adopted: a process, and the threads that had a `session/prompt` in
- * flight on it. Such a thread is ATTACHED, not re-opened: its bridge is rebuilt
- * from the session the old server saved on the row (`SavedSession`) and the
- * agent is sent no `session/resume` or `session/load`, which a runtime may
+ * What is adopted: a process, and every thread the row says holds a session on
+ * it, mid-turn or idle. Such a thread is ATTACHED, not re-opened: its bridge is
+ * rebuilt from the session the old server saved on the row (`SavedSession`) and
+ * the agent is sent no `session/resume` or `session/load`, which a runtime may
  * answer by replacing a live session and ending its turn. A row that saved no
- * session (written before they were) is bound by re-opening, as before.
- * A thread that was idle on an adopted shared process simply
- * revives on its next send and finds the process warm in the pool; an idle
- * thread on a process of its own has no way to find it again (nothing records
- * which thread a host served), so that host is not kept — see `bind`.
+ * session (written before they were) binds only its threads with a prompt in
+ * flight, by re-opening, as before; an idle thread of such a row revives on its
+ * next send, and a process left serving no thread is ended — see `bindOne`.
  * Everything that goes wrong falls back to the pre-adopt behaviour (host killed,
  * thread revives on its next send). Nothing here throws.
  */
@@ -76,6 +74,8 @@ async function turnStart(sessionId: string, turnId: string): Promise<{ text: str
 export interface AdoptManager {
   claimForAdopt(acpSessionId: string, saved?: SavedSession): AdoptClaim | null;
   bindAdopted(claim: AdoptClaim, conn: AcpConnection, made: () => void): Promise<AcpBridge | null>;
+  /** A turn is about to be taken back on a bound thread (before `bridge.adoptTurn`). */
+  adoptedTurn?(sessionId: string, turnId: string): void;
 }
 
 interface Adopted {
@@ -89,6 +89,13 @@ export async function adoptAgents(
   mgr: AdoptManager,
   pool: AcpPool = defaultPool,
 ): Promise<{ adopted: number; bind: () => Promise<void> }> {
+  /* A sandbox whose processes die with the server cannot see another server's
+     hosts: its `list()` is empty by construction, not by observation. Reconciling
+     on it read every row as "its host is gone" and dropped it, so a second server
+     started under `direct` against this database (a dev instance, a route test)
+     deleted the rows of every agent the real one was running, and the next
+     restart ended those agents as strays. It adopts nothing and touches nothing. */
+  if (!sb.durable) return { adopted: 0, bind: async () => {} };
   const adopted: Adopted[] = [];
   try {
     const [infos, states] = await Promise.all([sb.list(), loadProcessStates()]);
@@ -133,7 +140,10 @@ export async function adoptAgents(
         const claims: AdoptClaim[] = [];
         try {
           const saved = new Map((state.sessions ?? []).map((s) => [s.acpSessionId, s]));
-          for (const id of new Set(state.prompts.map((p) => p.acpSessionId))) {
+          /* Every session the row names, not only the ones mid-turn: an idle
+             thread keeps the process it was on. One the row does not name (a
+             row from before sessions were saved) is claimed only for a prompt. */
+          for (const id of new Set([...state.prompts.map((p) => p.acpSessionId), ...saved.keys()])) {
             const claim = mgr.claimForAdopt(id, saved.get(id));
             if (claim) claims.push(claim);
           }
@@ -215,6 +225,7 @@ async function bindOne({ conn, claims }: Adopted, mgr: AdoptManager, pool: AcpPo
           const answer = answers.get(o.requestId)!;
           if (bridge) {
             const start = await turnStart(claim.sessionId, o.turnId);
+            mgr.adoptedTurn?.(claim.sessionId, o.turnId);
             bridge.adoptTurn(o.turnId, start.text, answer.promise, start.at);
           }
           else answer.resolve(cancelled);

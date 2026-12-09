@@ -176,6 +176,7 @@ export interface HostedOptions {
 }
 
 export class HostedSandbox implements Sandbox {
+  readonly durable = true;
   private readonly dir: string;
   private readonly attachTimeoutMs: number;
 

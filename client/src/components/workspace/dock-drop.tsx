@@ -6,7 +6,7 @@
 
      - over a group's **strip** it joins that strip as a tab *between the two
        tabs under the pointer*, marked by a caret in the slot; over its middle,
-       it joins after the tab in front;
+       it joins at the end of the strip;
      - near an **edge**, it makes a column or a row beside that group, which is
        the only way to see two things at once.
 
@@ -29,8 +29,8 @@ import { isPanelPinned } from "@/lib/workspace/panel-pins"
 
 /** Where a drop would put the place, and the box it was asked of. `index` is
     the slot between two tabs a drop over the strip lands in, with `slotX` the
-    line drawn there; a drop on the body has neither and lands after the tab in
-    front, as a click would. */
+    line drawn there; a drop on the body has neither and lands at the end of
+    the strip, as a click would. */
 export interface DropPlan {
   group: DockviewGroupPanel
   side: SplitSide | "within"

@@ -28,6 +28,46 @@ export interface IndexEntry {
   archived?: boolean;
 }
 
+/**
+ * The messages with one tool result per tool call id — the first one kept.
+ *
+ * A stream that sends its ending twice (9router's claude->openai bridge repeats
+ * `message_delta`/`message_stop`) makes the SDK run the tool a second time, and
+ * the step comes back with two results for one call. A provider refuses that
+ * history outright ("Duplicate function_call_output"), so every later turn of
+ * the thread fails. Applied where a step is kept and where a log is read, so
+ * neither a new step nor a log written before this can carry one. A message
+ * left with no content is dropped with its duplicates.
+ *
+ * Scoped to the results answering one assistant message: an id seen again
+ * after the next assistant message is a new call, not a repeat — some models
+ * number their calls per step and hand out `call-1` every time.
+ */
+export function oneResultPerCall(messages: ModelMessage[]): ModelMessage[] {
+  const seen = new Set<string>();
+  let changed = false;
+  const out: ModelMessage[] = [];
+  for (const message of messages) {
+    if (message.role === "assistant") seen.clear();
+    if (message.role !== "tool" || !Array.isArray(message.content)) {
+      out.push(message);
+      continue;
+    }
+    const content = message.content.filter((part) => {
+      if (part.type !== "tool-result") return true;
+      if (seen.has(part.toolCallId)) return false;
+      seen.add(part.toolCallId);
+      return true;
+    });
+    if (content.length === message.content.length) out.push(message);
+    else {
+      changed = true;
+      if (content.length > 0) out.push({ ...message, content });
+    }
+  }
+  return changed ? out : messages;
+}
+
 /** `ListSessionsRequest.archived` — the three values the spec names. Anything
     else is the caller's -32602, decided at the door (app.ts), never here. */
 export type ArchiveFilter = "exclude" | "include" | "only";
@@ -459,7 +499,8 @@ export class SessionStore {
     } finally {
       closeSync(fd);
     }
-    history.subagents = [...subagents.values()];
+    history.messages = oneResultPerCall(history.messages);
+    history.subagents = [...subagents.values()].map((entry) => ({ ...entry, messages: oneResultPerCall(entry.messages) }));
     return history;
   }
 

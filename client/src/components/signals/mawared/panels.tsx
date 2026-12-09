@@ -25,6 +25,7 @@ const live = (status: string) => status === "running" || status === "waiting"
 import { useInstanceAction, useInstanceSchedule, useScheduleAction, useWorkflowInstance, useWorkflowInstances } from "./hooks"
 import { workflowsApi, type NodeTypeInfo, type ScheduleJob, type ValidationIssue, type WorkflowDefinition, type WorkflowDetail } from "./workflows-api"
 import { useWorkflowsMeta } from "./meta"
+import { useWorkflowEditor } from "./editor-context"
 import { fmtStepTime, stepOutcome, type SimulationReview } from "./simulation"
 import { cn } from "@/lib/utils"
 import { fieldClass, quietButtonClass, textButtonClass } from "./styles"
@@ -323,6 +324,9 @@ export function RunsPanel({ workflowId, inspected, onInspect }: { workflowId: st
   const detail = useWorkflowInstance(inspected)
   const action = useInstanceAction()
   const rows = data?.instances ?? []
+  // Step ids said as the draft names them; a step a newer draft dropped keeps its id.
+  const { definition } = useWorkflowEditor()
+  const stepName = (id: string) => definition?.nodes.find((n) => n.id === id)?.name ?? id
 
   if (inspected && detail.data) {
     const d = detail.data
@@ -437,7 +441,7 @@ export function RunsPanel({ workflowId, inspected, onInspect }: { workflowId: st
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span className="min-w-0 truncate">
                       <span className={cn("font-medium", bad ? "text-[var(--wf-bad)]" : undefined)}>{e.type}</span>
-                      {e.nodeId ? <span className="wf-mono text-[var(--wf-ink-3)]"> {e.nodeId}</span> : null}
+                      {e.nodeId ? <span className="text-[var(--wf-ink-3)]" title={e.nodeId}> {stepName(e.nodeId)}</span> : null}
                     </span>
                     {took ? <span className="ml-auto shrink-0 rounded bg-[var(--wf-panel-2)] px-1 wf-mono text-[10px] text-[var(--wf-ink-3)]">{took}</span> : null}
                   </span>

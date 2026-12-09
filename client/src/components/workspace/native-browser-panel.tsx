@@ -161,6 +161,8 @@ export function NativeBrowserPanel({ api, params, actions }: PanelProps) {
     api.id,
     state?.claim === "taken"
       ? { tone: "warn", label: "Another desktop app holds this browser" }
+      : state?.claim === "waiting"
+        ? { tone: "running", label: "Waiting for an agent's turn to end before agents drive this browser" }
       : front?.loading
         ? { tone: "running", label: "Loading" }
         : null
@@ -267,7 +269,12 @@ export function NativeBrowserPanel({ api, params, actions }: PanelProps) {
             }}
           />
         </form>
-        <ClaimMark claim={state?.claim ?? "connecting"} onReclaim={() => void bridge?.reclaim(projectId)} />
+        <ClaimMark
+          claim={state?.claim ?? "connecting"}
+          waitingOn={state?.waitingOn ?? []}
+          onReclaim={() => void bridge?.reclaim(projectId)}
+          onTake={bridge?.take ? () => void bridge?.take?.(projectId) : undefined}
+        />
         <Button size="icon-xs" variant="ghost" aria-label="DevTools" title="Open DevTools for this page" disabled={!front} onClick={() => void bridge?.devtools(projectId)}>
           <CodeIcon />
         </Button>
@@ -314,8 +321,20 @@ function TabMark({ tab, driving }: { tab: DesktopBrowserState["tabs"][number]; d
   return <GlobeIcon className="size-3.5 shrink-0" />
 }
 
-/** Where agents' browser calls land: this app (held), or another one. */
-function ClaimMark({ claim, onReclaim }: { claim: DesktopBrowserState["claim"]; onReclaim: () => void }) {
+/** Where agents' browser calls land: this app (held), another one, or still
+    the server's while an agent finishes its turn there (waiting). */
+function ClaimMark({
+  claim,
+  waitingOn,
+  onReclaim,
+  onTake,
+}: {
+  claim: DesktopBrowserState["claim"]
+  waitingOn: string[]
+  onReclaim: () => void
+  onTake?: () => void
+}) {
+  if (claim === "waiting") return <WaitingMark sessionId={waitingOn[0]} more={waitingOn.length - 1} onTake={onTake} />
   if (claim === "held")
     return (
       <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground" title="Agents in this project drive this browser">
@@ -332,6 +351,28 @@ function ClaimMark({ claim, onReclaim }: { claim: DesktopBrowserState["claim"]; 
       onClick={onReclaim}
     >
       <MonitorIcon /> {claim === "taken" ? "Take back" : "Retry"}
+    </Button>
+  )
+}
+
+/** A claim held back so a mid-turn agent keeps its page on the server's
+    browser. "Take now" moves it anyway: a different browser, so the agent
+    loses the page it was on and has to list pages again. */
+function WaitingMark({ sessionId, more, onTake }: { sessionId: string | undefined; more: number; onTake?: () => void }) {
+  const meta = useSessionMeta(sessionId ?? "")
+  const who = meta?.title?.trim() ? `"${meta.title.trim()}"` : "An agent"
+  const title =
+    `${who}${more > 0 ? ` and ${more} more` : ""} is mid-turn on the server's browser. Agents move here when that turn ends.` +
+    (onTake ? " Take now moves them at once; they lose the page they were on." : "")
+  if (!onTake)
+    return (
+      <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground" title={title}>
+        <Logo working className="size-3.5" /> After this turn
+      </span>
+    )
+  return (
+    <Button size="xs" variant="ghost" className="shrink-0 gap-1 text-xs text-muted-foreground" title={title} onClick={onTake}>
+      <Logo working className="size-3.5" /> After this turn · Take now
     </Button>
   )
 }

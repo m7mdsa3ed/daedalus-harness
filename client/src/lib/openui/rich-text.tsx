@@ -17,6 +17,7 @@ import remarkGfm from "remark-gfm"
 import { cn } from "@/lib/utils"
 import { InlineMarkdown, MARKDOWN_COMPONENTS } from "@/components/prose"
 import { CELL_STATES, TONE_CHIP, TONES } from "@/lib/openui/kit"
+import { dominantTextDir } from "@/lib/text-direction"
 
 /** A URL a generated view may draw. Only `http(s)`: `javascript:` and `data:`
     documents are addresses a page the thread read could have talked the model
@@ -59,7 +60,7 @@ export function LinkAnchor({
         className
       )}
     >
-      {children}
+      <bdi dir="auto" className="unicode-bidi-isolate">{children}</bdi>
     </a>
   )
 }
@@ -77,7 +78,7 @@ const VIEW_MARKDOWN: Components = {
      border, no ring — a `\`cff8137\`` in a table cell and the same token in the
      paragraph beside it are one chip. */
   code: ({ children }) => (
-    <code className="rounded-md bg-muted px-[0.3em] py-[0.1em] font-mono text-[0.875em] text-foreground box-decoration-clone">{children}</code>
+    <code dir="auto" className="rounded-md bg-muted px-[0.3em] py-[0.1em] font-mono text-[0.875em] text-foreground box-decoration-clone">{children}</code>
   ),
   a: ({ href, children }) => {
     const url = linkTarget(href)
@@ -98,7 +99,7 @@ export const MarkdownBlock = React.memo(function MarkdownBlock({ text }: { text:
   if (!value) return null
   if (!BLOCK_MARKDOWN.test(value)) return <RichText text={value} />
   return (
-    <div className="prose prose-sm min-w-0 max-w-none break-words">
+    <div dir={dominantTextDir(value)} className="prose prose-sm min-w-0 max-w-none break-words">
       <Markdown remarkPlugins={BLOCK_REMARK} components={MARKDOWN_COMPONENTS}>
         {value}
       </Markdown>
@@ -137,20 +138,35 @@ function Inline({ text }: { text: string }) {
   return <InlineMarkdown text={text} components={VIEW_MARKDOWN} />
 }
 
-/** A string drawn with its inline markdown and chips. */
+/** A string drawn with its inline markdown and chips.
+ *
+ *  Wrapped in a bidi-isolated span whose `dir` is the string's DOMINANT script
+ *  (`dominantTextDir`), not `dir="auto"`: `auto` reads only the first strong
+ *  character, so an Arabic sentence opening with a Latin identifier resolves
+ *  LTR and hugs the wrong edge. Counting letters makes mixed prose follow its
+ *  dominant script wherever the component put it — a table cell, a list
+ *  headline, a card title. The isolation keeps an LTR label (a status word, a
+ *  number) from reordering the RTL words around it. */
 export const RichText = React.memo(function RichText({ text }: { text: string }) {
-  if (!text.includes("[[")) return <Inline text={text} />
-  /* ponytail: markdown is read per run between chips, so `**a [[x]] b**` loses
-     its bold across the chip; a remark plugin is the upgrade if a model writes it. */
-  const parts: React.ReactNode[] = []
-  let last = 0
-  for (const match of text.matchAll(CHIP)) {
-    if (match.index > last) parts.push(<Inline key={last} text={text.slice(last, match.index)} />)
-    parts.push(<InlineChip key={`c${match.index}`} label={match[1]} named={match[2]} />)
-    last = match.index + match[0].length
-  }
-  if (last < text.length) parts.push(<Inline key={last} text={text.slice(last)} />)
-  return <>{parts}</>
+  const body = (() => {
+    if (!text.includes("[[")) return <Inline text={text} />
+    /* ponytail: markdown is read per run between chips, so `**a [[x]] b**` loses
+       its bold across the chip; a remark plugin is the upgrade if a model writes it. */
+    const parts: React.ReactNode[] = []
+    let last = 0
+    for (const match of text.matchAll(CHIP)) {
+      if (match.index > last) parts.push(<Inline key={last} text={text.slice(last, match.index)} />)
+      parts.push(<InlineChip key={`c${match.index}`} label={match[1]} named={match[2]} />)
+      last = match.index + match[0].length
+    }
+    if (last < text.length) parts.push(<Inline key={last} text={text.slice(last)} />)
+    return <>{parts}</>
+  })()
+  return (
+    <span dir={dominantTextDir(text)} className="unicode-bidi-isolate">
+      {body}
+    </span>
+  )
 })
 RichText.displayName = "RichText"
 

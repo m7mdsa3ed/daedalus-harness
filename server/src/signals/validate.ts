@@ -70,6 +70,11 @@ export function validateDefinition(def: SignalDefinition): ValidationIssue[] {
     if (trigger.type === "event" && !trigger.event) issues.push({ level: "error", message: `Trigger ${trigger.id} has no event name`, triggerId: trigger.id });
     if (trigger.type === "webhook") {
       if (trigger.auth !== undefined && trigger.auth !== "token" && trigger.auth !== "hmac") issues.push({ level: "error", message: `Trigger ${trigger.id}: auth is token or hmac`, triggerId: trigger.id });
+      if (trigger.signature !== undefined && trigger.signature !== "body" && trigger.signature !== "timestamp-body") issues.push({ level: "error", message: `Trigger ${trigger.id}: signature is body or timestamp-body`, triggerId: trigger.id });
+      if (trigger.signature === "timestamp-body" && trigger.auth !== undefined && trigger.auth !== "hmac") issues.push({ level: "error", message: `Trigger ${trigger.id}: a timestamp-body signature needs auth hmac`, triggerId: trigger.id });
+      const challenge = trigger.validationChallenge;
+      if (challenge != null && (typeof challenge !== "object" || !challenge.whenEvent || !challenge.tokenField || !challenge.responseField)) issues.push({ level: "error", message: `Trigger ${trigger.id}: a validation challenge needs whenEvent, tokenField and responseField`, triggerId: trigger.id });
+      if (challenge != null && trigger.auth !== undefined && trigger.auth !== "hmac") issues.push({ level: "error", message: `Trigger ${trigger.id}: a validation challenge needs auth hmac (the stored secret answers it)`, triggerId: trigger.id });
       if (!trigger.subject?.type || !trigger.subject?.id) issues.push({ level: "error", message: `Trigger ${trigger.id} needs a subject (type and id over body)`, triggerId: trigger.id });
       if (!/^[A-Za-z0-9_-]+$/.test(trigger.id)) issues.push({ level: "error", message: `Trigger ${trigger.id}: a webhook id is part of its URL; use letters, digits, - and _`, triggerId: trigger.id });
       for (const [name, schema] of [["payloadSchema", trigger.payloadSchema]] as const) {
@@ -87,6 +92,12 @@ export function validateDefinition(def: SignalDefinition): ValidationIssue[] {
       }
       if (trigger.catchup !== undefined && trigger.catchup !== "once" && trigger.catchup !== "none") {
         issues.push({ level: "error", message: `Trigger ${trigger.id}: catchup must be "once" or "none"`, triggerId: trigger.id });
+      }
+      if (trigger.jitterMinutes !== undefined) {
+        const n = Number(trigger.jitterMinutes);
+        if (!Number.isInteger(n) || n < 1 || n > 1440) {
+          issues.push({ level: "error", message: `Trigger ${trigger.id}: jitterMinutes is a whole number of minutes from 1 to 1440`, triggerId: trigger.id });
+        }
       }
     } else if ((trigger.type === "schedule" || trigger.type === "poll") && !(Number(trigger.everyMinutes) > 0)) {
       issues.push({ level: "error", message: `Trigger ${trigger.id} needs everyMinutes > 0${trigger.type === "schedule" ? " or a cron expression" : ""}`, triggerId: trigger.id });

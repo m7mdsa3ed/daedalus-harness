@@ -35,6 +35,7 @@ import { Button } from "@/components/ui/button"
 import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { useOpenuiActions } from "@/lib/openui/actions"
 import { openuiRenderLibrary } from "@/lib/openui/library"
+import { dominantTextDir } from "@/lib/text-direction"
 import { positionalize } from "@/lib/openui/named-args"
 
 type Verdict = "parse" | "empty"
@@ -166,7 +167,7 @@ export function OpenuiView({ code, streaming }: { code: string; streaming: boole
         <Prose text={"```\n" + program.replace(/\n$/, "") + "\n```"} />
         {/* The corner holds the chip and, when there is one, the fix — beside
             it rather than inside the popover, where nobody found it. */}
-        <div className="absolute top-1 right-8 z-10 flex items-center gap-1">
+        <div className="absolute top-1 end-8 z-10 flex items-center gap-1">
         {fix && (
           <Button
             type="button"
@@ -256,7 +257,7 @@ export function OpenuiView({ code, streaming }: { code: string; streaming: boole
         }}
       />
       {!streaming && unresolved.length > 0 && (
-        <p className="mt-1 text-xs text-muted-foreground">
+        <p dir={dominantTextDir("Part of this view is missing")} className="mt-1 text-xs text-muted-foreground">
           Part of this view is missing: the program uses{" "}
           {unresolved.map((name, i) => (
             <React.Fragment key={name}>

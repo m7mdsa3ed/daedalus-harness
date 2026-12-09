@@ -10,8 +10,8 @@
  * rules for a remembered id that no longer exists.
  *
  * The server half is the mirror image (`server/src/ai.ts` makes the call,
- * `server/src/enhance.ts` holds the house styles); this side never talks to a
- * provider, because the API key never leaves the server.
+ * `server/src/helpers/` holds each helper's house style); this side never
+ * talks to a provider, because the API key never leaves the server.
  */
 import { createLocalStore } from "./local-store"
 import type { Profile } from "./settings"

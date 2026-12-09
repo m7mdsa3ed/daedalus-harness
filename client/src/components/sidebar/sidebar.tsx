@@ -502,7 +502,7 @@ export function ThreadSidebar({ actions }: { actions: Actions }) {
               <Badge className="bg-primary/10 text-primary tabular-nums">{unread.size}</Badge>
             </button>
           )}
-          <div className="ml-auto flex h-full items-center gap-1">
+          <div className="ml-auto flex h-full shrink-0 items-center gap-1">
             <Button
               variant="ghost"
               size="icon-xs"
@@ -665,7 +665,7 @@ export function ThreadSidebar({ actions }: { actions: Actions }) {
                 />
               </div>
             ) : (
-              <p className="px-2 py-1.5 text-xs text-muted-foreground">
+              <p className="px-3 py-1.5 text-xs text-muted-foreground">
                 {section.offline ? "This server could not be reached." : "No threads here."}
               </p>
             )}

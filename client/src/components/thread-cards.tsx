@@ -384,22 +384,22 @@ export const TaskNotificationCard = React.memo(function TaskNotificationCard({
         )
       }
     >
-      <p className={cn("font-medium", failed ? "text-destructive" : "text-foreground")}>
+      <p dir={dominantTextDir(task.summary ?? "")} className={cn("font-medium", failed ? "text-destructive" : "text-foreground")}>
         {task.summary ?? "Background task finished"}
       </p>
       {stats.length > 0 && (
-        <p className="text-xs tabular-nums text-muted-foreground">{stats.join(" · ")}</p>
+        <p dir="ltr" className="text-xs tabular-nums text-muted-foreground">{stats.join(" · ")}</p>
       )}
       {grouped.map(({ message, labels }, index) => (
         <div key={index} className="space-y-1">
           <p className="flex flex-wrap gap-1">
             {labels.map((label) => (
               <Badge key={label} variant="destructive" className="font-mono">
-                {label}
+                <bdi dir={dominantTextDir(label)}>{label}</bdi>
               </Badge>
             ))}
           </p>
-          <p className="text-xs text-muted-foreground">{message}</p>
+          <p dir={dominantTextDir(message)} className="text-xs text-muted-foreground">{message}</p>
         </div>
       ))}
       {task.result && (
@@ -446,8 +446,11 @@ export function ActionPill(props: Omit<React.ComponentProps<typeof Button>, "siz
      change) is prose, said as it was sent.
 
    It is a line about the thread rather than a break in it, so it is not the
-   interrupt rule: a card in the transcript's column, the same geometry as a
-   step's, so a change reads in place between the calls around it. */
+   interrupt rule — and it is not a card either. It was one (a border, a fill,
+   a shadow, the new value in bold), and a bookkeeping line then outweighed the
+   answer under it. Now it is a bare muted line in the meta scale: the only
+   foreground on it is the value the thread moved to, and a reason riding that
+   value (`Refactorer — 67% match …`, the classifier's) is a footnote after it. */
 
 /** Past this many names on one side, the row counts them instead of listing —
     `MCP +9` says the same thing as nine chips and does not wrap to a page. */
@@ -514,13 +517,19 @@ export const ConfigChangeRow = React.memo(function ConfigChangeRow({
   /* A value change — the pair — is only worth an arrow when both ends are
      known; a thread's first model has no `from`. */
   const pair = change && !isSet ? (change.from !== undefined ? [change.from, change.to] : null) : null
+  /* A classifier's pick carries why after the value it chose
+     (`Refactorer — 67% match for your first message; …`). The value is the
+     change; the rest is said, quieter, after it. */
+  const cut = pair ? pair[1].indexOf(" — ") : -1
+  const value = pair ? (cut > 0 ? pair[1].slice(0, cut) : pair[1]) : undefined
+  const why = pair && cut > 0 ? pair[1].slice(cut + 3) : undefined
 
   return (
-    <div className="flex justify-center py-2">
-      <div className="flex min-w-0 max-w-full items-start gap-2.5 rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-xs shadow-sm">
-        <SettingsIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          {label && <span className="font-medium text-foreground">{label}</span>}
+    <div className="flex justify-center py-1.5">
+      <div className="flex min-w-0 max-w-full items-start gap-2 px-2 text-xs text-muted-foreground">
+        <SettingsIcon aria-hidden className="mt-0.5 size-3 shrink-0 opacity-70" />
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          {label && <span className="font-medium">{label}</span>}
           {isSet ? (
             <>
               {deltaNames(added, true)}
@@ -530,17 +539,18 @@ export const ConfigChangeRow = React.memo(function ConfigChangeRow({
               )}
             </>
           ) : pair ? (
-            <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-muted-foreground">
+            <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <span className="sr-only">changed from</span>
               <span className="truncate line-through decoration-border">{pair[0]}</span>
               <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-border" />
-              <span className="truncate font-medium text-foreground" title={pair[1]}>
-                {pair[1]}
+              <span className="sr-only">to</span>
+              <span className="truncate text-foreground/85" title={value}>
+                {value}
               </span>
+              {why && <span className="min-w-0 text-pretty wrap-anywhere">{why}</span>}
             </span>
           ) : (
-            <span className="min-w-0 text-pretty wrap-anywhere text-muted-foreground">
-              {body ?? change?.to ?? text}
-            </span>
+            <span className="min-w-0 text-pretty wrap-anywhere">{body ?? change?.to ?? text}</span>
           )}
         </div>
         {showTimestamp && <Timestamp at={at} className="ml-auto shrink-0 self-center" />}

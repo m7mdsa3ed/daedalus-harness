@@ -25,6 +25,7 @@ import { FieldError } from "@/components/ui/field"
 import { useField } from "@/lib/openui/components/interactive"
 import { BODY, Box, META, PAD_ROW } from "@/lib/openui/kit"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 
 const SEP = " > "
 
@@ -71,7 +72,7 @@ function RankRow({
       >
         <GripVertical aria-hidden className="size-4" />
       </button>
-      <span className={cn(BODY, "min-w-0 flex-1")}>{id}</span>
+      <span dir={dominantTextDir(id)} className={cn(BODY, "min-w-0 flex-1")}>{id}</span>
       <span className="flex shrink-0 items-center">
         <UiButton
           type="button"

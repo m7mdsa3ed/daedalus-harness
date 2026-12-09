@@ -149,7 +149,7 @@ function ToolArgsEditor(props: EditorProps) {
 /** subflow.input: keys the target workflow reads from input.* */
 function SubflowInputEditor(props: EditorProps) {
   const { node } = props
-  const target = useDependency(node.config?.workflow)
+  const target = useDependency(node.config?.signal)
   const q = useWorkflow(target.value || undefined)
   const keysKey = inputKeysOf(q.data?.workflow.draft).join(",")
   const schema = React.useMemo<JsonSchema | null>(

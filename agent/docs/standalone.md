@@ -10,6 +10,51 @@ Nothing in the agent reaches back into the harness: no HTTP calls, no database,
 no shared files. Its only inputs are its env, the `cwd` a session names, and
 the ACP messages it is sent.
 
+## 0. Or just run the `daedalus` command
+
+`dist/cli.js` (bin `daedalus`) runs the agent and a minimal ACP client in one
+process over `connectLocal` (`src/local.ts`) — no spawn, no stdio hop — and
+sends one prompt per invocation. The answer goes to stdout; tool lines,
+thinking, retries and the closing status go to stderr.
+
+```bash
+cd agent && pnpm build
+ln -s "$PWD/dist/cli.js" "$(npm prefix -g)/bin/daedalus"
+
+daedalus "what does this repo do?"            # new session in $PWD
+daedalus -c "and where are the tests?"        # continue the newest one here
+daedalus -r <session-id> "..."                # continue a given one
+daedalus -m cmc/gpt-6-luna -e high "..."      # pick model and effort
+echo "fix the lint" | daedalus -y             # piped, every tool allowed
+daedalus --models | --sessions
+```
+
+The provider comes from `src/cli-config.ts`: a built-in **9router** entry
+(`http://localhost:20128/v1`, Anthropic messages, the harness profile's chat
+models, `cc/claude-opus-5-5` by default) overlaid by
+`~/.daedalus-agent/config.json` (under `DAEDALUS_AGENT_HOME` when set). The
+key is never built in: put it in the file, or in `NINE_ROUTER_API_KEY` or
+`DAEDALUS_AGENT_API_KEY`.
+
+```json
+{ "provider": "9router", "providers": { "9router": { "apiKey": "sk-..." } } }
+```
+
+A built-in provider is merged field by field, so the file above keeps every
+model; a `models` map in the file replaces the list. A new provider needs
+`baseUrl`, `protocol` (`openai` | `anthropic`) and `models`
+(`{"id": [contextWindow, maxOutput, ["text", ...]]}`). The provider is resolved
+into the same `DAEDALUS_AGENT_*` env described below, so a real env var still
+wins over it and the command line wins over both.
+
+Gated tools ask on the terminal (`/dev/tty`, so a piped prompt still gets
+asked); with no terminal the ask is rejected — use `-y` or `--mode
+acceptEdits`. Ctrl-C cancels the turn, a second one quits. A failed turn ends
+instead of holding, since there is nobody to change the model and resume. The
+client claims no optional capabilities, so `ask_user` is not offered and
+subagents fold into their tool result. Sessions are the same store the harness
+spawn writes, and `daedalus -r` takes any of them.
+
 ## 1. Build it
 
 ```bash

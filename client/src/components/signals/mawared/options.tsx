@@ -10,15 +10,17 @@ import { useWorkflowsMeta } from "./meta"
 import { useWorkflowCatalog } from "./hooks"
 import type { FieldSource, WorkflowNode } from "./workflows-api"
 import { cn } from "@/lib/utils"
-import { AgentIcon, ProfileIcon } from "@/components/entity-icon"
-import { profileSupports, servesChat } from "@/lib/settings"
+import { AgentIcon, McpIcon, ProfileIcon } from "@/components/entity-icon"
+import { mcpSubtitle, profileSupports, servesChat } from "@/lib/settings"
 
 /**
  * Live choices for builder fields (presets, MCP tools, events...), shared by
  * node fields and the nested forms of JSON values.
  */
 
-export type Option = { value: string; label: string; description?: string; group?: string; icon?: React.ReactNode }
+/** `alias` is a second stored spelling of the same choice (an MCP row's id beside its name): it finds the option, a pick still writes `value`. */
+/** `unlisted` names a stored value the list no longer offers (a hidden or disabled profile): the trigger says it by name, the list does not show it. */
+export type Option = { value: string; label: string; description?: string; group?: string; icon?: React.ReactNode; alias?: string; unlisted?: boolean }
 
 export type OptionsResult = { options: Option[]; loading: boolean; hint?: string }
 
@@ -43,16 +45,19 @@ function ProfilesSource({ dependency, children }: OptionsProps) {
   const agents = useAgents()
   const agentId = typeof dependency === "string" && !dependency.startsWith("=") ? dependency : ""
   const agentName = (id: string) => agents.find((a) => a.id === id)?.name ?? id
-  const shown = profiles.filter((p) => !p.hidden && !p.disabled && servesChat(p) && (!agentId || profileSupports(p, agentId)))
+  const offered = (p: (typeof profiles)[number]) => !p.hidden && !p.disabled && servesChat(p) && (!agentId || profileSupports(p, agentId))
   return children({
     loading: false,
-    options: shown.map((p) => {
+    // Every profile is named; only the offered ones are listed, so a step already on another still reads as its name.
+    options: profiles.map((p) => {
       const owner = p.virtual ? p.id.slice("default:".length) : agentId
+      const listed = offered(p)
       return {
         value: p.id,
         label: p.virtual && !agentId ? `Default · ${agentName(owner)}` : p.name,
-        description: p.virtual ? "No credentials: the agent's own login" : (p.defaultModel ?? undefined),
+        description: !listed ? (p.disabled ? "Disabled" : p.hidden ? "Hidden" : undefined) : p.virtual ? "No credentials: the agent's own login" : (p.defaultModel ?? undefined),
         icon: <ProfileIcon profile={p} agentId={owner || undefined} className="size-4" />,
+        unlisted: !listed,
       }
     }),
   })
@@ -98,7 +103,8 @@ function McpServersSource({ children }: OptionsProps) {
   const servers = useMcpServers()
   const meta = useWorkflowsMeta()
   const builtin = (meta.data?.builtinMcp ?? []).map((s) => ({ value: s.name, label: s.name, description: s.description }))
-  const configured = servers.map((s) => ({ value: s.name, label: s.name, description: s.type === "http" ? s.url : s.type === "stdio" ? s.command : s.type }))
+  // The runtime takes a row's id as well as its name (resolveServer), so a step holding the id is still this row.
+  const configured = servers.map((s) => ({ value: s.name, alias: s.id, label: s.name, description: mcpSubtitle(s), icon: <McpIcon server={s} className="size-4" /> }))
   return children({ loading: false, hint: configured.length === 0 ? "Add MCP servers in Settings > MCP servers, or type a name." : undefined, options: [...builtin, ...configured] })
 }
 function McpToolsSource({ dependency, children }: OptionsProps) {
@@ -122,7 +128,7 @@ function CatalogSource({ source, children }: OptionsProps) {
   }
   const options: Option[] =
     source === "workflows" || source === "signals"
-      ? (d?.workflows ?? []).map((w) => ({ value: w.slug, label: w.name, description: `${w.slug}${w.published ? "" : " · not published"}` }))
+      ? (d?.workflows ?? []).map((w) => ({ value: w.slug, alias: w.id, label: w.name, description: `${w.slug}${w.published ? "" : " · not published"}` }))
       : source === "resources"
         ? (d?.resources ?? []).map((r) => ({ value: r.name, label: r.name, description: r.description ?? `capacity ${r.capacity}` }))
         : (d?.events ?? []).map((e) => {
@@ -161,9 +167,11 @@ export function Options(props: OptionsProps) {
 export function Picker({ value, options, onChange, placeholder, loading, hint, compact }: { value: string; options: Option[]; onChange: (v: string | undefined) => void; placeholder?: string; loading?: boolean; hint?: string; compact?: boolean }) {
   const [open, setOpen] = React.useState(false)
   const [query, setQuery] = React.useState("")
-  const current = options.find((o) => o.value === value)
+  const current = options.find((o) => o.value === value) ?? options.find((o) => o.alias === value)
+  const chosen = current?.value ?? value
+  const listed = options.filter((o) => !o.unlisted)
   const shown = panelFilter(
-    options.map((o) => ({ ...o, name: o.label, hint: o.description })),
+    listed.map((o) => ({ ...o, name: o.label, hint: o.description })),
     query,
   )
   const groups = [...new Set(shown.map((o) => o.group ?? ""))]
@@ -200,16 +208,16 @@ export function Picker({ value, options, onChange, placeholder, loading, hint, c
           </PanelGroup>
         ) : null}
         {shown.length === 0 ? (
-          <p className="px-2.5 py-2 text-xs text-[var(--wf-ink-3)]">{loading ? "Loading…" : hint ?? (options.length ? "No matches. Use what you typed above." : "Nothing to choose from yet. Type a value to use it as-is.")}</p>
+          <p className="px-2.5 py-2 text-xs text-[var(--wf-ink-3)]">{loading ? "Loading…" : hint ?? (listed.length ? "No matches. Use what you typed above." : "Nothing to choose from yet. Type a value to use it as-is.")}</p>
         ) : null}
-        <PanelRadioGroup value={value} onValueChange={(v) => pick(v)}>
+        <PanelRadioGroup value={chosen} onValueChange={(v) => pick(v)}>
           {groups.map((g) => (
             <PanelGroup key={g || "all"}>
               {g ? <PanelLabel>{g}</PanelLabel> : null}
               {shown
                 .filter((o) => (o.group ?? "") === g)
                 .map((o) => (
-                  <PanelRadioItem key={`${g}:${o.value}`} value={o.value} onClick={o.value === value ? () => pick(undefined) : undefined}>
+                  <PanelRadioItem key={`${g}:${o.value}`} value={o.value} onClick={o.value === chosen ? () => pick(undefined) : undefined}>
                     {o.icon}
                     <div className="min-w-0 flex-1">
                       <div className="break-words text-sm">{o.label}</div>

@@ -363,6 +363,11 @@ function str(v: unknown): string {
   return typeof v === "string" ? v.replace(/^=/, "") : v === undefined || v === null ? "" : String(v)
 }
 
+/** A field's stored value as the card says it: the name the step type knows it by (`NodeTypeInfo.labels`), else as written. */
+export function valueLabel(info: NodeTypeInfo | undefined, key: string, v: unknown): string {
+  return (typeof v === "string" ? info?.labels?.[key]?.[v] : undefined) ?? str(v)
+}
+
 function schemaFields(schema: unknown): string[] {
   if (!schema || typeof schema !== "object") return []
   const s = schema as { required?: unknown; properties?: Record<string, unknown> }
@@ -436,7 +441,7 @@ export function readableStep(node: WorkflowNode, info?: NodeTypeInfo): string | 
     }
     case "tool": {
       const args = dataKeys(c.args)
-      return c.tool ? `Calls ${str(c.tool)}${c.server ? ` on ${str(c.server)}` : ""}${args.length ? ` with ${fieldList(args)}` : ""}` : null
+      return c.tool ? `Calls ${str(c.tool)}${c.server ? ` on ${valueLabel(info, "server", c.server)}` : ""}${args.length ? ` with ${fieldList(args)}` : ""}` : null
     }
     case "emit": {
       const sent = dataKeys(c.payload)
@@ -446,7 +451,7 @@ export function readableStep(node: WorkflowNode, info?: NodeTypeInfo): string | 
       return c.event ? `Hands "${str(c.event)}" to the handlers` : null
     case "foreach": {
       const items = readablePath(str(c.items))
-      return items ? `For each of ${items}${c.signal ? `, runs ${str(c.signal)}` : ""}` : null
+      return items ? `For each of ${items}${c.signal ? `, runs ${valueLabel(info, "signal", c.signal)}` : ""}` : null
     }
     case "parallel": {
       const n = Array.isArray(c.branches) ? c.branches.length : 0
@@ -455,7 +460,7 @@ export function readableStep(node: WorkflowNode, info?: NodeTypeInfo): string | 
     case "ask":
       return `Asks ${str(c.assignee) || "a person"}${c.title ? `: ${readableTemplate(c.title)}` : ""}`
     case "subflow":
-      return c.signal ? `Runs signal ${str(c.signal)}${c.wait === false ? " without waiting" : ""}` : null
+      return c.signal ? `Runs signal ${valueLabel(info, "signal", c.signal)}${c.wait === false ? " without waiting" : ""}` : null
     case "resource.acquire":
       return c.resource ? `Takes a slot of ${str(c.resource)}` : null
     case "resource.release":

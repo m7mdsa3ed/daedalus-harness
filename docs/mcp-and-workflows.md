@@ -224,8 +224,10 @@ scheduler, the growing `def`, `workflow_runs` or "nothing survives a restart", t
 - **A restart resumes.** `recoverAtBoot` appends `run_recovered` (downtime is not run time), rebuilds
   each running run and `resumeRecovered` drives it after agents are adopted. Completed steps are served
   from the journal; an unresolved approval, timer or signal wait resumes; a step in flight follows
-  `onRestart` (`resume` the child thread, `rerun`, or `fail`). `shutdown()` detaches rather than
-  finishes, so the next boot continues. A run whose parent thread is gone is failed with a message.
+  `onRestart` (`resume` the child thread, `rerun`, or `fail`). Under `DAEDALUS_SANDBOX=hosted` a
+  `resume` step whose agent kept running is not prompted again: it waits on the surviving turn
+  (`docs/protocol.md` "Durable agent processes"). `shutdown()` detaches rather than
+  finishes, and leaves each step's child as it is, so the next boot continues. A run whose parent thread is gone is failed with a message.
 - **Gates** (`gates.ts`) are durable and replayable: `approve` parks a `humanOnly` permission on the
   parent (never auto-answered by an autonomy policy) and is answered **only** over the bearer-gated
   `/api` route, never by the agent over the loopback; `sleep`/`until` use pausable timers sliced under

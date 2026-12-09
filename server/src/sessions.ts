@@ -42,7 +42,7 @@ import type { WorkspaceLayout } from "./db/schema.js";
 import { gatewayUrlFor, setGatewayDraftResolver, setGatewaySessionResolver, type GatewaySession } from "./gateway-shim.js";
 import { addTps } from "./tps.js";
 import { pauseHookUrlFor } from "./pause-hooks.js";
-import { claim as claimPrewarmed, draftPairOf, specKeyFor, sweepPrewarm } from "./prewarm.js";
+import { claim as claimPrewarmed, draftPairOf, drainPrewarm, specKeyFor, sweepPrewarm } from "./prewarm.js";
 import { HttpError } from "./http-error.js";
 import * as git from "./git.js";
 import { getProject } from "./projects.js";
@@ -67,7 +67,7 @@ import { browserServer, getDevtoolsMcpStatus, type CdpUrlSource } from "./devtoo
 import { deleteSearchIndex } from "./search.js";
 import { getQuota, invalidateQuota, planReadable, setRuntimeLiveCheck } from "./quota.js";
 import { profileUsage } from "./usage-api.js";
-import { SessionJournal } from "./session-journal.js";
+import { SessionJournal, type TurnEnd } from "./session-journal.js";
 import { TurnChangesRecorder } from "./turn-changes.js";
 import { SessionSocket } from "./session-socket.js";
 import {
@@ -687,6 +687,9 @@ export interface SessionEvents {
       for every session, live or not; the workflow runner cancels whatever this
       thread was orchestrating. */
   onProcessGone?: (session: Session) => void;
+  /** A turn ended, whoever is watching (unlike `onTurnEnd`): the thread is no
+      longer mid-turn. The browser claim gate rechecks on it. */
+  onTurnSettled?: (session: Session) => void;
 }
 
 /**
@@ -1046,6 +1049,9 @@ export class SessionManager {
    * escalation timers elsewhere get a chance to fire.
    */
   shutdown(): Promise<void> {
+    /* Warm processes nobody claimed end in both modes: a draft's agent is not
+       a thread's, so it is never one a restart keeps (`prewarm.ts`). */
+    drainPrewarm();
     if (durable) return this.shutdownDurable();
     for (const session of this.sessions.values()) {
       /* 1001 ("going away"), not 4000: a deploy says nothing about the thread,
@@ -1507,6 +1513,8 @@ export class SessionManager {
          read off the transcript (turn-changes.ts). Off the prompt path: both
          calls return at once and do their git work on the next tick. */
       if (event.ev === "turn_started") {
+        // A new turn: the one adoption took back is history (a steer restates the same id).
+        if (this.adoptedTurns.get(session.id)?.turnId !== event.turnId) this.adoptedTurns.delete(session.id);
         this.turnChanges.begin(session.id, event.turnId);
         void noteTurnStarted(session).catch((err) => console.warn(`[${session.id.slice(0, 8)}] task move failed: ${String(err)}`));
       }
@@ -1549,6 +1557,7 @@ export class SessionManager {
     if (out.ev === "turn_ended" && !mirrored) this.log.scheduleCompaction(session.id, out.turnId, out.seq);
     const subs = this.subscribers.get(session.id);
     if (subs) for (const fn of subs) fn(out);
+    if (out.ev === "turn_ended" && !mirrored) this.events.onTurnSettled?.(session);
     this.publishStatus(session, event);
     if (session.peers.size === 0) return;
     const line = JSON.stringify(out);
@@ -1665,6 +1674,36 @@ export class SessionManager {
     if (session) this.emit(session, event, undefined, true);
   }
 
+  /** How a turn ended, read from the journal (`SessionJournal.turnEnd`): for a
+      caller that was not listening while it ran. Null = no end journaled. */
+  turnEnd(id: string, turnId: string, maxChars: number): Promise<TurnEnd | null> {
+    return this.log.turnEnd(id, turnId, maxChars);
+  }
+
+  /** Turns an adopted process was still running at boot, by thread: held until
+      a workflow step takes its own, the thread starts another turn, or the
+      process goes. The outcome is registered before the turn can settle, so a
+      turn that finished while the server was down is not missed. */
+  private readonly adoptedTurns = new Map<string, { turnId: string; outcome: Promise<TurnOutcome> }>();
+
+  /** Boot adoption took a turn back (`adopt-boot.ts`). Call before
+      `bridge.adoptTurn`. Boot closed its file-change row before it knew the
+      turn had survived, so that is opened again too. */
+  adoptedTurn(id: string, turnId: string): void {
+    this.turnChanges.reopen(id, turnId);
+    const outcome = this.whenTurnSettled(id, turnId);
+    outcome.catch(() => {}); // whoever takes it handles it; an untaken one is nobody's failure
+    this.adoptedTurns.set(id, { turnId, outcome });
+  }
+
+  /** The turn this thread's agent kept running across the restart, once: a
+      recovered workflow step waits on it rather than prompting again. */
+  takeAdoptedTurn(id: string): { turnId: string; outcome: Promise<TurnOutcome> } | null {
+    const turn = this.adoptedTurns.get(id) ?? null;
+    this.adoptedTurns.delete(id);
+    return turn;
+  }
+
   /** Resolves when the named turn settles — cleanly, cancelled, or failed —
       and rejects if the process goes away before it does. */
   whenTurnSettled(id: string, turnId: string): Promise<TurnOutcome> {
@@ -1693,6 +1732,7 @@ export class SessionManager {
     this.events.onProcessGone?.(session);
     session.calls?.attached?.stop();
     session.calls = null;
+    this.adoptedTurns.delete(session.id);
     setImmediate(() => this.turnChanges.processGone(session.id));
     setImmediate(() => {
       const list = this.turnWaiters.get(session.id);
@@ -3653,6 +3693,7 @@ export class SessionManager {
        — or, with nothing running, what last did. */
     const prev = { profileId: session.profileId, agentId: session.agentId, model: session.model, effort: session.effort };
     session.bridge = null; // stale generation from here on
+    this.adoptedTurns.delete(session.id); // its process is about to be replaced
     serverEvents.markDirty(session.id);
     session.unwire?.();
     /* Closing the bridge is what ends the process — or, on a shared one, this

@@ -33,10 +33,7 @@ import { externalEmitProblem, listEvents } from "../signals/events.js";
 import { EXPRESSION_ROOTS, FIELD_LOCALS, FUNCTION_DOCS } from "../signals/functionDocs.js";
 import { BUILDER_SCHEMAS, EVENT_PAYLOADS } from "../signals/schemas.js";
 import { handlerStepTypes, listNodeTypes } from "../signals/nodes/registry.js";
-import { generate as generateCompletion, generateObject } from "../ai.js";
-import { sideTarget } from "../side-models.js";
-import { getProfile } from "../profiles.js";
-import { getProject } from "../projects.js";
+import { callHelper } from "../helpers/call.js";
 import { deleteSignalNotifications, notificationsOfRun } from "../notifications.js";
 import { describeNodeTypes, getNodeType } from "../signals/nodes/registry.js";
 import { toSignalRecord } from "../signals/pgStore.js";
@@ -50,7 +47,7 @@ import { validateDefinition } from "../signals/validate.js";
 import { handleWebhook, hashToken, WebhookError, WEBHOOK_MAX_BYTES } from "../signals/webhooks.js";
 import { serverEvents } from "../server-events.js";
 import { SIGNAL_TEMPLATES, templateSteps } from "../signals/templates.js";
-import { copilot } from "../signals/copilot.js";
+import { signalCatalog, subflowDrafts } from "../signals/catalog.js";
 
 const definitionSchema = z.object({
   schemaVersion: z.number().int().positive().max(DEFINITION_SCHEMA_VERSION).optional(),
@@ -128,52 +125,6 @@ async function publishVersion(signalId: string, definition: SignalDefinition, se
   return { id, version };
 }
 
-/** Drafts of the signals a definition runs as subflows, so a simulation runs them too. */
-async function subflowDrafts(definition: SignalDefinition) {
-  const slugs = new Set(definition.nodes.flatMap((n) => getNodeType(n.type)?.signalsUsed?.(n.config ?? {}) ?? []));
-  const out: Array<{ slug: string; definition: SignalDefinition; settings: Record<string, unknown> }> = [];
-  for (const slug of slugs) {
-    const [sub] = await db.select().from(signalsTable).where(eq(signalsTable.slug, slug)).limit(1);
-    if (sub) out.push({ slug, definition: readDefinition(sub.draft), settings: sub.settings });
-  }
-  return out;
-}
-
-/** Names the builder offers in pickers: signals, resources, known events and who listens for them. */
-async function catalog() {
-  const rows = await db.select({ id: signalsTable.id, slug: signalsTable.slug, name: signalsTable.name, status: signalsTable.status, activeVersionId: signalsTable.activeVersionId, draft: signalsTable.draft }).from(signalsTable);
-  const resources = await db.select({ name: signalResources.name, capacity: signalResources.capacity, description: signalResources.description }).from(signalResources);
-  const events = new Map<string, string>(listEvents().map((e) => [e.name, e.description]));
-  const listeners: Record<string, Array<{ slug: string; name: string; kind: "trigger" | "wait" | "interrupt"; detail: string | null }>> = {};
-  const listen = (event: string, l: (typeof listeners)[string][number]) => {
-    if (!event.startsWith("=")) (listeners[event] ??= []).push(l);
-  };
-  for (const s of rows) {
-    const def = readDefinition(s.draft);
-    for (const n of def.nodes ?? []) {
-      for (const used of getNodeType(n.type)?.eventsUsed?.(n.config ?? {}) ?? []) {
-        if (!events.has(used.name)) events.set(used.name, `Used by ${s.slug}`);
-        if (used.kind === "wait") listen(used.name, { slug: s.slug, name: s.name, kind: "wait", detail: n.name ?? n.id });
-      }
-    }
-    for (const t of def.triggers ?? []) {
-      if (t.type !== "event") continue;
-      if (!events.has(t.event)) events.set(t.event, `Triggers ${s.slug}`);
-      listen(t.event, { slug: s.slug, name: s.name, kind: "trigger", detail: t.when ?? null });
-    }
-    for (const i of def.interrupts ?? []) {
-      if (!events.has(i.event)) events.set(i.event, `Interrupts ${s.slug}`);
-      listen(i.event, { slug: s.slug, name: s.name, kind: "interrupt", detail: i.action === "goto" && i.goto ? `goto ${i.goto}` : i.action });
-    }
-  }
-  return {
-    signals: rows.map((s) => ({ id: s.id, slug: s.slug, name: s.name, status: s.status, published: s.activeVersionId !== null })),
-    resources,
-    events: [...events].map(([name, description]) => ({ name, description })),
-    listeners,
-  };
-}
-
 const scheduleTimeSchema = z.object({ at: z.union([z.string().min(1), z.number()]).optional(), in: z.number().min(0).optional() });
 const scheduleAddSchema = scheduleTimeSchema.extend({
   action: z.string().min(1),
@@ -227,7 +178,7 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
   // ─── Catalogue ─────────────────────────────────────────────────────────────
 
   app.get("/api/signals/node-types", (c) => c.json({ nodeTypes: describeNodeTypes(), functions: FUNCTION_DOCS, roots: EXPRESSION_ROOTS, schemas: BUILDER_SCHEMAS, events: listEvents().map(({ payload: _p, ...e }) => e) }));
-  app.get("/api/signals/catalog", async (c) => c.json(await catalog()));
+  app.get("/api/signals/catalog", async (c) => c.json(await signalCatalog()));
 
   /** The expression editor's metadata (mawared workflowsMeta): functions, roots, per-field locals, step outputs, event payloads, value schemas. */
   app.get("/api/signals/meta", (c) =>
@@ -267,6 +218,13 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
         const { definition, ...rest } = t;
         return {
           ...rest,
+          // What install must ask for: the settings schema to fill, and each
+          // listed trigger's secret prompt (label/hint only — never a value).
+          settingsSchema: definition.settingsSchema ?? null,
+          triggerSecrets: (t.askSecrets ?? []).flatMap((triggerId) => {
+            const trigger = definition.triggers.find((d): d is Extract<typeof d, { type: "webhook" }> => d.id === triggerId && d.type === "webhook");
+            return trigger ? [{ triggerId, label: trigger.secretPrompt?.label ?? `Webhook secret (${triggerId})`, hint: trigger.secretPrompt?.hint ?? null }] : [];
+          }),
           trigger: definition.triggers[0]?.type ?? "manual",
           steps: templateSteps(t),
           existing: existing.find((e) => e.slug === t.slug)?.id ?? null,
@@ -275,14 +233,38 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
     });
   });
 
-  /** Install a template as a draft signal on the given owner. A slug that exists is a 409: nothing is overwritten. */
+  /**
+   * Install a template as a draft signal on the given owner. A slug that exists
+   * is a 409: nothing is overwritten. The installer may fill what the template
+   * needs — `settings` against its settingsSchema, and `triggerSecrets`
+   * ({triggerId: secret}) for the triggers it listed in askSecrets; each given
+   * secret is stored exactly as the mint route stores a supplied one (hmac
+   * only, 16–512 chars, no whitespace) and never echoed back.
+   */
   app.post("/api/signals/templates/:slug/install", async (c) => {
     const template = SIGNAL_TEMPLATES.find((t) => t.slug === c.req.param("slug"));
     if (!template) return json(c, 404, "Template not found");
     const parsed = z
-      .object({ projectId: z.string().min(1), slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/).optional() })
+      .object({
+        projectId: z.string().min(1),
+        slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/).optional(),
+        settings: z.record(z.string(), z.unknown()).optional(),
+        triggerSecrets: z.record(z.string(), z.string()).optional(),
+      })
       .safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    // The settings are checked now, at the door the installer fills: a value
+    // the schema refuses is refused here, not discovered at publish.
+    const settings = { ...(template.settings ?? {}), ...(parsed.data.settings ?? {}) };
+    const settingIssues = validateSettings(template.definition.settingsSchema ?? null, settings);
+    if (settingIssues.length) return json(c, 422, "Settings do not match the template's schema", settingIssues.map((i) => i.message));
+    const secrets: Array<{ triggerId: string; secret: string }> = [];
+    for (const [triggerId, secret] of Object.entries(parsed.data.triggerSecrets ?? {})) {
+      if (!secret) continue;
+      if (!(template.askSecrets ?? []).includes(triggerId)) return json(c, 422, `Template ${template.slug} does not ask for a secret on trigger ${triggerId}`);
+      if (secret.length < MIN_SUPPLIED_SECRET || secret.length > MAX_SUPPLIED_SECRET || /\s/.test(secret)) return json(c, 422, `secret for trigger ${triggerId} must be ${MIN_SUPPLIED_SECRET}-${MAX_SUPPLIED_SECRET} characters with no whitespace`);
+      secrets.push({ triggerId, secret });
+    }
     const slug = parsed.data.slug ?? template.slug;
     const [exists] = await db.select({ id: signalsTable.id }).from(signalsTable).where(eq(signalsTable.slug, slug)).limit(1);
     if (exists) return json(c, 409, `A signal "${slug}" already exists`, { id: exists.id });
@@ -295,12 +277,18 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
       description: template.description,
       details: template.details,
       draft: template.definition as unknown as Record<string, unknown>,
-      settings: template.settings ?? {},
+      settings,
       projectId: parsed.data.projectId,
       autonomy: ASK_EVERYTHING,
       createdAt: now,
       updatedAt: now,
     });
+    for (const { triggerId, secret } of secrets) {
+      await db
+        .insert(signalTriggerState)
+        .values({ signalId: id, triggerId, hmacSecret: secret, secretCreatedAt: now })
+        .onConflictDoUpdate({ target: [signalTriggerState.signalId, signalTriggerState.triggerId], set: { hmacSecret: secret, secretCreatedAt: now } });
+    }
     changed();
     const [row] = await db.select().from(signalsTable).where(eq(signalsTable.id, id)).limit(1);
     return c.json({ signal: await signalView(row!) }, 201);
@@ -723,6 +711,46 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
   });
 
   /**
+   * A signal's settings, without the builder: `POST /api/signals/:id/settings`.
+   *
+   * The draft settings are what the builder edits and what a publish snapshots
+   * onto the new version, so the two things a person outside the builder can
+   * ask for are exactly those: `{settings}` saves them onto the draft, and
+   * `{settings, publish: true}` saves and publishes a new version in one step,
+   * answering the same shape as `/publish` (`version`, `warnings`). Saved
+   * settings are checked against `definition.settingsSchema` first, the same
+   * check publish enforces — a settings form that saves values publish would
+   * refuse is a trap, so it refuses them up front.
+   *
+   * `dryRun` says the values must parse without writing anything, which is what
+   * a form's live validation wants.
+   */
+  app.post("/api/signals/:id/settings", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const body = z
+      .object({ settings: z.record(z.string(), z.unknown()), publish: z.boolean().optional(), note: z.string().max(500).optional(), dryRun: z.boolean().optional() })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return json(c, 400, "Invalid request", body.error.issues);
+    const definition = readDefinition(row.draft);
+    const errors = validateSettings(definition.settingsSchema, body.data.settings);
+    if (errors.length > 0) return json(c, 422, "These settings do not match the signal's settings schema", errors);
+    if (body.data.dryRun) return c.json({ ok: true, issues: issuesOf(definition, body.data.settings) });
+
+    await db.update(signalsTable).set({ settings: body.data.settings, updatedAt: Date.now() }).where(eq(signalsTable.id, row.id));
+    if (!body.data.publish) {
+      serverEvents.invalidate({ key: "signals" });
+      const [updated] = await db.select().from(signalsTable).where(eq(signalsTable.id, row.id)).limit(1);
+      return c.json({ signal: await signalView(updated!), issues: issuesOf(definition, body.data.settings) });
+    }
+    const version = await publishVersion(row.id, definition, body.data.settings, String(body.data.note ?? ""));
+    await db.update(signalsTable).set({ activeVersionId: version.id, draft: definition as unknown as Record<string, unknown>, updatedAt: Date.now() }).where(eq(signalsTable.id, row.id));
+    serverEvents.invalidate({ key: "signals" });
+    const [updated] = await db.select().from(signalsTable).where(eq(signalsTable.id, row.id)).limit(1);
+    return c.json({ signal: await signalView(updated!), version, warnings: issuesOf(definition, body.data.settings).filter((i) => i.level === "warning") });
+  });
+
+  /**
    * Delete a signal with its versions, runs and history. Refused (409) while it
    * has live runs or another signal runs it as a subflow, unless `?force=1`:
    * then live runs are cancelled through the runtime first.
@@ -851,6 +879,9 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
     const row = await signalByParam(c);
     if (!row) return json(c, 404, "Signal not found");
     if (!row.activeVersionId) return json(c, 422, "Publish the signal first");
+    // A draft is published-or-not in words the page can act on, and it is a
+    // refusal rather than a failure: 502 here read as a broken gateway.
+    if (row.status === "draft") return json(c, 409, "This signal is a draft. Publish it and activate it before running a trigger by hand.");
     const version = await runtime.version(row.activeVersionId);
     const trigger = version.definition.triggers.find((t) => t.id === c.req.param("triggerId"));
     if (!trigger) return json(c, 404, "Trigger not found");
@@ -859,6 +890,8 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
       changed();
       return c.json(res);
     } catch (err) {
+      // The trigger ran and *the run* failed (the poll's request, a child): the
+      // caller's own request was fine, which 502 says and 422 does not.
       return json(c, 502, err instanceof Error ? err.message : String(err));
     }
   });
@@ -905,16 +938,6 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
     return c.json({ ok: true });
   });
 
-  /** A model for the builder's AI helpers: the project's default profile, else the decision lane's default. */
-  async function helperModel(row: SignalRow) {
-    const defaults = (await getProject(row.projectId))?.defaults;
-    const profile = defaults?.profileId ? await getProfile(defaults.profileId) : undefined;
-    const model = defaults?.model || undefined;
-    if (profile?.baseUrl && (model || profile.defaultModel || profile.models[0])) return { profile, model };
-    const target = await sideTarget("decision", {});
-    return { profile: target.profile, model: target.model };
-  }
-
   /** Draft a version note from what changed since the live version. */
   app.post("/api/signals/:id/version-note", async (c) => {
     const row = await signalByParam(c);
@@ -944,14 +967,12 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
     for (const e of ea) if (!eb.has(e)) changes.push(`removed connection ${e}`);
     if (before && changes.length === 0) return c.json({ note: "No changes since the live version.", changes: 0 });
     try {
-      const { profile, model } = await helperModel(row);
-      const note = await generateCompletion(profile, {
-        system: "You write the release note for a new version of an automation. Write 1-3 short sentences (max ~300 characters) in plain language saying what changed and why it matters. Name steps by their names. No markdown, no preamble, no quotes.",
-        prompt: [`Signal: ${row.name} (${row.slug})`, before ? "Changes since the live version:" : "First version. Contents:", changes.slice(0, 60).join("\n").slice(0, 12000)].join("\n"),
-        model,
-        label: "version note",
-      });
-      return c.json({ note, changes: changes.length });
+      const answer = await callHelper(
+        "version-note",
+        { text: [`Signal: ${row.name} (${row.slug})`, before ? "Changes since the live version:" : "First version. Contents:", changes.slice(0, 60).join("\n").slice(0, 12000)].join("\n") },
+        { scope: `signal:${row.id}`, signalId: row.id, signal: c.req.raw.signal },
+      );
+      return c.json({ note: answer.text, changes: changes.length, helperSessionId: answer.sessionId });
     } catch (err) {
       return json(c, 502, `Could not write the note: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -1063,32 +1084,23 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
     const inputSchemas = definition.triggers.flatMap((t) => (t.type === "manual" && t.inputSchema ? [t.inputSchema] : []));
     let answer: unknown;
     try {
-      const { profile, model } = await helperModel(row);
-      answer = await generateObject(profile, {
-        system: [
-          "You write one test scenario for simulating an automation (a graph of steps). The simulator runs it on a fake clock; every outside effect returns dummy data unless overridden per step.",
-          "Answer with: name (a few words naming the case), description (one sentence: what the case checks), inputJson (a JSON object the run starts with, read by steps as input.*), overridesJson (a JSON object keyed by step id, each { \"results\": [...] } returned in order with the last repeating, or { \"error\": \"...\" } to fail the step; {} for none).",
-          "Override only steps with a simulate kind: tool -> the tool's result, http -> { status, body }, ai -> the step's output object, reply -> the agent's reply text or { text, object }, classify -> answers by question id. Pick values that drive the run down a meaningful path, and a case different from the existing ones.",
-        ].join("\n"),
-        prompt: [
-          `Signal: ${row.name} (${row.slug})${row.description ? ` - ${row.description}` : ""}`,
-          inputSchemas.length ? `Manual start input schema: ${JSON.stringify(inputSchemas[0])}` : "",
-          `Steps: ${JSON.stringify(steps).slice(0, 16000)}`,
-          `Connections: ${definition.edges.map((e) => `${e.source}${e.sourcePort ? "." + e.sourcePort : ""} -> ${e.target}`).join(", ").slice(0, 4000)}`,
-          existing.length ? `Existing scenarios: ${existing.map((s) => `${s.name}: ${s.description}`).join("; ").slice(0, 2000)}` : "",
-          parsed.data.brief.trim() ? `What the user wants this scenario to test: ${parsed.data.brief.trim()}` : "",
-        ]
-          .filter(Boolean)
-          .join("\n"),
-        model,
-        schema: {
-          type: "object",
-          properties: { name: { type: "string" }, description: { type: "string" }, inputJson: { type: "string" }, overridesJson: { type: "string" } },
-          required: ["name", "description", "inputJson", "overridesJson"],
-          additionalProperties: false,
+      const result = await callHelper(
+        "simulation-scenario",
+        {
+          text: [
+            `Signal: ${row.name} (${row.slug})${row.description ? ` - ${row.description}` : ""}`,
+            inputSchemas.length ? `Manual start input schema: ${JSON.stringify(inputSchemas[0])}` : "",
+            `Steps: ${JSON.stringify(steps).slice(0, 16000)}`,
+            `Connections: ${definition.edges.map((e) => `${e.source}${e.sourcePort ? "." + e.sourcePort : ""} -> ${e.target}`).join(", ").slice(0, 4000)}`,
+            existing.length ? `Existing scenarios: ${existing.map((s) => `${s.name}: ${s.description}`).join("; ").slice(0, 2000)}` : "",
+            parsed.data.brief.trim() ? `What the user wants this scenario to test: ${parsed.data.brief.trim()}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
         },
-        label: "simulation scenario",
-      });
+        { scope: `signal:${row.id}`, signalId: row.id, signal: c.req.raw.signal },
+      );
+      answer = result.object;
     } catch (err) {
       return json(c, 502, `Could not write the scenario: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -1118,51 +1130,18 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
     return c.json({ simulation: await insertSimulation(row.id, scenario.data) }, 201);
   });
 
-  // ─── Copilot ───────────────────────────────────────────────────────────────
-
-  /** The builder names its copilot thread (minted by the client, before its first message) for this signal. */
-  app.post("/api/signals/:id/copilot", async (c) => {
-    const row = await signalByParam(c);
-    if (!row) return json(c, 404, "Signal not found");
-    const body = (await c.req.json().catch(() => ({}))) as { sessionId?: string };
-    if (!body.sessionId) return json(c, 400, "sessionId is required");
-    copilot.register(body.sessionId, row.id);
-    return c.json({ ok: true });
-  });
-
-  /** The builder's live draft, saved or not: what the copilot reads and proposes against. */
-  app.put("/api/signals/:id/copilot/draft", async (c) => {
-    const row = await signalByParam(c);
-    if (!row) return json(c, 404, "Signal not found");
-    const parsed = z.object({ definition: definitionSchema, settings: z.record(z.string(), z.unknown()).default({}) }).safeParse(await c.req.json().catch(() => ({})));
-    if (!parsed.success) return json(c, 400, "Invalid draft", parsed.error.issues);
-    copilot.setDraft(row.id, { definition: readDefinition(parsed.data.definition), settings: parsed.data.settings });
-    return c.json({ ok: true });
-  });
-
-  app.get("/api/signals/:id/copilot/proposals", async (c) => {
-    const row = await signalByParam(c);
-    if (!row) return json(c, 404, "Signal not found");
-    return c.json({ proposals: copilot.list(row.id) });
-  });
-
-  app.post("/api/signals/:id/copilot/proposals/:proposalId", async (c) => {
-    const row = await signalByParam(c);
-    if (!row) return json(c, 404, "Signal not found");
-    const body = (await c.req.json().catch(() => ({}))) as { status?: string };
-    if (body.status !== "applied" && body.status !== "dismissed") return json(c, 400, "status must be applied or dismissed");
-    const p = copilot.mark(row.id, c.req.param("proposalId"), body.status);
-    return p ? c.json({ proposal: p }) : json(c, 404, "Proposal not found");
-  });
-
   // ─── The webhook door ──────────────────────────────────────────────────────
 
   /**
    * `/sg/<signal>/<trigger>`, outside the bearer check like `/rt`. The trigger
    * authenticates the caller: its token (`Authorization: Bearer`, or `?token=`
    * for a sender that cannot set headers) or an HMAC over the raw body
-   * (`X-Signature: sha256=...` or GitHub's `X-Hub-Signature-256`). A bad
-   * credential, an unknown signal and an unknown trigger all answer 404.
+   * (`X-Signature: sha256=...`, GitHub's `X-Hub-Signature-256`, or a
+   * timestamped `v0:{timestamp}:{body}` in `x-zm-signature` +
+   * `x-zm-request-timestamp`). A trigger may also declare a validation
+   * challenge (Zoom's `endpoint.url_validation`), answered with HMAC of the
+   * token and no run started. A bad credential, an unknown signal and an
+   * unknown trigger all answer 404.
    */
   app.post("/sg/:signal/:trigger", async (c) => {
     const declared = Number(c.req.header("content-length") ?? 0);
@@ -1193,10 +1172,12 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
         headers,
         credential: {
           token: header?.startsWith("Bearer ") ? header.slice(7) : (c.req.query("token") ?? null),
-          signature: c.req.header("x-signature") ?? c.req.header("x-hub-signature-256") ?? null,
+          timestamp: c.req.header("x-zm-request-timestamp") ?? null,
+          signature: c.req.header("x-signature") ?? c.req.header("x-hub-signature-256") ?? c.req.header("x-zm-signature") ?? null,
           stored: { tokenHash: state?.tokenHash ?? null, hmacSecret: state?.hmacSecret ?? null },
         },
       });
+      if (res.status === "challenge") return c.json(res.response ?? {}, 200);
       changed();
       return c.json(res, res.status === "started" ? 201 : 200);
     } catch (err) {

@@ -10,6 +10,7 @@
 import { z } from "zod/v4"
 import { defineComponent } from "@openuidev/react-lang"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 import { Progress as UiProgress, ProgressLabel, ProgressValue } from "@/components/ui/progress"
 import { Box, FIG, LABEL, META, PAD, TONES } from "@/lib/openui/kit"
 
@@ -46,8 +47,8 @@ export const Progress = defineComponent({
           value={Math.min(100, Math.max(0, ((props.value - min) / (max - min)) * 100))}
           className="w-full min-w-0 gap-x-3 gap-y-2 [&_[data-slot=progress-track]]:h-2"
         >
-          <ProgressLabel className={cn(LABEL, "min-w-0 font-normal")}>{props.label}</ProgressLabel>
-          <ProgressValue className="shrink-0 text-xs font-medium text-foreground tabular-nums">
+          <ProgressLabel dir={dominantTextDir(props.label)} className={cn(LABEL, "min-w-0 font-normal")}>{props.label}</ProgressLabel>
+          <ProgressValue dir={dominantTextDir(props.hint ?? "")} className={cn("shrink-0 text-xs font-medium text-foreground tabular-nums", props.hint && "whitespace-normal")}>
             {() => props.hint ?? `${formatReading(props.value, props.unit)}`}
           </ProgressValue>
         </UiProgress>
@@ -56,7 +57,7 @@ export const Progress = defineComponent({
     const share = Math.min(1, Math.max(0, (props.value - min) / (max - min)))
     return (
       <Box className={cn(PAD, "flex flex-col items-center gap-1.5 text-center")}>
-        <p className={LABEL}>{props.label}</p>
+        <p dir={dominantTextDir(props.label)} className={LABEL}>{props.label}</p>
         <svg
           viewBox="0 0 120 68"
           role="img"
@@ -76,15 +77,15 @@ export const Progress = defineComponent({
             />
           )}
         </svg>
-        <p className={cn(FIG, "-mt-7")}>
+        <p dir={dominantTextDir(props.unit ?? "")} className={cn(FIG, "-mt-7")}>
           {props.value}
-          {props.unit && <span className="ms-0.5 text-[0.55em] text-muted-foreground">{props.unit}</span>}
+          {props.unit && <span dir={dominantTextDir(props.unit)} className="ms-0.5 text-[0.55em] text-muted-foreground">{props.unit}</span>}
         </p>
-        <p className={cn(META, "flex w-full max-w-[14rem] justify-between px-1 tabular-nums")}>
+        <p dir="ltr" className={cn(META, "flex w-full max-w-[14rem] justify-between px-1 tabular-nums")}>
           <span>{min}</span>
           <span>{max}</span>
         </p>
-        {props.hint && <p className={cn(META, "text-pretty")}>{props.hint}</p>}
+        {props.hint && <p dir={dominantTextDir(props.hint)} className={cn(META, "text-pretty")}>{props.hint}</p>}
       </Box>
     )
   },

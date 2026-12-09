@@ -122,7 +122,7 @@ export class Session {
     this.cwd = cwd;
     this.mode = "default";
     this.modelId = env.model;
-    this.models = readModelAllowlist(cwd, env.model);
+    this.models = readModelAllowlist(cwd, env.model, env.models);
     this.effort = env.effort;
     this.autoCompact = true;
     this.codeMode = env.codeMode;
@@ -331,9 +331,10 @@ function readOptional(path: string): string | null {
    catalog into <cwd>/.claude/settings.local.json `availableModels` — reading
    it back is what makes the model select offer more than the spawned id, and
    what `offersModel` on the server checks before a live switch. */
-export function readModelAllowlist(cwd: string, spawned: string): string[] {
+export function readModelAllowlist(cwd: string, spawned: string, extra: string[] = []): string[] {
   const ids = new Set<string>();
   if (spawned) ids.add(spawned);
+  for (const id of extra) ids.add(id);
   try {
     const raw = JSON.parse(readFileSync(join(cwd, ".claude", "settings.local.json"), "utf8")) as {
       availableModels?: unknown;

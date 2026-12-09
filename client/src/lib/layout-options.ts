@@ -105,19 +105,21 @@ export type ComposerLayout = (typeof COMPOSER_LAYOUTS)[number]
 /** What the composer wears while a turn runs. */
 export const COMPOSER_RUN_EFFECTS = [
   "smoke",
-  "rail",
-  "pulse",
-  "border",
   "orbit",
-  "comet",
   "aurora",
-  "scan",
-  "halo",
-  "bar",
-  "dots",
+  "spectrum",
+  "embers",
+  "sonar",
   "none",
 ] as const
 export type ComposerRunEffect = (typeof COMPOSER_RUN_EFFECTS)[number]
+
+/** Where the chosen effect is drawn while a turn runs: on the composer card,
+ *  on a layer at the bottom of the screen, or both. orbit/sonar are card
+ *  shapes and have no screen form, so screen falls back to the card for
+ *  them (see SCREEN_RUN_EFFECTS in composer/run-effect.tsx). */
+export const RUN_SCOPES = ["composer", "screen", "both"] as const
+export type RunScope = (typeof RUN_SCOPES)[number]
 
 /* Per-layout settings. Each key belongs to one layout and is named for it. */
 export const COMPOSER_DENSITIES = ["compact", "default", "roomy"] as const
@@ -189,8 +191,8 @@ export type SidebarSubs = (typeof SIDEBAR_SUBS)[number]
     Then: `ask` (default) asks whether a *thread* takes the tab in front or a
     new one, with a "Remember" that picks `replace` or `newTab` for good;
     `switch` replaces the tab in front without asking; `replace` always
-    replaces, even when another tab shows it; `newTab` opens beside. A pinned
-    tab is never replaced whichever is picked. */
+    replaces, even when another tab shows it; `newTab` opens at the end of
+    the strip. A pinned tab is never replaced whichever is picked. */
 export const TAB_NAVIGATIONS = ["ask", "switch", "replace", "newTab"] as const
 export type TabNavigation = (typeof TAB_NAVIGATIONS)[number]
 export const WITHIN_MS: Record<Exclude<SidebarWithin, "any">, number> = {
@@ -342,6 +344,9 @@ export interface LayoutOptions {
   composerLayout: ComposerLayout
   /** What the composer wears while a turn runs. Calm motion holds it still. */
   composerRunEffect: ComposerRunEffect
+  /** Where that effect is drawn (RUN_SCOPES): the card, the bottom of the
+   *  screen, or both. */
+  runScope: RunScope
   /** Card, Strip, Footer: padding and corner of the box. */
   composerDensity: ComposerDensity
   composerCorner: ComposerCorner
@@ -487,6 +492,7 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   streamEffect: "sweep",
   composerLayout: "card",
   composerRunEffect: "smoke",
+  runScope: "composer",
   composerDensity: "default",
   composerCorner: "default",
   composerDivider: false,
@@ -550,6 +556,7 @@ const CHOICES: Partial<Record<keyof LayoutOptions, readonly string[]>> = {
   shellLayout: SHELL_LAYOUT_IDS,
   composerLayout: COMPOSER_LAYOUTS,
   composerRunEffect: COMPOSER_RUN_EFFECTS,
+  runScope: RUN_SCOPES,
   composerDensity: COMPOSER_DENSITIES,
   composerCorner: COMPOSER_CORNERS,
   composerToolsAt: COMPOSER_TOOLS_AT,

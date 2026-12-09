@@ -30,6 +30,7 @@ import {
 } from "recharts"
 import { defineComponent } from "@openuidev/react-lang"
 import { cn } from "@/lib/utils"
+import { dominantTextDir } from "@/lib/text-direction"
 import { BODY, chartColor, formatCompact, formatNumber, LABEL, META, Meter, TitledFrame } from "@/lib/openui/kit"
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart"
 
@@ -259,13 +260,13 @@ function HeatmapPlot({ labels, series }: { labels: string[]; series: { name: str
     >
       <span aria-hidden />
       {series.map((s, index) => (
-        <span key={index} className={cn("truncate text-center", LABEL)} title={s.name}>
+        <span key={index} dir={dominantTextDir(s.name)} className={cn("truncate text-center", LABEL)} title={s.name}>
           {s.name}
         </span>
       ))}
       {labels.map((label, rowIndex) => (
         <div key={rowIndex} role="row" className="contents">
-          <span role="rowheader" className="self-center truncate text-xs leading-tight text-foreground" title={label}>
+          <span role="rowheader" dir={dominantTextDir(label)} className="self-center truncate text-xs leading-tight text-foreground" title={label}>
             {label}
           </span>
           {series.map((s, columnIndex) => {
@@ -304,7 +305,7 @@ function FunnelPlot({ labels, values }: { labels: string[]; values: number[] }) 
         return (
           <li key={index} className="min-w-0 space-y-1">
             <div className="flex min-w-0 items-baseline justify-between gap-3">
-              <span className={cn("min-w-0 truncate font-medium text-foreground", BODY)} title={label}>
+              <span dir={dominantTextDir(label)} className={cn("min-w-0 truncate font-medium text-foreground", BODY)} title={label}>
                 {label}
               </span>
               <span className={cn("shrink-0 tabular-nums", META)}>
@@ -360,7 +361,7 @@ function WaterfallPlot({ labels, values }: { labels: string[]; values: number[] 
               <text x={x + bar / 2} y={Math.max(11, barTop - 4)} textAnchor="middle" className="fill-muted-foreground" fontSize="10">
                 {formatCompact(values[index])}
               </text>
-              <text x={x + bar / 2} y="178" textAnchor="middle" className="fill-muted-foreground" fontSize="11">
+              <text x={x + bar / 2} y="178" textAnchor="middle" direction="auto" className="fill-muted-foreground" fontSize="11">
                 {label.length > 11 ? `${label.slice(0, 10)}…` : label}
               </text>
             </g>

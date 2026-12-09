@@ -26,7 +26,7 @@
  */
 import { WebSocket } from "ws";
 
-import { onClaimChange, openHostChannel } from "./browser-hosts.js";
+import { onClaimChange, openHostChannel, recheckClaims } from "./browser-hosts.js";
 import type { BrowserAgentAction, BrowserAgentActivity, BrowserRect, BrowserTabId } from "./browser-protocol.js";
 import { BrowserError, cdpEndpointFor, countRelay, emitAgentActivity, onBrowserGone, relayInput } from "./browsers.js";
 
@@ -344,6 +344,13 @@ function close(relay: Relay, code: number, reason: string): void {
   } catch {
     /* already gone */
   }
+  // A claim waiting on this thread's turn may be free to land now.
+  recheckClaims(relay.projectId);
+}
+
+/** The threads with a relay open on this project (the claim gate reads it). */
+export function relaySessions(projectId: string): string[] {
+  return [...new Set([...relays].filter((relay) => relay.projectId === projectId).map((relay) => relay.sessionId))];
 }
 
 /** How many relays are open (tests). */

@@ -165,42 +165,64 @@ test("delete refuses a signal with live runs unless forced", async () => {
 test("templates list and install as drafts", async () => {
   const list = await call("GET", "/api/signals/templates");
   assert.ok(list.body.templates.length >= 3);
-  const installed = await call("POST", "/api/signals/templates/pr-review/install", OWNER);
+  // Each template says what install must ask for: its settings schema and the
+  // secret prompts (label/hint only — a value is never sent back out).
+  const zoom = list.body.templates.find((t: { slug: string }) => t.slug === "zoom-team-chat");
+  assert.ok(zoom, "the Zoom template ships");
+  assert.deepEqual(zoom.triggerSecrets.map((s: { triggerId: string }) => s.triggerId), ["zoom-chat"]);
+  assert.match(zoom.triggerSecrets[0].label, /Zoom/);
+  assert.ok(zoom.settingsSchema?.required?.includes("publicUrl"), "Zoom asks for its public URL");
+  const prInfo = list.body.templates.find((t: { slug: string }) => t.slug === "pr-review");
+  assert.deepEqual(prInfo.triggerSecrets.map((s: { triggerId: string }) => s.triggerId), ["github"]);
+
+  const installed = await call("POST", "/api/signals/templates/pr-review/install", { ...OWNER, triggerSecrets: { github: "gh-secret-1234567890" } });
   assert.equal(installed.status, 201, JSON.stringify(installed.body));
   assert.equal(installed.body.signal.status, "draft");
   assert.equal((await call("POST", "/api/signals/templates/pr-review/install", OWNER)).status, 409);
+  const prDetail = await call("GET", "/api/signals/pr-review");
+  const prState = (prDetail.body.signal.triggerState ?? prDetail.body.triggerState ?? []).find((t: { triggerId: string }) => t.triggerId === "github");
+  assert.equal(prState?.hasSecret, true, "the supplied secret is stored at install, ready before GitHub is configured");
+
+  // A short secret is refused with the stored-secret rule, an unlisted trigger
+  // is refused outright, and settings are checked against the template's schema.
+  assert.equal((await call("POST", "/api/signals/templates/bug-triage/install", { ...OWNER, triggerSecrets: { github: "short" } })).status, 422);
+  assert.equal((await call("POST", "/api/signals/templates/bug-triage/install", { ...OWNER, triggerSecrets: { nope: "long-enough-secret-1" } })).status, 422, "a template only takes secrets on the triggers it listed");
+  assert.equal((await call("POST", "/api/signals/templates/zoom-team-chat/install", OWNER)).status, 422, "Zoom's required publicUrl is enforced at install");
+  const zoomOk = await call("POST", "/api/signals/templates/zoom-team-chat/install", {
+    ...OWNER,
+    slug: "zoom-test-inst",
+    settings: { publicUrl: "https://hooks.example.com" },
+    triggerSecrets: { "zoom-chat": "zoom-secret-token-123456" },
+  });
+  assert.equal(zoomOk.status, 201, JSON.stringify(zoomOk.body));
+  assert.equal(zoomOk.body.signal.settings.publicUrl, "https://hooks.example.com");
+
   const detail = await call("GET", "/api/signals/pr-review");
   assert.deepEqual(detail.body.issues.filter((i: { level: string }) => i.level === "error"), []);
 });
 
-test("the copilot: a proposal against the live draft, applied through edits/apply", async () => {
+test("the assistant's tools: proposals stack on the live draft, apply through edits/apply, and refuse bad ops", async () => {
   const created = await call("POST", "/api/signals", { slug: "copiloted", name: "Copiloted", ...OWNER });
   const id = created.body.signal.id as string;
-  const sid = "copilot-thread-1";
-  const door = (path: string, body: unknown) => call("POST", `/sx/${derive("sx", sid)}/${sid}${path}`, body);
-
-  assert.equal((await door("/propose", { summary: "x", ops: [] })).status, 422, "not a copilot thread yet");
-  await call("POST", `/api/signals/${id}/copilot`, { sessionId: sid });
-  assert.equal((await door("/draft", {})).status, 409, "no draft pushed yet");
+  const { signalCopilot } = await import("../../src/helpers/signal-copilot.js");
   const draft = { nodes: [], edges: [], triggers: [{ id: "manual", type: "manual" }] };
-  await call("PUT", `/api/signals/${id}/copilot/draft`, { definition: draft, settings: {} });
-  assert.equal((await door("/draft", {})).body.definition.nodes.length, 0);
+  // A turn's tools read the draft the builder sent with the message, never the saved copy.
+  const tools = await signalCopilot.tools!({ scope: `signal:${id}`, signalId: id, data: { draft: { definition: draft, settings: {} } } });
+  const run = async (name: string, input: unknown) => (await tools[name]!.execute(input as never, {})) as Record<string, unknown>;
 
+  assert.equal(((await run("get_workflow", {})) as { steps: unknown[] }).steps.length, 0);
   const ops = [{ op: "add_node", node: { id: "done", type: "end", name: "Done" } }];
-  const proposed = await door("/propose", { summary: "Add an end", ops });
-  assert.equal(proposed.status, 200, JSON.stringify(proposed.body));
-  assert.ok(proposed.body.changes.length > 0);
-  // The working copy now holds the pending proposal.
-  assert.equal((await door("/draft", {})).body.definition.nodes.length, 1);
-  assert.equal((await door("/propose", { summary: "bad", ops: [{ op: "remove_node", id: "nope" }] })).status, 422);
+  const proposed = await run("propose_changes", { summary: "Add an end", ops });
+  assert.ok((proposed.changes as string[]).length > 0);
+  // The turn's working copy now holds the proposal.
+  assert.equal(((await run("get_workflow", {})) as { steps: unknown[] }).steps.length, 1);
+  await assert.rejects(() => run("propose_changes", { summary: "bad", ops: [{ op: "remove_node", id: "nope" }] }), /nope/);
 
-  const list = await call("GET", `/api/signals/${id}/copilot/proposals`);
-  const p = list.body.proposals[0];
-  const applied = await call("POST", "/api/signals/edits/apply", { definition: draft, settings: {}, ops: p.ops });
+  const applied = await call("POST", "/api/signals/edits/apply", { definition: draft, settings: {}, ops });
   assert.equal(applied.body.definition.nodes[0].id, "done");
-  assert.equal((await call("POST", `/api/signals/${id}/copilot/proposals/${p.id}`, { status: "applied" })).body.proposal.status, "applied");
-  assert.equal((await door("/reference", { type: "agent.run" })).body.type, "agent.run");
-  assert.equal((await call("POST", `/sx/wrong/${sid}/draft`, {})).status, 404);
+  assert.equal(((await run("describe_node_type", { type: "agent.run" })) as { type: string }).type, "agent.run");
+  // The copilot mode of the signals MCP server is gone: a thread no run spawned gets no door.
+  assert.equal((await app.fetch(new Request(`http://local/sx/${derive("sx", "t1")}/t1/draft`, { method: "POST", body: "{}" }))).status, 404);
 });
 
 test("saved simulations: create, list, edit and delete a scenario per signal", async () => {
@@ -224,4 +246,40 @@ test("saved simulations: create, list, edit and delete a scenario per signal", a
   assert.equal((await call("DELETE", `/api/signals/${id}/simulations/${simId}`)).status, 200);
   assert.equal((await call("DELETE", `/api/signals/${id}/simulations/${simId}`)).status, 404);
   assert.equal((await call("GET", `/api/signals/${id}/simulations`)).body.simulations.length, 0);
+});
+
+test("settings outside the builder: saved onto the draft, checked against the schema, published on request", async () => {
+  const definition = {
+    schemaVersion: 1,
+    settingsSchema: { type: "object", properties: { subjects: { type: "array", items: { type: "string" } }, perDay: { type: "integer" }, tz: { type: "string" } }, required: ["subjects"] },
+    triggers: [{ id: "manual", type: "manual" }],
+    nodes: [{ id: "done", type: "end", config: {} }],
+    edges: [],
+  };
+  const created = await call("POST", "/api/signals", { slug: "subjects", name: "Subjects", definition, settings: { subjects: ["one"], perDay: 1, tz: "UTC" }, ...OWNER });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const id = created.body.signal.id as string;
+
+  // A value the schema refuses is refused here, not at publish.
+  const bad = await call("POST", `/api/signals/${id}/settings`, { settings: { subjects: "one" } });
+  assert.equal(bad.status, 422, "subjects must be a list");
+  assert.equal((await call("GET", `/api/signals/${id}`)).body.signal.settings.subjects[0], "one", "the refused write changed nothing");
+
+  // dryRun parses without writing.
+  const dry = await call("POST", `/api/signals/${id}/settings`, { settings: { subjects: ["a", "b"] }, dryRun: true });
+  assert.equal(dry.status, 200, JSON.stringify(dry.body));
+  assert.equal((await call("GET", `/api/signals/${id}`)).body.signal.settings.subjects[0], "one", "a dry run wrote nothing");
+
+  const saved = await call("POST", `/api/signals/${id}/settings`, { settings: { subjects: ["a", "b"], perDay: 2, tz: "UTC" } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.deepEqual(saved.body.signal.settings.subjects, ["a", "b"]);
+
+  // Saving alone makes no version; publishing does, and it carries the settings.
+  const before = await call("GET", `/api/signals/${id}`);
+  assert.equal(before.body.versions.length, 0, "saving is not publishing");
+  const published = await call("POST", `/api/signals/${id}/settings`, { settings: { subjects: ["c"], perDay: 3, tz: "UTC" }, publish: true, note: "subjects" });
+  assert.equal(published.status, 200, JSON.stringify(published.body));
+  assert.equal(published.body.version.version, 1);
+  const after = await call("GET", `/api/signals/${id}`);
+  assert.deepEqual(after.body.liveSettings.subjects, ["c"], "the version carries the settings a run reads");
 });

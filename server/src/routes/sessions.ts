@@ -4,8 +4,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Hono } from "hono";
 import { z } from "zod";
-import { enhancePrompt } from "../enhance.js";
-import { streamFormBuilder } from "../ai.js";
+import { callHelper } from "../helpers/call.js";
 import { getAgent, profileHasAgent } from "../registry.js";
 import { defaultProfileFor, getProfile, profileSupports, resolveProfileAgent } from "../profiles.js";
 import { mcpServers, personas } from "../library.js";
@@ -899,48 +898,15 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
   );
 
   /* Rewrite the composer's draft into a sharper prompt, using the thread's own
-     profile credentials through the AI SDK (`enhance.ts`). Not a turn: nothing
-     is journaled, queued or sent to the agent — the box is replaced, unsent,
-     and the user edits or sends the rewrite. The model is the thread's current
-     one, falling back to the profile's default (`enhancePrompt` resolves it);
-     `profileId` overrides the thread's profile when the picker chose another
-     provider for the rewrite. */
+     profile credentials (the `prompt-rewrite` helper, `helpers/drafts.ts`).
+     Not a turn: nothing is journaled, queued or sent to the agent — the box is
+     replaced, unsent, and the user edits or sends the rewrite. The model is the
+     thread's current one, falling back to the profile's default; `profileId`
+     overrides the thread's profile when the picker chose another provider. */
   const EnhanceSchema = z.object({
     text: z.string(),
     model: z.string().optional(),
     profileId: z.string().optional(),
-  });
-
-  const FormBuilderSchema = z.object({
-    profileId: z.string().min(1),
-    model: z.string().optional(),
-    schema: z.record(z.string(), z.unknown()),
-    value: z.record(z.string(), z.unknown()),
-    messages: z.array(z.unknown()).min(1).max(40),
-  });
-
-  app.post("/api/form-builder", async (c) => {
-    const parsed = FormBuilderSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) return c.json({ error: "profileId, schema, value, and messages are required" }, 400);
-    if (JSON.stringify(parsed.data.schema).length > 32_000) {
-      return c.json({ error: "form schema is too large" }, 413);
-    }
-    if (JSON.stringify(parsed.data.messages).length > 64_000) {
-      return c.json({ error: "chat history is too large" }, 413);
-    }
-    const profile = await getProfile(parsed.data.profileId);
-    if (!profile) return c.json({ error: "unknown profile" }, 404);
-    if (!await profileHasAgent(profile)) return c.json({ error: "profile has no supported agent" }, 409);
-
-    const result = await streamFormBuilder({
-      profile,
-      model: parsed.data.model,
-      messages: parsed.data.messages as import("ai").UIMessage[],
-      schema: parsed.data.schema as import("ai").JSONSchema7,
-      value: parsed.data.value,
-      signal: c.req.raw.signal,
-    });
-    return result.toUIMessageStreamResponse();
   });
 
   app.post("/api/sessions/:id/enhance", async (c) => {
@@ -955,11 +921,13 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
     if (!profileSupports(profile, agentId) || !await getAgent(agentId)) {
       return c.json({ error: "unknown agent for this profile" }, 404);
     }
-    const enhanced = await enhancePrompt(profile, {
-      text: parsed.data.text,
+    const answer = await callHelper("prompt-rewrite", { text: parsed.data.text }, {
+      scope: `project:${session.projectId}`,
+      profileId: profile.id,
       model: parsed.data.model || session.model || undefined,
+      signal: c.req.raw.signal,
     });
-    return c.json({ enhanced });
+    return c.json({ enhanced: answer.text, helperSessionId: answer.sessionId });
   });
 
   /* A `!` line from the composer: run it against the thread's project and put
@@ -1086,11 +1054,12 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
     if (!await profileHasAgent(profile)) {
       return c.json({ error: "unknown agent for this profile" }, 404);
     }
-    const enhanced = await enhancePrompt(profile, {
-      text: parsed.data.text,
+    const answer = await callHelper(parsed.data.kind === "task" ? "task-description" : "prompt-rewrite", { text: parsed.data.text }, {
+      scope: "",
+      profileId: profile.id,
       model: parsed.data.model || undefined,
-      kind: parsed.data.kind,
+      signal: c.req.raw.signal,
     });
-    return c.json({ enhanced });
+    return c.json({ enhanced: answer.text, helperSessionId: answer.sessionId });
   });
 }

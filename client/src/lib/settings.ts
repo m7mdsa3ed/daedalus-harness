@@ -982,8 +982,8 @@ export interface ModelOption {
 
 /** The kinds a profile's catalogue can hold — one column, so the wire is not
     guessed from an id. */
-export type ModelKind = "chat" | "decision" | "completion"
-export type ModelWire = "systemone" | "systemone-gateway" | "gemini" | "openai-completions"
+export type ModelKind = "chat" | "decision" | "completion" | "transcription"
+export type ModelWire = "systemone" | "systemone-gateway" | "gemini" | "openai-completions" | "openai-transcriptions"
 
 /** The models of the kinds a surface accepts. Absent `kind` is a chat model, so
     an entry from before kinds existed reads as what it always was. */

@@ -60,7 +60,7 @@ export function RailListHeader({
 }) {
   const navigate = useNavigate()
   return (
-    <div data-drag-region className="flex h-[var(--app-header-row-h)] min-w-0 items-center gap-2 pl-2">
+    <div data-drag-region className="flex h-[var(--app-header-row-h)] min-w-0 items-center gap-2 pl-3">
       {/* The initial is 0.55em of its parent's size (entity-icon.tsx). */}
       {project && (
         <span className="shrink-0 text-xl leading-none">

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Notification, shell, nativeTheme, ipcMain, clipboard, globalShortcut, desktopCapturer } = require("electron")
+const { app, BrowserWindow, Menu, Notification, shell, nativeTheme, ipcMain, clipboard, globalShortcut, desktopCapturer, dialog } = require("electron")
 const path = require("node:path")
 const fs = require("node:fs")
 const http = require("node:http")
@@ -104,6 +104,56 @@ ipcMain.handle("set-window-translucent", (_event, value) => {
     return { ok: true }
   } catch (error) {
     return { ok: false, error: `Could not save window transparency: ${error?.message ?? error}` }
+  }
+})
+
+/* ── Where the client comes from ──
+   "bundled" serves the dist/ packed into this build (startStaticServer) and is
+   kept current by electron-updater; "remote" loads a deployed web client by URL,
+   so it is as new as that deployment and the updater has nothing to do for it.
+   Read at launch like the window material, so a change needs a restart. The
+   origin is the storage key, so each source keeps its own servers and settings.
+   A remote that will not load falls back to the bundled client and says so —
+   otherwise a dead URL would leave no window to change the setting from. */
+const clientSourceFile = () => path.join(app.getPath("userData"), "client-source.json")
+const isHttpUrl = (value) => {
+  try {
+    const url = new URL(String(value))
+    return url.protocol === "http:" || url.protocol === "https:"
+  } catch {
+    return false
+  }
+}
+let activeClientSource
+function loadClientSource() {
+  if (activeClientSource) return activeClientSource
+  try {
+    const raw = JSON.parse(fs.readFileSync(clientSourceFile(), "utf8"))
+    const url = typeof raw?.url === "string" ? raw.url.trim() : ""
+    activeClientSource = { mode: raw?.mode === "remote" && isHttpUrl(url) ? "remote" : "bundled", url }
+  } catch {
+    activeClientSource = { mode: "bundled", url: "" }
+  }
+  return activeClientSource
+}
+/* What this run actually loaded: a saved source only takes effect on the next
+   launch, and a remote that failed ran bundled. */
+let runningClientSource = { mode: "bundled", url: "", error: "" }
+ipcMain.on("client-source-sync", (event) => {
+  event.returnValue = runningClientSource.mode
+})
+ipcMain.handle("get-client-source", () => ({ saved: loadClientSource(), running: runningClientSource, dev: !!DEV_URL }))
+ipcMain.handle("set-client-source", (_event, value) => {
+  const mode = value?.mode === "remote" ? "remote" : "bundled"
+  const url = typeof value?.url === "string" ? value.url.trim() : ""
+  if (mode === "remote" && !isHttpUrl(url)) return { ok: false, error: "Enter an http:// or https:// URL." }
+  try {
+    const next = { mode, url }
+    fs.writeFileSync(clientSourceFile(), JSON.stringify(next))
+    activeClientSource = next
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: `Could not save the client source: ${error?.message ?? error}` }
   }
 })
 
@@ -355,7 +405,9 @@ ipcMain.on("update-active-sync", (event) => {
   event.returnValue = app.isPackaged && !DEV_URL
 })
 
-/** Check now and every six hours; once per run, whatever reopens the window. */
+/** Check now and every six hours; once per run, whatever reopens the window.
+    Only for the bundled client: a remote one is updated by its deployment, and
+    the shell itself is still a "Check for updates" away in Settings. */
 function startUpdateChecks() {
   if (updateTimer || !getUpdater()) return
   const check = () => void getUpdater().checkForUpdatesAndNotify().catch(logUpdateError)
@@ -750,9 +802,28 @@ async function createWindow() {
     // deployed client — same door, different intent.
     if (/^https?:\/\/(localhost|127\.0\.0\.1)/.test(DEV_URL)) win.webContents.openDevTools({ mode: "detach" })
   } else {
+    const source = loadClientSource()
     // Once per run: a window reopened on macOS must land on the same origin.
+    if (source.mode === "remote" && runningClientSource.mode !== "fallback") {
+      try {
+        await win.loadURL(source.url)
+        runningClientSource = { mode: "remote", url: source.url, error: "" }
+        return
+      } catch (error) {
+        const reason = error?.message ?? String(error)
+        console.error(`[daedalus] client URL ${source.url} failed to load: ${reason}`)
+        runningClientSource = { mode: "fallback", url: source.url, error: reason }
+        void dialog.showMessageBox(win, {
+          type: "warning",
+          title: "Daedalus",
+          message: "The client URL could not be loaded",
+          detail: `${source.url}\n${reason}\n\nOpened the bundled client instead. Change the source in Settings › General.`,
+        })
+      }
+    }
     server ??= await startStaticServer(path.join(app.getAppPath(), "dist"))
     await win.loadURL(`http://127.0.0.1:${server.port}/`)
+    if (runningClientSource.mode !== "fallback") runningClientSource = { mode: "bundled", url: "", error: "" }
     startUpdateChecks()
   }
 }

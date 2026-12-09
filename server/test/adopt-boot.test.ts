@@ -105,7 +105,7 @@ writeJson(join(dataDir, "agents.json"), [
 ]);
 
 const { SessionManager } = await import("../src/sessions.js");
-const { agentProcesses, db } = await import("../src/db/index.js");
+const { agentProcesses, db, sessionTurnChanges } = await import("../src/db/index.js");
 const { seedAgents } = await import("../src/registry.js");
 const { sandbox } = await import("../src/sandbox/index.js");
 const { adoptAgents } = await import("../src/adopt-boot.js");
@@ -235,6 +235,7 @@ const reboot = async (prev: InstanceType<typeof SessionManager>, whileDown?: () 
   await whileDown?.();
   const next = new SessionManager({}, 60);
   await next.ready;
+  await next.turnChanges.closeOrphans(); // what boot does before adoption (index.ts)
   const a = await adoptAgents(sandbox, next);
   assert.equal(a.adopted, 1);
   await a.bind();
@@ -297,9 +298,14 @@ assert.equal(liveOf(fifth).bridge.modes?.currentModeId, "plan", "the bridge is r
 assert.deepEqual(liveOf(fifth).bridge.configOptions.map((o) => o.id), ["tone"], "…with the options the agent offered");
 assert.equal(count("session/set_mode"), 1, "…and nothing is re-applied to a session that never lost it");
 assert.equal(ws5.of("caught_up")[0].promptActive, true, "the turn is still open after the restart");
+// Boot closes every open file-change row before it knows what survived; an adopted turn's is opened again.
+const openTurnId = ws5.of("turn_started").at(-1)!.turnId;
+const changeRow = async () => (await db.select().from(sessionTurnChanges).where(eq(sessionTurnChanges.turnId, openTurnId)))[0];
+await waitFor(async () => (await changeRow())?.endedAt === null, "the adopted turn's file-change row to be open again");
 assert.equal(ws5.of("turn_ended").length, 5);
 writeFileSync(gatePath, "open");
 await waitFor(() => ws5.of("turn_ended").length === 6, "the adopted turn to finish by itself");
+await waitFor(async () => typeof (await changeRow())?.endedAt === "number", "its file-change row to close when the turn really ends");
 assert.equal(echoes(ws5, "echo:slow"), 2, "…with the answer the agent was still working on");
 
 // ---- a row that saved no session (an older server's) is still bound, by re-opening ----
@@ -314,8 +320,22 @@ assert.equal(count("cancelled"), 1, "(re-opening is what ends a turn on a runtim
 await waitFor(() => ws6.of("turn_ended").length === 7, "the re-opened turn to end");
 await waitFor(async () => (await savedSessions()).length === 1, "the row to name the session again, so the next restart attaches");
 
+// ---- an idle thread keeps its process across a restart ----
+const { next: seventh, ws: ws7 } = await reboot(sixth);
+const live7 = liveOf(seventh) as unknown as typeof live;
+assert.equal(live7.exited, false, "a thread with no turn running is bound to the process that kept running");
+assert.equal(ws7.of("attached")[0].archived, false);
+assert.equal(live7.proc!.id, hostId);
+assert.equal((await sandbox.list()).some((i) => i.id === hostId), true, "…so its host is not ended at boot");
+assert.equal(reopens(), 1, "…and it is attached, not re-opened");
+send(ws7, { id: 1, cmd: "prompt", text: "after idle" });
+await waitFor(() => ws7.of("turn_ended").length === 8, "a turn on the process that stayed up");
+assert.equal(echoes(ws7, "echo:after idle"), 1);
+assert.equal(reopens(), 1, "the next message costs no session/load");
+assert.equal(count("initialize"), 1, "…and no new process");
+
 // ---- explicit retire still kills ----
-sixth.retire(live6);
+seventh.retire(live7);
 await waitFor(async () => !(await sandbox.list()).some((i) => i.id === hostId), "the host to end after a retire");
 await waitFor(async () => !(await db.select().from(agentProcesses).where(eq(agentProcesses.hostId, hostId))).length, "its row to go");
 
@@ -331,7 +351,7 @@ await waitFor(async () => !(await db.select().from(agentProcesses).where(eq(agen
     id: fakeId, pid: 1, running: true, lossy: false, offset: 0, exited: new Promise(() => {}),
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {}, detach() {},
   });
-  const fakeSb = { list: async () => [{ id: fakeId }], attach: async () => h, spawn: async () => h } as never;
+  const fakeSb = { durable: true, list: async () => [{ id: fakeId }], attach: async () => h, spawn: async () => h } as never;
   const released: string[] = [];
   const mgr = {
     claimForAdopt: (acpSessionId: string) => ({ sessionId: acpSessionId, acpSessionId, release: () => void released.push(acpSessionId) }),
@@ -344,6 +364,21 @@ await waitFor(async () => !(await db.select().from(agentProcesses).where(eq(agen
   assert.equal(r.adopted, 1);
   await r.bind();
   assert.deepEqual([...new Set(released)].sort(), ["sA", "sB"], "every claim is released even when adoptTurn throws");
+}
+
+// ---- a server whose sandbox cannot see hosts leaves every row alone ----
+{
+  /* A second server under `direct` on the same database (a dev instance, a route
+     test): its `list()` is empty by construction, and reconciling on it dropped
+     the rows of agents another server was still running. */
+  const { DirectSandbox } = await import("../src/sandbox/direct.js");
+  const other = "someone-elses-host";
+  await saveProcessState({ hostId: other, poolKey: null, agentId: "stub", initResult: row.initResult, nextRequestId: 0, offset: 0, prompts: [] });
+  const r = await adoptAgents(new DirectSandbox(), second);
+  assert.equal(r.adopted, 0);
+  await r.bind();
+  assert.ok((await loadProcessStates()).some((s) => s.hostId === other), "its boot does not drop the row of a host it cannot see");
+  await db.delete(agentProcesses).where(eq(agentProcesses.hostId, other));
 }
 
 for (const i of await sandbox.list()) await (await sandbox.attach(i.id, 0)).kill();

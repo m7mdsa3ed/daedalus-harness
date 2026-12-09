@@ -86,6 +86,11 @@ export const FEATURES = [
       `GET/PUT /api/decision/project` are its thresholds; `handPicked` may name
       `project`, and `config.classifyProject: false` turns it off. */
   "projectSuggest",
+  /** `GET/PUT /api/decision/routing`: each first-message question (`persona`,
+      `model`, `project`) may name its own decision model — null is auto, the
+      decision lane's — and `combine` says whether questions on the same model
+      share one call (default) or are asked one per call. */
+  "decisionRouting",
   /** `AgentStatus.auth`: the agent's own answer to ACP `auth/status` (an
       `AuthState` and the accounts it holds, display only), read by the status
       probe when `initialize` advertises `agentCapabilities.auth.status`. The
@@ -143,6 +148,10 @@ export const FEATURES = [
       desktop app claims a project's browser for its native view, and the
       `/cdp` relay sends agents there while the claim holds. */
   "browserNative",
+  /** `{t:"claim", state:"held"|"waiting", sessions?}` on the host socket and
+      the host's `{t:"take"}`: a claim made while an agent is mid-turn on the
+      project's browser waits for that turn instead of moving the agent. */
+  "browserClaimDefer",
   /** Stored web-search backends: `GET/POST /api/search-providers`,
       `PUT/DELETE /api/search-providers/:id`, `…/:id/check` and
       `/api/search-providers/kinds`, plus `searchProviders` in a backup
@@ -150,6 +159,13 @@ export const FEATURES = [
       MCP tools, their names and their env contract are unchanged, so a client
       without this name simply has no page to configure them on. */
   "searchProviders",
+  /** The transcription side lane: `kind: "transcription"` / wire
+      `openai-transcriptions` on a profile's models, the lane's choice on
+      `GET/PUT/DELETE /api/transcription`, and its call `POST /api/transcribe`
+      (raw audio body, `?language=`, `?profileId=&model=` for a candidate)
+      plus `POST /api/transcribe/check`. A client without it keeps the
+      browser's own recogniser as the only voice note. */
+  "transcription",
   /** The Signals engine (`signals/`): `/api/signals/*` (definitions, runs,
       asks, events, resources, notifications), the `/sg/<signal>/<trigger>`
       webhook door, the `signals_*` harness ops and the `signals` invalidate

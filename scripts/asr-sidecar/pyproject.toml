@@ -1,0 +1,31 @@
+[project]
+name = "asr-sidecar"
+version = "0.1.0"
+description = "A local OpenAI-shaped /v1/audio/transcriptions server around Cohere Transcribe 2 (Nano), for testing the harness's transcription lane without a GPU."
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  # The model's code is on transformers' main branch until its next release; pinned
+  # to a commit as a tarball (a full git clone of transformers is slow).
+  "transformers[audio] @ https://github.com/huggingface/transformers/archive/ed2cd1f4febbf842ab523a646d592fc749d51143.tar.gz",
+  "torch>=2.4",
+  # The processor imports torchaudio (forced alignment); it must be the CPU
+  # build that matches torch, or its native library fails to load.
+  "torchaudio>=2.4",
+  "fastapi>=0.115",
+  "uvicorn>=0.30",
+  "python-multipart>=0.0.9",
+]
+
+# CPU wheels only: the default index ships CUDA builds, gigabytes this host
+# (WSL2, no NVIDIA device) cannot use.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+torchaudio = [{ index = "pytorch-cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv]
+package = false

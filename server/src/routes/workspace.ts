@@ -1,7 +1,7 @@
 import type { Hono } from "hono";
 import { stream } from "hono/streaming";
 import { z } from "zod";
-import { enhancePrompt } from "../enhance.js";
+import { callHelper } from "../helpers/call.js";
 import { HttpError } from "../http-error.js";
 import { profileHasAgent } from "../registry.js";
 import { getProfile } from "../profiles.js";
@@ -408,10 +408,11 @@ export function workspaceRoutes(app: Hono): void {
         kind,
         parsed.data.draft,
       );
-      const answer = await enhancePrompt(profile, {
-        text: prompt,
+      const { text: answer, sessionId: helperSessionId } = await callHelper(kind === "branch" ? "branch-name" : "commit-message", { text: prompt }, {
+        scope: `project:${c.req.param("projectId")}`,
+        profileId: profile.id,
         model: parsed.data.model || undefined,
-        kind,
+        signal: c.req.raw.signal,
       });
       /* A branch name is handed to `checkout -b` as typed, so the one thing a
          chatty model can add — a code fence, quotes, a trailing sentence — is
@@ -422,7 +423,7 @@ export function workspaceRoutes(app: Hono): void {
         kind === "branch"
           ? (answer.split("\n").find((line) => line.trim()) ?? "").trim().replace(/^[`'"]+|[`'"]+$/g, "")
           : answer;
-      return { message, files: files.length, staged };
+      return { message, files: files.length, staged, helperSessionId };
     });
   });
 
@@ -446,20 +447,17 @@ export function workspaceRoutes(app: Hono): void {
     return workspace(c, async () => {
       const { prompt, files } = await git.commitMessagePrompt(c.req.param("projectId"), parsed.data.repo, "plan");
       if (files.length === 0) throw new HttpError("nothing to commit", 400);
-      const answer = await enhancePrompt(profile, {
-        text: prompt,
+      const answer = await callHelper("commit-plan", { text: prompt }, {
+        scope: `project:${c.req.param("projectId")}`,
+        profileId: profile.id,
         model: parsed.data.model || undefined,
-        kind: "plan",
+        signal: c.req.raw.signal,
       });
-      /* A model that fences its JSON anyway is the one repair; anything that
-         still does not parse is the model's failure, said as one. */
-      const json = answer.replace(/^\s*```(?:json)?\s*/i, "").replace(/\s*```\s*$/, "");
-      let plan: z.infer<typeof PlanAnswerSchema>;
-      try {
-        plan = PlanAnswerSchema.parse(JSON.parse(json));
-      } catch {
-        throw new HttpError("the commit plan came back in a shape that could not be read", 502);
-      }
+      /* Structured output already holds the answer to the schema; this parse
+         is the type, and a shape it still refuses is the model's failure. */
+      const checked = PlanAnswerSchema.safeParse(answer.object);
+      if (!checked.success) throw new HttpError("the commit plan came back in a shape that could not be read", 502);
+      const plan = checked.data;
       /* What the model left out is said, not dropped: the panel shows those
          files as staying uncommitted so the reader can move them in. */
       const planned = new Set(plan.commits.flatMap((commit) => commit.paths));
@@ -469,6 +467,7 @@ export function workspaceRoutes(app: Hono): void {
           .filter((commit) => commit.message && commit.paths.length > 0),
         files,
         unplanned: files.filter((path) => !planned.has(path)),
+        helperSessionId: answer.sessionId,
       };
     });
   });

@@ -33,10 +33,12 @@ function useTargets(node: WorkflowNode): { title: string; targets: Target[] } | 
     return { title: `Who hears ${event}`, targets }
   }
   if (node.type === "subflow") {
-    const slug = node.config?.workflow
-    if (typeof slug !== "string" || !slug) return null
-    const wf = catalog.workflows.find((w) => w.slug === slug)
-    return { title: "Runs workflow", targets: [{ slug, name: wf?.name ?? slug, id: wf?.id, how: wf ? "as a subflow" : "not found", self: slug === current }] }
+    const ref = node.config?.signal
+    if (typeof ref !== "string" || !ref || ref.startsWith("=")) return null
+    // By slug or by id: the runtime takes either (resolveSignal).
+    const wf = catalog.workflows.find((w) => w.slug === ref) ?? catalog.workflows.find((w) => w.id === ref)
+    const slug = wf?.slug ?? ref
+    return { title: "Runs workflow", targets: [{ slug, name: wf?.name ?? ref, id: wf?.id, how: wf ? "as a subflow" : "not found", self: slug === current }] }
   }
   return null
 }

@@ -43,8 +43,11 @@ type UpdateEvent = Extract<ThreadEvent, { ev: "update" }>;
 /** The slice of the session manager a step drives. */
 export type StepManager = Pick<
   SessionManager,
-  "create" | "respawn" | "get" | "prompt" | "subscribe" | "whenTurnSettled" | "retire" | "emitOn"
+  "create" | "respawn" | "get" | "prompt" | "subscribe" | "whenTurnSettled" | "retire" | "emitOn" | "turnEnd" | "takeAdoptedTurn"
 >;
+
+/** A turn the step's agent kept running across a server restart (`SessionManager.adoptedTurn`). */
+type AdoptedTurn = NonNullable<ReturnType<StepManager["takeAdoptedTurn"]>>;
 
 /** Who an ask went to: drawn as `_meta.daedalus.ask` instead of `workflow`. */
 export interface AskInfo {
@@ -373,6 +376,7 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
     let output: unknown;
     let lastError = "";
     let resumedFromScratch = false;
+    let adopted: AdoptedTurn | null = null;
     for (;;) {
       await ctx.whenRunning();
       if (ctx.signal.aborted) throw new StepCancelled("cancelled");
@@ -408,6 +412,10 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
         announce(ctx, child, spec, name, rowName);
         unsubscribe = mirror(ctx, child, acc);
         await child.bridge!.ready;
+        /* The agent outlived the restart and is still on this step's prompt, or
+           finished it while the server was down: that turn IS this attempt.
+           Cancelling it to say "continue" threw away what a durable process is for. */
+        if (recovered && policy === "resume" && child.id === recovered.sessionId) adopted = ctx.manager.takeAdoptedTurn(child.id);
       } else if (attempt >= 2) {
         // Same thread, same conversation; a fallback model costs a respawn (a `session/load`).
         child = await reviveChild(ctx, child.id, fallbackModel);
@@ -434,8 +442,10 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
             : continuing && !resumedFromScratch
               ? `Continue where you left off and finish the task.${fence}`
               : body;
+      const surviving = adopted;
+      adopted = null; // one attempt only: a retry prompts like any other
       try {
-        output = await converse(ctx, child, first, spec, timeoutSec, acc);
+        output = await converse(ctx, child, first, spec, timeoutSec, acc, surviving);
         break;
       } catch (error) {
         if (error instanceof StepCancelled || error instanceof StepConfigError) throw error;
@@ -519,7 +529,11 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
     unsubscribe();
     if (child) {
       ctx.untrack(child);
-      ctx.manager.retire(child);
+      /* A shutdown leaves the child as it is. Under a durable sandbox its agent
+         keeps working and the next boot attaches to it; retiring it here killed
+         the host and dropped the row adoption finds it by. Under `direct` the
+         manager's own shutdown has already retired every thread. */
+      if (!ctx.detached()) ctx.manager.retire(child);
     }
   }
 }
@@ -722,7 +736,8 @@ type Settled =
   | { kind: "cancelled" };
 
 /** The first prompt and, for a JSON reply, at most one repair turn. Returns the
-    step's output: the prose, or the validated value. */
+    step's output: the prose, or the validated value. With `adopted`, the first
+    turn is one already running (or just finished) and `first` is not sent. */
 async function converse(
   ctx: StepContext,
   child: Session,
@@ -730,6 +745,7 @@ async function converse(
   spec: AgentSpec,
   timeoutSec: number | null,
   acc: { text: string; bytes: number },
+  adopted: AdoptedTurn | null = null,
 ): Promise<unknown> {
   let next = first;
   for (let turn = 1; ; turn += 1) {
@@ -738,7 +754,8 @@ async function converse(
     await ctx.whenRunning();
     acc.text = "";
     acc.bytes = 0;
-    const outcome = await promptAndWait(ctx, child, next, timeoutSec);
+    const outcome =
+      turn === 1 && adopted ? await awaitAdopted(ctx, child, adopted, timeoutSec, acc) : await promptAndWait(ctx, child, next, timeoutSec);
     if (outcome.kind === "cancelled") throw new StepCancelled("cancelled");
     if (outcome.kind === "timeout") throw new StepError(`timed out after ${timeoutSec}s`);
     if (outcome.error) throw new StepError(outcome.error.message);
@@ -817,6 +834,11 @@ async function promptAndWait(ctx: StepContext, child: Session, text: string, tim
   } finally {
     unlisten();
   }
+  return raceTurn(ctx, child, settled, timeoutSec);
+}
+
+/** A turn's settling, raced against the step's clock and the run's cancel. */
+async function raceTurn(ctx: StepContext, child: Session, settled: Promise<TurnOutcome>, timeoutSec: number | null): Promise<Settled> {
   let timer: { clear(): void } | undefined;
   let onAbort = NOOP;
   const result = await Promise.race<Settled>([
@@ -839,9 +861,31 @@ async function promptAndWait(ctx: StepContext, child: Session, text: string, tim
   ctx.signal.removeEventListener("abort", onAbort);
   if (result.kind !== "settled") {
     // The turn is still open in the child; ask it to stop before the retire that
-    // follows kills it, so its own log ends on a cancel, not a crash.
-    await child.bridge?.cancel().catch(NOOP);
+    // follows kills it, so its own log ends on a cancel, not a crash. Not for a
+    // shutdown: the turn is left running for the next boot to attach to.
+    if (!ctx.detached()) await child.bridge?.cancel().catch(NOOP);
     settled.catch(NOOP);
+  }
+  return result;
+}
+
+/** Wait out a turn the agent kept running across a restart instead of sending
+    anything. Its reply is read from the journal: what streamed before the
+    restart reached no subscriber of this process, so `acc` holds only the tail. */
+async function awaitAdopted(
+  ctx: StepContext,
+  child: Session,
+  adopted: AdoptedTurn,
+  timeoutSec: number | null,
+  acc: { text: string; bytes: number },
+): Promise<Settled> {
+  if (ctx.signal.aborted) return { kind: "cancelled" };
+  const result = await raceTurn(ctx, child, adopted.outcome, timeoutSec);
+  if (result.kind !== "settled" || result.error || result.interrupted) return result;
+  const end = await ctx.manager.turnEnd(child.id, adopted.turnId, ENGINE_LIMITS.outputBytes);
+  if (end) {
+    acc.text = end.text;
+    acc.bytes = Buffer.byteLength(end.text);
   }
   return result;
 }

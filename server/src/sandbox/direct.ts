@@ -53,6 +53,7 @@ class DirectHandle implements Handle {
 
 /** Today's behaviour: a plain child process of the server. */
 export class DirectSandbox implements Sandbox {
+  readonly durable = false;
   async spawn(spec: SpawnSpec): Promise<Handle> {
     return new DirectHandle(
       spawn(spec.command, spec.args, {

@@ -18,6 +18,14 @@ export type SignalTemplate = {
   setup: string[];
   definition: SignalDefinition;
   settings?: Record<string, unknown>;
+  /**
+   * Trigger ids whose secret install must ask for and store (the sender
+   * generates it — Zoom's webhook Secret Token, a GitHub webhook secret).
+   * The New signal dialog prompts for each listed trigger that is an hmac
+   * webhook; the value is supplied to the trigger's stored credential at
+   * install and never enters the definition. Absent: nothing is asked.
+   */
+  askSecrets?: string[];
 };
 
 export type TemplateCategory = "code" | "agents" | "board" | "ops" | "inbox";
@@ -52,6 +60,7 @@ const PR_REVIEW: SignalTemplate = {
     "**Set up**: publish, mint the trigger's HMAC secret, then add a GitHub webhook (content type JSON, events *Pull requests*) pointing at the trigger URL with that secret.",
   ].join("\n"),
   setup: ["A GitHub MCP server linked to the signal (or `gh` on the agent's PATH)", "A GitHub webhook with the trigger's HMAC secret"],
+  askSecrets: ["github"],
   definition: {
     schemaVersion: DEFINITION_SCHEMA_VERSION,
     triggers: [
@@ -59,6 +68,7 @@ const PR_REVIEW: SignalTemplate = {
         id: "github",
         type: "webhook",
         auth: "hmac",
+        secretPrompt: { label: "GitHub webhook secret", hint: "Any long random string you invent here — then paste the same value into the GitHub webhook's Secret field. Leave empty to mint one later on the Triggers tab." },
         subject: { type: "pr", id: "{{body.repository.full_name}}#{{body.pull_request.number}}" },
         input: "={ repo: body.repository.full_name, number: body.pull_request.number, title: body.pull_request.title, action: body.action, head: body.pull_request.head.sha }",
         onExisting: "signal",
@@ -129,6 +139,7 @@ const BUG_TRIAGE: SignalTemplate = {
     "**Set up**: publish, mint the trigger's HMAC secret, add a GitHub webhook for *Issues*. Pick a decision model in Settings > Models.",
   ].join("\n"),
   setup: ["A decision model (Settings > Models)", "A GitHub webhook for Issues with the trigger's HMAC secret"],
+  askSecrets: ["github"],
   definition: {
     schemaVersion: DEFINITION_SCHEMA_VERSION,
     triggers: [
@@ -136,6 +147,7 @@ const BUG_TRIAGE: SignalTemplate = {
         id: "github",
         type: "webhook",
         auth: "hmac",
+        secretPrompt: { label: "GitHub webhook secret", hint: "Any long random string you invent here — then paste the same value into the GitHub webhook's Secret field. Leave empty to mint one later on the Triggers tab." },
         subject: { type: "issue", id: "{{body.repository.full_name}}#{{body.issue.number}}" },
         input: "={ repo: body.repository.full_name, number: body.issue.number, title: body.issue.title, body: body.issue.body, action: body.action }",
         onExisting: "signal",
@@ -919,6 +931,7 @@ const PR_REVIEW_PANEL: SignalTemplate = {
   description: "Three passes on every PR: security, correctness, then one synthesised review posted on the PR.",
   details: "A GitHub pull request webhook starts the run. A security reviewer and a correctness reviewer each read the PR in a fresh thread, so neither anchors on the other; a lead reviewer merges their findings, drops duplicates and posts one review. Blocking findings notify you. Closing the PR cancels the run.\n\n**Set up**: publish, mint the trigger's HMAC secret, add a GitHub webhook for *Pull requests*. Set a different Agent/Profile on each reviewer step for a real second opinion.",
   setup: ["A GitHub MCP server linked to the signal (or `gh` on the agent's PATH)", "A GitHub webhook with the trigger's HMAC secret"],
+  askSecrets: ["github"],
   definition: {
     schemaVersion: D,
     triggers: [
@@ -926,6 +939,7 @@ const PR_REVIEW_PANEL: SignalTemplate = {
         id: "github",
         type: "webhook",
         auth: "hmac",
+        secretPrompt: { label: "GitHub webhook secret", hint: "Any long random string you invent here — then paste the same value into the GitHub webhook's Secret field. Leave empty to mint one later on the Triggers tab." },
         subject: { type: "pr", id: "{{body.repository.full_name}}#{{body.pull_request.number}}" },
         input: "={ repo: body.repository.full_name, number: body.pull_request.number, title: body.pull_request.title, action: body.action }",
         onExisting: "restart",
@@ -1340,6 +1354,436 @@ function withFailureHandling(t: SignalTemplate): SignalTemplate {
   return { ...t, definition: { ...def, nodes, edges, onFailure } };
 }
 
+/**
+ * One idea a day, three triggers, and the steps they can share.
+ *
+ * **Three triggers**, not one chain: X at 12:00, LinkedIn at 15:00, Facebook at
+ * 18:00, each with its own `jitterMinutes`, each starting its own run. A run
+ * that fails on one platform cannot take the other two with it, each is its own
+ * row in the Runs tab, and a server restart affects only the run that was live.
+ *
+ * **What they share is the head**: every trigger enters `day`, which computes
+ * the day's subject and angle once, and then `which` routes on the trigger's own
+ * id (`input`) to that platform's branch. So the three platform branches are
+ * three voices on one idea, with no duplicated compute.
+ *
+ * **The idea is derived, not stored.** A run cannot hand state to another run,
+ * and the counter store is numeric, so a random draw per run would put three
+ * unrelated subjects on one day. Instead both are a pure function of the local
+ * date — `floor(dayStart / 86400000)` indexes `settings.subjects`, and a second
+ * stride indexes `settings.angles` — so the 12:00, 15:00 and 18:00 runs
+ * independently compute the same pair. The trade is that the sequence is fixed
+ * by the calendar rather than shuffled; `settings.subjects` changes it, and a
+ * manual start of a specific platform still runs on the same day's idea.
+ *
+ * **Nothing is published.** Every branch ends in a pushed notification holding
+ * the draft, so the whole signal runs today with no credential and no account.
+ */
+const SOCIAL_DAILY_POST: SignalTemplate = {
+  slug: "social-daily-post",
+  name: "Daily social post",
+  category: "ops",
+  description: "Once a day per platform, at each platform's own hour, draft from a shared subject list and hand you each draft.",
+  details: [
+    "X at 12:00, LinkedIn at 15:00, Facebook at 18:00 by default, each with its own random window. The three share one idea for the day — computed, not drawn per run — and each drafts it in its own voice.",
+    "",
+    "**Handles**: a platform switched off ends before spending a turn; each trigger is an independent run, so one platform's failure is only that platform's; the day's subject and angle are the same in every run of that day.",
+    "",
+    "**Set up**: set `subjects`, `angles`, `subject`, `platformNames`, `tz` and the `platforms` switches on the signal's Settings page, and each trigger's hour in the builder. **Nothing is published anywhere**: every branch ends in a notification holding the draft.",
+  ].join("\n"),
+  setup: [
+    "Subjects, angles, a subject line, platform labels, a timezone and the `platforms` switches (Settings page)",
+    "Each trigger's hour (builder)",
+    "Nothing else: a branch without credentials still runs and still drafts",
+  ],
+  settings: {
+    subjects: [
+      "a lesson learned this week",
+      "a tool worth trying",
+      "a mistake worth sharing",
+      "a pattern worth naming",
+    ],
+    angles: [
+      "Open on the concrete detail — the number, the command, the error — not the conclusion.",
+      "Open on what you got wrong, then what fixed it.",
+      "Say the thing flatly in one line, then spend the rest earning it.",
+      "Name the obvious approach, then say why this one beat it.",
+      "Answer the question people actually ask about this.",
+      "Start from the moment it broke.",
+    ],
+    subject: "One concrete thing you learned or did.",
+    tz: "Africa/Cairo",
+    platformNames: {
+      x: "X, where the limit is 280 characters and terse wins",
+      linkedin: "LinkedIn, where people read a paragraph or two and respond to specifics",
+      facebook: "a Facebook Page, where the voice is warmer and more conversational",
+    },
+    platforms: { x: true, linkedin: false, facebook: false },
+  },
+  definition: {
+    schemaVersion: D,
+    settingsSchema: {
+      type: "object",
+      properties: {
+        subjects: { type: "array", items: { type: "string" }, description: "What a day's post may be about; the day picks one, the same for every platform." },
+        angles: { type: "array", items: { type: "string" }, description: "How the post may open; the day picks one too, on its own stride." },
+        subject: { type: "string", description: "The instruction given to every platform with the day's subject." },
+        platformNames: {
+          type: "object",
+          description: "What each platform is called in the words the model sees.",
+          properties: {
+            x: { type: "string", description: "e.g. X: 280 characters, terse." },
+            linkedin: { type: "string", description: "e.g. LinkedIn: a paragraph or two." },
+            facebook: { type: "string", description: "e.g. a Facebook Page: warmer, conversational." },
+          },
+        },
+        tz: { type: "string", description: "IANA timezone the day is read in, e.g. Africa/Cairo. Also the triggers' timezone." },
+        platforms: {
+          type: "object",
+          description: "Which platforms draft. Off is a branch that ends before spending a turn.",
+          properties: {
+            x: { type: "boolean", description: "Draft for X." },
+            linkedin: { type: "boolean", description: "Draft for LinkedIn." },
+            facebook: { type: "boolean", description: "Draft for a Facebook Page." },
+          },
+        },
+      },
+      required: ["subjects", "subject"],
+    },
+    triggers: [
+      { id: "x", type: "schedule", cron: "0 12 * * *", tz: "=settings.tz", catchup: "none", jitterMinutes: 120, entry: "day", input: "x" },
+      { id: "linkedin", type: "schedule", cron: "0 15 * * *", tz: "=settings.tz", catchup: "none", jitterMinutes: 120, entry: "day", input: "linkedin" },
+      { id: "facebook", type: "schedule", cron: "0 18 * * *", tz: "=settings.tz", catchup: "none", jitterMinutes: 120, entry: "day", input: "facebook" },
+    ],
+    nodes: [
+      {
+        id: "day",
+        type: "compute",
+        name: "The day's idea",
+        notes: "Shared by every platform: drawn from the local date, not from a random walk, so the 12:00, 15:00 and 18:00 runs independently arrive at the same subject and angle without sharing any state.",
+        config: {
+          value: {
+            subject: "=at(settings.subjects, floor(toMs(fromLocal(localDate(now(), settings.tz), \"00:00\", settings.tz)) / 86400000) % len(settings.subjects))",
+            angle: "=at(settings.angles, (floor(toMs(fromLocal(localDate(now(), settings.tz), \"00:00\", settings.tz)) / 86400000) * 7 + 3) % len(settings.angles))",
+          },
+        },
+      },
+      {
+        id: "which",
+        type: "switch",
+        name: "Which platform fired",
+        notes: "Each trigger carries its own id as the run's input, so one shared head reaches three independent branches.",
+        config: { value: "=input", cases: [{ port: "x", equals: "x" }, { port: "linkedin", equals: "linkedin" }, { port: "facebook", equals: "facebook" }] },
+      },
+      {
+        id: "x-on",
+        type: "if",
+        name: "Post to X?",
+        notes: "settings.platforms.x switches this branch. Off ends the run before spending an agent turn.",
+        config: { condition: "=settings.platforms.x" },
+      },
+      {
+        id: "x-write",
+        type: "agent.run",
+        name: "Write for X",
+        notes: "Writes from the day's shared idea and publishes nothing. Read only, so the branch runs today with no credential.",
+        config: {
+          thread: "run",
+          prompt: [
+            "You are not summarising, announcing or recommending. You are one person telling another something they will use. Write it the way you would say it out loud to a colleague who asked.",
+            "",
+            "Write it for {{platform}} specifically: its length, its rhythm, who reads it there.",
+            "",
+            "The voice:",
+            "- Start in the middle of the thing. The first sentence is the fact, the number, the mistake, the command — not a lead-in to it.",
+            "- Short sentences. One idea each. Vary the length; a three-word sentence after two long ones is how speech works.",
+            "- Concrete nouns and real specifics: the flag, the file, the time it cost, the error it printed. If you cannot name it, you do not know it well enough to write it.",
+            "- State what happened and what you did. No enthusiasm adverbs: no \"powerful\", \"seamless\", \"game-changer\", \"unlock\", \"leverage\", \"delve\", \"crucial\", \"robust\".",
+            "- No rhetorical scaffolding: no \"Here is the thing\", \"Let us be honest\", \"Here is the kicker\", \"Plot twist\", \"Spoiler:\", \"Let that sink in\", \"Read that again\".",
+            "- No list-like rhythm in prose unless the subject genuinely is a sequence.",
+            "- No closing sentence that repeats what you just said, and no engagement bait (\"Thoughts?\", \"Agree?\", \"Who else?\").",
+            "- Do not ask a question just to invite replies.",
+            "- No emoji, no hashtags, at most one exclamation mark in the whole post.",
+            "",
+            "Read the angle as the shape of the opening, not a template to fill in. If it does not suit what you have to say, follow it loosely.",
+            "",
+            "Within the platform's limit, and shorter is better. If you can cut a sentence without losing the fact, cut it.",
+            "",
+            "Then read your own draft once and answer honestly: does every sentence carry information, and would a person skim past it? If a sentence is there to sound good, delete it.",
+            "",
+            "**Write only.** Do not publish, schedule, send, reply, like or follow anything, and do not call any tool that does: whatever tools you have, this task ends with the text.",
+            "",
+            "Answer with the post's text, and one plain sentence naming the fact you would want a reader to take away.",
+          ].join("\n"),
+          context: "={ platform: settings.platformNames.x, subject: nodes.day.subject, angle: nodes.day.angle, instruction: settings.subject }",
+          schema: { type: "object", properties: { text: { type: "string" }, why: { type: "string" } }, required: ["text"] },
+        },
+      },
+      {
+        id: "x-draft",
+        type: "notify",
+        name: "Hand you the X draft",
+        notes: "The branch's output until its credentials exist and a Post step is wired. Pushes to devices.",
+        config: { level: "info", title: "X: today's draft", body: "{{nodes[\"x-write\"].object.text}}", push: true },
+      },
+      { id: "x-end", type: "end", name: "X lane off", notes: "This platform is switched off; the others are unaffected.", config: { status: "completed" } },
+      {
+        id: "linkedin-on",
+        type: "if",
+        name: "Post to LinkedIn?",
+        notes: "settings.platforms.linkedin switches this branch. Off ends the run before spending an agent turn.",
+        config: { condition: "=settings.platforms.linkedin" },
+      },
+      {
+        id: "linkedin-write",
+        type: "agent.run",
+        name: "Write for LinkedIn",
+        notes: "Writes from the day's shared idea and publishes nothing. Read only, so the branch runs today with no credential.",
+        config: {
+          thread: "run",
+          prompt: [
+            "You are not summarising, announcing or recommending. You are one person telling another something they will use. Write it the way you would say it out loud to a colleague who asked.",
+            "",
+            "Write it for {{platform}} specifically: its length, its rhythm, who reads it there.",
+            "",
+            "The voice:",
+            "- Start in the middle of the thing. The first sentence is the fact, the number, the mistake, the command — not a lead-in to it.",
+            "- Short sentences. One idea each. Vary the length; a three-word sentence after two long ones is how speech works.",
+            "- Concrete nouns and real specifics: the flag, the file, the time it cost, the error it printed. If you cannot name it, you do not know it well enough to write it.",
+            "- State what happened and what you did. No enthusiasm adverbs: no \"powerful\", \"seamless\", \"game-changer\", \"unlock\", \"leverage\", \"delve\", \"crucial\", \"robust\".",
+            "- No rhetorical scaffolding: no \"Here is the thing\", \"Let us be honest\", \"Here is the kicker\", \"Plot twist\", \"Spoiler:\", \"Let that sink in\", \"Read that again\".",
+            "- No list-like rhythm in prose unless the subject genuinely is a sequence.",
+            "- No closing sentence that repeats what you just said, and no engagement bait (\"Thoughts?\", \"Agree?\", \"Who else?\").",
+            "- Do not ask a question just to invite replies.",
+            "- No emoji, no hashtags, at most one exclamation mark in the whole post.",
+            "",
+            "Read the angle as the shape of the opening, not a template to fill in. If it does not suit what you have to say, follow it loosely.",
+            "",
+            "Within the platform's limit, and shorter is better. If you can cut a sentence without losing the fact, cut it.",
+            "",
+            "Then read your own draft once and answer honestly: does every sentence carry information, and would a person skim past it? If a sentence is there to sound good, delete it.",
+            "",
+            "**Write only.** Do not publish, schedule, send, reply, like or follow anything, and do not call any tool that does: whatever tools you have, this task ends with the text.",
+            "",
+            "Answer with the post's text, and one plain sentence naming the fact you would want a reader to take away.",
+          ].join("\n"),
+          context: "={ platform: settings.platformNames.linkedin, subject: nodes.day.subject, angle: nodes.day.angle, instruction: settings.subject }",
+          schema: { type: "object", properties: { text: { type: "string" }, why: { type: "string" } }, required: ["text"] },
+        },
+      },
+      {
+        id: "linkedin-draft",
+        type: "notify",
+        name: "Hand you the LinkedIn draft",
+        notes: "The branch's output until its credentials exist and a Post step is wired. Pushes to devices.",
+        config: { level: "info", title: "LinkedIn: today's draft", body: "{{nodes[\"linkedin-write\"].object.text}}", push: true },
+      },
+      { id: "linkedin-end", type: "end", name: "LinkedIn lane off", notes: "This platform is switched off; the others are unaffected.", config: { status: "completed" } },
+      {
+        id: "facebook-on",
+        type: "if",
+        name: "Post to Facebook?",
+        notes: "settings.platforms.facebook switches this branch. Off ends the run before spending an agent turn.",
+        config: { condition: "=settings.platforms.facebook" },
+      },
+      {
+        id: "facebook-write",
+        type: "agent.run",
+        name: "Write for Facebook",
+        notes: "Writes from the day's shared idea and publishes nothing. Read only, so the branch runs today with no credential.",
+        config: {
+          thread: "run",
+          prompt: [
+            "You are not summarising, announcing or recommending. You are one person telling another something they will use. Write it the way you would say it out loud to a colleague who asked.",
+            "",
+            "Write it for {{platform}} specifically: its length, its rhythm, who reads it there.",
+            "",
+            "The voice:",
+            "- Start in the middle of the thing. The first sentence is the fact, the number, the mistake, the command — not a lead-in to it.",
+            "- Short sentences. One idea each. Vary the length; a three-word sentence after two long ones is how speech works.",
+            "- Concrete nouns and real specifics: the flag, the file, the time it cost, the error it printed. If you cannot name it, you do not know it well enough to write it.",
+            "- State what happened and what you did. No enthusiasm adverbs: no \"powerful\", \"seamless\", \"game-changer\", \"unlock\", \"leverage\", \"delve\", \"crucial\", \"robust\".",
+            "- No rhetorical scaffolding: no \"Here is the thing\", \"Let us be honest\", \"Here is the kicker\", \"Plot twist\", \"Spoiler:\", \"Let that sink in\", \"Read that again\".",
+            "- No list-like rhythm in prose unless the subject genuinely is a sequence.",
+            "- No closing sentence that repeats what you just said, and no engagement bait (\"Thoughts?\", \"Agree?\", \"Who else?\").",
+            "- Do not ask a question just to invite replies.",
+            "- No emoji, no hashtags, at most one exclamation mark in the whole post.",
+            "",
+            "Read the angle as the shape of the opening, not a template to fill in. If it does not suit what you have to say, follow it loosely.",
+            "",
+            "Within the platform's limit, and shorter is better. If you can cut a sentence without losing the fact, cut it.",
+            "",
+            "Then read your own draft once and answer honestly: does every sentence carry information, and would a person skim past it? If a sentence is there to sound good, delete it.",
+            "",
+            "**Write only.** Do not publish, schedule, send, reply, like or follow anything, and do not call any tool that does: whatever tools you have, this task ends with the text.",
+            "",
+            "Answer with the post's text, and one plain sentence naming the fact you would want a reader to take away.",
+          ].join("\n"),
+          context: "={ platform: settings.platformNames.facebook, subject: nodes.day.subject, angle: nodes.day.angle, instruction: settings.subject }",
+          schema: { type: "object", properties: { text: { type: "string" }, why: { type: "string" } }, required: ["text"] },
+        },
+      },
+      {
+        id: "facebook-draft",
+        type: "notify",
+        name: "Hand you the Facebook draft",
+        notes: "The branch's output until its credentials exist and a Post step is wired. Pushes to devices.",
+        config: { level: "info", title: "Facebook: today's draft", body: "{{nodes[\"facebook-write\"].object.text}}", push: true },
+      },
+      { id: "facebook-end", type: "end", name: "Facebook lane off", notes: "This platform is switched off; the others are unaffected.", config: { status: "completed" } },
+      { id: "unknown", type: "end", name: "No platform named", notes: "A manual start names no trigger, so there is no platform to draft for. Run one of the three triggers instead.", config: { status: "completed" } },
+      { id: "failed", type: "notify", name: "The branch failed", notes: "Which step failed and why.", config: { level: "error", title: "Daily post failed", body: "{{last.error}}" } },
+      { id: "done", type: "end", name: "Done", notes: "The day's branch for this platform finished.", config: { status: "completed" } },
+    ],
+    edges: [
+      { id: "e1", source: "day", target: "which" },
+      { id: "e2", source: "which", sourcePort: "x", target: "x-on" },
+      { id: "e30", source: "which", sourcePort: "default", target: "unknown" },
+      { id: "e3", source: "x-on", sourcePort: "true", target: "x-write" },
+      { id: "e4", source: "x-on", sourcePort: "false", target: "x-end" },
+      { id: "e5", source: "x-write", sourcePort: "completed", target: "x-draft" },
+      { id: "e6", source: "x-write", sourcePort: "failed", target: "failed" },
+      { id: "e7", source: "x-draft", target: "done" },
+      { id: "e8", source: "which", sourcePort: "linkedin", target: "linkedin-on" },
+      { id: "e9", source: "linkedin-on", sourcePort: "true", target: "linkedin-write" },
+      { id: "e10", source: "linkedin-on", sourcePort: "false", target: "linkedin-end" },
+      { id: "e11", source: "linkedin-write", sourcePort: "completed", target: "linkedin-draft" },
+      { id: "e12", source: "linkedin-write", sourcePort: "failed", target: "failed" },
+      { id: "e13", source: "linkedin-draft", target: "done" },
+      { id: "e14", source: "which", sourcePort: "facebook", target: "facebook-on" },
+      { id: "e15", source: "facebook-on", sourcePort: "true", target: "facebook-write" },
+      { id: "e16", source: "facebook-on", sourcePort: "false", target: "facebook-end" },
+      { id: "e17", source: "facebook-write", sourcePort: "completed", target: "facebook-draft" },
+      { id: "e18", source: "facebook-write", sourcePort: "failed", target: "failed" },
+      { id: "e19", source: "facebook-draft", target: "done" },
+    ],
+  },
+};
+
+/**
+ * Zoom Team Chat: every message posted in channels the app covers starts (or
+ * wakes) a run per channel. The trigger is a generic webhook — Zoom's
+ * timestamped signature and its URL-validation handshake are trigger config,
+ * so the body reaches the run untouched and the script step does the parsing:
+ * it normalizes the two payload shapes Zoom sends (classic `chat_message.*`
+ * and `team_chat.*_message_posted`) into one message the handling steps read.
+ * Proof of life is a notification per message; replace that step with triage.
+ */
+const ZOOM_TEAM_CHAT: SignalTemplate = {
+  slug: "zoom-team-chat",
+  name: "Zoom Team Chat",
+  category: "inbox",
+  description: "Run a Signal for every Zoom Team Chat message: channels and DMs arrive as webhook runs, parsed by a script step.",
+  details: [
+    "**Set up**: create a Zoom Marketplace app (Server-to-Server OAuth or General), add the `chat_message:*` scopes, then in **Features → Event Subscriptions** enable subscriptions and add one pointing at this signal's trigger URL (`/sg/<slug>/zoom-chat`) with the events *Chat Message Sent*, *Updated*, *Deleted* and *Replied*. Copy the app's **webhook Secret Token**, publish this signal, and supply that token as the trigger's HMAC secret (Triggers tab → hmac → use your own secret). Zoom validates the URL when you save (and about every 72 hours) — the trigger answers it. Until the secret matches Zoom's token, validation fails and no events arrive.",
+    "",
+    "**Handles**: channel messages run per channel (a new message while a run is live wakes it as `webhook.zoom-chat`); DMs run per contact. Edits, replies and deletions arrive as the same run with their own `action`. Message text up to Zoom's limit rides in `input`; the full Zoom body is the run's event. Bot/self messages are not filtered — exclude your own sender in the script step or the handling steps if the app posts as a user.",
+    "",
+    "A **script** step parses the body, so repointing this at another sender is trigger + script, not new server code. The shipped handling only notifies; swap the *Tell me* step for triage, an agent, or a reply via the Team Chat API (`POST /v2/chat/users/me/messages`).",
+  ].join("\n"),
+  setup: ["A Zoom Marketplace app with a webhook Secret Token and chat event subscriptions", "A public HTTPS URL for the trigger (Zoom validates it)"],
+  askSecrets: ["zoom-chat"],
+  settings: { publicUrl: "" },
+  definition: {
+    schemaVersion: DEFINITION_SCHEMA_VERSION,
+    settingsSchema: { type: "object", properties: { publicUrl: { type: "string", minLength: 1, title: "Public HTTPS base URL", description: "Your server's public base URL (https://…), used to build the endpoint URL Zoom validates." } }, required: ["publicUrl"] },
+    triggers: [
+      {
+        id: "zoom-chat",
+        type: "webhook",
+        auth: "hmac",
+        signature: "timestamp-body",
+        validationChallenge: { whenEvent: "endpoint.url_validation", tokenField: "plainToken", responseField: "encryptedToken" },
+        secretPrompt: { label: "Zoom webhook Secret Token", hint: "From your Marketplace app (Features → Access). Zoom signs with it and validates your URL against it — so it must be stored here before you save the subscription in Zoom." },
+        subject: { type: "zoom-channel", id: "{{body.payload.object.channel_id || body.payload.object.contact_id || body.payload.object.id}}" },
+        input: "=body",
+        onExisting: "signal",
+      },
+    ],
+    nodes: [
+      {
+        id: "parse",
+        type: "script",
+        name: "Parse the Zoom message",
+        notes: "Reads the raw Zoom body (input) and normalizes both payload shapes — classic chat_message.* and team_chat.*_message_posted — into one message: who, where, what, and what happened.",
+        config: {
+          source: [
+            "const body = input || {};",
+            "const object = (body.payload && body.payload.object) || {};",
+            "const kind = String(body.event || 'message').replace(/^chat_message\\.|^team_chat\\.|_message_(posted|sent)$/g, '');",
+            "const text = object.message || object.content || object.text || '';",
+            "return {",
+            "  action: kind || 'sent',",
+            "  messageId: object.id || object.message_id || null,",
+            "  text: String(text),",
+            "  sender: body.payload && body.payload.operator ? body.payload.operator : (object.sender_email || object.operator || null),",
+            "  senderId: (body.payload && body.payload.operator_id) || object.sender_id || null,",
+            "  channelId: object.channel_id || null,",
+            "  channelName: object.channel_name || null,",
+            "  contactId: object.contact_id || null,",
+            "  toChannel: object.type === 'to_channel' || !!object.channel_id,",
+            "  at: object.date_time || null,",
+            "  event: body.event || null,",
+            "};",
+          ].join("\n"),
+        },
+      },
+      {
+        id: "note",
+        type: "notify",
+        name: "Tell me",
+        notes: "Notifies you with who said what, where. Replace this step with real handling (triage, an agent, a reply).",
+        config: { level: "info", title: "{{last.channelName || last.contactId || 'Zoom DM'}}: {{last.sender || 'someone'}}", body: "{{last.action}}: {{last.text}}" },
+      },
+      {
+        id: "wait",
+        type: "wait.event",
+        name: "Wait for the next message",
+        notes: "Parks the run per channel; the next message in that channel wakes it here with the raw body as the event.",
+        config: { event: "webhook.zoom-chat" },
+      },
+      {
+        id: "again",
+        type: "compute",
+        name: "Parse again",
+        notes: "Rebuilds the normalized message from the waking event's body, same shape as the Parse step's output.",
+        config: {
+          value: {
+            action: "{{event.payload.object.type ? 'sent' : 'sent'}}",
+            messageId: "{{event.payload.object.id}}",
+            text: "{{event.payload.object.message}}",
+            sender: "{{event.payload.operator}}",
+            channelName: "{{event.payload.object.channel_name}}",
+            channelId: "{{event.payload.object.channel_id}}",
+          },
+        },
+      },
+      {
+        id: "note2",
+        type: "notify",
+        name: "Tell me again",
+        notes: "Notifies you about the follow-up message in the same channel.",
+        config: { level: "info", title: "{{last.channelName || 'Zoom'}}: {{last.sender || 'someone'}}", body: "{{last.text}}" },
+      },
+      {
+        id: "end",
+        type: "end",
+        name: "Done",
+        notes: "The run ends after a follow-up message; the next message starts a fresh run.",
+        config: {},
+      },
+    ],
+    edges: [
+      { id: "e1", source: "parse", target: "note" },
+      { id: "e2", source: "note", target: "wait" },
+      { id: "e3", source: "wait", target: "again" },
+      { id: "e4", source: "again", target: "note2" },
+      { id: "e5", source: "note2", target: "end" },
+      { id: "e6", source: "parse", sourcePort: "error", target: "end" },
+    ],
+  },
+};
+
 const ALL_TEMPLATES: SignalTemplate[] = [
   FIX_UNTIL_GREEN,
   PR_REVIEW_PANEL,
@@ -1361,7 +1805,9 @@ const ALL_TEMPLATES: SignalTemplate[] = [
   BOARD_AGENT,
   BOARD_TRIAGE,
   UPTIME_CHECK,
+  SOCIAL_DAILY_POST,
   WEBHOOK_AGENT,
+  ZOOM_TEAM_CHAT,
   INBOX_REPLY,
 ];
 

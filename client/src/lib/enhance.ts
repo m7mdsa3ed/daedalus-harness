@@ -1,7 +1,7 @@
 /* ── Prompt enhancer, client half ──
    The composer sends its draft to the server, which rewrites it through the
    AI SDK against a profile's own endpoint (`server/src/ai.ts` makes the call,
-   `server/src/enhance.ts` holds the house style). The key never leaves the
+   `server/src/helpers/drafts.ts` holds the house style). The key never leaves the
    server, so there is deliberately no client-side provider call here — just
    the two routes, through the one `api` wrapper.
 

@@ -1,7 +1,9 @@
 # Dictation providers: one voice note, many transcribers
 
-_Status: planned (2026-12-08). Nothing built. Related: `server/src/voice.ts` (realtime calls,
-which this is not), `client/src/hooks/use-voice.ts` (today's note)._
+_Status: done (2026-12-08). All five phases: the transcription side lane, its call and route, the
+client's `useDictation`, the Voice note settings, a measured local Nano run, and the docs. Related: `server/src/side-models.ts` (the lane), `docs/plans/model-kinds.md` (the
+kind/wire columns it extends), `server/src/voice.ts` (realtime calls, which this is not),
+`client/src/hooks/use-voice.ts` (today's note)._
 
 ## Why
 
@@ -23,38 +25,45 @@ clean) ships a vLLM image that serves exactly it. The AI SDK already reads it: `
 `ai` 7.0.110 (installed), and `createOpenAI({ baseURL }).transcription(id)` takes any model id.
 
 So the note becomes **one flow with a pluggable transcriber**: the browser's own recogniser
-stays the zero-config default, and any server provider is a stored row the same recording is sent
-to.
+stays the zero-config default, and any model of kind `transcription` on any profile is what the
+same recording is sent to.
 
 ## Decisions
 
-1. **A table of its own, not rows in `voice_providers`.** That table is keyed by provider name
-   (`"openai" | "google"`, `schema.ts:937`) and its columns — `voice`, `instructions`,
-   `mcpServerIds` — mean nothing to a transcriber. Dictation wants what `search_providers` has:
-   a generated id, because "Cohere API" and "local Nano" are both `openai-compatible` and both a
-   real thing to want at once.
-2. **Kinds are wire protocols, not vendors.** `openai` (the vendor default host) and
-   `openai-compatible` (a `baseUrl`). Cohere — hosted or self-hosted — is `openai-compatible`
-   plus a model id; no Cohere code path exists. A kind with its own SDK adapter (Deepgram,
-   ElevenLabs, Groq's native) is a later row in the kind union, not a redesign.
-3. **The browser recogniser is a provider, not a fallback hidden in code.** `browser` is the
-   implicit entry when no row exists; with rows, the default row wins and `browser` stays
-   pickable. The client hook keeps one shape whichever it is.
+1. **A transcriber is a profile model, not a provider row.** A speech-to-text backend is a base
+   URL, a key and a model id — exactly a profile, the argument `docs/plans/model-kinds.md` made
+   for decision and completion models. So `ModelDef.kind` gains `"transcription"` and
+   `ModelDef.wire` gains `"openai-transcriptions"`, and the install's choice is a third
+   side-model lane (`side-models.ts` `LANES.transcription`, `app_settings` key
+   `transcription`) beside `completion` and `decision`. That buys, for nothing: one place for
+   keys and headers, the profile editor as the form, `sideDefault`'s re-resolution and fallback,
+   and `servesChat` already keeping a transcription-only profile ("Cohere Nano, local") out of
+   every thread picker. A `transcription_providers` table was built first and dropped before it
+   shipped; it duplicated all of that. Realtime voice (`voice_providers`) and web search stay
+   where they are — see "Not on profiles".
+2. **The wire is a protocol, not a vendor.** `openai-transcriptions` is OpenAI's multipart
+   `{base}/audio/transcriptions`, which Groq, Cohere's API and vLLM's audio server answer.
+   Cohere — hosted or self-hosted — is a profile with that base URL and a model id; no Cohere
+   code path exists. A vendor with its own request shape (Deepgram, ElevenLabs) is a later wire
+   value, never a guess from the base URL.
+3. **The browser recogniser is what no lane answer means.** With no transcription model on any
+   visible profile the lane resolves to nothing and the note is Web Speech, exactly as today.
+   With one, the lane's pair answers. The client hook keeps one shape whichever it is.
 4. **The key never leaves the server.** The browser posts audio to the harness; the harness
    calls the provider. Same bargain as `voice.ts`.
 5. **The server normalises audio, the browser records what it can.** Chrome's `MediaRecorder`
    gives `audio/webm;codecs=opus`; Cohere's hosted API lists flac/mp3/ogg/wav only, and whether
    the Cohere vLLM image decodes webm is unverified. ffmpeg is present on this host
    (`/usr/bin/ffmpeg`): remux webm/opus to ogg/opus (`-c:a copy`, no re-encode) for any
-   provider not known to take webm. A host without ffmpeg sends the original and lets the
+   host but OpenAI's own (`api.openai.com`, the one host known to take it). A host without ffmpeg sends the original and lets the
    provider's error be the error — never a silent drop.
 6. **Feature-gated.** `FEATURES` gains `transcription`; a client without it, or a server
    without it, keeps today's Web Speech note exactly.
 
 ## What changes for a person
 
-- No row configured: nothing changes.
-- A row configured: the note records while the key pulses, and on stop the text lands in the
+- No transcription model on any profile: nothing changes.
+- One configured: the note records while the key pulses, and on stop the text lands in the
   composer — **after** stopping, not phrase by phrase. That is the trade: no live preview, in
   exchange for the model they picked, in every browser.
 - A failed transcription keeps the recording: a toast with Retry and "Attach audio instead",
@@ -62,104 +71,140 @@ to.
 
 ## Server
 
-### Schema (`server/src/db/schema.ts`, then `pnpm db:push`)
+### Kind, wire and lane — built
 
-```ts
-export const transcriptionProviders = pgTable("transcription_providers", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),                       // "Cohere Nano (local)"
-  kind: text("kind").$type<"openai" | "openai-compatible">().notNull(),
-  baseUrl: text("base_url").notNull().default(""),    // empty = the kind's own host
-  apiKey: text("api_key").notNull().default(""),      // optional for a local server
-  model: text("model").notNull(),                     // "cohere", "gpt-4o-transcribe", ...
-  language: text("language").notNull().default(""),   // empty = detect / navigator.language
-  isDefault: boolean("is_default").notNull().default(false),
-  updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
-});
-```
+- `MODEL_KINDS` += `"transcription"`, `MODEL_WIRES` += `"openai-transcriptions"`
+  (`server/src/db/schema.ts`; both are JSON inside `profiles.models`, so **no `db:push`**), and
+  the client's `ModelKind`/`ModelWire` mirror them (`client/src/lib/settings.ts`).
+- `side-models.ts`: `SideLane` += `"transcription"`, `LANES.transcription` with the one wire
+  (`TRANSCRIPTION_WIRE`, read off `transcription.ts` so the lane and the call cannot disagree).
+  The lane's choice answers on `GET/PUT/DELETE /api/transcription` (`routes/side-models.ts`),
+  the same three doors as `/api/fim` and `/api/decision`.
 
-### `server/src/transcription.ts`
+### `server/src/transcription.ts` — built
 
-- CRUD in the `search-providers.ts` idiom: list (view without the key, `hasKey`), save (empty
-  key keeps the stored one), delete (promote another to default).
-- `transcribeAudio(bytes, mediaType, { providerId?, language? })`:
-  resolve the row (named, else default), normalise audio (decision 5), build the model —
-  `createOpenAI({ apiKey, baseURL: baseUrl || undefined }).transcription(model)` for both kinds —
-  and call `transcribe({ model, audio, providerOptions: { openai: { language } }, abortSignal })`.
-  Answer `{ text, language?, durationInSeconds? }`.
-- Errors propagate with the provider's words (`APICallError` message and status). No retry
-  here: the client owns Retry because it owns the recording.
+The call and nothing else, the way `fim.ts` is. `transcribeAudio(profile, { model, audio,
+language?, signal? })`:
 
-### Routes (`server/src/routes/transcription.ts`, registered in `index.ts` beside `voiceRoutes`)
+- refuses what the lane cannot call before any request — 409 no endpoint / no such model, 400 a
+  non-transcription kind, no wire, an empty recording; 413 over 25 MB (Cohere's hosted limit,
+  the tightest known);
+- remuxes webm to ogg for any host but `api.openai.com` (decision 5);
+- builds `createOpenAI({ apiKey: profile.apiKey || "none", baseURL, headers })` — the explicit
+  placeholder key is what keeps the SDK from reading the operator's `OPENAI_API_KEY` and sending
+  it to a host the profile names; the headers are the profile's, as `fim.ts` sends them;
+- calls `transcribe()` with `maxRetries: 0` (the client owns Retry, because it owns the
+  recording) and `responseFormat: "json"` for non-OpenAI hosts (the SDK's default for an
+  unknown id is `verbose_json`, which not every server implements);
+- answers `{ text, language, durationInSeconds, model }`; silence is `text: ""`, not an error;
+  a provider refusal is a 502 in the provider's own words with its status.
 
-- `GET /api/transcription` — rows as views.
-- `PUT /api/transcription/:id`, `DELETE /api/transcription/:id`.
-- `POST /api/transcription/check/:id` — transcribe a bundled one-second WAV; answers
-  `{ ok, ms, error? }` so Settings can say "works" before anyone dictates.
-- `POST /api/transcribe` — multipart `file` (+ optional `providerId`, `language`). Size cap
-  25 MB (Cohere's hosted limit, the tightest known); larger is a 413 with that number in words.
-  Errors become the `{ error }` shape.
+### Routes (`server/src/routes/transcription.ts`) — built
+
+- `POST /api/transcribe` — **raw audio body**, like `/api/attachments` (nothing here parses
+  multipart). Query: `language`; `profileId` + `model` together to name a candidate, neither
+  for the lane's default (`sideTarget`). A declared length over the cap is a 413 before the
+  body is read. Five-minute ceiling, and a client that goes away aborts it.
+- `POST /api/transcribe/check` — the same target, a second of generated silence. A backend that
+  ran and refused is `{ ok: false, error }` (a reading about the pair); a pair that cannot be
+  called at all is still its 4xx.
 
 ### Compat
 
-`FEATURES` += `"transcription"` (`server/src/compat.ts`). Additive, no `API` bump.
+`FEATURES` += `"transcription"` (`server/src/compat.ts`). Additive, no `API` bump. — built
 
 ## Client
 
-- `lib/queries/transcription.ts` — TanStack Query for the list and mutations (server-owned
-  slice; the store does not mirror it).
-- `hooks/use-dictation.ts` replaces `useVoice` at its one call site and returns the same
-  `{ supported, listening, start, stop }` plus `busy` (uploading/transcribing):
-  - provider `browser` → the current Web Speech code, moved verbatim;
-  - a server provider → `getUserMedia({ audio })` + `MediaRecorder` (the capture idiom of
-    `hooks/use-screen-record.ts`), stop → `POST /api/transcribe` → `onText(text)`.
-  - `supported` = Web Speech exists **or** (`useFeature("transcription")` and a row exists and
-    `MediaRecorder` exists). The voice button's disabled reason names which is missing.
-- Composer: the existing `voice.listening` styling stays; `busy` shows the key's spinner and
-  blocks a second start. A failure toast carries Retry and "Attach audio instead" (the blob
-  joins the attachments as an `audio/*` file, which `composer-attachments.tsx:291` already
-  draws).
-- Settings > Voice (`components/settings/voice.tsx`) gains a **Dictation** group in the
-  `primitives.tsx` card style: the rows, add/edit form (kind, name, base URL, key, model,
-  language), Check, and a radio for the default including "Browser (built in)".
+- The lane's choice is already drawn: `lib/queries/side-models.ts` knows the lane, and
+  Settings › AI has a **Voice note** helper (gated on `useFeature("transcription")`) whose pickers
+  are the lane's candidates. The profile editor offers kind `transcription` and wire
+  `openai-transcriptions`. — built in phase 1, because a lane with no picker is a lane nobody
+  can choose.
+- `hooks/use-dictation.tsx` replaced `useVoice` (deleted) at its one call site, with the same
+  `{ supported, listening, start, stop }` plus `engine` and `busy` — built. The engine choice is
+  pure and checked (`lib/dictation.ts`, `pnpm test:dictation`): `server` when the server has
+  `transcription`, the lane resolves to a pair and `MediaRecorder` exists, else `browser` (Web
+  Speech, unchanged), else `none`. So Firefox gets a note once a model is chosen.
+  - server: `getUserMedia({ audio })` + `MediaRecorder`, asking for opus/webm, then opus/ogg,
+    then mp4; on stop the clip is posted raw to `/api/transcribe` and the trimmed text appended.
+    Empty text is an info toast, not an error. Recording stops itself at ~24.75 MB.
+  - a refused microphone is an error toast naming it, not a key that pulses for nothing.
+  - leaving the composer releases the microphone **without sending** and aborts an upload in
+    flight.
+- Composer: the placeholder says `Recording… stop to transcribe` / `Transcribing…`; the voice key
+  takes a `busy` mode and shows a spinner, refusing a second start (the ⌥ chord too) — built.
+- A failed transcription is one sticky error toast (fixed id, replaced not stacked) with the
+  server's words, a **Retry** action that re-posts the same clip, and **Attach audio instead**,
+  which adds it as `voice-note-<date>.<ext>` through the composer's attachments — built.
+- Settings › AI › Voice note (the helper's own page) has a **Voice note** section — built:
+  - **Check** posts the chosen pair to `/api/transcribe/check` and draws the reading on the row:
+    `Works` with the latency, `Refused` with the provider's words, or `Can't call` when the pair
+    cannot be called at all. A reading is cleared when the pair changes.
+  - **Use the browser on this device** is `ComposerPrefs.dictationEngine` (`auto` | `browser`),
+    device-local. It is a preference, not an off switch: where the browser has no Web Speech the
+    switch is disabled and says so, and `dictationEngine()` never honours it into `none` while a
+    model can answer (checked in `dictation.check.mjs`).
 
 ## Testing Cohere Transcribe 2 Nano locally
 
 This host (WSL2, 12 cores, 15 GB) shows no NVIDIA GPU, and Cohere's vLLM image is CUDA-only.
 
 - **If the Windows host has an NVIDIA card:** enable GPU in WSL2 Docker, then run the model
-  card's command with `MODEL=CohereLabs/cohere-transcribe-2.0-nano-vllm`; add a row
-  `openai-compatible`, base URL `http://localhost:8000/v1`, model `cohere`.
+  card's command with `MODEL=CohereLabs/cohere-transcribe-2.0-nano-vllm`; add a profile with
+  base URL `http://localhost:8000/v1`, no key, and one model `cohere` of kind `transcription`,
+  wire `openai-transcriptions`.
 - **Otherwise:** a CPU sidecar, kept out of the repo's runtime (`scripts/asr-sidecar/`, Python
   3.11+ via `uv`): `transformers` from git + a ~40-line FastAPI app serving
   `POST /v1/audio/transcriptions` → `{ text }` around `CohereLabs/cohere-transcribe-2.0-nano`.
-  Same row shape, different port. Speed on this CPU is unmeasured; measure a 30 s clip before
+  Same profile shape, different port. Speed on this CPU is unmeasured; measure a 30 s clip before
   judging the feature by it.
 
 Either way the harness side is identical, which is the point of decision 2.
 
 ## Phases
 
-1. **Server core** — schema, `transcription.ts`, routes, feature flag. Test
-   (`server/test/transcription.test.ts`, `test:transcription`): CRUD keeps keys out of views,
-   default promotion, `transcribeAudio` against a local stub of `/v1/audio/transcriptions`
-   (text, provider error passthrough, 413), ogg remux when ffmpeg exists.
-2. **Client hook** — `use-dictation.ts`, call-site swap, busy state, failure toast. Web Speech
-   behaviour unchanged with no rows (manual check in Chrome + Firefox).
-3. **Settings** — Dictation group, Check button, default radio.
-4. **Nano test** — sidecar or GPU route above; record WER-by-ear and latency for a 30 s note.
-5. **Docs + CHANGELOG** — `docs/client.md` voice section, AGENT.md rule line (dictation is
-   its own table; the browser recogniser is a provider), CHANGELOG bullet.
+1. **Server core** — done. Kind, wire, lane, `transcription.ts`, routes, feature flag, the
+   Settings › AI picker and the editor's kind/wire options. Test
+   (`server/test/transcription.test.ts`, `pnpm test:transcription`, in `pnpm test`): the lane's
+   candidates and refusals, the call's fields/key/headers against a local stub of
+   `/audio/transcriptions`, no `OPENAI_API_KEY` leak, provider error passthrough, silence,
+   pre-request refusals, ogg remux with a real ffmpeg clip, and the routes.
+2. **Client hook** — done. `use-dictation.tsx`, call-site swap, busy state, failure toast, the
+   engine check. Still owed: a manual pass in Chrome and Firefox with a real microphone.
+3. **Settings** — done. Check on the Voice note page; the per-device "use the browser" pick.
+4. **Nano test** — done, on the CPU route (no NVIDIA device: WSL2 shows `/dev/dxg` only).
+   `scripts/asr-sidecar/` (uv, CPU torch/torchaudio, transformers pinned to a main commit,
+   FastAPI, ffmpeg decode) serves Nano as model `cohere` on `127.0.0.1:8008`. Through a scratch
+   harness (port 8792, its own database) with a transcription profile chosen on the lane:
+   Check `ok` in 2.5 s; a 30 s opus/webm note through `/api/transcribe` in 9.0-11.1 s wall
+   (RTF 0.29-0.37), transcript identical to the model card's published text, with and without a
+   language hint. Numbers and steps: `scripts/asr-sidecar/README.md`.
+5. **Docs + CHANGELOG** — done. `docs/client.md`'s voice-key paragraph says which recogniser a
+   note runs on and what a failure keeps; AGENT.md/CLAUDE.md carry the rule (a transcriber is a
+   profile model on the transcription lane; no lane answer means Web Speech; the device pick is a
+   preference, not an off switch) under Profiles; CHANGELOG has five bullets under 2026-12-08.
 
 ## Open questions
 
 - **Verbatim vs clean over HTTP.** The model card documents the mode in `transformers`; the
-  vLLM / hosted form field is not documented anywhere found. Until known, the row gets no mode
-  field — add it as a kind-specific `providerOptions` passthrough once confirmed.
+  vLLM / hosted form field is not documented anywhere found. Until known there is no mode
+  setting — add it as a `providerOptions` passthrough once confirmed.
 - **Word timestamps.** Not needed for dictation. Whether `@ai-sdk/openai` sends
   `response_format=verbose_json` for a non-OpenAI model id is unverified; irrelevant until a
   feature (captions for a recording attachment) wants it.
 - **Does Cohere's hosted API serve `cohere-transcribe-2.0` yet?** The quickstart still shows
-  older ids. Doesn't block: the row's model field is free text.
+  older ids. Doesn't block: a profile's model id is free text.
 - **Streaming.** `experimental_streamTranscribe` exists in the SDK; no Cohere model streams.
   A live-preview mode for providers that do is a later kind capability, not this plan.
+
+## Not on profiles
+
+- **Realtime voice** (`voice_providers`, the composer's *call*) has a profile-shaped half — the
+  key and the model — and a lane-settings half — the voice, instructions and MCP links. Moving it
+  means migrating `profiles.voiceProvider` / `projects.defaultVoiceProvider` from a vendor name to
+  a `(profile, model)` pair and a backup reader for old bundles: a real migration of a feature in
+  use, so its own plan, not part of this one.
+- **Web search** (`search_providers`) stays a table. Four of its five kinds (Brave, Tavily,
+  SearXNG, Firecrawl) are not model providers: no model id, a vendor wire each. A profile row
+  for them would carry a dummy model and a base URL that is not a model endpoint.
+

@@ -226,6 +226,17 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   plans are named there and backfilled once at boot, matched on the leaf id; Anthropic, OpenAI
   and Mistral are deliberately absent — Anthropic removed its peak-hour reduction on 2026-05-06
   and the other two vary by tier rather than by hour.
+- **A transcriber is a profile model, and the voice note's engine is a side lane.**
+  `ModelDef.kind: "transcription"` with wire `openai-transcriptions` (OpenAI's multipart
+  `{base}/audio/transcriptions`, which Groq, Cohere's API and vLLM answer) is chosen on the
+  `transcription` lane in `side-models.ts`, beside `completion` and `decision`, never in a
+  provider table of its own: one key store, one editor, and `servesChat` already keeps a
+  transcription-only profile out of every thread picker. `POST /api/transcribe` takes **raw
+  audio**, no multipart, and owns no retry, because the client holds the clip; a failure keeps
+  it (Retry, Attach audio). **No lane answer means the browser's Web Speech**, and the device pick
+  (`ComposerPrefs.dictationEngine`) is a preference, never an off switch: it is not honoured into
+  no note at all. Non-OpenAI hosts get webm remuxed to ogg and an explicit placeholder key, so the
+  SDK never reads the operator's `OPENAI_API_KEY`. → `docs/plans/dictation-providers.md`.
 - **The profile decides who owns the model — and only the model and the effort.** Every other
   agent option passes through untouched and stays live.
 - **Being env at spawn does not mean being env forever.** `POST /api/sessions/:id/config` is

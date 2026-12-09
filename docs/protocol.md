@@ -1482,6 +1482,18 @@ Goal: `pm2 restart` of the server does not kill running agents. Off by default
   `pnpm pm2:kill-agents` is the "stop everything" command. Switching hosted to direct: run it first.
 - **Adopt on boot** (`src/adopt-boot.ts`, after `recoverAtBoot`, before `serve`): `agent_processes`
   rows x `sandbox.list()`; no row kills the host, no host drops the row, lossy kills both.
+  **Only under a durable sandbox** (`Sandbox.durable`). `DirectSandbox.list()` is empty by
+  construction, so reconciling on it read every row as "its host is gone" and dropped it: a
+  second server started under `direct` on the same database (a dev instance, a route test)
+  deleted the rows of every agent the real server was running, and the next restart ended those
+  agents as hosts with no saved state. Under `direct` adoption now returns at once and touches
+  nothing, which also means stale rows are no longer swept there.
+- **A row deleted under a live process is written again.** The progress write is an UPDATE, and
+  it used to match nothing forever once its row was gone. `saveProcessProgress` now says whether
+  a row was there, and a connection that finds none inserts the whole row again
+  (`AcpConnection.rowOf`: the saved `initialize` answer, the counters, the sessions), unless the
+  process has exited or was killed. A server from before this cannot heal: its agents stay
+  unadoptable until they are next spawned.
   `AcpConnection.adopt` skips `initialize` from the saved result. JSON-RPC ids are shifted by the
   persisted high-water mark (`WireLedger`), and the ledger's offset is in **host lines**, counting
   the blank and non-JSON lines the parser refuses. A prompt whose reply arrived while the server
@@ -1507,6 +1519,28 @@ Goal: `pm2 restart` of the server does not kill running agents. Off by default
   bridge exists and what the agent says from then on is newer than the row. **A row with no
   saved session** (written by a server from before the column) is bound by re-opening, as
   before, so the first restart onto this code still re-opens; `direct` persists nothing.
+- **An idle thread keeps its process too.** `adoptAgents` claims every session the row names,
+  not only those with a prompt in flight, and each is attached the same way. Before, an idle
+  thread on a process of its own had its host ended at boot ("serves no thread") and paid a
+  cold spawn and a `session/load` on its next message. A row that names no session still
+  claims only its in-flight prompts; a process left serving no thread is still ended, and the
+  idle sweep retires an adopted thread nobody opens, on a clock that restarts at boot.
+- **A workflow step's turn survives with its agent.** Three things used to end it. At
+  shutdown the step's `finally` retired its child even for a detached run, which dropped the
+  process row, so the next boot ended the host as a stray: a step now leaves its child alone
+  when `ctx.detached()`. At boot a recovered `onRestart: "resume"` step cancelled the open turn
+  (`quiesce`) to send "Continue where you left off": it now takes the turn adoption took back
+  (`SessionManager.takeAdoptedTurn`, registered in `bindOne` before `adoptTurn` so a turn that
+  finished while the server was down is not missed) and waits on it as the attempt in flight.
+  And its output is read from the journal (`SessionJournal.turnEnd`, the reader the signal
+  engine's reconcile already had, now shared), because what streamed before the restart
+  reached no subscriber of this process. A turn that was not taken back (the bind failed, the
+  thread was revived onto a new process) is cancelled and re-prompted as before.
+- **An adopted turn's file changes stay measured.** `closeOrphans()` runs before adoption and
+  closes every open `session_turn_changes` row, since it cannot know yet which turns survived.
+  `TurnChangesRecorder.reopen` opens the adopted turn's row again and resumes attribution, so
+  its real `turn_ended` records the end tree and the turn can be reverted. Paths written while
+  the server was down were seen by no watcher and read as shared where a peer overlapped.
 - **Loopback credentials are stable** (`loopback-secret.ts`, `data/loopback-secret`, HMAC-derived),
   because a surviving agent still holds the old URLs. Deleting that file strands every adopted agent.
 - **An adopted turn keeps its duration.** The old turn timer died with the old server, so
@@ -1527,16 +1561,20 @@ Goal: `pm2 restart` of the server does not kill running agents. Off by default
   no bridge reaches the connection's `SINK` and is answered `cancelled`. `fs/*` and `terminal/*`
   are not tracked: they are answered by the machine in milliseconds and re-running one (a
   write) is not safe.
-- **Known limits**: only threads with a prompt in flight are bound on boot (idle process-of-its-own
-  threads are still not kept: the row now names their thread, but nothing binds them yet); a
-  retry in its backoff and the queue's held steers are not saved, so an attached thread reads
-  as running until the agent's next frame; a crash between writing an answer and
+- **Known limits**: a second server on the same database is still unsafe in ways adoption does
+  not cover (its boot closes every open `session_turn_changes` row and starts a second signals
+  tick; under `hosted` with the same data directory it would also take over the hosts); a retry
+  in its backoff and the queue's held steers are not saved, so an
+  attached thread reads as running until the agent's next frame; a thread's autonomy grant is
+  memory only, so an adopted ask or step child parks a permission it would have auto-answered
+  (repeated on its parent); a crash between writing an answer and
   persisting its removal re-asks a question the agent already has the answer to (the stale
   answer is ignored by the agent); after SIGKILL some updates can journal twice (progress is
-  persisted at most 500 ms late); `turnChanges.closeOrphans()` still closes an adopted turn's
-  measurement. Terminals (node-pty) are not hosted and still die with the server.
-- **A prewarmed draft is off here** (`prewarmEnabled`, `server/src/prewarm.ts`): boot adoption
-  resurrects a surviving agent by the `agent_processes` row that names it, and a prewarmed one
-  has no row, so a hosted process would outlive the server with no thread and no reader. Under
-  `direct` a leftover is this server's child and dies with it, which is why only this switch
-  turns warming off; both routes still answer `{ ok }` so the client needs no second path.
+  persisted at most 500 ms late). Terminals (node-pty) are not hosted and still die with the server.
+- **A prewarmed draft has no row until a thread claims it** (`AcpConnection.holdRow` /
+  `releaseRow`, `server/src/prewarm.ts`): boot adoption reattaches a surviving agent by the
+  `agent_processes` row that names it, so an unowned warm host writes none. The ledger still
+  counts its lines, and the claim writes the whole row at once, so a claimed process is adopted
+  like a cold one. Shutdown ends every unclaimed one first (`drainPrewarm`), and one that escapes
+  the drain (a crash, a handshake still in flight) is a host with no saved state, which the next
+  boot's reconcile ends. Never a process adopted with no thread.
