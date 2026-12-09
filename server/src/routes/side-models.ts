@@ -37,6 +37,8 @@ const PATHS: Record<SideLane, string> = {
   decision: "/api/decision",
   /* The lane's choice. Its call is `POST /api/transcribe` (`routes/transcription.ts`). */
   transcription: "/api/transcription",
+  /* The lane's choice. Its conversations are the `assistant` helper's (`routes/ai-helpers.ts`). */
+  assistant: "/api/assistant-model",
 };
 
 export function sideModelRoutes(app: Hono): void {

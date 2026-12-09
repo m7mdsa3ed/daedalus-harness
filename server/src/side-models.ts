@@ -27,12 +27,14 @@ import type { DecisionThresholds } from "./classify/judge.js";
  * somebody deleted.
  */
 
-export type SideLane = "completion" | "decision" | "transcription";
+export type SideLane = "completion" | "decision" | "transcription" | "assistant";
 
 /** What a lane is, in the words its surfaces use. `key` is the `app_settings`
  *  row: `fim` is the completion lane's and predates the generalisation, so it
  *  keeps its name rather than moving a stored value for tidiness. */
-const LANES: Record<SideLane, { kind: "completion" | "decision" | "transcription"; wires: readonly string[]; key: string; noun: string }> = {
+/* `wires: null` is a chat lane: a chat model carries no wire of its own, and it
+   is called on the profile's shared OpenAI-compatible base URL (`ai.ts`). */
+const LANES: Record<SideLane, { kind: "chat" | "completion" | "decision" | "transcription"; wires: readonly string[] | null; key: string; noun: string }> = {
   completion: { kind: "completion", wires: ["openai-completions"], key: "fim", noun: "completion" },
   /* Every wire `decide.ts` has an adapter for, read off its table: a list kept
      here by hand once left `systemone-gateway` unlisted while the editor
@@ -41,7 +43,17 @@ const LANES: Record<SideLane, { kind: "completion" | "decision" | "transcription
   /* The composer's voice note when it is not the browser's own recogniser
      (`transcription.ts`, docs/plans/dictation-providers.md). */
   transcription: { kind: "transcription", wires: [TRANSCRIPTION_WIRE], key: "transcription", noun: "transcription" },
+  /* The harness's voice assistant (`helpers/assistant.ts`, docs/plans/voice-assistant.md). */
+  assistant: { kind: "chat", wires: null, key: "assistant", noun: "assistant" },
 };
+
+/** Whether a model is of this lane's kind and speaks a wire it accepts. An
+    absent kind is a chat model, as everywhere else. */
+function fits(model: ModelDef, lane: SideLane): boolean {
+  const spec = LANES[lane];
+  if ((model.kind ?? "chat") !== spec.kind) return false;
+  return spec.wires === null || (!!model.wire && spec.wires.includes(model.wire));
+}
 
 export const SIDE_LANES = Object.keys(LANES) as SideLane[];
 
@@ -64,8 +76,7 @@ export interface SideDefault {
 
 /** A model this lane can actually call: the lane's kind, and a wire it speaks. */
 function callable(profile: Profile, lane: SideLane): ModelDef[] {
-  const spec = LANES[lane];
-  return profile.models.filter((model) => model.kind === spec.kind && !!model.wire && spec.wires.includes(model.wire));
+  return profile.models.filter((model) => fits(model, lane));
 }
 
 /** Every callable model on one profile, in catalogue order. */
@@ -167,7 +178,7 @@ async function checkedChoice(
   if ((entry.kind ?? "chat") !== spec.kind) {
     throw new HttpError(`"${choice.model}" is not a ${spec.noun} model`, 400);
   }
-  if (!entry.wire || !spec.wires.includes(entry.wire)) {
+  if (spec.wires !== null && (!entry.wire || !spec.wires.includes(entry.wire))) {
     throw new HttpError(`"${choice.model}" has no ${spec.wires.join(" or ")} wire, so nothing here could call it`, 400);
   }
   return { profileId: profile.id, model: entry.id };

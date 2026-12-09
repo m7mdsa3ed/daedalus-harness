@@ -953,6 +953,26 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   audio instead. Leaving the composer releases the microphone *without* sending. "Use the browser
   on this device" (`ComposerPrefs.dictationEngine`) is device-local, and disabled where the
   browser has no Web Speech, because honouring it there would mean no note at all.
+  **The same hook is the voice assistant's ear, under an owner** (`useDictation(…, "assistant")`,
+  `lib/mic.ts`): whoever starts first holds the one microphone while listening — the note, a call
+  (`lib/voice-call.ts` claims for its whole length) or the assistant — and a second asker is
+  refused with the holder's name in a toast, never by ending the first. The hook also hands out
+  the recording's `stream` (server engine only), which the assistant's level meter and silence
+  end read; the composer ignores it.
+  **The voice assistant is a surface of the shell, not of a thread** (`components/assistant/`,
+  docs/plans/voice-assistant.md). `AssistantHost` is mounted once beside the palette: the
+  `assistant` chord (hold to talk and release to send, a tap opens the text line), a phone's
+  motion gesture (`lib/motion-gesture.ts`, off until chosen in Settings › AI › Assistant) and its
+  opt-in floating button all open it through `lib/assistant.ts`, and the header's key
+  (`AssistantKey`, in `HeaderControls` on every frame) does the same. The surface is lazy and has
+  two bodies over one conversation: a floating bar over the bottom of the window on a desktop
+  (folding to a pill 8 s after an answer nobody is hovering) and a `ResponsiveDialog` sheet on a
+  phone, with the mic in the thumb zone and Approve as a 600 ms hold. Both draw one phase —
+  listening, transcribing, thinking, working, waiting for you, done, failed — read off the turn by
+  `lib/assistant-steps.ts`. The conversation is the `assistant` helper through `useHelperChat`;
+  a `data-approval` part is transient, so it arrives through `onData` and lives in the surface's
+  state, and a `ui_*` tool's answer is run once, through `navigateActive`/`openTab`, with Undo
+  being the tab's own `goBack`.
   **The settings chip is a priority ladder read off the row it shares, never off the panel**
   (`PillLabel`, `--container-pill-md|lg|xl|2xl`): the model's name and the pair's marks, then
   the effort meter's word, then the permission mode's word, then the profile that owns the

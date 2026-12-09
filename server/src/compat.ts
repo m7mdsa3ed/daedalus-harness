@@ -184,6 +184,12 @@ export const FEATURES = [
       one), plus `signalSimulations` in a backup bundle. Without it the Simulate panel
       has no scenario picker. */
   "signalSimulations",
+  /** The voice assistant (docs/plans/voice-assistant.md): the `assistant`
+      helper on `/api/helpers/assistant/sessions`, its lane on
+      `GET/PUT/DELETE /api/assistant-model`, and the approval door every
+      helper turn now has, `POST /api/helper-sessions/:sid/approve`, answering
+      the transient `data-approval` parts a gated tool call streams. */
+  "assistant",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

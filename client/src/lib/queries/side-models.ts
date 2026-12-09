@@ -12,7 +12,7 @@ import { useServer } from "@/lib/server-context"
 import { sideModelKey } from "./keys"
 import { useApiMutation, useApiQuery } from "./helpers"
 
-export type SideLane = "completion" | "decision" | "transcription"
+export type SideLane = "completion" | "decision" | "transcription" | "assistant"
 
 /** One (profile, model) pair the lane could use. */
 export interface SideChoice {
@@ -37,6 +37,7 @@ const PATH: Record<SideLane, string> = {
   completion: "/api/fim",
   decision: "/api/decision",
   transcription: "/api/transcription",
+  assistant: "/api/assistant-model",
 }
 
 const EMPTY: SideModel = { default: null, source: null, candidates: [] }

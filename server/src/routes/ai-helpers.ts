@@ -7,6 +7,7 @@
  *   POST /api/helper-sessions/:sid/messages     a message, answered as a UI message stream
  *   GET  /api/helper-sessions/:sid/stream       resume the running (or just-finished) turn; 204 when none
  *   POST /api/helper-sessions/:sid/cancel       stop the running turn
+ *   POST /api/helper-sessions/:sid/approve      answer a call waiting for a person ({ toolCallId, approve })
  *   DELETE /api/helper-sessions/:sid            forget a conversation
  *
  * Template calls (a commit draft, a version note) are not routes of their own
@@ -19,7 +20,7 @@ import { z } from "zod";
 import type { UIMessage } from "../ai.js";
 import { openHelperSession, sendHelperMessage } from "../helpers/call.js";
 import { getHelper, listHelpers } from "../helpers/registry.js";
-import { cancelRun, requireSession, resumable } from "../helpers/runs.js";
+import { answerApproval, cancelRun, requireSession, resumable } from "../helpers/runs.js";
 import { deleteHelperSession, listHelperSessions, loadHelperMessages } from "../helpers/store.js";
 import { HttpError } from "../http-error.js";
 import { db, signals as signalsTable } from "../db/index.js";
@@ -97,6 +98,17 @@ export function aiHelperRoutes(app: Hono): void {
   app.post("/api/helper-sessions/:sid/cancel", async (c) => {
     const session = await requireSession(c.req.param("sid"));
     return c.json({ cancelled: cancelRun(session.id) });
+  });
+
+  const ApproveSchema = z.object({ toolCallId: z.string().min(1), approve: z.boolean() });
+  app.post("/api/helper-sessions/:sid/approve", async (c) => {
+    const session = await requireSession(c.req.param("sid"));
+    const parsed = ApproveSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) throw new HttpError("toolCallId and approve are required", 400);
+    if (!answerApproval(session.id, parsed.data.toolCallId, parsed.data.approve)) {
+      throw new HttpError("nothing is waiting on that call", 404);
+    }
+    return c.json({ ok: true });
   });
 
   app.delete("/api/helper-sessions/:sid", async (c) => {

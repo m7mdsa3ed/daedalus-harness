@@ -50,7 +50,17 @@ export type HelperTool = {
   description: string;
   inputSchema: Record<string, unknown>;
   execute: (input: never, opts: { abortSignal?: AbortSignal }) => Promise<unknown> | unknown;
+  /** This call waits for a person before it runs: the sentence they are asked
+      to approve, or null when this input needs no one. */
+  needsApproval?: (input: never) => string | null;
 };
+
+/** A call a person must approve. The turn waits on the answer; a denial is the
+    tool's answer to the model, never the turn's end. */
+export type ApprovalRequest = { toolCallId: string; toolName: string; input: unknown; title: string };
+
+/** What a declined call answers the model. */
+export const DECLINED = { declined: true, message: "The user declined this operation. Do not retry it unless they ask again." };
 
 export type HelperTurnInput = {
   profile: Profile;
@@ -68,6 +78,9 @@ export type HelperTurnInput = {
   label: string;
   /** The id the assistant message is written under. */
   messageId: string;
+  /** Asks a person about a call whose tool `needsApproval`. Absent, such a call
+      is declined: nobody is there to say yes. */
+  approve?: (request: ApprovalRequest) => Promise<boolean>;
 };
 
 export type HelperTurnEnd =
@@ -125,14 +138,24 @@ function describe(error: unknown, label: string): string {
   return error instanceof Error ? error.message : `the ${label} failed`;
 }
 
-function toolSet(tools: Record<string, HelperTool> | undefined): ToolSet | undefined {
+function toolSet(
+  tools: Record<string, HelperTool> | undefined,
+  approve: HelperTurnInput["approve"],
+): ToolSet | undefined {
   if (!tools || Object.keys(tools).length === 0) return undefined;
   const out: ToolSet = {};
   for (const [name, t] of Object.entries(tools)) {
     out[name] = tool({
       description: t.description,
       inputSchema: jsonSchema(t.inputSchema as JSONSchema7),
-      execute: (input: unknown, opts: { abortSignal?: AbortSignal }) => t.execute(input as never, { abortSignal: opts.abortSignal }),
+      execute: async (input: unknown, opts: { abortSignal?: AbortSignal; toolCallId: string }) => {
+        const title = t.needsApproval?.(input as never) ?? null;
+        if (title !== null) {
+          const approved = approve ? await approve({ toolCallId: opts.toolCallId, toolName: name, input, title }) : false;
+          if (!approved) return DECLINED;
+        }
+        return t.execute(input as never, { abortSignal: opts.abortSignal });
+      },
     });
   }
   return out;
@@ -152,7 +175,7 @@ function toolSet(tools: Record<string, HelperTool> | undefined): ToolSet | undef
  */
 export async function streamHelperTurn(input: HelperTurnInput, onChunk: (chunk: UIMessageChunk) => void, repair = false): Promise<HelperTurnEnd> {
   const model = providerModel(input.profile, input.model, input.label);
-  const tools = toolSet(input.tools);
+  const tools = toolSet(input.tools, input.approve);
   let messages;
   try {
     messages = await convertToModelMessages(input.messages, { ignoreIncompleteToolCalls: true });

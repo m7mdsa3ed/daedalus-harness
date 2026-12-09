@@ -11,12 +11,15 @@
  * end still reads the whole thing, then it is dropped.
  */
 import { generateId } from "ai";
-import { streamHelperTurn, type UIMessage, type UIMessageChunk } from "../ai.js";
+import { streamHelperTurn, type ApprovalRequest, type UIMessage, type UIMessageChunk } from "../ai.js";
 import { HttpError } from "../http-error.js";
 import { appendHelperMessage, clearActiveRun, getHelperSession, loadHelperMessages, setActiveRun, type HelperSessionRow } from "./store.js";
 import type { HelperContext, HelperDef, HelperTarget } from "./types.js";
 
 const KEEP_FINISHED_MS = 60_000;
+/* How long a call waits for a person before it is declined. Under the engine's
+   per-step timeout (`ai.ts` STEP_TIMEOUT_MS), which the wait counts against. */
+const APPROVAL_WAIT_MS = 90_000;
 const MAX_BUFFERED_CHUNKS = 20_000;
 
 export type RunStatus = "running" | "completed" | "failed" | "cancelled";
@@ -32,6 +35,8 @@ class HelperRun {
   readonly done: Promise<HelperRunResult>;
   private settle!: (r: HelperRunResult) => void;
   readonly sessionId: string;
+  /** Calls waiting for a person, by tool call id. */
+  private readonly approvals = new Map<string, (approved: boolean) => void>();
 
   constructor(sessionId: string) {
     this.sessionId = sessionId;
@@ -48,6 +53,44 @@ class HelperRun {
     for (const l of this.listeners) l(null);
     this.listeners.clear();
     this.settle(result);
+  }
+
+  /**
+   * Ask a person about a call. The question goes out as a transient
+   * `data-approval` part keyed by the call — buffered like every chunk, so a
+   * reload or a second tab draws it — and so does the outcome. Resolves false
+   * on a timeout or a cancelled turn: an unanswered destructive call never runs.
+   */
+  ask(request: ApprovalRequest): Promise<boolean> {
+    const part = (state: "pending" | "approved" | "denied") =>
+      this.push({
+        type: "data-approval",
+        id: request.toolCallId,
+        data: { toolCallId: request.toolCallId, toolName: request.toolName, input: request.input, title: request.title, state },
+        transient: true,
+      } as UIMessageChunk);
+    part("pending");
+    return new Promise<boolean>((resolve) => {
+      const done = (approved: boolean) => {
+        if (!this.approvals.delete(request.toolCallId)) return;
+        clearTimeout(timer);
+        this.abort.signal.removeEventListener("abort", onAbort);
+        part(approved ? "approved" : "denied");
+        resolve(approved);
+      };
+      const onAbort = () => done(false);
+      const timer = setTimeout(() => done(false), APPROVAL_WAIT_MS);
+      this.approvals.set(request.toolCallId, done);
+      this.abort.signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  /** A person's answer. False when nothing waits on that call (answered, timed out, gone). */
+  answer(toolCallId: string, approved: boolean): boolean {
+    const done = this.approvals.get(toolCallId);
+    if (!done) return false;
+    done(approved);
+    return true;
   }
 
   /** Every chunk so far, then live ones until the turn ends. */
@@ -80,6 +123,11 @@ export function runFor(sessionId: string): HelperRun | undefined {
 /** The run a client asks to resume: the session's current one, or a just-finished one it can still read whole. */
 export function resumable(sessionId: string): HelperRun | undefined {
   return bySession.get(sessionId);
+}
+
+/** Answer a call waiting for approval on the session's running turn. */
+export function answerApproval(sessionId: string, toolCallId: string, approved: boolean): boolean {
+  return runFor(sessionId)?.answer(toolCallId, approved) ?? false;
 }
 
 export function cancelRun(sessionId: string): boolean {
@@ -142,6 +190,7 @@ async function execute(run: HelperRun, def: HelperDef<never>, target: HelperTarg
         signal: run.abort.signal,
         label: def.label,
         messageId: generateId(),
+        approve: (request) => run.ask(request),
       },
       (chunk) => run.push(chunk),
     );

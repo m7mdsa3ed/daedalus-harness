@@ -23,7 +23,14 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { HARNESS_TOOLS, type HarnessTool } from "./harness-tools.js";
+import {
+  buildHarnessRequest,
+  findHarnessTool,
+  HARNESS_HELP_DESCRIPTION,
+  HARNESS_RUN_DESCRIPTION,
+  HARNESS_TOOLS,
+  harnessHelp,
+} from "./harness-tools.js";
 import { HARNESS_SERVER_NAME } from "./workflows/types.js";
 
 const base = process.env.HARNESS_URL;
@@ -75,33 +82,12 @@ const failed = (error: unknown) => ({
   isError: true,
 });
 
-/** A zod field's own description, if it carried one. */
-const described = (schema: unknown): string => (schema as { description?: string }).description ?? "";
-const paramNames = (t: HarnessTool) => Object.keys(t.params ?? {});
-const queryNames = (t: HarnessTool) => Object.keys(t.query ?? {});
-/** Every field the caller passes, whatever slot it lands in. */
-const allNames = (t: HarnessTool) => [...paramNames(t), ...queryNames(t)];
-
-/** One operation's entry: how to call it, and what to pass where. */
-function detail(t: HarnessTool) {
-  return {
-    name: t.name,
-    title: t.title,
-    description: t.description,
-    method: t.method,
-    path: t.path,
-    pathParams: Object.fromEntries(Object.entries(t.params ?? {}).map(([k, v]) => [k, described(v)])),
-    queryParams: Object.fromEntries(Object.entries(t.query ?? {}).map(([k, v]) => [k, described(v)])),
-    body: t.data ? "Free-form: pass body fields directly in `args` alongside the rest (see the description above)." : "none",
-  };
-}
 
 server.registerTool(
   "harness_help",
   {
     title: "Find a harness operation",
-    description:
-      "The operations this server can perform on the harness (projects, profiles, agents, the task board, the library, rules, signals, threads, and readouts). Call with no arguments to list them all, `search` to filter by name or description, or `tool` to get one operation's exact fields. Then run it with harness_run. Its answer is JSON, and from a repl script it arrives parsed — so discovery and the operations it enables can be one script.",
+    description: `${HARNESS_HELP_DESCRIPTION} Its answer is JSON, and from a repl script it arrives parsed — so discovery and the operations it enables can be one script.`,
     inputSchema: {
       tool: z.string().optional().describe("An operation's name, for its full field list."),
       search: z.string().optional().describe("Only operations whose name or description contains this."),
@@ -110,16 +96,7 @@ server.registerTool(
   },
   async ({ tool, search }) => {
     try {
-      if (tool) {
-        const found = HARNESS_TOOLS.find((t) => t.name === tool);
-        if (!found) return failed(`unknown operation "${tool}" — call harness_help for the list`);
-        return json(detail(found));
-      }
-      const needle = search?.toLowerCase();
-      const matches = HARNESS_TOOLS.filter(
-        (t) => !needle || t.name.toLowerCase().includes(needle) || t.description.toLowerCase().includes(needle),
-      ).map((t) => ({ name: t.name, method: t.method, description: t.description, args: allNames(t) }));
-      return json({ count: matches.length, of: HARNESS_TOOLS.length, tools: matches });
+      return json(harnessHelp({ tool, search }));
     } catch (error) {
       return failed(error);
     }
@@ -130,8 +107,7 @@ server.registerTool(
   "harness_run",
   {
     title: "Run a harness operation",
-    description:
-      "Run one operation named by harness_help. Put every field the operation takes directly in `args` — path parameters, query parameters and the JSON body together; the server routes each to the right place. Call harness_help with `tool` first if you are unsure of the fields. The result is the route's JSON: as text directly, and as the parsed value when called from a repl script.",
+    description: `${HARNESS_RUN_DESCRIPTION} The result is the route's JSON: as text directly, and as the parsed value when called from a repl script.`,
     inputSchema: {
       tool: z.string().min(1).describe("An operation name from harness_help, e.g. tasks_create."),
       args: z.record(z.string(), z.unknown()).optional().describe("The operation's fields."),
@@ -139,31 +115,11 @@ server.registerTool(
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   async ({ tool, args }) => {
-    const found = HARNESS_TOOLS.find((t) => t.name === tool);
+    const found = findHarnessTool(tool);
     if (!found) return failed(`unknown operation "${tool}" — call harness_help for the list`);
-    const field = (args ?? {}) as Record<string, unknown>;
     try {
-      /* `args` is one flat object; the catalog says which keys are path, which
-         are query, and the rest are the body. */
-      const params = new Set(paramNames(found));
-      const queries = new Set(queryNames(found));
-      let path = found.path;
-      for (const key of params) path = path.replace(`:${key}`, encodeURIComponent(String(field[key] ?? "")));
-      const search = new URLSearchParams();
-      for (const key of queries) {
-        const value = field[key];
-        if (value !== undefined && value !== null) search.set(key, String(value));
-      }
-      let payload: string | undefined;
-      if (found.method !== "GET") {
-        const body: Record<string, unknown> = {};
-        for (const [key, value] of Object.entries(field)) {
-          if (!params.has(key) && !queries.has(key)) body[key] = value;
-        }
-        payload = JSON.stringify(body);
-      }
-      const suffix = search.size ? `?${search}` : "";
-      return json(await call(`${path}${suffix}`, { method: found.method, body: payload }));
+      const request = buildHarnessRequest(found, (args ?? {}) as Record<string, unknown>);
+      return json(await call(request.path, { method: request.method, body: request.body }));
     } catch (error) {
       return failed(error);
     }

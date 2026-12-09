@@ -25,7 +25,7 @@
  */
 import * as React from "react"
 import { Navigate, useNavigate, useParams } from "react-router"
-import { ChevronRight, FileJson2, GitBranchIcon, Mic, Scale, Sparkles, SquareTerminal, type LucideIcon } from "lucide-react"
+import { AudioLines, ChevronRight, FileJson2, GitBranchIcon, Mic, Scale, Sparkles, SquareTerminal, type LucideIcon } from "lucide-react"
 
 import { ModelIcon, ProfileIcon } from "@/components/entity-icon"
 import { ChoicePanel, modelChoiceDetails } from "@/components/config-menu"
@@ -55,6 +55,9 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
+import { SegmentedControl } from "@/components/ui/segmented-control"
+import { setAssistantPrefs, useAssistantPrefs, type AssistantGesture } from "@/lib/assistant-prefs"
+import { motionSupported, requestMotionPermission, useMotionGesture } from "@/lib/motion-gesture"
 import { hasWebSpeech } from "@/hooks/use-dictation"
 import { setComposerPrefs, useComposerPrefs } from "@/lib/composer-prefs"
 import { api, ApiError, chatModels, type ModelKind, type Profile } from "@/lib/settings"
@@ -137,6 +140,16 @@ const HELPERS: Helper[] = [
     subtitle:
       "The speech-to-text model the composer's voice note sends its recording to — any profile model of kind transcription (OpenAI, Groq, Cohere, or a local vLLM). With none in any profile the note stays the browser's own recogniser.",
     modelTitle: "Transcription model",
+  },
+  {
+    id: "assistant",
+    label: "Assistant",
+    icon: AudioLines,
+    lane: "assistant",
+    name: "Control the harness by voice",
+    subtitle:
+      "The chat model behind the assistant (the header's voice key, or hold ⌘⇧Space): it hears a request through the voice note's speech-to-text and carries it out on the harness — projects, threads, the board, the library — through the same routes the app calls. Deletes wait for your approval on screen.",
+    modelTitle: "Assistant model",
   },
   {
     id: "git",
@@ -606,6 +619,88 @@ function ClassificationSettings() {
    is said apart from the install's choice above it. */
 type CheckReading = { ok: boolean; ms: number; error: string | null }
 
+/* How this device summons the assistant (`lib/assistant-prefs.ts`): the model
+   above is the install's, everything here is this device's. */
+function AssistantDeviceSettings() {
+  const prefs = useAssistantPrefs()
+  const [denied, setDenied] = React.useState(false)
+  const [tested, setTested] = React.useState(false)
+  useMotionGesture(prefs.gesture, prefs.sensitivity, prefs.gesture !== "off", () => {
+    setTested(true)
+    window.setTimeout(() => setTested(false), 1500)
+  })
+  const pickGesture = async (gesture: AssistantGesture) => {
+    /* iOS asks once, and only inside a tap: this tap is the one. */
+    if (gesture !== "off" && !(await requestMotionPermission())) {
+      setDenied(true)
+      return
+    }
+    setDenied(false)
+    setAssistantPrefs({ gesture })
+  }
+  return (
+    <Section label="On this device" hint="How this device opens the assistant. The model above is shared by every device.">
+      <Row
+        title="Open with a motion"
+        subtitle={
+          !motionSupported
+            ? "This device reports no motion sensors."
+            : denied
+              ? "Motion access was refused. Allow it for this site in the browser's settings, then pick again."
+              : prefs.gesture === "shake"
+                ? "Shake the phone three times while the harness is on screen; it opens listening and sends when you pause."
+                : prefs.gesture === "twist"
+                  ? "Flick the phone around its long side and back while the harness is on screen."
+                  : "Off. Only works while the harness is the page on screen — never in a pocket with the screen off."
+        }
+      >
+        <SegmentedControl
+          className="w-auto"
+          value={prefs.gesture}
+          onChange={(gesture) => void pickGesture(gesture)}
+          segments={[
+            { value: "off", label: "Off" },
+            { value: "shake", label: "Shake" },
+            { value: "twist", label: "Twist" },
+          ]}
+        />
+      </Row>
+      {prefs.gesture !== "off" && (
+        <Row title="Sensitivity" subtitle={tested ? "Detected." : "Make the motion now to test it here; this row lights up when it is detected."}>
+          {tested && <StatusBadge tone="ok">Detected</StatusBadge>}
+          <SegmentedControl
+            className="w-auto"
+            value={prefs.sensitivity}
+            onChange={(sensitivity) => setAssistantPrefs({ sensitivity })}
+            segments={[
+              { value: "gentle", label: "Gentle" },
+              { value: "normal", label: "Normal" },
+              { value: "firm", label: "Firm" },
+            ]}
+          />
+        </Row>
+      )}
+      <Row title="Floating mic button" subtitle="On a phone, a mic button above the page, for when the header is out of reach.">
+        <Switch
+          checked={prefs.floatingButton}
+          onCheckedChange={(on: boolean) => setAssistantPrefs({ floatingButton: on })}
+          aria-label="Show a floating mic button on a phone"
+        />
+      </Row>
+      <Row
+        title="Send when I stop talking"
+        subtitle="Ends listening after a pause and sends. Holding the shortcut always sends on release instead."
+      >
+        <Switch
+          checked={prefs.sendOnSilence}
+          onCheckedChange={(on: boolean) => setAssistantPrefs({ sendOnSilence: on })}
+          aria-label="Send when I stop talking"
+        />
+      </Row>
+    </Section>
+  )
+}
+
 function TranscriptionSettings() {
   const settings = useServer()
   const lane = useSideModel("transcription")
@@ -766,9 +861,10 @@ export function AiPage() {
   /* The voice-note lane exists only on a server that has it; an older one
      would answer its GET with a 404 drawn as "no model". */
   const hasTranscription = useFeature("transcription")
+  const hasAssistant = useFeature("assistant")
   const helpers = React.useMemo(
-    () => HELPERS.filter((h) => h.id !== "transcription" || hasTranscription),
-    [hasTranscription],
+    () => HELPERS.filter((h) => (h.id !== "transcription" || hasTranscription) && (h.id !== "assistant" || hasAssistant)),
+    [hasTranscription, hasAssistant],
   )
   const f = useTableFilter(helpers, {
     text: (h) => `${h.name} ${h.label} ${h.subtitle}`,
@@ -845,6 +941,7 @@ export function AiHelperPage() {
         </FormSection>
         {helper.id === "decision" && canClassify && <ClassificationSettings />}
         {helper.id === "transcription" && <TranscriptionSettings />}
+        {helper.id === "assistant" && <AssistantDeviceSettings />}
         <FormActions busy={false} done={back} />
       </PageForm>
     </>

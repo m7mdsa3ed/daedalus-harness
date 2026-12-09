@@ -25,6 +25,7 @@ import type { PresetId } from "@/components/workspace/dock-context"
 import { announceAppHeader } from "@/components/workspace/dock-header"
 import { LayoutMenu } from "@/components/workspace/tab-actions"
 import { HEADER_CHIP } from "@/lib/header-chrome"
+import { AssistantKey } from "@/components/assistant/assistant-key"
 import type { SidebarVariant } from "@/lib/layout-options"
 import { IS_POPOUT } from "@/lib/popout"
 import { navigateTo, threadPath } from "@/lib/router"
@@ -94,6 +95,7 @@ export function HeaderControls({ isMobile, forkedFrom, onLayoutPick, sidebarTogg
   return (
     <>
       {sidebarToggle && <SidebarTrigger className={cn(HEADER_CHIP, "pointer-events-auto shrink-0")} />}
+      <AssistantKey />
       {!isMobile && (
         <LayoutMenu
           onPick={onLayoutPick}

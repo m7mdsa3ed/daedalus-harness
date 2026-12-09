@@ -4,6 +4,7 @@
  */
 import { HttpError } from "../http-error.js";
 import { branchName, commitMessage, commitPlan, promptRewrite, taskDescription } from "./drafts.js";
+import { assistant } from "./assistant.js";
 import { formBuilder } from "./form-builder.js";
 import { signalCopilot } from "./signal-copilot.js";
 import { aiStep, simulationScenario, versionNote } from "./signal-drafts.js";
@@ -20,6 +21,7 @@ const HELPERS: HelperDef<never>[] = [
   versionNote,
   simulationScenario,
   aiStep,
+  assistant,
 ] as HelperDef<never>[];
 
 const byId = new Map(HELPERS.map((h) => [h.id, h]));

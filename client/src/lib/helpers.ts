@@ -57,6 +57,14 @@ export async function deleteHelperSession(settings: ServerSettings, id: string):
   await api(settings, `/api/helper-sessions/${encodeURIComponent(id)}`, { method: "DELETE" })
 }
 
+/** Answer a tool call waiting for a person (a transient `data-approval` part). */
+export async function answerHelperApproval(settings: ServerSettings, id: string, toolCallId: string, approve: boolean): Promise<void> {
+  await api(settings, `/api/helper-sessions/${encodeURIComponent(id)}/approve`, {
+    method: "POST",
+    body: JSON.stringify({ toolCallId, approve }),
+  })
+}
+
 export async function cancelHelperTurn(settings: ServerSettings, id: string): Promise<void> {
   await api(settings, `/api/helper-sessions/${encodeURIComponent(id)}/cancel`, { method: "POST" })
 }
@@ -79,6 +87,9 @@ export function useHelperChat(opts: {
   resume: boolean
   data?: () => Record<string, unknown>
   onError?: (error: Error) => void
+  /** Every data part as it arrives, transient ones included (they never reach
+      `messages`): an approval request, for one. */
+  onData?: (part: { type: string; id?: string; data: unknown }) => void
   /** Told once a fresh conversation has its row. */
   onSession?: (id: string) => void
 }) {
@@ -123,6 +134,7 @@ export function useHelperChat(opts: {
     transport,
     resume: opts.resume && opts.sessionId !== null,
     onError: opts.onError,
+    onData: opts.onData as never,
   })
   /* Stop on the server too: a closed stream does not end a helper turn (a
      reload resumes it), so the client's own stop is only half of it. */
@@ -131,5 +143,7 @@ export function useHelperChat(opts: {
     const id = idRef.current
     if (id) void cancelHelperTurn(server, id).catch(() => {})
   }, [chat, server])
-  return { ...chat, stop }
+  /** The conversation's row id, once it has one. */
+  const sessionId = React.useCallback(() => idRef.current, [])
+  return { ...chat, stop, sessionId }
 }

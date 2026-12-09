@@ -22,12 +22,9 @@ import { Composer, type ComposerConversation, type ComposerHandle } from "@/comp
 import { useConfirm } from "@/components/confirm-dialog"
 import { Notice } from "@/components/notice"
 import { SuggestionGroup } from "@/components/suggestion-group"
-import { RowView } from "@/components/thread-items/rows"
+import { HelperRows, useHelperTranscript } from "@/components/helper-transcript"
 import { ScrollToEnd } from "@/components/thread-view/scroll-to-end"
 import { ThreadStatus } from "@/components/thread-view/thread-status"
-import { Entrance } from "@/components/thread-view/thread-view"
-import { TurnFooter } from "@/components/thread-view/turn-footer"
-import { withTurnSuggestions } from "@/components/thread-view/turn-footers"
 import { ThreadWelcome } from "@/components/thread-view/welcome"
 import { Button } from "@/components/ui/button"
 import { MessageScroller, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller"
@@ -35,19 +32,16 @@ import { Panel, PanelContent, PanelItem, PanelLabel, PanelTrigger } from "@/comp
 import { Spinner } from "@/components/ui/spinner"
 import { useFollowStream } from "@/hooks/use-follow-stream"
 import { reportError } from "@/lib/errors"
-import { createHelperClock, helperItems, toolText } from "@/lib/helper-transcript"
+import { toolText } from "@/lib/helper-transcript"
 import { deleteHelperSession, listHelperSessions, openHelperSession, readHelperSession, useHelperChat, type HelperSessionSummary } from "@/lib/helpers"
 import { KEYBOARD_CENTER_FLOW, KEYBOARD_LIFT } from "@/lib/keyboard-inset"
-import { LayoutOptionsContext, useLayoutOptions } from "@/lib/layout-options"
+import { LayoutOptionsContext } from "@/lib/layout-options"
 import { OpenuiActionsContext } from "@/lib/openui/actions"
 import { useServer } from "@/lib/server-context"
 import { relativeAge } from "@/lib/settings"
 import { emptyThread, type ThreadItem, type ThreadState, type ToolItem } from "@/lib/store"
 import { SUGGEST_KINDS, type SuggestGroup } from "@/lib/suggestions"
-import type { ThreadStatus as Status } from "@/lib/thread/status"
-import { burstMs } from "@/lib/tool-batches"
 import { ToolCardContext, type ToolCardRenderer } from "@/lib/tool-cards"
-import { buildRows, rowTailId, streamingRowIds, type Row } from "@/lib/transcript-rows"
 import { cn } from "@/lib/utils"
 import { useActionsContext } from "./actions-context"
 import { proposalOnCanvas } from "./workflow-edits"
@@ -97,8 +91,6 @@ const NO_DELIVERY: AttachmentDelivery = { caps: undefined, modalities: undefined
 /* The closing blocks the copilot is asked for (`signal-copilot.ts` SYSTEM):
    no project, so no commands, files or asks. */
 const HELPER_SUGGEST_KINDS: readonly string[] = ["prompts", "replies"]
-const NO_COMMANDS = { definedCommands: new Map<string, string>() }
-const EMPTY_ROWS: ReadonlySet<string> = new Set()
 
 export function AssistantPanel(props: AssistantPanelProps) {
   const server = useServer()
@@ -325,32 +317,9 @@ function AssistantChat({
   /* ── The transcript, as a thread draws it ── */
   /* Deferred for the reason ThreadView gives: a flipped switch re-renders
      every row, and the switch itself should not wait for that. */
-  const options = React.useDeferredValue(useLayoutOptions())
+  const transcript = useHelperTranscript({ messages: chat.messages, initialMessages, status: chat.status, error, suggestKinds: HELPER_SUGGEST_KINDS })
+  const { options, items, status } = transcript
   const follow = useFollowStream(options.autoScroll)
-  const [clock] = React.useState(() => createHelperClock(initialMessages))
-  const lastUser = [...chat.messages].reverse().find((m) => m.role === "user")
-  const retryText = lastUser?.parts.find((part) => part.type === "text")?.text
-  const items = React.useMemo(() => {
-    const read = helperItems(chat.messages, { live: busy, clock, now: Date.now() }).filter(
-      (item) => options.showConfigNotices || item.kind !== "notice",
-    )
-    /* A failed turn is the thread's own error row, at the foot, with Retry. */
-    if (error) read.push({ kind: "error", id: "helper-error", title: "The assistant stopped", reason: error, retryText, local: true })
-    return read
-  }, [chat.messages, busy, clock, error, retryText, options.showConfigNotices])
-  const rows = React.useMemo(
-    () =>
-      buildRows(
-        items,
-        options.groupTools,
-        busy,
-        options.groupShellCommands,
-        !options.expandEdits,
-        options.answersOnly,
-        options.parallelGroups ? burstMs(options.batchBurst) : undefined,
-      ),
-    [items, busy, options.groupTools, options.groupShellCommands, options.expandEdits, options.answersOnly, options.parallelGroups, options.batchBurst],
-  )
   const proposalGroups = React.useMemo(() => groupProposals(items, busy), [items, busy])
   const proposalGroupsRef = React.useRef(proposalGroups)
   proposalGroupsRef.current = proposalGroups
@@ -387,27 +356,6 @@ function AssistantChat({
     [cards, definition, settings, onApply, onFocusNodes, setCard, proposalGroups],
   )
 
-  /* Each finished turn's closing blocks (follow-ups, quick replies), keyed by
-     the row its answer ends on — the thread's own reading (`withTurnSuggestions`). */
-  const suggestionsAfter = React.useMemo(() => withTurnSuggestions(items, busy, HELPER_SUGGEST_KINDS, NO_COMMANDS), [items, busy])
-  const streamingRows = React.useMemo(
-    () => (busy ? streamingRowIds(rows, items[items.length - 1]?.id) : EMPTY_ROWS),
-    [busy, rows, items],
-  )
-
-  /* Rows rise in only once the panel is up: the loaded history mounts whole. */
-  const mounted = React.useRef(false)
-  React.useEffect(() => {
-    mounted.current = true
-  }, [])
-
-  /* The thread's working line: the turn's clock, and what it is doing. */
-  const [turnSince, setTurnSince] = React.useState<number | null>(null)
-  React.useEffect(() => setTurnSince(busy ? Date.now() : null), [busy])
-  const status: Status | null = busy
-    ? { kind: "working", tone: "progress", headline: chat.status === "submitted" ? "Thinking" : "Writing", ran: turnSince ? { since: turnSince, before: 0 } : undefined }
-    : null
-
   /* The composer is just a box for words here; the thread state it reads is
      the one fact a helper has — whether a turn is running. */
   const thread = React.useMemo<ThreadState>(() => ({ ...emptyThread, turnActive: busy }), [busy])
@@ -433,25 +381,6 @@ function AssistantChat({
     observer.observe(composer)
     return () => observer.disconnect()
   }, [empty])
-
-  const drawRows = (rows: Row[], live: ReadonlySet<string>) =>
-    rows.map((row) => (
-      <MessageScrollerItem key={row.id} messageId={row.id} className="-mx-2 -my-1 px-2 py-1">
-        <Entrance animate={mounted.current}>
-          <RowView
-            row={row}
-            showTimestamps={options.showTimestamps}
-            streaming={live.has(row.id)}
-            /* Sent again as a new message, as a thread's Retry is: the store
-               appends, so re-sending the same message id would duplicate it. */
-            onRetry={row.kind === "error" && row.retryText ? () => conversation.send(row.retryText!) : undefined}
-            onDismiss={row.kind === "error" ? () => setError(null) : undefined}
-          />
-        </Entrance>
-        {/* No Fork & send: a helper conversation has no branch to send into. */}
-        <TurnFooter suggestions={suggestionsAfter.get(rowTailId(row))?.groups} onPick={pickSuggestion} />
-      </MessageScrollerItem>
-    ))
 
   return (
     <OpenuiActionsContext.Provider value={openuiActions}>
@@ -483,7 +412,14 @@ function AssistantChat({
                     !empty && "pb-[var(--composer-dock-h,13rem)]",
                   )}
                 >
-                  <ToolCardContext.Provider value={renderCard}>{drawRows(rows, streamingRows)}</ToolCardContext.Provider>
+                  <ToolCardContext.Provider value={renderCard}>
+                    <HelperRows
+                      transcript={transcript}
+                      onRetry={(text) => conversation.send(text)}
+                      onDismissError={() => setError(null)}
+                      onPickSuggestion={pickSuggestion}
+                    />
+                  </ToolCardContext.Provider>
                   {status && (
                     <MessageScrollerItem messageId="status" className="-mx-3 px-3">
                       <div className="harness-item-in py-1">

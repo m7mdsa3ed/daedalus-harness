@@ -149,6 +149,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/profiles/:id",
     params: id,
+    destructive: true,
   },
   {
     name: "profiles_duplicate",
@@ -236,6 +237,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/projects/:id",
     params: id,
+    destructive: true,
   },
   {
     name: "projects_set_defaults",
@@ -287,6 +289,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/projects/:id/helpers/:helperId",
     params: { ...id, helperId: z.string().min(1) },
+    destructive: true,
   },
 
   /* ── Spaces ────────────────────────────────────────────────────────────── */
@@ -321,6 +324,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/spaces/:id",
     params: id,
+    destructive: true,
   },
 
   /* ── The library: MCP servers, skills, commands, personas, model prompts ── */
@@ -358,6 +362,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/:resource/:id",
     params: { ...resource, ...id },
+    destructive: true,
   },
   {
     name: "mcp_builtin_inject",
@@ -416,6 +421,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/rules/:id",
     params: id,
+    destructive: true,
   },
 
   /* ── Themes ────────────────────────────────────────────────────────────── */
@@ -450,6 +456,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/themes/:id",
     params: id,
+    destructive: true,
   },
 
   /* ── Knowledge ─────────────────────────────────────────────────────────── */
@@ -484,6 +491,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/projects/:projectId/knowledge/:entryId",
     params: { ...projectId, entryId: z.string().min(1) },
+    destructive: true,
   },
 
   /* ── Boards, columns, sprints, lists, views ────────────────────────────── */
@@ -518,6 +526,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/boards/:id",
     params: id,
+    destructive: true,
   },
   {
     name: "statuses_list",
@@ -553,6 +562,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     path: "/api/statuses/:id",
     params: id,
     query: { moveTo: z.string().optional() },
+    destructive: true,
   },
   {
     name: "statuses_reorder",
@@ -605,6 +615,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/sprints/:id",
     params: id,
+    destructive: true,
   },
   {
     name: "board_lists_create",
@@ -631,6 +642,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/lists/:id",
     params: id,
+    destructive: true,
   },
   {
     name: "board_lists_reorder",
@@ -666,6 +678,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/views/:id",
     params: id,
+    destructive: true,
   },
 
   /* ── Tasks ─────────────────────────────────────────────────────────────── */
@@ -718,6 +731,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/tasks/:id",
     params: taskRef,
+    destructive: true,
   },
   {
     name: "tasks_bulk",
@@ -760,6 +774,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/comments/:id",
     params: id,
+    destructive: true,
   },
   {
     name: "tasks_link",
@@ -777,6 +792,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/links/:id",
     params: id,
+    destructive: true,
   },
 
   /* ── Signals ───────────────────────────────────────────────────────────── */
@@ -1013,6 +1029,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     method: "DELETE",
     path: "/api/sessions/:id",
     params: id,
+    destructive: true,
   },
   {
     name: "threads_config",
@@ -1165,3 +1182,83 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     query: { limit: z.number().int().optional() },
   },
 ];
+
+/* ── Reading the catalog ───────────────────────────────────────────────────
+   What a caller of the two-tool shape (`harness_help` / `harness_run`) needs:
+   the stdio MCP child and the harness's own assistant (`assistant.ts`) both
+   answer help from these and turn a flat `args` into a request with
+   `buildRequest`, so neither keeps a copy of the routing. */
+
+/** The two tools' descriptions, said the same way by every caller. */
+export const HARNESS_HELP_DESCRIPTION =
+  "The operations this server can perform on the harness (projects, profiles, agents, the task board, the library, rules, signals, threads, and readouts). Call with no arguments to list them all, `search` to filter by name or description, or `tool` to get one operation's exact fields. Then run it with harness_run.";
+export const HARNESS_RUN_DESCRIPTION =
+  "Run one operation named by harness_help. Put every field the operation takes directly in `args` — path parameters, query parameters and the JSON body together; the server routes each to the right place. Call harness_help with `tool` first if you are unsure of the fields.";
+
+/** A zod field's own description, if it carried one. */
+const described = (schema: unknown): string => (schema as { description?: string }).description ?? "";
+export const paramNames = (t: HarnessTool): string[] => Object.keys(t.params ?? {});
+export const queryNames = (t: HarnessTool): string[] => Object.keys(t.query ?? {});
+/** Every named field the caller passes, whatever slot it lands in. */
+export const allNames = (t: HarnessTool): string[] => [...paramNames(t), ...queryNames(t)];
+
+export const findHarnessTool = (name: string): HarnessTool | undefined => HARNESS_TOOLS.find((t) => t.name === name);
+
+/** One operation's entry: how to call it, and what to pass where. */
+export function harnessToolDetail(t: HarnessTool) {
+  return {
+    name: t.name,
+    title: t.title,
+    description: t.description,
+    method: t.method,
+    path: t.path,
+    pathParams: Object.fromEntries(Object.entries(t.params ?? {}).map(([k, v]) => [k, described(v)])),
+    queryParams: Object.fromEntries(Object.entries(t.query ?? {}).map(([k, v]) => [k, described(v)])),
+    body: t.data ? "Free-form: pass body fields directly in `args` alongside the rest (see the description above)." : "none",
+  };
+}
+
+/** `harness_help`'s answer: one operation's detail, or the filtered list. */
+export function harnessHelp(input: { tool?: string; search?: string }): unknown {
+  if (input.tool) {
+    const found = findHarnessTool(input.tool);
+    if (!found) throw new Error(`unknown operation "${input.tool}" — call harness_help for the list`);
+    return harnessToolDetail(found);
+  }
+  const needle = input.search?.toLowerCase();
+  const tools = HARNESS_TOOLS.filter(
+    (t) => !needle || t.name.toLowerCase().includes(needle) || t.description.toLowerCase().includes(needle),
+  ).map((t) => ({ name: t.name, method: t.method, description: t.description, args: allNames(t) }));
+  return { count: tools.length, of: HARNESS_TOOLS.length, tools };
+}
+
+/** A route request: the path (with its query string), the method, and the JSON
+    body for anything but a GET. */
+export interface HarnessRequest {
+  path: string;
+  method: HarnessMethod;
+  body?: string;
+}
+
+/** `args` is one flat object; the catalog says which keys are path, which are
+    query, and the rest are the body. */
+export function buildHarnessRequest(t: HarnessTool, args: Record<string, unknown> = {}): HarnessRequest {
+  const params = new Set(paramNames(t));
+  const queries = new Set(queryNames(t));
+  let path = t.path;
+  for (const key of params) path = path.replace(`:${key}`, encodeURIComponent(String(args[key] ?? "")));
+  const search = new URLSearchParams();
+  for (const key of queries) {
+    const value = args[key];
+    if (value !== undefined && value !== null) search.set(key, String(value));
+  }
+  let body: string | undefined;
+  if (t.method !== "GET") {
+    const fields: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(args)) {
+      if (!params.has(key) && !queries.has(key)) fields[key] = value;
+    }
+    body = JSON.stringify(fields);
+  }
+  return { path: `${path}${search.size ? `?${search}` : ""}`, method: t.method, ...(body !== undefined ? { body } : {}) };
+}

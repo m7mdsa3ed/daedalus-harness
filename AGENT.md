@@ -237,6 +237,18 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   (`ComposerPrefs.dictationEngine`) is a preference, never an off switch: it is not honoured into
   no note at all. Non-OpenAI hosts get webm remuxed to ogg and an explicit placeholder key, so the
   SDK never reads the operator's `OPENAI_API_KEY`. → `docs/plans/dictation-providers.md`.
+- **The voice assistant is a helper, not a thread, and its hands are the client's routes.**
+  Speech is the voice note's own `useDictation` (owner `assistant`), the text is a turn of the
+  `assistant` helper (`server/src/helpers/assistant.ts`) on the `assistant` chat lane, and its
+  tools are the harness MCP's two (`harness_help`/`harness_run` over `HARNESS_TOOLS`), dispatched
+  in-process through the one proxy (`harness-dispatch.ts`) the MCP loopback also uses — never a
+  second copy of a route. **A destructive catalog entry waits for a person**: every `DELETE` is
+  `destructive`, a helper tool's `needsApproval` parks the turn on a transient `data-approval`
+  part answered at `POST /api/helper-sessions/:sid/approve`, and 90 s or a cancel is a denial.
+  `ui_*` tools run nothing on the server; the client runs their answers through the dock's own
+  doors. **One microphone, one owner** (`lib/mic.ts`): the note, the call and the assistant
+  refuse rather than end each other. The composer's voice key is unchanged.
+  → `docs/plans/voice-assistant.md`.
 - **The profile decides who owns the model — and only the model and the effort.** Every other
   agent option passes through untouched and stays live.
 - **Being env at spawn does not mean being env forever.** `POST /api/sessions/:id/config` is

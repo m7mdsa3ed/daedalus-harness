@@ -104,7 +104,8 @@
     "test:acp-registry": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-acp-registry tsx test/acp-registry.test.ts",
     "test:agent-registry-add": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-agent-registry-add tsx test/agent-registry-add.test.ts",
     "test:browser-cdp": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-browser-cdp tsx test/browser-cdp.test.ts",
-    "test:chrome-devtools-mcp": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-chrome-devtools-mcp tsx test/chrome-devtools-mcp.test.ts"
+    "test:chrome-devtools-mcp": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-chrome-devtools-mcp tsx test/chrome-devtools-mcp.test.ts",
+    "test:assistant": "DAEDALUS_DATA_DIR=/tmp/daedalus-test-assistant tsx test/assistant.test.ts"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.7.0",

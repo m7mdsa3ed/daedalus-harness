@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { getConfig } from "../config.js";
+import { dispatchApi } from "../harness-dispatch.js";
 import { threadActor } from "../task-threads.js";
 import type { WorkflowEngine } from "../workflows/engine.js";
 
@@ -29,33 +29,19 @@ export function harnessRoutes(app: Hono, deps: { runner: WorkflowEngine }): void
     const at = c.req.path.indexOf(marker);
     const rest = at === -1 ? "" : c.req.path.slice(at + marker.length);
 
-    const source = new URL(c.req.url);
-    const target = new URL(`${marker}${rest}`, source.origin);
-    target.search = source.search;
-
     const method = c.req.method.toUpperCase();
     const carriesBody = method !== "GET" && method !== "HEAD";
-    let body: BodyInit | undefined;
-    if (carriesBody) {
-      const bytes = await c.req.arrayBuffer();
-      // A route that parses JSON must never see an empty body.
-      body = bytes.byteLength > 0 ? bytes : "{}";
-    }
-
-    const headers = new Headers();
-    headers.set("authorization", `Bearer ${getConfig().token}`);
-    /* Said by the harness, never by the agent: the thread's runtime and title,
-       which `routes/tasks.ts` writes as a comment's author and an activity row's
-       actor. Set after nothing the caller sent is copied, so it cannot be forged. */
-    headers.set("x-harness-actor", encodeURIComponent(await threadActor(caller)));
-    const contentType = c.req.header("content-type");
-    headers.set("content-type", contentType ?? "application/json");
-    /* Raw file uploads (`POST /api/files`) carry the name in a header, not a
-       body field — the only caller header besides content-type that crosses. */
-    const filename = c.req.header("x-filename");
-    if (filename) headers.set("x-filename", filename);
-
-    const response = await app.fetch(new Request(target, { method, headers, body }));
+    const response = await dispatchApi(app, {
+      method,
+      path: `${marker}${rest}${new URL(c.req.url).search}`,
+      body: carriesBody ? await c.req.arrayBuffer() : undefined,
+      contentType: c.req.header("content-type"),
+      /* The only caller header besides content-type that crosses. */
+      filename: c.req.header("x-filename"),
+      /* Said by the harness, never by the agent: the thread's runtime and title.
+         Nothing the caller sent is copied into it, so it cannot be forged. */
+      actor: await threadActor(caller),
+    });
     return new Response(response.body, { status: response.status, headers: response.headers });
   });
 }

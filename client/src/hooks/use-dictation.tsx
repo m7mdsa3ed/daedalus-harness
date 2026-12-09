@@ -7,6 +7,7 @@ import { useSideModel } from "@/lib/queries/side-models"
 import { DICTATION_BYTE_BUDGET, dictationEngine, recordingMime, voiceNoteName } from "@/lib/dictation"
 import { toast } from "@/lib/toast"
 import { useComposerPrefs } from "@/lib/composer-prefs"
+import { claimMic, micBusyFor, releaseMic, type MicOwner } from "@/lib/mic"
 
 /* ── The voice note ──
    One hook, two recognisers, one shape (`{ supported, listening, busy, start,
@@ -52,7 +53,13 @@ const canRecord =
     rather than stacking, and a success clears it. */
 const FAILURE_TOAST = "voice-note-failed"
 
-export function useDictation(onText: (text: string) => void, onAttach: (file: File) => void) {
+export function useDictation(
+  onText: (text: string) => void,
+  onAttach: (file: File) => void,
+  /** Who this capture is, for the one-mic claim (`lib/mic.ts`). The composer's
+      note is the default. */
+  owner: MicOwner = "voice note",
+) {
   const settings = useServer()
   const serverFeature = useFeature("transcription")
   const lane = useSideModel("transcription", { enabled: serverFeature })
@@ -67,6 +74,10 @@ export function useDictation(onText: (text: string) => void, onAttach: (file: Fi
 
   const [listening, setListening] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
+  /* The recording's stream while the server engine records — what a level
+     meter or a silence detector reads. Null for Web Speech, which owns its own
+     capture and never hands it out. */
+  const [stream, setStream] = React.useState<MediaStream | null>(null)
   const onTextRef = React.useRef(onText)
   onTextRef.current = onText
   const onAttachRef = React.useRef(onAttach)
@@ -74,6 +85,11 @@ export function useDictation(onText: (text: string) => void, onAttach: (file: Fi
 
   const recognitionRef = React.useRef<SpeechRecognitionLike | null>(null)
   const recorderRef = React.useRef<MediaRecorder | null>(null)
+  /* `getUserMedia` is in flight, and whether a stop arrived during it — a stop
+     before the recorder exists would otherwise be lost and the recording would
+     start afterwards and never end. */
+  const openingRef = React.useRef(false)
+  const stopAskedRef = React.useRef(false)
   /* The in-flight upload, so leaving the composer cancels it instead of
      appending text to a composer that is gone. */
   const uploadRef = React.useRef<AbortController | null>(null)
@@ -126,11 +142,14 @@ export function useDictation(onText: (text: string) => void, onAttach: (file: Fi
   )
 
   const startRecording = React.useCallback(async () => {
-    if (recorderRef.current) return
+    if (recorderRef.current || openingRef.current) return
+    openingRef.current = true
+    stopAskedRef.current = false
     let stream: MediaStream
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true })
     } catch (err) {
+      openingRef.current = false
       /* Refused or no microphone. Said, because a key that pulses for nothing
          and then stops is a broken key. */
       const name = err instanceof DOMException ? err.name : ""
@@ -138,6 +157,14 @@ export function useDictation(onText: (text: string) => void, onAttach: (file: Fi
         name === "NotAllowedError" ? "Microphone access was refused" : "Couldn't open the microphone",
         { description: err instanceof Error ? err.message : undefined }
       )
+      return
+    }
+    openingRef.current = false
+    /* Stopped while the microphone was still opening (a quick tap, a hold
+       released early): nothing was said, so nothing is recorded or sent. */
+    if (stopAskedRef.current) {
+      stopAskedRef.current = false
+      for (const track of stream.getTracks()) track.stop()
       return
     }
     const mimeType = recordingMime((type) => MediaRecorder.isTypeSupported(type))
@@ -156,12 +183,14 @@ export function useDictation(onText: (text: string) => void, onAttach: (file: Fi
     recorder.onstop = () => {
       for (const track of stream.getTracks()) track.stop()
       recorderRef.current = null
+      setStream(null)
       setListening(false)
       if (chunks.length === 0) return
       void transcribe(new Blob(chunks, { type: recorder.mimeType.split(";")[0] || "audio/webm" }))
     }
     recorder.start(1000)
     recorderRef.current = recorder
+    setStream(stream)
     setListening(true)
   }, [transcribe])
 
@@ -190,14 +219,27 @@ export function useDictation(onText: (text: string) => void, onAttach: (file: Fi
 
   const start = React.useCallback(() => {
     if (busy || listening) return
+    const holder = micBusyFor(owner)
+    if (holder) {
+      toast.info(`The microphone is in use by the ${holder}`)
+      return
+    }
     if (engine === "server") void startRecording()
     else if (engine === "browser") startSpeech()
-  }, [busy, listening, engine, startRecording, startSpeech])
+  }, [busy, listening, engine, startRecording, startSpeech, owner])
+
+  /* Held while listening, and only then: an upload in flight no longer uses it. */
+  React.useEffect(() => {
+    if (!listening) return
+    claimMic(owner)
+    return () => releaseMic(owner)
+  }, [listening, owner])
 
   /* Stops whichever is running. A recorder's stop is what sends the clip. */
   const stop = React.useCallback(() => {
     const recorder = recorderRef.current
     if (recorder && recorder.state !== "inactive") recorder.stop()
+    if (!recorder && openingRef.current) stopAskedRef.current = true
     recognitionRef.current?.stop()
     recognitionRef.current = null
     if (!recorder) setListening(false)
@@ -208,6 +250,7 @@ export function useDictation(onText: (text: string) => void, onAttach: (file: Fi
      cancelled. */
   React.useEffect(
     () => () => {
+      if (openingRef.current) stopAskedRef.current = true
       const recorder = recorderRef.current
       if (recorder) {
         recorder.onstop = null
@@ -220,5 +263,5 @@ export function useDictation(onText: (text: string) => void, onAttach: (file: Fi
     []
   )
 
-  return { engine, supported: engine !== "none", listening, busy, start, stop }
+  return { engine, supported: engine !== "none", listening, busy, start, stop, stream }
 }

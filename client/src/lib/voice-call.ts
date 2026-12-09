@@ -5,6 +5,7 @@
    starts and ends it; the thread's foot draws the call while it is this one. */
 import * as React from "react"
 
+import { claimMic, micBusyFor, releaseMic } from "@/lib/mic"
 import { toast } from "@/lib/toast"
 
 let active: string | null = null
@@ -13,6 +14,9 @@ const listeners = new Set<() => void>()
 const set = (next: string | null) => {
   if (active === next) return
   active = next
+  /* A call holds the one mic for its whole length (`lib/mic.ts`). */
+  if (next) claimMic("voice call")
+  else releaseMic("voice call")
   for (const listener of listeners) listener()
 }
 
@@ -22,7 +26,11 @@ const subscribe = (listener: () => void) => {
 }
 
 /** Start a call with this thread, ending any other — one mic, one call. */
-export const startVoiceCall = (sessionId: string) => set(sessionId)
+export const startVoiceCall = (sessionId: string) => {
+  const holder = micBusyFor("voice call")
+  if (holder) return void toast.info(`The microphone is in use by the ${holder}`)
+  set(sessionId)
+}
 
 /** End the call, or only this thread's when one is named. */
 export const endVoiceCall = (sessionId?: string) => {

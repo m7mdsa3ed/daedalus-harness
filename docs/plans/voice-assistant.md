@@ -1,6 +1,11 @@
 # Voice assistant: speak to the harness, not to a thread
 
-_Status: planned (2026-12-09). Nothing built. Related: `docs/plans/dictation-providers.md` (the
+_Status: built (2026-12-09), phases 1-7; on-device checks for phases 5-6 outstanding (see
+"Phases"). **The server half changed from the first draft**: the helper engine
+(`server/src/helpers/`) landed the same day and already had the conversation store, detached and
+resumable runs, cancel and the AI SDK UI stream the client reads, so the assistant is one helper
+definition on it, not a route and an NDJSON stream of its own; and the approval gate became a
+feature of the engine every helper gets. Related: `docs/plans/dictation-providers.md` (the
 speech-to-text this rides on), `server/src/harness-tools.ts` (the operation catalog it drives),
 `server/src/ai.ts` (the one file that names the AI SDK). The composer's voice key
 (`composer/voice-button.tsx`: note, call, screen) and realtime voice mode (`server/src/voice.ts`)
@@ -24,11 +29,11 @@ summoned from anywhere: a chord on desktop, a shake or a twist on a phone.
 
 ## Decisions
 
-1. **It is the harness's own loop, not an ACP agent and not a thread.** A thread costs a spawn,
-   a journal, a queue and a runtime, all for "open the board". The assistant is a side-effect
-   call like the prompt enhancer: it lives in `ai.ts` and no transcript records it. The client
-   holds the conversation in memory, a reload clears it, and nothing is written to `sessions`
-   or the journal.
+1. **It is a helper conversation, not an ACP agent and not a thread.** A thread costs a spawn,
+   a journal, a queue and a runtime, all for "open the board". The assistant is the `assistant`
+   helper (`helpers/assistant.ts`) on the shared engine: its turns are `helper_sessions` /
+   `helper_messages` rows (scope `assistant`), never `sessions` or the journal. Clear starts a
+   new conversation.
 2. **Speech-to-text only, and the composer's voice key is untouched.** The assistant reads text.
    Speech comes from `useDictation`, used as-is: the transcription lane when one resolves, Web
    Speech otherwise. There is no audio out and no realtime session, and nothing here imports
@@ -156,112 +161,94 @@ Rules both follow:
 
 ## Server
 
-### Shared catalog helpers (`server/src/harness-tools.ts`)
+### Shared catalog helpers (`server/src/harness-tools.ts`) - built
 
-Move what is private to the stdio child into the pure module: `paramNames`, `queryNames`,
-`allNames`, `detail`, and `buildRequest(tool, args) -> { path, method, body? }` (the flat-args
-split `harness_run` does today). `harness-mcp.ts` imports them, with no change in behaviour.
+`harnessHelp`, `harnessToolDetail`, `findHarnessTool`, `buildHarnessRequest` (the flat-args
+split into path, query and body) and the two tools' descriptions moved out of the stdio child
+into the pure catalog module; `harness-mcp.ts` imports them unchanged in behaviour. **Every
+`DELETE` operation is now `destructive: true`** (17 had no flag; the flag gated nothing before
+this), pinned by `test:assistant`.
 
-### The proxy (`server/src/harness-dispatch.ts`, new)
+### The proxy (`server/src/harness-dispatch.ts`) - built
 
-`dispatchApi(app, { method, path, body, contentType?, filename?, actor }) -> Response` builds
-the request against `/api/<rest>`, sets `authorization` and `x-harness-actor`, never sends an
-empty JSON body, and calls `app.fetch`. `routes/harness.ts` keeps its loopback check and calls
-it.
+`dispatchApi(app, { method, path, body, contentType, filename, actor, signal })` re-dispatches
+in-process to `/api/*` with the bearer and `x-harness-actor`. `routes/harness.ts` calls it after
+its loopback check. A helper turn runs detached from any request, so the app is bound once at
+boot (`bindApiApp`) and read with `boundApiApp()`.
 
-### The loop (`server/src/ai.ts`)
+### The approval gate (`server/src/ai.ts`, `helpers/runs.ts`) - built, engine-wide
 
-`streamAssistant(profile, { model, system, messages, tools, signal, maxSteps })` is
-`streamText` with `stopWhen: stepCountIs(maxSteps)` (default 12), the provider construction and
-error mapping `generate` uses, and `maxRetries: 0`. `ai.ts` stays the only importer of `ai`.
+A `HelperTool` may declare `needsApproval(input) -> sentence | null`. The engine's tool wrapper
+asks the turn's `approve` callback; the run (`HelperRun.ask`) streams a transient `data-approval`
+part `{ toolCallId, toolName, input, title, state: "pending" }`, buffered like every chunk so a
+reload or a second tab draws it, and waits for `POST /api/helper-sessions/:sid/approve
+{ toolCallId, approve }` (404 when nothing waits). A cancelled turn or **90 s** with no answer
+is a denial: the wait counts against the engine's 120 s step timeout. The outcome goes out as the
+same part with `approved` / `denied`; a denial answers the model with `DECLINED`.
 
-### The assistant (`server/src/assistant.ts`, new)
+### The assistant (`server/src/helpers/assistant.ts`) - built
 
-- `ASSISTANT_INSTRUCTIONS`: what the harness is; `harness_help` before guessing fields; ids
-  come from a list call and are never invented; answers are one or two sentences; the
-  client's `context` describes what the person is looking at and is not a command.
-- Tools: `harness_help`, `harness_run` (validated against the catalog entry, then
-  `dispatchApi`), and the three `ui_*` tools.
-- The confirm gate: a `destructive` `harness_run` parks a promise keyed by a minted `confirmId`,
-  emits `confirm`, and resolves on the answer, on abort (a denial), or after 2 minutes (a
-  denial). It lives in memory only, because the request that owns it is the only thing that can
-  answer.
-- Answers over 16 KB are truncated before they reach the model, with a note saying so.
+Tools: `harness_help`, `harness_run` (gated when the catalog entry is `destructive`, dispatched
+with actor `Assistant`, answers over 16 KB cut with a note), and `ui_open`, `ui_open_tab`,
+`ui_open_thread`, which validate an app path and run nothing. The system prompt carries the
+client's per-turn `data` (`path`, `title`, `sessionId`) as context. Model: the `assistant`
+lane. 12 steps, 2 048 output tokens.
 
-### Routes (`server/src/routes/assistant.ts`, new)
+### Lane and compat - built
 
-- `POST /api/assistant` with `{ messages, context?: { path?, sessionId?, projectId? } }`
-  answers `application/x-ndjson`:
+`side-models.ts` gains a chat lane (`kind: "chat"`, `wires: null`: any wire, since chat models
+carry none) on `GET/PUT/DELETE /api/assistant-model`. `FEATURES` gains `assistant`.
 
-  | `type` | Fields | Meaning |
-  | --- | --- | --- |
-  | `text` | `delta` | answer text as it streams |
-  | `step` | `id`, `tool`, `args`, `title` | an operation started |
-  | `step_done` | `id`, `ok`, `summary`, `ref?` | it came back; `ref` is a created or touched entity (kind, id, label, path) for a result chip |
-  | `confirm` | `confirmId`, `tool`, `args`, `title` | waiting for a person |
-  | `ui` | `action`, `path` / `sessionId` | navigate the tab in front, or a new one |
-  | `done` | `messages` | the turn's messages for the client's history |
-  | `error` | `error` | the turn failed, in the `{ error }` wording |
-
-- `POST /api/assistant/confirm` with `{ confirmId, approve }`; 404 when nothing waits.
-- A closed connection aborts the loop and denies any open confirm.
-- 409 with a sentence when the lane resolves to nothing.
-
-### Lane and compat
-
-`side-models.ts` gains `assistant` over chat-capable models. Phase 2 confirms how `servesChat`
-tells them apart. `FEATURES` gains `assistant`, and the client draws every assistant surface
-only with it. Additive, so no `API` bump.
+Check: `pnpm test:assistant` (a fake streaming chat endpoint: the lane refuses a completion
+model, a request runs `library_create` through the real route, a delete waits and a denial
+leaves the row, an approval deletes it and a second answer is a 404).
 
 ## Client
 
-- `lib/mic.ts`: the one-owner claim. The composer's note, call and screen recording claim and
-  release it, and that is their only change.
-- `lib/queries/assistant.ts`: `streamAssistant` (fetch plus an NDJSON line reader) and
-  `confirmAssistant`, on the same `api` base and token as every route.
-- `lib/assistant.ts`: the state machine (one reducer, the states above), the conversation, the
-  steps and any open confirm. In memory, device-local.
-- `lib/assistant-prefs.ts`: gesture, sensitivity, floating button, auto-send.
-- `lib/motion-gesture.ts`: the pure detectors plus `useMotionGesture(kind, onFire)`.
-- `components/assistant/`: `assistant-surface.tsx` (picks bar or sheet on `isMobile`, the
-  device rather than the width), `command-bar.tsx`, `assistant-sheet.tsx`, the shared
-  `level-meter.tsx`, `step-timeline.tsx`, `confirm-card.tsx`, `result-chips.tsx`, and
-  `assistant-key.tsx` for the header. All of it is lazy-loaded, so an install that never opens
-  it never pays for it.
-- `AppShell` mounts the surface once, beside the palette, so it exists on every route and every
-  shell frame.
-- `ui` events go through `navigateActive` / `openTab`. Undo is the dock's `goBack` on that tab.
+- `lib/mic.ts`: the one-owner claim. `useDictation` takes an `owner` (default `voice note`),
+  claims while listening and refuses to start while another owner holds it; a voice call claims
+  through `lib/voice-call.ts`. That is the composer's only change. `useDictation` also returns the
+  recording `stream` (server engine only) for the meter and silence end.
+- `lib/assistant.ts` (open state, how it was summoned, the hold and its length),
+  `lib/assistant-prefs.ts` (gesture, sensitivity, floating button, send on silence),
+  `lib/assistant-steps.ts` (steps, navigations and the answer read off a turn; check
+  `test:assistant-steps`), `lib/motion-gesture.ts` (detectors and hook; check
+  `test:motion-gesture`).
+- `lib/helpers.ts`: `useHelperChat` passes `onData` through (transient parts never reach
+  `messages`) and exposes `sessionId()`; `answerHelperApproval`.
+- `components/assistant/`: `assistant-host.tsx` (mounted once in `AppShell`: the chord, the
+  gesture, the floating button, the lazy surface), `assistant-surface.tsx` (both bodies),
+  `assistant-parts.tsx` (meter, silence end, timeline, confirm card, haptics, tone),
+  `assistant-key.tsx` (in `HeaderControls`, every frame, phones included).
+- Deviations from the design: the desktop bar is fixed over the bottom of the window rather than
+  inside `DockSlot`; with Web Speech (no stream) a pause is read as 1.8 s with no new phrase; the
+  live interim transcript is not drawn (the note's recogniser runs with `interimResults: false`).
+- Settings › AI › Assistant: the lane's model, then the device block (gesture with the iOS
+  permission prompt, sensitivity with live detection, floating button, send on silence).
 
 ## Phases
 
-1. **Catalog helpers and the shared proxy.** Check: `test:harness`, `test:harness-mcp`, server
-   typecheck.
-2. **Lane and loop.** The `assistant` lane, `streamAssistant`, and `assistant.ts` with
-   destructive operations refused. Check: a scripted-model unit test through two steps.
-3. **Route, stream and confirm gate.** NDJSON events, `ref` on `step_done`, the confirm map,
-   and the `assistant` feature. Check: approve, deny, timeout, and abort with a confirm open.
-4. **Desktop command bar.** `lib/mic.ts` with the composer's claim, the state machine, the
-   stream reader, the bar, the header key, hold-to-talk on the chord, and the Settings model
-   picker. Check: client typecheck and build; manual: a note and the assistant cannot both
-   hold the mic; "create a task called X"; "delete project Y" (confirm shown, deny honoured).
-5. **Mobile sheet.** The sheet, silence end, the start tone, haptics, hold-to-approve, and the
-   keyboard ride. Check: PWA on Android Chrome and the Capacitor APK.
-6. **Motion gesture.** The detectors with trace tests, the iOS permission path, and the
-   settings rows with Test gesture. Check: unit tests on recorded shake, twist and walking
-   traces (walking must not fire); manual on iOS Safari and an Android device.
-7. **UI tools and undo.** `ui_*`, dock wiring, and Undo on navigations.
-8. **Docs and changelog.** This file's status, `docs/client.md`, `docs/protocol.md`, an
-   AGENT.md rule line, and the CHANGELOG entry.
+1. **Catalog helpers and the shared proxy.** Done. `test:harness`, `test:harness-mcp`.
+2. **Lane and helper.** Done.
+3. **Approval gate, DELETE flags, feature.** Done. `test:assistant`.
+4. **Desktop command bar.** Done. Typecheck and build pass; not yet tried in a browser.
+5. **Mobile sheet.** Done in code. **Not yet tried on a device** (Android Chrome PWA and the
+   Capacitor APK).
+6. **Motion gesture.** Done in code, `test:motion-gesture` on synthetic traces. **Not yet tried
+   on iOS Safari or an Android device**, and no recorded traces yet: the thresholds are still
+   the first guess.
+7. **UI tools and undo.** Done.
+8. **Docs and changelog.** Done.
 
 ## Open questions
 
-- **Destructive flags.** The catalog's `destructive` flag is the gate. Some hard-to-undo writes
-  may lack it (`threads_config` respawns, `signals_publish`). Phase 3 audits the flags rather
-  than adding a second list.
+- **Destructive flags beyond DELETE.** Every `DELETE` is gated now. Hard-to-undo writes that are
+  not deletes (`threads_config` respawns, `signals_publish`, `tasks_bulk` archiving) still run
+  without asking.
 - **Thread prompts.** The catalog has no "send a message to a thread" operation, so "tell the
   Codex thread to run the tests" needs one. Out of scope until asked for.
-- **Context size.** The first cut keeps the last 20 messages per tab, and summarising is
-  deferred.
+- **Context size.** A conversation sends its whole history each turn; nothing trims or
+  summarises it yet. Clear is the remedy.
 - **Gesture false positives.** The thresholds are a first guess until phase 6's traces. Walking,
   running and a phone tossed on a desk are the negative cases to record.
 - **Small models.** Try the Nano-class local profile before calling it done, and say in

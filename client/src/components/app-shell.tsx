@@ -19,6 +19,7 @@ import * as React from "react"
 import { useLocation, useNavigate, useNavigationType } from "react-router"
 import type { DockviewApi } from "dockview-react"
 import { SidebarProvider, useSidebar } from "@/components/ui/sidebar"
+import { AssistantHost } from "@/components/assistant/assistant-host"
 import { CommandPalette, useCommandPalette } from "@/components/command-palette"
 import { ImportThreadsDialog } from "@/components/import-threads"
 import { OpenWhereMenu } from "@/components/workspace/open-where-menu"
@@ -672,6 +673,9 @@ export function AppShell({
         initialPage={palette.initialPage}
       />
       <ShortcutsHelp open={shortcuts.open} onOpenChange={shortcuts.setOpen} />
+      {/* The voice assistant: its chord, a phone's gesture and button, and the
+          surface itself, on every route and every shell frame. */}
+      <AssistantHost dock={dock} />
       {/* Owned here rather than by the palette, which unmounts as soon as a
           command runs. The project page mounts its own, scoped to itself. */}
       <ImportThreadsDialog open={importing} onOpenChange={setImporting} actions={actions} />

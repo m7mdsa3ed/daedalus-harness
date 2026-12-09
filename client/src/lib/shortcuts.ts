@@ -193,6 +193,7 @@ export type ShortcutScope = "Global" | "Thread" | "Editor" | "Composer" | "Quest
 
 export type ShortcutId =
   | "palette"
+  | "assistant"
   | "newThread"
   | "sidebar"
   | "help"
@@ -271,6 +272,8 @@ export const KEYS = {
   palette: "mod+k",
   newThread: "mod+n",
   sidebar: "mod+b",
+  /** The voice assistant: hold to talk, tap to open it on a text line. */
+  assistant: "mod+shift+space",
   help: ["mod+/", "?"],
   send: "mod+enter",
   /** Into the running turn, past the queue. ⌘/Ctrl+Enter is the one people
@@ -381,6 +384,14 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "palette", scope: "Global", label: "Command palette", chords: [KEYS.palette], rebindable: true },
   { id: "newThread", scope: "Global", label: "New tab", chords: [KEYS.newThread], rebindable: true },
   { id: "sidebar", scope: "Global", label: "Toggle the sidebar", chords: [KEYS.sidebar], rebindable: true },
+  {
+    id: "assistant",
+    scope: "Global",
+    label: "Talk to the assistant",
+    chords: [KEYS.assistant],
+    rebindable: true,
+    note: "Hold to speak and release to send; a tap opens it to type.",
+  },
   {
     id: "tabJump",
     scope: "Global",
