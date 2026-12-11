@@ -1,0 +1,185 @@
+<!doctype html>
+<!-- T5 — Reel. One turn on stage at a time; the others are chips on a rail. -->
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/logo.svg" type="image/svg+xml" />
+<title>T5 — Reel</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="./transcript.css" />
+<link rel="stylesheet" href="./stage.css" />
+<link rel="stylesheet" href="./thread.css" />
+<link rel="stylesheet" href="./kit-rows.css" />
+<link rel="stylesheet" href="./kit-composer.css" />
+<link rel="stylesheet" href="./kit-chrome.css" />
+<style>
+  /* The thread is a reel of turns. One is on stage, whole; the rest are chips
+     on the rail above it, and picking one trades places with the stage. */
+  .rl-rail { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; }
+  .rl-chip {
+    display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 300px; height: 30px; padding: 0 11px 0 8px; cursor: pointer;
+    border-radius: 15px; background: var(--surface); border: 1px solid var(--border-60); font-size: 12px;
+  }
+  .rl-chip:hover { border-color: color-mix(in oklab, var(--foreground) 30%, transparent); }
+  .rl-chip .n { font-size: 10.5px; font-weight: 700; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+  .rl-chip .ask { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .rl-stage { display: grid; gap: 10px; min-width: 0; padding: 12px; border-radius: 16px; background: var(--surface); border: 1px solid color-mix(in oklab, var(--s) 26%, var(--border)); }
+  .rl-top { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted-foreground); }
+  .rl-top .n { font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; font-size: 10.5px; }
+  .rl-ask { padding: 2px 0; font-size: 0.9375rem; font-weight: 500; line-height: 1.5; text-wrap: pretty; background: var(--surface); }
+  .rl-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: -4px; font-size: 11px; color: var(--muted-foreground); }
+  .rl-panes { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 14px; align-items: start; }
+  .rl-panes[data-work="strip"], .rl-panes[data-work="none"] { grid-template-columns: minmax(0, 1fr); }
+  .rl-talk { min-width: 0; }
+  .rl-talk .a-msg:first-child { padding-top: 0; }
+
+  /* The work pane: every step, worker and run of the turn, in order. While the
+     turn is live it stands beside the conversation; settled, it folds to a
+     strip of marks and the answer takes the width. */
+  .rl-work { display: grid; align-content: start; gap: 2px; min-width: 0; padding: 8px; border-radius: 12px; background: var(--surface-2); }
+  .rl-work.strip { display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer; }
+  .rl-work.strip:hover { box-shadow: inset 0 0 0 1px var(--border); }
+  .rl-work.strip .sum { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted-foreground); }
+  .rl-work.strip .chev { color: var(--muted-foreground); }
+  .rl-h { display: flex; align-items: center; gap: 6px; padding: 2px 4px 4px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-foreground); }
+  .rl-h .spacer { flex: 1; }
+  .rl-row { display: grid; gap: 6px; min-width: 0; padding: 2px 6px; border-radius: 8px; background: var(--surface-2); }
+  .rl-row[data-on="true"] { padding: 6px 8px; background: var(--card); box-shadow: 0 0 0 1px color-mix(in oklab, var(--s) 34%, var(--border-60)); }
+  .rl-row > * { min-width: 0; }
+  .rl-row .click { cursor: pointer; }
+  .rl-line { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 24px; }
+  .rl-line .t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; }
+  .rl-line .tail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted-foreground); }
+  .rl-plan { padding: 6px 8px; margin-bottom: 4px; border-radius: 9px; background: var(--card); }
+  .rl-ph { display: grid; grid-template-columns: 54px minmax(0, 1fr); gap: 4px 8px; align-items: start; }
+  .rl-ph .nm { padding-top: 5px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-foreground); }
+  .rl-steps { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+  .rl-st { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; height: 24px; padding: 0 8px 0 5px; border-radius: 7px; font-size: 11.5px; white-space: nowrap; background: var(--surface-2); border: 1px solid color-mix(in oklab, var(--s) 32%, transparent); }
+  .rl-st span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .rl-st[data-s="pending"] { background: transparent; border: 1px dashed var(--border); color: var(--muted-foreground); }
+
+  .tether { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px 0 6px; border-radius: 7px; font-size: 11.5px; white-space: nowrap; cursor: pointer; background: color-mix(in oklab, var(--s) 13%, var(--composer)); color: color-mix(in oklab, var(--s) 70%, var(--foreground)); }
+  .tether b { font-weight: 600; }
+  @container panel (max-width: 700px) { .rl-panes { grid-template-columns: minmax(0, 1fr); } .tether .hide-sm { display: none; } .rl-chip { max-width: 100%; } }
+</style>
+</head>
+<body>
+<div class="app"><aside class="sidebar" data-sidebar></aside><main class="main"><div data-tabs></div><div class="panel"><div class="tv"><div class="tv-scroll"><div class="col" data-flow></div></div><div data-dock></div></div></div></main></div>
+<script src="./shared-transcript.js"></script><script src="./shared-stage.js"></script><script src="./shared-thread.js"></script><script src="./kit-rows.js"></script><script src="./kit-composer.js"></script><script src="./kit-chrome.js"></script>
+<script>
+  TH.page("Journal compaction")
+  const tone = (run) => (run.status === "completed" ? "done" : run.status)
+  const turnTone = (t, s) => (t.live ? (s.tail ? "held" : t.cur && t.cur.state === "awaiting" ? "awaiting" : "running") : "done")
+
+  /* ── The work pane's rows ── */
+  const eventRow = (e, sel, h) => {
+    const on = sel === e.id && h.hasBody(e)
+    return `
+      <div class="rl-row" data-on="${on}" data-s="${e.state}" style="${h.vt("ev-" + e.id, "morph")}">
+        <div ${h.hasBody(e) ? `class="click" data-ui="ev=${on ? "-" : e.id}"` : ""}>${h.step(e)}</div>
+        ${on ? h.body(e) : ""}
+      </div>`
+  }
+  const workerRow = (a, sel, h) => {
+    const on = sel === a.id
+    const live = a.state === "running"
+    return `
+      <div class="rl-row" data-on="${on}" data-s="${a.state}" style="${h.vt("cap-" + a.id, "morph")}">
+        <div class="rl-line click" data-ui="ev=${on ? "-" : a.id}">${h.mark(a.state)}<span class="t">${a.title}</span>${h.ask(a)}<span class="tail${live ? " shimmer" : ""}">${h.esc(live ? a.now : "")}</span><span class="ax-clock">${a.clock}</span></div>
+        ${on ? `<p class="ax-text ax-dim">${h.md(a.brief)}</p>${h.acts(a.acts, live)}${live ? "" : `<div><span class="ax-lab">Report</span><p class="ax-text">${h.md(a.report)}</p></div>`}` : ""}
+      </div>`
+  }
+  const runRow = (s, sel, h) => {
+    const run = s.run
+    const on = sel === "run"
+    return `
+      <div class="rl-row" data-on="${on}" data-s="${tone(run)}" style="${h.vt("run-row", "morph")}">
+        <div class="rl-line click" data-ui="ev=${on ? "-" : "run"}">${h.mark(tone(run))}<span class="t">${run.name}</span>${h.badge(tone(run), run.word)}${on ? "" : h.segs(run, true)}<span class="tail">${on ? "" : h.esc(run.headline)}</span><span class="ax-clock">${run.done}/${run.total} · ${run.clock}</span></div>
+        ${on ? `
+        ${run.phases.map((p) => `
+          <div class="rl-ph"><span class="nm">${p.name}</span><div class="rl-steps">${p.steps.map((x) => `
+            <span class="rl-st" data-s="${x.state}" title="${h.esc(x.now || "")}" style="${h.vt("step-" + x.id, "morph")}">${h.mark(x.state)}<span>${x.name}</span></span>`).join("")}</div></div>`).join("")}
+        ${run.gate ? h.gate(run.gate) : `<span class="ax-now ax-dim">${h.esc(run.headline)}</span>`}
+        ${h.budgets(run)}
+        ${run.settled ? "" : `<div class="rl-line"><span class="spacer"></span><button class="ax-btn quiet" data-act="pause">${s.paused ? TH.I.play + "Resume" : TH.I.pause + "Pause"}</button><button class="ax-btn">${TH.I.open}Open run</button></div>`}` : ""}
+      </div>`
+  }
+
+  const workPane = (t, s, h, wide) => {
+    const runBlock = t.blocks.some((b) => b.type === "run") && s.run
+    const hasWorkers = t.blocks.some((b) => b.type === "workers")
+    if (!wide) {
+      return `
+        <div class="rl-work strip" data-ui="work-${t.id}=1" title="Show the work" style="${h.vt("work-" + t.id, "morph")}">
+          ${h.chips(t.work)}<span class="sum">${h.summary(t.work)}${hasWorkers ? ", 2 workers" : ""}${runBlock ? ", " + s.run.name : ""}</span>
+          ${runBlock ? h.segs(s.run, true) : ""}${TH.I.chev}
+        </div>`
+    }
+    /* The step in hand is the one open; so is the run, while it is the newest thing going. */
+    const auto = t.cur ? t.cur.id : runBlock && !s.run.settled ? "run" : ""
+    const sel = h.ui("ev", auto)
+    return `
+      <div class="rl-work" style="${h.vt("work-" + t.id, "morph")}">
+        <div class="rl-h"><span>Work</span><span class="spacer"></span>${t.live || (runBlock && !s.run.settled) ? "" : `<button class="ax-btn quiet" data-ui="work-${t.id}=">Fold</button>`}</div>
+        ${t.plan ? `<div class="rl-plan" style="${h.vt("plan", "morph")}"><span class="ax-lab">Plan ${h.planCount(t)}</span>${h.plan(t)}</div>` : ""}
+        ${t.blocks.map((b) =>
+          b.type === "work" ? b.events.map((e) => eventRow(e, sel, h)).join("")
+          : b.type === "workers" ? s.agents.map((a) => workerRow(a, sel, h)).join("")
+          : b.type === "run" && s.run ? runRow(s, sel, h)
+          : "").join("")}
+        ${t.live && !s.tail ? h.working(t) : ""}
+      </div>`
+  }
+
+  /* ── The stage ── */
+  const stage = (t, s, h) => {
+    const any = t.blocks.some((b) => b.type !== "prose") || t.live
+    const busy = t.live || (s.background && t.latest)
+    const wide = busy || h.ui("work-" + t.id, "") === "1"
+    const st = turnTone(t, s)
+    return `
+      ${t.n === 2 ? h.notice(s.notice) : ""}
+      <div class="rl-stage" data-s="${st}" style="${h.vt("turn-" + t.id, "morph")}">
+        <div class="rl-top"><span class="n">Turn ${t.n}</span>${t.live ? h.badge(st, st === "held" ? "Stopped" : st === "awaiting" ? "Needs you" : "Working") : ""}<span class="spacer"></span><span>${h.esc(t.at)}</span><span class="ax-clock">${t.foot ? t.foot.dur : t.clock}</span></div>
+        <div class="rl-ask" style="${h.msg(t)}">${h.esc(t.user)}</div>
+        ${t.files || t.classified ? `<div class="rl-meta">${t.files ? h.files(t.files) : ""}${t.classified ? h.classified(t.classified) : ""}</div>` : ""}
+        <div class="rl-panes" data-work="${!any ? "none" : wide ? "wide" : "strip"}">
+          ${any ? workPane(t, s, h, wide) : ""}
+          <div class="rl-talk">
+            ${t.blocks.map((b) => (b.type === "prose" ? h.row("p-" + b.ev.id, h.prose(b.ev)) : b.type === "steer" ? h.steer(b.ev) : "")).join("")}
+            ${t.live && s.tail ? h.tail(s) : ""}
+            ${t.foot ? h.row("foot-" + t.id, h.foot(t) + (t.sugg ? h.sugg(t) : "")) : ""}
+          </div>
+        </div>
+      </div>`
+  }
+
+  const chip = (t, s, h) => `
+    <button class="rl-chip" data-ui="stage=${t.id}" data-s="${turnTone(t, s)}" title="${h.esc(t.user)}" style="${h.vt("turn-" + t.id, "morph")}">
+      <span class="n">${t.n}</span>${h.mark(turnTone(t, s))}<span class="ask">${h.esc(t.user)}</span><span class="ax-clock">${t.foot ? t.foot.dur : t.clock}</span>
+    </button>`
+
+  TH.mount({
+    title: "T5 Reel",
+    caption: "one turn on stage, the others chips on a rail that trade places with it; the work stands beside the conversation while the turn is live and folds to a strip of marks when it settles",
+    flow: (s, h) => {
+      const latest = s.turns[s.turns.length - 1]
+      const staged = s.turns.find((t) => t.id === h.ui("stage", latest.id)) || latest
+      const rest = s.turns.filter((t) => t !== staged)
+      return `
+        ${rest.length ? `<div class="rl-rail">${rest.map((t) => chip(t, s, h)).join("")}</div>` : ""}
+        ${stage(staged, s, h)}${h.notices(s)}`
+    },
+    panels: "side",
+    /* A run that outlives its turn stays in reach from any turn on stage. */
+    foot: (s, h) => {
+      if (!s.background) return ""
+      const r = s.run
+      return `<span class="tether" data-s="${r.status}" data-ui="stage=b" style="${h.vt("working")}">${h.mark(r.status)}<b>${r.name}</b><span class="hide-sm">${h.esc(r.word)} · ${r.done}/${r.total}</span>${r.gate ? `<button class="ax-btn solid" data-act="approve" style="height:20px">Approve</button>` : ""}</span>`
+    },
+  })
+</script>
+</body>
+</html>

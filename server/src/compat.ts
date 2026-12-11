@@ -188,8 +188,18 @@ export const FEATURES = [
       helper on `/api/helpers/assistant/sessions`, its lane on
       `GET/PUT/DELETE /api/assistant-model`, and the approval door every
       helper turn now has, `POST /api/helper-sessions/:sid/approve`, answering
-      the transient `data-approval` parts a gated tool call streams. */
+      the transient `data-approval` parts a gated tool call streams, and the
+      client round trip `POST /api/helper-sessions/:sid/tool-result` answering
+      the transient `data-client-call` parts a client-side tool streams. */
   "assistant",
+  /** Thread tags (docs/thread-tags.md): the `thread_tags` vocabulary on
+      `GET/POST /api/thread-tags` + `PUT/DELETE /api/thread-tags/:id`,
+      `tagIds` (stored + derived) and `closedAt` on every session row,
+      `tags`/`closed` on `PATCH /api/sessions/:id`, the `closed` set on
+      `GET /api/sessions/page`, and `threadTags` in a backup bundle. Without
+      it a client keeps drawing `deletedAt`/`hiddenAt` directly and has no
+      tag surface at all. */
+  "threadTags",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

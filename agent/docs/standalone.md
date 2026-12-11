@@ -82,6 +82,9 @@ template works either way).
 | `DAEDALUS_AGENT_SMALL_MODEL` | Model used for compaction summaries and thread titles. | the main model |
 | `DAEDALUS_AGENT_TITLES` | Name a thread from its first message. `0`/`false` keeps the first line. | on |
 | `DAEDALUS_AGENT_CODE_MODE` | Whether a new session starts with the `repl` tool: one JavaScript script that calls the other tools, each call still asking permission, run under `unshare -rn` + `node --permission` (no network, filesystem or env). Each session can switch it with the `codeMode` boolean config option. Linux with unprivileged user namespaces only; elsewhere neither the tool nor the option is offered. `1`/`true`/`on` turns the default on. | off |
+| `DAEDALUS_AGENT_BACKGROUND_SHELL` | A `bash` command still running when its wait runs out moves to the background instead of being killed: the call returns its output so far and a job id, `bash_output`/`bash_kill` read and stop it, and its end reaches the model as a `<task-notification>` (mid-turn at the next step, otherwise with the next prompt — the harness sends it back as one at once). `0`/`false`/`off` kills at the timeout instead. The `daedalus` CLI turns it off. | on |
+| `DAEDALUS_AGENT_BACKGROUND_AFTER_MS` | How long `bash` waits before moving a command to the background, when the call names no `timeout_ms`. Clamped into the bounds below. | 10000 |
+| `DAEDALUS_AGENT_BACKGROUND_MIN_MS` / `_MAX_MS` | The bounds on that wait and on any `timeout_ms` the model asks for (the minimum is never under 1000). The wait is shown in the permission request. | 1000 / 600000 |
 | `DAEDALUS_AGENT_EFFORT` | `minimal` \| `low` \| `medium` \| `high` \| `xhigh` — the AI SDK's unified reasoning level. | provider default |
 | `DAEDALUS_AGENT_CONTEXT_WINDOW` | Token window of the model spawned on, used for the usage readout and the compaction threshold. Reported as an estimate when unset — see `DAEDALUS_AGENT_MODEL_WINDOWS`. | 200000 (flagged estimated) |
 | `DAEDALUS_AGENT_MAX_OUTPUT_TOKENS` | Per-response cap. Also the room reserved out of the compaction threshold, so a prompt never grows into the space the answer needs. | provider default |
@@ -90,7 +93,6 @@ template works either way).
 | `DAEDALUS_AGENT_MODEL_PROMPTS_FILE` | Path to a JSON file mapping model ids to instruction text (`{version: 1, entries: [{match, prompt}]}`), re-read every turn — see [prompting.md](./prompting.md). The harness writes this from its library; standalone, hand-write or script it. | none (built-in family calibrations stand alone) |
 | `DAEDALUS_AGENT_PROJECT_INSTRUCTIONS` | `0` to stop reading `AGENTS.md` / `CLAUDE.md` from the workspace. | on |
 | `DAEDALUS_AGENT_PROMPT_CACHE_KEY` | `0` to stop sending `prompt_cache_key` (the session id) — the affinity hint that keeps a thread's steps on one backend, so its prefix cache stays warm. Turn it off only for an upstream that rejects unknown body fields. | on |
-| `DAEDALUS_AGENT_MAX_STEPS` | How many model steps one turn may take before it stops as `max_turn_requests`. `0` lifts the cap, so a turn keeps stepping until the model finishes on its own. | `100` |
 | `DAEDALUS_AGENT_HOME` | Where transcripts live. | `~/.daedalus-agent` |
 
 **Only OpenAI-compatible endpoints.** There is no Anthropic-messages path and no

@@ -8,6 +8,7 @@ import type { McpHandle } from "./mcp.js";
 import type { CommandDef, SkillDef } from "./commands.js";
 import type { ErrorHold, Release } from "./hold.js";
 import type { GoalState } from "./goal.js";
+import type { ShellJob } from "./background.js";
 import { replAvailable } from "./tools/repl.js";
 
 export type ModeId = "default" | "acceptEdits" | "bypassPermissions" | "plan";
@@ -116,6 +117,19 @@ export class Session {
   /** A goal pause or clear that arrived mid-turn: the turn stops at its next
       step boundary and ends normally instead of continuing. Reset per turn. */
   goalHalt: boolean;
+  /** `bash` commands that outlived their wait (`background.ts`), by job id,
+      kept after they end so `bash_output` can still read them. */
+  shellJobs: Map<string, ShellJob>;
+  shellJobSeq: number;
+  /** `<task-notification>`s for jobs that ended and that no turn has read
+      yet. Drained into the running turn with the steers; between turns they
+      go to the client when `notifyIdle`, else wait for the next turn. */
+  backgroundNotices: string[];
+  /** Whether a notice between turns is handed to the client to prompt with —
+      only a harness thread (`subagents: "harness"`) has that door. */
+  notifyIdle: boolean;
+  /** The session closed: its jobs were killed and nothing more is said. */
+  jobsClosed: boolean;
 
   constructor(id: string, cwd: string, env: AgentEnv) {
     this.id = id;
@@ -150,6 +164,11 @@ export class Session {
     this.readFiles = new Map();
     this.goal = null;
     this.goalHalt = false;
+    this.shellJobs = new Map();
+    this.shellJobSeq = 0;
+    this.backgroundNotices = [];
+    this.notifyIdle = env.subagents === "harness";
+    this.jobsClosed = false;
   }
 
   modeState(): acp.SessionModeState {

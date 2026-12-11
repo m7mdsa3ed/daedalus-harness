@@ -391,12 +391,15 @@ export type BrowserTabCommand = BrowserTabNewCommand | BrowserTabCloseCommand | 
 
 /** The panel's canvas size in CSS pixels and the device pixel ratio. Sent
     debounced on resize and with the first input after one. It sizes the
-    viewer's front tab and caps the screencast at width x dpr / height x dpr. */
+    viewer's front tab and caps the screencast at width x dpr / height x dpr.
+    `force` is the person pressing Reset: the size is taken even when it equals
+    the one already on the tab, which is how an agent's size is given back. */
 export interface BrowserViewportCommand {
   type: "viewport";
   width: number;
   height: number;
   dpr: number;
+  force?: boolean;
 }
 
 /** Maps to CDP `Input.dispatchMouseEvent`. The sub-type is `event`, because

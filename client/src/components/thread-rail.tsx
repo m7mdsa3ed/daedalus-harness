@@ -36,7 +36,7 @@
    message's id (`MessageScrollerItem messageId=…` in thread-view) and which one
    the reader is currently anchored on. Two hooks replace its DOM archaeology. */
 import * as React from "react"
-import { useTranscriptJump } from "@/components/thread-view/dormant"
+import { useFollowRelease, useTranscriptJump } from "@/components/thread-view/dormant"
 import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { useCoarsePointer } from "@/hooks/use-device"
 import type { TurnTick } from "@daedalus/protocol"
@@ -72,6 +72,16 @@ const EDGE_SPEED = 0.35
     ruler of identical lines. Bounded to stay inside the transcript's gutter. */
 function restWidth(text: string): number {
   return 4 + Math.min(6, Math.round(text.length / 60))
+}
+
+/** A turn's first words, for the pill a tick grows into: one line, without the
+    quote marks of a quoted passage or the blocks a send appends. */
+function firstWords(text: string): string {
+  const line = text
+    .split("\n")
+    .map((part) => part.replace(/^>\s?/, "").trim())
+    .find((part) => part && !part.startsWith("<"))
+  return (line ?? "").replace(/\s+/g, " ").slice(0, 90)
 }
 
 interface Tick {
@@ -191,9 +201,24 @@ export const ThreadRail = React.memo(function ThreadRail({
   const hostRef = React.useRef<HTMLDivElement>(null)
   const stripRef = React.useRef<HTMLDivElement>(null)
   const contentRef = React.useRef<HTMLDivElement>(null)
-  const [hover, setHover] = React.useState<{ index: number } | null>(
-    null
-  )
+  /* `y` is the tick's centre in the band, `room` how wide a pill may be — both
+     read off the DOM when the tick is entered, since the strip scrolls and the
+     panel is as wide as the dock made it. */
+  const [hover, setHover] = React.useState<{ index: number; y: number; room: number } | null>(null)
+  const point = (index: number, tick: HTMLElement) => {
+    const host = hostRef.current
+    if (!host) return
+    const at = tick.getBoundingClientRect()
+    const band = host.getBoundingClientRect()
+    const room = (host.parentElement?.clientWidth ?? 320) - 40
+    setHover({ index, y: at.top + at.height / 2 - band.top, room: Math.max(96, Math.min(352, room)) })
+  }
+  /* The pill keeps the last turn it named while it shrinks back into the tick. */
+  const lastHover = React.useRef(hover)
+  const gliding = hover !== null && lastHover.current !== null
+  React.useEffect(() => {
+    lastHover.current = hover
+  })
   /* The scrub in flight. Set on press, wherever the press lands — capture (the
      strip's own setPointerCapture) keeps the moves arriving once the finger or
      cursor travels off the strip, which is the whole trick of a scrubber: the
@@ -274,11 +299,101 @@ export const ThreadRail = React.memo(function ThreadRail({
 
   /* A tick whose row is on screen jumps straight there. One with no row yet
      (its bubble has not been folded) has nowhere to go. */
+  /* ── The glide ──
+     A smooth scroll across a long thread is neither smooth nor a glide: every
+     row on the way wakes and is laid out, so thirty thousand pixels arrived as
+     a handful of frames over three seconds, and landed short once the rows it
+     passed had found their real heights. So a far jump first stands the reader
+     a little over half a view from the turn, on the side they came from, and
+     glides the rest — the same arrival, a short one, at any distance. Landed,
+     the turn's bubble takes it with one ring. */
+  const jumpRef = React.useRef(0)
+  const release = useFollowRelease()
   const jump = React.useCallback(
     (tick: Tick) => {
-      if (tick.id) scrollToMessage(tick.id, { align: "start", behavior: "smooth" })
+      const id = tick.id
+      if (!id) return
+      const viewport = hostRef.current?.parentElement?.querySelector<HTMLElement>('[data-slot="message-scroller-viewport"]')
+      const row = () => viewport?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`) ?? null
+      const off = () => {
+        const el = row()
+        if (!el || !viewport) return 0
+        const pad = Number.parseFloat(getComputedStyle(viewport).scrollPaddingTop) || 0
+        return el.getBoundingClientRect().top - viewport.getBoundingClientRect().top - pad
+      }
+      const calm =
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+        !!viewport?.querySelector('[data-motion="calm"]')
+      if (!viewport || calm) {
+        scrollToMessage(id, { align: "start", behavior: "auto" })
+        return
+      }
+      /* A newer click takes the transcript; an older jump's checks stand down. */
+      const mine = ++jumpRef.current
+      const glide = () => scrollToMessage(id, { align: "start", behavior: "smooth" })
+      const ring = () =>
+        row()
+          ?.querySelector('[data-slot="bubble-content"]')
+          ?.animate(
+            [
+              { boxShadow: "0 0 0 0 color-mix(in oklab, var(--ring) 60%, transparent)" },
+              { boxShadow: "0 0 0 4px color-mix(in oklab, var(--ring) 45%, transparent)", offset: 0.35 },
+              { boxShadow: "0 0 0 8px transparent" },
+            ],
+            { duration: 720, easing: "cubic-bezier(0.16, 1, 0.3, 1)" }
+          )
+      /* Rows on the way find their real heights as they are laid out (a panel
+         made narrower re-wraps every one), so the landing is checked, and
+         glided to again, until the turn is where it was asked to be. */
+      const landed = (tries: number) => {
+        let done = false
+        const check = () => {
+          if (done || mine !== jumpRef.current) return
+          done = true
+          viewport.removeEventListener("scrollend", check)
+          /* Asked of the scroller itself rather than measured: where "at the
+             turn" is (its padding, the row's own bleed) is the scroller's to
+             say. An instant jump that moves is how far short the glide fell. */
+          const before = viewport.scrollTop
+          scrollToMessage(id, { align: "start", behavior: "auto" })
+          if (Math.abs(viewport.scrollTop - before) > 6 && tries > 0) {
+            viewport.scrollTop = before
+            glide()
+            landed(tries - 1)
+          } else ring()
+        }
+        viewport.addEventListener("scrollend", check)
+        /* No scroll, no `scrollend`: the turn was already there. */
+        window.setTimeout(check, 1100)
+      }
+      const lead = viewport.clientHeight * 0.6
+      const delta = off()
+      if (Math.abs(delta) <= lead * 2) {
+        glide()
+        landed(3)
+        return
+      }
+      /* Far: let go of the tail, stand a little over half a view short of the
+         turn on the side the reader came from, and glide the rest. */
+      release?.()
+      viewport.scrollTop += delta - Math.sign(delta) * lead
+      /* The rows now in view are being woken and laid out, and a glide started
+         under that is two frames of it. It starts once two frames in a row
+         have come on time, or after half a second, whichever is first. */
+      const since = performance.now()
+      let last = since
+      let onTime = 0
+      const whenCalm = (now: number) => {
+        if (mine !== jumpRef.current) return
+        onTime = now - last < 34 ? onTime + 1 : 0
+        last = now
+        if (onTime < 2 && now - since < 500) return void requestAnimationFrame(whenCalm)
+        glide()
+        landed(3)
+      }
+      requestAnimationFrame(whenCalm)
     },
-    [scrollToMessage]
+    [scrollToMessage, release]
   )
 
   // One tick is not a timeline, it is a dot. Two is the first thread you could
@@ -292,7 +407,13 @@ export const ThreadRail = React.memo(function ThreadRail({
      selection here is a hold-drag-scrub as much as a cursor, and the popover
      follows whichever tick is selected. */
   const sel = scrub ?? hover
-  const preview = sel ? ticks[sel.index] : null
+  /* A finger gets the card: it covers the rail it is scrubbing, and the card
+     stands clear of it with the answer's excerpt. A cursor and the keyboard get
+     the tick itself, grown into a pill. */
+  const preview = coarse && sel ? ticks[sel.index] : null
+  const named = coarse ? null : hover
+  const shown = named ?? (coarse ? null : lastHover.current)
+  const pillTick = shown ? ticks[shown.index] : null
 
   return (
     <Panel open={preview !== null} triggerId="turn-rail-anchor">
@@ -323,8 +444,26 @@ export const ThreadRail = React.memo(function ThreadRail({
             <span aria-hidden className="pointer-events-none absolute inset-0" />
           }
         />
+        {/* The tick under the pointer or the focus, grown into a pill with the
+            turn's first words (index.css, "The turn rail's pill"). Decorative:
+            the tick's own label names the turn for a screen reader. */}
+        {!coarse && shown && pillTick && (
+          <span
+            aria-hidden
+            data-on={named ? "" : undefined}
+            data-glide={gliding ? "" : undefined}
+            className="turn-pill"
+            style={{ top: shown.y, "--pill-room": `${shown.room}px`, "--tick-w": `${restWidth(pillTick.text)}px` } as React.CSSProperties}
+          >
+            <span dir={dominantTextDir(pillTick.text)}>
+              <span className="shrink-0 font-medium tabular-nums text-muted-foreground">{pillTick.n}</span>
+              <span className="min-w-0 truncate font-medium">{firstWords(pillTick.text) || "no text"}</span>
+            </span>
+          </span>
+        )}
       <div
         ref={stripRef}
+        onScroll={() => setHover(null)}
         /* no-scrollbar (shadcn/tailwind.css), not scrollbar-thin: a scrollbar
            beside a row of hairlines is wider than the thing it scrolls.
            touch-none: the touch drag IS the scrub — without it the browser
@@ -351,7 +490,9 @@ export const ThreadRail = React.memo(function ThreadRail({
           movedRef.current = false
           startYRef.current = event.clientY
           scrubYRef.current = event.clientY
-          setHover(null)
+          /* A cursor's pill stays on the tick it is pressing; a finger's press
+             hands the naming over to the card. */
+          if (coarse) setHover(null)
           selectAt(event.pointerId, event.clientY, event.pointerType !== "mouse")
         }}
         onPointerMove={(event) => {
@@ -364,6 +505,9 @@ export const ThreadRail = React.memo(function ThreadRail({
              crossed into it. Vibrate is not everywhere (iOS), and its absence
              is not an error. */
           if (now !== was && scrub.haptics) navigator.vibrate?.(8)
+          /* A held cursor dragged along the rail walks the pill with it. */
+          const under = !coarse && now !== was ? contentRef.current?.children[now] : null
+          if (under instanceof HTMLElement) point(now, under)
         }}
         onPointerUp={(event) => {
           if (scrub?.pointerId !== event.pointerId) return
@@ -388,14 +532,20 @@ export const ThreadRail = React.memo(function ThreadRail({
               <button
                 key={tick.turnId ?? tick.id ?? `n${tick.n}`}
                 type="button"
-                aria-label={`Jump to message ${tick.n}`}
+                aria-label={`Jump to turn ${tick.n}: ${firstWords(tick.text) || "no text"}`}
                 aria-current={active || undefined}
                 className={cn(
-                  "group/tick flex w-full items-center px-1.5",
+                  "group/tick flex w-full items-center px-1.5 outline-none",
                   edge === "right" ? "justify-end" : "justify-start"
                 )}
                 style={{ height: pitch }}
-                onPointerEnter={() => setHover({ index })}
+                onPointerEnter={(event) => point(index, event.currentTarget)}
+                /* The keyboard's hover: only a focus the reader can see, so a
+                   click's own focus does not leave a pill standing. */
+                onFocus={(event) => {
+                  if (event.currentTarget.matches(":focus-visible")) point(index, event.currentTarget)
+                }}
+                onBlur={() => setHover((current) => (current?.index === index ? null : current))}
                 onClick={(event) => {
                   /* detail 0 is a keyboard activation, which has no pointer
                      behind it and always jumps. A pointer click after a

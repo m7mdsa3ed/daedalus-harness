@@ -91,6 +91,7 @@ import {
   type ProjectName,
   type ProjectOf,
 } from "@/lib/workspace/tab-groups"
+import { useDockTools } from "@/components/workspace/dock-tools"
 
 const SAVE_DEBOUNCE_MS = 300
 /** How many closed panels ⌘⇧T can walk back through. */
@@ -1728,7 +1729,7 @@ export function useWorkspaceDock(): DockController {
     []
   )
 
-  return React.useMemo(
+  const controller = React.useMemo(
     () => ({
       apiRef,
       onReady,
@@ -1841,6 +1842,9 @@ export function useWorkspaceDock(): DockController {
       toggleBottom,
     ]
   )
+  /* What the workspace can do, offered to agents for as long as it is mounted. */
+  useDockTools(controller)
+  return controller
 }
 
 export type { DockviewApi }

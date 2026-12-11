@@ -1,6 +1,5 @@
 /**
- * Which calls of a run were one request's parallel batch, and how long the
- * agent sat between one batch and the next.
+ * Which calls of a run were one request's parallel batch.
  *
  * Pure, like `tool-graph.ts`. Two sources of evidence, in this order:
  *
@@ -18,7 +17,7 @@
  */
 import type { StepSpan } from "@/lib/tool-graph"
 import type { ToolItem } from "@/lib/store"
-import { stepIdOf, stepLeadOf, type StepLead } from "@/lib/tools"
+import { stepIdOf } from "@/lib/tools"
 
 /** How close together calls must be announced to count as one response — only
     read for a call with no step id. A choice of presets, not a free number:
@@ -30,37 +29,21 @@ export const BATCH_BURSTS = [
 ] as const
 export type BatchBurst = (typeof BATCH_BURSTS)[number]["id"]
 
-/** The shortest wait between batches worth saying — a floor. `null` is Off,
-    `0` is every wait, and the rest draw only a wait at least that long. Each
-    carries the sentence the page says about the pick. */
-export const GAP_MINS = [
-  { id: "off", ms: null, label: "Off", description: "No waits are drawn." },
-  { id: "all", ms: 0, label: "All", description: "Every wait between steps is drawn, however short." },
-  { id: "1s", ms: 1000, label: "1 s+", description: "Only waits of a second or longer are drawn." },
-  { id: "3s", ms: 3000, label: "3 s+", description: "Only waits of three seconds or longer are drawn." },
-  { id: "10s", ms: 10_000, label: "10 s+", description: "Only waits of ten seconds or longer are drawn." },
-] as const
-export type GapMin = (typeof GAP_MINS)[number]["id"]
-
 export const isBatchBurst = (value: unknown): value is BatchBurst =>
   BATCH_BURSTS.some((entry) => entry.id === value)
-export const isGapMin = (value: unknown): value is GapMin => GAP_MINS.some((entry) => entry.id === value)
 
 /** The preset's milliseconds; the default's for a value that is not one, since
     this is read on every render and must never throw. */
 export const burstMs = (id: BatchBurst): number => (BATCH_BURSTS.find((entry) => entry.id === id) ?? BATCH_BURSTS[1]).ms
-export const gapMinMs = (id: GapMin): number | null => (GAP_MINS.find((entry) => entry.id === id) ?? GAP_MINS[2]).ms
 
 export interface BatchSpan extends StepSpan {
   /** The runtime's id for the model request that made this call. */
   step?: string
-  /** Where the wait before this call's request went, when the runtime says. */
-  lead?: StepLead
   /** A row that is not a call but is part of the previous batch's tail — the
       reasoning that ended its response (`groupToolRuns`). It joins no batch and
       takes no place in one: it only says the batch stopped being written when
-      this ended, so the wait after it is not the wait *through* it. The
-      thought's own line already reports how long it thought. */
+      this ended, so the batch's span is the calls' own cost, not the
+      thinking's — the thought's own line already reports how long it thought. */
   quiet?: true
 }
 
@@ -70,13 +53,10 @@ export const batchSpanOf = (item: ToolItem): BatchSpan => ({
   start: item.startedAt,
   end: item.endedAt ?? (item.status === "in_progress" || item.status === "pending" ? undefined : item.startedAt),
   step: stepIdOf(item.meta),
-  lead: stepLeadOf(item.meta),
 })
 
 export interface BatchOptions {
   burstMs: number
-  /** `null` draws no waits. */
-  gapMinMs: number | null
 }
 
 export interface StepBatch {
@@ -88,12 +68,6 @@ export interface StepBatch {
       anything between — a notice between two calls of one response included,
       which has no `index` but is still inside the bracket. */
   edge?: "start" | "middle" | "end"
-  /** Ms between the end of this call's batch and the start of the next batch,
-      on the batch's last call only, and only past the threshold. */
-  gapMs?: number
-  /** What the next batch's request said its wait was made of — on the same call
-      as `gapMs`, and only when the runtime said. */
-  gapLead?: StepLead
   /** Ms from the batch's first call starting to its latest ending — what the
       calls cost together, since they ran side by side. On the batch's last call
       only, and only once every call has ended. */
@@ -106,31 +80,18 @@ export interface StepBatch {
 
 export function layoutBatches(spans: readonly BatchSpan[], options: BatchOptions): StepBatch[] {
   const out: StepBatch[] = spans.map(() => ({}))
-  /* `end` is what the batch's calls cost; `wrote` is when its step stopped being
-     written, which a thought riding after the calls pushes later than they
-     ended — and `at` is the row that said so, since that is where the wait after
-     it is drawn. The span is the first and the wait after it is the second. */
   const batches: {
     members: number[]
     start: number
     end: number
-    wrote: number
-    at: number
     step?: string
   }[] = []
 
   spans.forEach((span, i) => {
     const last = batches[batches.length - 1]
-    /* A quiet row is not a batch of its own: it closes the one before it, so the
-       wait after the thinking is measured from where the thinking ended rather
-       than from the call that preceded it. */
-    if (span.quiet) {
-      if (last && Number.isFinite(last.wrote) && span.end !== undefined && span.end > last.wrote) {
-        last.wrote = span.end
-        last.at = i
-      }
-      return
-    }
+    /* A quiet row is part of the previous batch's tail, not a batch of its
+       own, and its end never extends the span: the span is the calls' cost. */
+    if (span.quiet) return
     if (span.start === undefined) return
     const sameStep =
       last && span.step !== undefined && last.step !== undefined ? span.step === last.step : undefined
@@ -139,15 +100,12 @@ export function layoutBatches(spans: readonly BatchSpan[], options: BatchOptions
     if (last && joins) {
       last.members.push(i)
       last.end = Math.max(last.end, span.end ?? Infinity)
-      last.wrote = last.end
-      last.at = i
     } else {
-      const end = span.end ?? Infinity
-      batches.push({ members: [i], start: span.start, end, wrote: end, at: i, step: span.step })
+      batches.push({ members: [i], start: span.start, end: span.end ?? Infinity, step: span.step })
     }
   })
 
-  batches.forEach((batch, b) => {
+  batches.forEach((batch) => {
     const size = batch.members.length
     if (size > 1) {
       batch.members.forEach((i, k) => Object.assign(out[i], { index: k + 1, size }))
@@ -156,17 +114,6 @@ export function layoutBatches(spans: readonly BatchSpan[], options: BatchOptions
       for (let i = first; i <= last; i++) out[i].edge = i === first ? "start" : i === last ? "end" : "middle"
       if (Number.isFinite(batch.end)) out[last].spanMs = Math.max(0, batch.end - batch.start)
       else out[last].running = batch.members.filter((i) => spans[i].end === undefined).length
-    }
-    const next = batches[b + 1]
-    if (options.gapMinMs === null || !next || !Number.isFinite(batch.wrote)) return
-    const gap = next.start - batch.wrote
-    /* A zero wait is a step that started the instant the last ended — nothing
-       to say, even on "All". */
-    if (gap > 0 && gap >= options.gapMinMs) {
-      const row = out[batch.at]
-      row.gapMs = gap
-      const lead = spans[next.members[0]].lead
-      if (lead) row.gapLead = lead
     }
   })
   return out

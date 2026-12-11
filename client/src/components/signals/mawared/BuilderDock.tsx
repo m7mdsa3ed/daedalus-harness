@@ -16,6 +16,8 @@ import { XIcon, type LucideIcon } from "lucide-react"
 
 import "@/components/workspace/card-dock.css"
 import { PanelContainer } from "@/components/workspace/panel-container"
+import { PanelLanding, panelFlight, panelKey } from "@/components/workspace/panel-morph"
+import { morphOut, pending, takeoff } from "@/lib/morph"
 import { useIsMobile } from "@/hooks/use-device"
 import { useTheme } from "@/lib/theme"
 
@@ -23,7 +25,10 @@ export type DockPanelId = "node" | "assistant" | "events" | "settings" | "runs" 
 export type DockPanelMeta = { title: string; icon: LucideIcon }
 
 export type BuilderDockHandle = {
-  open: (id: DockPanelId) => void
+  /** Open a panel. `from` is what asked for it — a header button, a step on the
+      canvas — so the card grows out of it (lib/morph.ts). Absent, it grows from
+      the canvas key. */
+  open: (id: DockPanelId, from?: Element | null) => void
   close: (id: DockPanelId) => void
   isOpen: (id: DockPanelId) => boolean
 }
@@ -32,6 +37,9 @@ type Ctx = {
   canvas: React.ReactNode
   render: (id: DockPanelId) => React.ReactNode
   meta: (id: DockPanelId) => DockPanelMeta
+  /** The one close door, so a tab's own ✕ folds the panel back like a header
+      button does (lib/morph.ts). */
+  close: (id: DockPanelId) => void
 }
 const DockCtx = React.createContext<Ctx | null>(null)
 
@@ -46,14 +54,25 @@ function syncStrips(api: DockviewApi) {
 
 function CanvasPanel() {
   const ctx = React.useContext(DockCtx)
-  return <div data-dock-ground className="relative flex h-full min-h-0 flex-col">{ctx?.canvas}</div>
+  /* The canvas is the dock's ground: every other panel opens out of what asked
+     for it and folds back into it, and the canvas itself is never an arrival
+     (PanelLanding, ground). */
+  return (
+    <PanelLanding id="canvas" ground>
+      <div data-dock-ground className="relative flex h-full min-h-0 flex-col">
+        {ctx?.canvas}
+      </div>
+    </PanelLanding>
+  )
 }
 
 function ContentPanel({ api }: IDockviewPanelProps) {
   const ctx = React.useContext(DockCtx)
   return (
     <PanelContainer>
-      <div className="wf-scope cd-body h-full min-h-0 overflow-y-auto bg-[var(--wf-panel)] text-[var(--wf-ink)]">{ctx?.render(api.id as DockPanelId)}</div>
+      <PanelLanding id={api.id}>
+        <div className="wf-scope cd-body h-full min-h-0 overflow-y-auto bg-[var(--wf-panel)] text-[var(--wf-ink)]">{ctx?.render(api.id as DockPanelId)}</div>
+      </PanelLanding>
     </PanelContainer>
   )
 }
@@ -89,7 +108,7 @@ function Tab({ api }: IDockviewPanelHeaderProps) {
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation()
-              api.close()
+              ctx?.close(api.id as DockPanelId)
             }}
           >
             <XIcon className="size-3" />
@@ -122,6 +141,13 @@ export function BuilderDock({
   const { resolved } = useTheme()
   const stacked = useIsMobile()
   const apiRef = React.useRef<DockviewApi | null>(null)
+  /* The dock's own box: where a panel's flight is matched and drawn
+     (lib/morph.ts), since a panel is a pane beside the canvas the key sits in. */
+  const rootRef = React.useRef<HTMLDivElement>(null)
+  /* What each open panel was opened from, so closing folds back into it: a
+     header button, a step on the canvas. A dock has no single key the way the
+     transcript's + is one. */
+  const origins = React.useRef(new Map<DockPanelId, HTMLElement>())
   const stackedRef = React.useRef(stacked)
   stackedRef.current = stacked
   const metaRef = React.useRef(meta)
@@ -129,7 +155,7 @@ export function BuilderDock({
   const onOpenRef = React.useRef(onOpenChange)
   onOpenRef.current = onOpenChange
 
-  const open = React.useCallback((id: DockPanelId) => {
+  const open = React.useCallback((id: DockPanelId, from?: Element | null) => {
     const api = apiRef.current
     if (!api) return
     if (api.hasMaximizedGroup()) api.exitMaximizedGroup()
@@ -138,6 +164,13 @@ export function BuilderDock({
       existing.api.setActive()
       return
     }
+    /* A panel that is not there yet grows out of whatever asked for it
+       (lib/morph.ts): the header button that was pressed, or the canvas key
+       every panel is opened from — the honest origin for one nobody pressed
+       for (a selected step opening its inspector). */
+    const flight = panelFlight(id)
+    if (from instanceof HTMLElement) origins.current.set(id, from)
+    if (!pending(flight)) takeoff(flight, from instanceof HTMLElement ? from : panelKey(rootRef.current))
     const title = metaRef.current(id).title
     if (stackedRef.current) {
       api.addPanel({ id, component: "content", title, renderer: "onlyWhenVisible", position: { referencePanel: "canvas" } })
@@ -160,14 +193,32 @@ export function BuilderDock({
     })
   }, [])
 
+  /* One close door for every panel, whichever ✕ it came from: the header's
+     button, the strip tab's own. A panel folds back into whatever opened it —
+     the button pressed, else the canvas key — and the fold is taken here,
+     before the dock takes the pane away: by the time React unmounts what was
+     in it there is no box left to measure (lib/morph.ts, flyCard). */
+  const close = React.useCallback((id: DockPanelId) => {
+    const panel = apiRef.current?.getPanel(id)
+    if (!panel) return
+    const root = rootRef.current
+    if (root) {
+      const box = [...root.querySelectorAll<HTMLElement>("[data-panel-box]")].find((el) => el.dataset.panelBox === id)
+      const origin = origins.current.get(id)
+      origins.current.delete(id)
+      morphOut(box, () => (origin?.isConnected ? origin : null) ?? panelKey(root), true)
+    }
+    panel.api.close()
+  }, [])
+
   React.useImperativeHandle(
     handleRef,
     () => ({
       open,
-      close: (id) => apiRef.current?.getPanel(id)?.api.close(),
+      close,
       isOpen: (id) => Boolean(apiRef.current?.getPanel(id)),
     }),
-    [open],
+    [open, close],
   )
 
   const teardown = React.useRef<(() => void) | undefined>(undefined)
@@ -178,10 +229,13 @@ export function BuilderDock({
     [resolved],
   )
 
-  const ctx = React.useMemo<Ctx>(() => ({ canvas, render, meta }), [canvas, render, meta])
+  const ctx = React.useMemo<Ctx>(() => ({ canvas, render, meta, close }), [canvas, render, meta, close])
 
   return (
     <DockCtx.Provider value={ctx}>
+      {/* `data-morph-scope`: the canvas and its panels are one place a card flies
+          across, and the layer below is where the card is drawn (lib/morph.ts). */}
+      <div ref={rootRef} data-morph-scope="" className="relative flex h-full min-h-0 flex-1 flex-col">
       <DockviewReact
         className="dock-nested card-dock h-full min-h-0 flex-1"
         components={components}
@@ -207,6 +261,8 @@ export function BuilderDock({
           }
         }}
       />
+      <div data-morph-layer="" aria-hidden className="morph-layer" />
+      </div>
     </DockCtx.Provider>
   )
 }

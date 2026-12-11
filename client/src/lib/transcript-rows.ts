@@ -32,15 +32,20 @@ import type { WorkflowProgressEntry } from "@daedalus/protocol"
  *  row (a setting changed mid-turn). The only `TextItem` there is room for. */
 export type NoticeItem = TextItem & { kind: "notice" }
 
-/** A thought: the reasoning that produced the calls it leads or sits between.
- *  It rides inside their run, so the group is the thinking and the work it
- *  explains; a thought nothing follows stands where it arrived. */
+/** A thought: the reasoning that produced the calls it leads, sits between or
+ *  follows. It rides inside their run from the moment it arrives, so the group
+ *  is the thinking and the work it explains. */
 export type ThoughtItem = TextItem & { kind: "thought" }
 
-/** What a run may hold — a call, the reasoning before or between calls, and a
- *  setting changed between two of them. Prose is not one: it ends the run it
- *  would have joined. */
-export type RunItem = ToolItem | NoticeItem | ThoughtItem
+/** A note: prose the agent wrote between two calls of one stretch ("Reading the
+ *  config next."). It narrates the work, so it rides inside the group when
+ *  "Notes inside groups" is on (`groupNotes`). Prose nothing follows is the
+ *  answer and never one. */
+export type NoteItem = TextItem & { kind: "agent" }
+
+/** What a run may hold — a call, the reasoning around the calls, a note between
+ *  two of them, and a setting changed between two of them. */
+export type RunItem = ToolItem | NoticeItem | ThoughtItem | NoteItem
 
 /** A run of consecutive calls with the same resolved tool view, folded into
  *  one row (layout-options). A setting changed between two of them rides along,
@@ -258,11 +263,20 @@ export function rowTailId(row: Row): string {
  * already on screen does not become unfinished because the agent has started
  * thinking again after it.
  *
+ * **A short note at the tail does not close the group above it either**
+ * (`notes`, the reader's "Notes inside groups"). Prose after a run is a note
+ * the moment the next call lands and it joins the group (`groupToolRuns`) —
+ * and until then nothing can tell it from the answer. Read as an answer, the
+ * group folded when the sentence began and opened again a second later around
+ * it. So the group stays live while what follows it is still short enough to
+ * be a note (`NOTE_LIMIT`); prose that grows past that is the answer, and the
+ * group folds once, early in it. The prose itself is live only as the last row.
+ *
  * `last` is the id of the newest item *these* rows end in, so the same reading
  * works on a fold's own children (a work fold is a row like any other, and the
  * group inside it folds for the same reason).
  */
-export function streamingRowIds(rows: Row[], last: string | undefined): ReadonlySet<string> {
+export function streamingRowIds(rows: Row[], last: string | undefined, notes = false): ReadonlySet<string> {
   const live = new Set<string>()
   if (last === undefined || rows.length === 0) return live
   /* Only the row that ends these rows can be the one being written: a newer
@@ -271,23 +285,64 @@ export function streamingRowIds(rows: Row[], last: string | undefined): Readonly
      whatever happens to be last as live. */
   if (rowTailId(rows[rows.length - 1]) !== last) return live
 
-  let index = rows.length - 1
-  while (index >= 0 && rows[index].kind === "thought") {
-    live.add(rows[index].id)
+  const lastIndex = rows.length - 1
+  let index = lastIndex
+  /* Past a note the walk is only looking for the group: a thought above prose
+     that is already on screen is not the one being written. */
+  let pastNote = false
+  while (index >= 0) {
+    const row = rows[index]
+    if (row.kind === "thought") {
+      if (!pastNote) live.add(row.id)
+    } else if (notes && row.kind === "agent" && row.text.length <= NOTE_LIMIT) {
+      if (index === lastIndex) live.add(row.id)
+      pastNote = true
+    } else break
     index--
   }
   const above = rows[index]
   if (!above) return live
-  if (live.size === 0) {
+  if (index === lastIndex) {
     live.add(above.id)
     return live
   }
-  /* Thinking at the tail: the group it is being written for is still live
-     whatever its own last call settled at. A run never holds a trailing
-     thought (`groupToolRuns`), so the fold it explains has to be told some
-     other way — and this is that way. */
+  /* Thinking or a note at the tail: the group it is being written for is still
+     live whatever its own last call settled at. A thought held behind a note
+     or a setting change stands outside the run (`groupToolRuns`), and so does
+     the note, so the fold they belong to has to be told some other way — and
+     this is that way. */
   if (above.kind === "run" || above.kind === "tool-group") live.add(above.id)
   return live
+}
+
+/** How long prose standing after a group may be and still be read as a note
+    about to join it (`streamingRowIds`). A note is a sentence or two; past
+    this it is an answer being written. Characters, so the reading is a fact
+    about the item and never a timer. */
+export const NOTE_LIMIT = 280
+
+/**
+ * What the end of a transcript is made of, as a string that changes exactly
+ * when its structure does: an item arriving, a row moving into or out of a
+ * group, a call settling (which can open a result and move what is under it).
+ * Never for a token. The regroup travel is keyed on it (`useRegroupTravel`,
+ * lib/morph.ts), so rows are measured once per change of shape and not once
+ * per chunk.
+ */
+export function tailShape(rows: Row[], depth = 3): string {
+  const part = (row: Row): string => {
+    switch (row.kind) {
+      case "run":
+        return `run:${row.id}[${row.items.map(part).join(",")}]`
+      case "tool-group":
+        return `group:${row.id}[${row.children.map(part).join(",")}]`
+      case "tool":
+        return `${row.id}:${row.status}`
+      default:
+        return `${row.kind}:${row.id}`
+    }
+  }
+  return rows.slice(-depth).map(part).join("|")
 }
 
 /** The row a stack of folds ends in — a `work-fold`'s last inner row, walked
@@ -298,56 +353,6 @@ function lastInnerRow(row: Row): Row {
   let last = row
   while (last.kind === "work-fold" && last.rows.length > 0) last = last.rows[last.rows.length - 1]
   return last
-}
-
-/** When the last tool call a row ends in settled, or undefined where that is
-    unknown: a call still out, one with no recorded end (a `session/load`
-    replay), or a row that is not tool calls at all. */
-function toolsEndedAt(row: Row): number | undefined {
-  const tools: ToolItem[] =
-    row.kind === "tool"
-      ? [row]
-      : row.kind === "script"
-        ? [row.head]
-        : row.kind === "run" || row.kind === "tool-group"
-          ? row.items.filter((item): item is ToolItem => item.kind === "tool")
-          : []
-  if (tools.length === 0 || tools.some((tool) => tool.endedAt === undefined)) return undefined
-  return Math.max(...tools.map((tool) => tool.endedAt!))
-}
-
-/** The wait between a tool call settling and the agent's reply to it starting
-    to be written — the model reading the result, mostly. `row` is the agent's
-    prose and `above` the row before it; `layoutBatches` draws the waits between
-    steps of a run, and this is the one it cannot, since prose ends the run it
-    follows. Undefined when either end has no honest stamp.
-
-    **A thought above the reply ends the wait, it does not sit inside it.**
-    Reasoning that ends a step — a request whose last act was thinking, with no
-    call after it — leaves its thought standing between the run and the reply,
-    because a trailing thought is the live tail rather than part of the fold
-    (`groupToolRuns`). Measuring from the run's last call then counted the
-    thinking a second time: the thought's own line above already says how long it
-    thought, and the figure under it claimed the same seconds again — sometimes
-    *fewer* of them, because a call settles when its arguments are done rather
-    than when the reasoning began. So the walk stops at the thought and takes its
-    end (`endedAt`, else its arrival), and the gap is what was left after the
-    thinking stopped. Undefined when that walk reaches anything that has no
-    honest stamp — a message from the person between them, or a thought rebuilt
-    from a replay — so a break is never measured across. */
-export function proseGapAfter(rows: Row[], index: number): number | undefined {
-  const row = rows[index]
-  if (!row || row.kind !== "agent" || row.parentId || row.at === undefined) return undefined
-  for (let i = index - 1; i >= 0; i--) {
-    const above = lastInnerRow(rows[i])
-    if (above.kind === "thought") {
-      if (above.parentId || above.at === undefined) return undefined
-      return row.at - (above.endedAt ?? above.at)
-    }
-    const end = toolsEndedAt(above)
-    return end === undefined ? undefined : row.at - end
-  }
-  return undefined
 }
 
 /** Whether this row opens with the hairline that closes off a workflow run —
@@ -404,12 +409,15 @@ export function buildRows(
   answersOnly = false,
   /** The burst window that makes a response's calls one parallel group of
       their own inside a run (`groupToolRuns`); unset, batches are not grouped. */
-  parallelBurstMs?: number
+  parallelBurstMs?: number,
+  /** Prose between two calls of one stretch rides inside their group
+      (`groupToolRuns`, the reader's "Notes inside groups"). */
+  groupNotes = false
 ): Row[] {
   const nested = mergeSubagentBatches(
     mergeWorkflowRuns(
       nestScriptCalls(
-        nestSubagents(withoutAsyncTasks(items), groupTools, turnActive, groupEdits, parallelBurstMs),
+        nestSubagents(withoutAsyncTasks(items), groupTools, turnActive, groupEdits, parallelBurstMs, groupNotes),
         groupTools,
         groupEdits,
         parallelBurstMs
@@ -417,7 +425,7 @@ export function buildRows(
     )
   )
   const placed = placeNativeWorkflows(nested, items)
-  const grouped = groupTools ? groupToolRuns(placed, groupEdits, parallelBurstMs) : placed
+  const grouped = groupTools ? groupToolRuns(placed, groupEdits, parallelBurstMs, groupNotes, turnActive) : placed
   const shelled = groupShells ? groupShellRuns(grouped) : grouped
   return answersOnly ? foldWork(shelled) : shelled
 }
@@ -914,7 +922,8 @@ function nestSubagents(
   groupTools: boolean,
   turnActive: boolean,
   groupEdits: boolean,
-  parallelBurstMs?: number
+  parallelBurstMs?: number,
+  groupNotes = false
 ): Row[] {
   const heads = new Set<string>()
   for (const item of items) {
@@ -978,7 +987,10 @@ function nestSubagents(
         head,
         ...(launch ? { launch } : {}),
         active: subagentActive(head, kids, children, items, indexOf, turnActive),
-        children: groupTools ? groupToolRuns(children, groupEdits, parallelBurstMs) : children,
+        /* `turnActive`, not the child's own state: all it buys is a thought
+           waiting in its group while a short tail may still be a note, and a
+           finished child in an open turn settles when the turn does. */
+        children: groupTools ? groupToolRuns(children, groupEdits, parallelBurstMs, groupNotes, turnActive) : children,
       })
     }
     return rows
@@ -1156,24 +1168,50 @@ function groupCodexLifecycle(
     it. Not a break in the conversation — a line about the run it landed in. */
 const isThought = (row: Row): row is ThoughtItem => row.kind === "thought"
 const isConfigNotice = (row: Row): row is NoticeItem => row.kind === "notice" && row.config === true
+const isNote = (row: Row): row is NoteItem => row.kind === "agent"
 
 /**
  * A stretch of consecutive calls becomes one parent group. Its children split at
  * changes of `runKeyOf` — the resolved view, and for an MCP call the server that
- * took it — with repeated same-key calls folded into expandable subgroups. Other content stays outside these groups — prose, a plan, a
- * subagent, a `!` command: a row that is not a call or a thought ends the run it
- * would have joined. A call on its own remains ungrouped, including while a turn
- * is active.
+ * took it — with repeated same-key calls folded into expandable subgroups. Other
+ * content stays outside these groups — the answer, a plan, a subagent, a `!`
+ * command: a row that is not a call, a thought or a note ends the run it would
+ * have joined. A call on its own remains ungrouped, including while a turn is
+ * active.
  *
- * **A thought rides inside the run it explains.** The reasoning that leads a
- * run or sits between two of its calls is part of the work: left outside,
- * `think -> read -> read` was a thought hanging over a fold that did not own it.
- * The counting line still counts calls only (a thought is not a step it
- * summarises). One a call does not follow — trailing, before prose, a subagent
- * or an edit that is not grouped — stands where it arrived, like a trailing
- * setting change: it is the live tail, and folding it away would hide the
- * thinking in progress. What a group cannot be is a group of one call: that is
- * still a step, not a fold.
+ * **A thought rides inside the run it explains, from the moment it arrives.**
+ * The reasoning that leads a run, sits between two of its calls or follows the
+ * last of them is part of the work. A trailing one used to stand outside until
+ * the next call proved it was "between two": so every thought of a live turn
+ * was drawn twice — as a row under the group, then, a moment later, as a step
+ * inside it — and the transcript rewrote itself at the one place a reader was
+ * watching. Nothing about a thought needs that proof: it is the agent's work
+ * whatever comes next, the group it joins is the live one and stays open around
+ * it (`streamingRowIds`), and settled, `read, read, think` is still one stretch
+ * of work before the answer. The exception is a thought behind something that
+ * is itself still waiting (a note, a setting change): it waits with it, so the
+ * order they arrived in holds. The counting line still counts calls only. What
+ * a group cannot be is a group of one call: that is still a step, not a fold.
+ *
+ * **The thought before the answer stands outside** (`answering`). Reasoning
+ * that led to a call is the work; reasoning that led to the reply is how the
+ * reply was reached, and folded behind "read 12 files" it is the one thought a
+ * reader would look for and not find. So thoughts after a stretch's last call
+ * come back out when what follows them is the answer. Whether prose IS the
+ * answer is known for certain only afterwards - a call following it makes it a
+ * note, the turn ending on it makes it the answer - and nothing on the wire
+ * says which while it is being written. So: settled rows are read as they
+ * ended; `live` rows keep the thought in its group while the prose at their
+ * end is still note-sized, and move it out once the prose outgrows a note.
+ * One move at most, and `useRegroupTravel` carries the row through it.
+ *
+ * **A note rides inside too** (`groupNotes`). Prose between two calls of one
+ * stretch narrates the work — "Reading the config next." — and as a break it
+ * cut one stretch into a group per sentence. Unlike a thought it does wait for
+ * the call after it: prose nothing follows is the answer, and an answer folded
+ * into a counting line is an answer that never came. Prose before a stretch's
+ * first call is a break as it always was — it says what the work is about to
+ * be, and the group starts under it.
  *
  * **A script is one step of the run.** A `repl` row (`ScriptGroup`) already
  * holds the calls it made; between two other calls, or beside another script,
@@ -1190,13 +1228,22 @@ const isConfigNotice = (row: Row): row is NoticeItem => row.kind === "notice" &&
  * anchors on (`turn-footers.ts`), so folding it into the run would both hide it
  * behind a counting line and move the strip that belongs under it.
  */
-export function groupToolRuns(rows: Row[], groupEdits = false, parallelBurstMs?: number): Row[] {
+export function groupToolRuns(
+  rows: Row[],
+  groupEdits = false,
+  parallelBurstMs?: number,
+  groupNotes = false,
+  /** These rows are still being written: prose at their end may yet turn out
+      to be a note (see "The thought before the answer" above). */
+  live = false
+): Row[] {
   const out: Row[] = []
   let items: StretchItem[] = []
-  /* A setting change that arrived between two steps and has not been placed
-     yet: it rides inside the run when it is between two of its calls, and is a
-     break anywhere else (see `settle`). */
-  let held: (NoticeItem | ThoughtItem)[] = []
+  /* A setting change or a note that arrived between two steps and has not been
+     placed yet: it rides inside the run when it is between two of its calls,
+     and is a break anywhere else (see `settle`). */
+  let held: (NoticeItem | ThoughtItem | NoteItem)[] = []
+  let stepped = false
 
   const flush = () => {
     const steps = items.filter((item) => item.kind === "tool" || item.kind === "script")
@@ -1210,6 +1257,7 @@ export function groupToolRuns(rows: Row[], groupEdits = false, parallelBurstMs?:
       else out.push({ kind: "tool-group", id: items[0].id, items: items.map(stepOf), children })
     } else out.push(...items)
     items = []
+    stepped = false
   }
 
   /* A setting change still waiting when a break arrives is trailing, not
@@ -1217,10 +1265,19 @@ export function groupToolRuns(rows: Row[], groupEdits = false, parallelBurstMs?:
      arriving puts one inside (the tool branch below), which is what "between two
      calls" means — the call that settles it is the one that proves it was in the
      middle and not at the end. */
-  const settle = (): (NoticeItem | ThoughtItem)[] => {
+  const settle = (): (NoticeItem | ThoughtItem | NoteItem)[] => {
     const waiting = held
     held = []
     return waiting
+  }
+
+  /* The thoughts after the stretch's last call, taken back out of it: they led
+     to the answer, not to a call. Called before the flush, so a stretch left
+     with one call is still handed back as plain rows in the same order. */
+  const answering = (): ThoughtItem[] => {
+    let from = items.length
+    while (from > 0 && isThought(items[from - 1] as Row)) from--
+    return items.splice(from) as ThoughtItem[]
   }
 
   for (const row of rows) {
@@ -1233,23 +1290,34 @@ export function groupToolRuns(rows: Row[], groupEdits = false, parallelBurstMs?:
       }
       items.push(...held, row)
       held = []
-    } else if (isThought(row) && items.length === 0 && held.length === 0) {
-      /* The reasoning that leads a run: it opens it. Alone (nothing follows) the
-         flush hands it back as a plain row. */
+      stepped = true
+    } else if (isThought(row) && held.length === 0) {
+      /* Reasoning joins the stretch where it arrives: leading it, between two
+         calls, or after the last one. Without a second call the flush hands
+         everything back as plain rows, in the same order. */
       items.push(row)
-    } else if (isConfigNotice(row) || isThought(row)) {
+    } else if (isConfigNotice(row) || isThought(row) || (groupNotes && stepped && isNote(row))) {
       held.push(row)
     } else {
       /* Prose, a plan, a subagent — everything that is not a call or the
          thinking around one — ends the run and is drawn where it arrived. */
       const outside = settle()
+      /* Prose ending the stretch - this row, or a note that waited for a call
+         and got a break instead - is the answer. */
+      const before = isNote(row) || outside.some(isNote) ? answering() : []
       flush()
-      out.push(...outside, row)
+      out.push(...before, ...outside, row)
     }
   }
   const outside = settle()
+  /* Prose the rows end on. Settled, it is the answer. Live, it is one only
+     once it has outgrown a note (`NOTE_LIMIT`): until then the next call may
+     still claim it, and the thought stays where it is. */
+  const notes = outside.filter(isNote)
+  const answered = notes.length > 0 && !(live && notes.every((note) => note.text.length <= NOTE_LIMIT))
+  const before = answered ? answering() : []
   flush()
-  out.push(...outside)
+  out.push(...before, ...outside)
   return out
 }
 
@@ -1300,7 +1368,7 @@ function foldStretch(items: StretchItem[], burstMs?: number): ToolGroup["childre
             const step = stepOf(item)
             return step.kind === "tool" ? batchSpanOf(step) : {}
           }),
-          { burstMs, gapMinMs: null }
+          { burstMs }
         )
   const out: ToolGroup["children"] = []
   let i = 0
@@ -1326,7 +1394,10 @@ function foldStretch(items: StretchItem[], burstMs?: number): ToolGroup["childre
 }
 
 /** Split one consecutive sequence into same-key expandable subgroups. A script
-    is never folded with its neighbours: it is already a fold of its own. */
+    is never folded with its neighbours: it is already a fold of its own. A note
+    is never inside a subgroup either: it stands at the stretch's own level,
+    between the runs it was written between, so opening the group shows what
+    was said without opening every "read 3 files" under it. */
 function groupSameViewRuns(items: StretchItem[]): Array<RunItem | ToolRunGroup | ScriptGroup> {
   const out: Array<RunItem | ToolRunGroup | ScriptGroup> = []
   let run: RunItem[] = []
@@ -1341,7 +1412,7 @@ function groupSameViewRuns(items: StretchItem[]): Array<RunItem | ToolRunGroup |
   }
 
   for (const item of items) {
-    if (item.kind === "script") {
+    if (item.kind === "script" || item.kind === "agent") {
       flush()
       out.push(item)
     } else if (item.kind === "tool") {

@@ -35,7 +35,7 @@ import { useWorkspaceDock } from "@/components/workspace/dock"
 import { useIsMobile } from "@/hooks/use-device"
 import { WorkspaceDock } from "@/components/workspace/dock-surface"
 import { PageRoutesProvider } from "@/components/workspace/page-panel"
-import { useShortcut } from "@/hooks/use-hotkey"
+import { useShortcut, useShortcutTool } from "@/hooks/use-hotkey"
 import type { Actions } from "@/lib/actions"
 import { useDesktopBridge } from "@/lib/desktop"
 import { useChord } from "@/lib/keybindings"
@@ -185,6 +185,7 @@ export function AppShell({
   // key that actually works, not the one the release shipped.
   const paletteChord = useChord("palette") ?? ""
   const shortcuts = useShortcutsHelp()
+  useShortcutTool()
   const [importing, setImporting] = React.useState(false)
   /* The header's own dialog — device-global, so it belongs to the shell rather
      than to any route or dock group under it. */
@@ -603,8 +604,9 @@ export function AppShell({
       settingsNav,
       onToggleSettingsNav: toggleSettingsNav,
     },
-    header: { isMobile, forkedFrom, onLayoutPick: dock.applyPreset },
+    header: { isMobile, forkedFrom, active, onLayoutPick: dock.applyPreset },
     forkedFrom,
+    active,
     sidebarResizer: sidebar.resizer,
     startThread,
     openSettings,
@@ -675,7 +677,7 @@ export function AppShell({
       <ShortcutsHelp open={shortcuts.open} onOpenChange={shortcuts.setOpen} />
       {/* The voice assistant: its chord, a phone's gesture and button, and the
           surface itself, on every route and every shell frame. */}
-      <AssistantHost dock={dock} />
+      <AssistantHost />
       {/* Owned here rather than by the palette, which unmounts as soon as a
           command runs. The project page mounts its own, scoped to itself. */}
       <ImportThreadsDialog open={importing} onOpenChange={setImporting} actions={actions} />

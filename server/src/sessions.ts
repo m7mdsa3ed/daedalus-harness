@@ -36,6 +36,7 @@ import type { Profile } from "./profiles.js";
 import type { Project } from "./projects.js";
 import { defaultProfileFor, getProfile, listProfiles, profileBaseUrl, profileSupports } from "./profiles.js";
 import { listModelRoles } from "./model-roles.js";
+import { CLOSED_TAG, DELETED_TAG, HIDDEN_TAG, effectiveTagIds, getThreadTag, listThreadTags } from "./thread-tags.js";
 import { codexDefaultEffort } from "./model-catalog.js";
 import { agentModelId, bareModelId, getAgent, modelAllowlistFor, modelRoleDefs, type AgentDef } from "./registry.js";
 import type { WorkspaceLayout } from "./db/schema.js";
@@ -346,6 +347,15 @@ export interface Session {
   hiddenAt: number | null;
   /** Explicit notification choice; null = the default (`threadNotifies`). */
   notify: boolean | null;
+  /** Epoch ms this thread was closed; null = open. Closing stops the process
+      and takes the thread out of the default lists without trashing it —
+      reopening brings it back. The `closed` tag is derived from this
+      timestamp (`thread-tags.ts`). */
+  closedAt: number | null;
+  /** The thread's stored tags (`thread_tags.id`), in the order they were put
+      on. The derived builtins (`deleted`/`hidden`/`closed`) are folded in at
+      read time by `effectiveTagIds`, never stored here. */
+  tagIds: string[];
   /** The profile `ask_agent` uses per agent id; an agent not in it is asked about. */
   askProfiles: AskProfiles;
   exited: boolean;
@@ -967,6 +977,9 @@ export class SessionManager {
         // Null on a row from before the set existed: the legacy switch decides.
         uiGroups: uiGroupsOf(row.uiGroups, row.uiBlocks),
         personaId: row.personaId ?? null,
+        // A row from before tags existed never carried any; the derived
+        // builtins still read off its timestamps in `meta`.
+        tagIds: row.tagIds ?? [],
         systemPersonaId: row.systemPersonaId ?? null,
         personaPending: row.personaPending ?? false,
         askProfiles: row.askProfiles ?? {},
@@ -1836,6 +1849,14 @@ export class SessionManager {
       persist: (s) => this.persist(s),
       events: this.events,
       sayHarness: (event) => this.sayHarness(event),
+      /* The workflow engine's notice rule: `prompt` queues it behind a turn
+         that is still open and starts one on an idle thread. Fire-and-forget,
+         like that notice — a lost one is logged, not thrown into the bridge. */
+      promptNotice: (s, text) => {
+        void this.prompt(s.id, text).catch((error: unknown) => {
+          console.error(`[${s.id.slice(0, 8)}] could not deliver a background job's notice`, error);
+        });
+      },
     });
   }
 
@@ -2031,6 +2052,9 @@ export class SessionManager {
       /** The board task this thread works on — its trailer, its card's
           history and the card moving when a turn starts all follow it. */
       taskId?: string;
+      /** The tags to put on at birth, stored ids only — the derived builtins
+          follow the timestamps. A signal's thread is born `signal`. */
+      tagIds?: string[];
     } = {},
   ): Promise<Session> {
     await this.ready;
@@ -2069,6 +2093,7 @@ export class SessionManager {
         childRun: opts.childRun,
         autonomy: opts.autonomy,
         taskId: opts.taskId,
+        tagIds: opts.tagIds,
         ...(opts.aside ? { forkedFrom: { sessionId: opts.aside.of, turnId: null }, asideQuote: opts.aside.quote } : {}),
       });
     } catch (error) {
@@ -2197,6 +2222,9 @@ export class SessionManager {
       asideQuote?: string;
       /** The board task this thread works on. */
       taskId?: string;
+      /** The tags to put on at birth — a signal's thread is born `signal` (and
+          its source's tag) the same way it is born with its title. */
+      tagIds?: string[];
       /** Project-relative worktree this thread runs in. */
       worktree?: string | null;
       /** An imported thread already had a life before this row existed; its
@@ -2255,6 +2283,8 @@ export class SessionManager {
       pinnedAt: null,
       hiddenAt: null,
       notify: null,
+      closedAt: null,
+      tagIds: opts.tagIds ?? [],
       askProfiles: opts.askProfiles ?? {},
       exited: false,
       respawnChain: null,
@@ -4142,6 +4172,12 @@ export class SessionManager {
   ): Promise<PromptReply> {
     const session = this.sessions.get(id);
     if (!session) throw new Error("this thread has no running agent");
+    /* Sending into a closed thread reopens it — the same consent a send into
+       a retired thread gives (it spawns again). Doing it here, before the
+       spawn, so the revive's own checks and the row agree; a queue drain
+       never reaches `prompt`, so a message queued before closing does not
+       reopen by itself. */
+    if (session.closedAt !== null) this.setClosed(id, false);
     let bridge = await this.whenSpawnable(session);
     /* Claimed before the turn starts, so a row exists to sweep against — and
        before the queue branch too, since a queued message's attachments are
@@ -4538,6 +4574,11 @@ export class SessionManager {
       pinnedAt: s.pinnedAt,
       hiddenAt: s.hiddenAt,
       notify: s.notify,
+      closedAt: s.closedAt,
+      /* Stored tags plus the derived builtins its timestamps say — the one
+         reading every list filters by. `tagIds` on the row keeps the stored
+         set, so a restore takes `deleted` away with its timestamp. */
+      tagIds: effectiveTagIds(s.tagIds, s),
       askProfiles: s.askProfiles,
       attached: s.peers.size > 0,
       peerCount: s.peers.size,
@@ -4625,6 +4666,87 @@ export class SessionManager {
     this.persist(session);
     serverEvents.invalidate({ key: "sessions" });
     return session.notify;
+  }
+
+  /**
+   * Replace a thread's stored tags. An id no tag row answers for is refused
+   * (400): storing it would leave a flag no surface can name, and a typo'd id
+   * from a tool call is exactly how that happens. The derived builtins
+   * (`deleted`/`hidden`/`closed`) are refused too — they follow their
+   * timestamps, and storing one would strand it after a restore. `done` is a
+   * stored builtin and is allowed like any custom tag. Returns the effective
+   * set (stored, plus whatever the timestamps say), so the caller answers the
+   * same reading every list draws.
+   */
+  async setTags(id: string, tagIds: string[]): Promise<string[] | undefined> {
+    const session = this.sessions.get(id);
+    if (!session) return undefined;
+    const wanted = [...new Set(tagIds)];
+    const vocabulary = new Map((await listThreadTags()).map((t) => [t.id, t]));
+    for (const tagId of wanted) {
+      if (!vocabulary.has(tagId)) throw new HttpError(`unknown tag "${tagId}"`, 400);
+    }
+    session.tagIds = wanted.filter((tagId) => tagId !== CLOSED_TAG && tagId !== DELETED_TAG && tagId !== HIDDEN_TAG);
+    this.persist(session);
+    serverEvents.invalidate({ key: "sessions" });
+    return effectiveTagIds(session.tagIds, session);
+  }
+
+  /** Add one tag to a thread if it does not carry it — the automatic door
+      (a board task completing tags its thread `done`). A tag with no row is
+      skipped rather than stored dangling: an automation must never fail
+      because the vocabulary moved. Returns whether the set changed. */
+  async addTag(id: string, tagId: string): Promise<boolean> {
+    const session = this.sessions.get(id);
+    if (!session || session.tagIds.includes(tagId)) return false;
+    if (!(await getThreadTag(tagId))) return false;
+    session.tagIds = [...session.tagIds, tagId];
+    this.persist(session);
+    serverEvents.invalidate({ key: "sessions" });
+    return true;
+  }
+
+  /**
+   * Close a thread, or reopen it. Closing is sitting between shown and
+   * trashed: the process is stopped (a closed thread is not working — that
+   * is what distinguishes it from hidden, which keeps running), the thread
+   * leaves the default lists and the page-join question is its own group,
+   * but nothing is archived in the runtime and reopening spawns it again
+   * exactly like any retired thread. The cascade is the trash's: children
+   * close with their parent, because a step left open under a closed parent
+   * would read as live work in a finished thread. A running turn refuses —
+   * closing stops the process, and stopping a turn by surprise is delete's
+   * bargain, not this one's.
+   */
+  setClosed(id: string, closed: boolean): number | null | undefined {
+    const session = this.sessions.get(id);
+    if (!session) return undefined;
+    if (session.deletedAt !== null) throw new HttpError("session deleted", 409);
+    if (closed && session.bridge?.promptActive) throw new HttpError("a turn is running — stop it before closing the thread", 409);
+    this.setClosedTree(session, closed);
+    serverEvents.invalidate({ key: "sessions" });
+    return session.closedAt;
+  }
+
+  private setClosedTree(session: Session, closed: boolean): void {
+    if (closed && session.closedAt === null) {
+      session.closedAt = Date.now();
+      this.closePeers(session, 4003, "This thread was closed. Reopening it brings the conversation back.");
+      if (!session.exited)
+        this.retire(
+          session,
+          "This thread was closed, so its agent process was stopped. Reopening the thread brings the conversation back.",
+        );
+    } else if (!closed && session.closedAt !== null) {
+      session.closedAt = null;
+    } else {
+      return;
+    }
+    this.persist(session);
+    for (const child of this.childrenOf(session.id)) {
+      if (child.deletedAt !== null) continue;
+      this.setClosedTree(child, closed);
+    }
   }
 
   /**
@@ -4996,6 +5118,8 @@ function rowValues(s: Session) {
     pinnedAt: s.pinnedAt,
     hiddenAt: s.hiddenAt,
     notify: s.notify,
+    closedAt: s.closedAt,
+    tagIds: s.tagIds,
     askProfiles: s.askProfiles,
     parentSessionId: s.parentSessionId,
     childKind: s.childKind,

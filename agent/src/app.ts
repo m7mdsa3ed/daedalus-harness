@@ -26,6 +26,7 @@ import {
   goalUpdate,
   parseGoalRequest,
 } from "./goal.js";
+import { closeJobs } from "./background.js";
 import { Session } from "./session.js";
 import { handlePrompt, type TurnDeps } from "./turn.js";
 import { Emitter } from "./updates.js";
@@ -175,6 +176,7 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
     if (prior) {
       sessions.delete(sessionId);
       prior.cancel();
+      closeJobs(prior);
       await prior.mcp?.close();
     }
     const session = new Session(sessionId, cwd, env);
@@ -469,6 +471,7 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
       if (session) {
         sessions.delete(session.id);
         session.cancel();
+        closeJobs(session);
         await session.mcp?.close();
       }
       return {} satisfies acp.ArchiveSessionResponse;
@@ -492,6 +495,7 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
       if (!session) return {} satisfies acp.CloseSessionResponse;
       sessions.delete(session.id);
       session.cancel();
+      closeJobs(session);
       await session.mcp?.close();
       return {} satisfies acp.CloseSessionResponse;
     })
@@ -504,6 +508,7 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
       if (session) {
         sessions.delete(session.id);
         session.cancel();
+        closeJobs(session);
         await session.mcp?.close();
       }
       if (!store.delete(params.sessionId) && !session) {

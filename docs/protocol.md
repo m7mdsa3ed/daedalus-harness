@@ -1161,6 +1161,21 @@ browser and events traffic into one multiplexed socket was considered and refuse
   inside six seconds, then a `RetryError` whose name the classifier did not match, so a 429
   that said "retry after a brief wait" went straight to a hold. `unwrapRetry` reads the
   inner error wherever a failure is read, in case the SDK ever wraps one again.
+- **A shell command that outlives its wait is background work, and its end is a notice in
+  the user's role** (`agent/src/background.ts`, `_daedalus/session/background_shell`).
+  `bash` waits `DAEDALUS_AGENT_BACKGROUND_AFTER_MS` (10s; the model may ask for any wait
+  within `_MIN_MS`..`_MAX_MS`, and the wait is in the permission request it is approved
+  with), then answers with what the command printed so far and a job id while the process
+  runs on in its own group. Its end is a `<task-notification>` — the shape Claude Code and
+  our own runs use, drawn as a card — and never an assistant message: the model reads its
+  own turns as things it said, and a trailing assistant message is a prefill. Mid-turn it
+  joins at the next step boundary (`drainSteers`, sent live and journaled because nobody
+  drew it); between turns, or after the turn's last boundary, the agent sends it as
+  `notice` on the notification and the bridge prompts the thread with it
+  (`onBackgroundNotice` → `SessionManager.prompt`, queued behind an open turn). The same
+  notification's absolute `running` counts as `background`, so an idle sweep never retires
+  the process the jobs die with. A step child or an ask (`subagents: "off"`) and an
+  in-process subagent never background: their turn ending is the answer.
 - **One wait, two reasons.** `Session.held` is `paused || errorHold !== null` and `gate()`
   loops on it, so a new reason to hold never needs a new gate. `holdError()` **resolves**
   with `"released" | "cancelled"` and never throws — a throw would reach the turn's outer

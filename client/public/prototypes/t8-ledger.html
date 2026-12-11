@@ -1,0 +1,426 @@
+<!doctype html>
+<!-- T8 - Ledger. The thread is a ledger: every thing a turn does is one aligned row. -->
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/logo.svg" type="image/svg+xml" />
+<title>T8 Ledger</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="./transcript.css" />
+<link rel="stylesheet" href="./stage.css" />
+<link rel="stylesheet" href="./thread.css" />
+<link rel="stylesheet" href="./kit-rows.css" />
+<link rel="stylesheet" href="./kit-composer.css" />
+<link rel="stylesheet" href="./kit-chrome.css" />
+<style>
+  /* One dense column, ruled like a ledger. Every row has the same four cells:
+     a line number, a gutter with the kind mark, the thing acted on, and a
+     reading at the right edge. There are no cards: hierarchy is indentation
+     and a hairline guide, so a worker or a run step is simply a row indented
+     under the row that started it.
+
+     What becomes what: the row in hand is tall (it holds the thought, the diff
+     or the terminal) and collapses into its one-line row when it settles; a
+     group of settled rows collapses into one summary row whose marks are those
+     rows; a past turn collapses into one totals row, and every mark of the turn
+     flies into it. When the turn ends and the run does not, the run's row
+     travels down and pins to the composer as a totals line. */
+  .lg-x {
+    --lg-n: 30px; --lg-g: 22px; --lg-i: 18px;
+    display: grid; align-content: start; min-width: 0; padding-bottom: 6px;
+    font-size: 12px; color: var(--muted-foreground);
+  }
+  .lg-x > * { min-width: 0; }
+
+  .lg-r {
+    position: relative; display: grid;
+    grid-template-columns: var(--lg-n) calc(var(--lg-g) + var(--d, 0) * var(--lg-i)) minmax(0, 1fr) auto;
+    align-items: center; min-width: 0; min-height: 28px; padding: 0 4px;
+    background: var(--card);
+  }
+  /* The rule above each row starts where the row's own indentation does. */
+  .lg-r::after {
+    content: ""; position: absolute; top: 0; right: 0; height: 1px; pointer-events: none;
+    left: calc(min(var(--d, 0), 1) * (4px + var(--lg-n)) + var(--d, 0) * var(--lg-i));
+    background: var(--border-60);
+  }
+  /* The guide: a hairline down from the parent's mark through its children. */
+  .lg-in::before {
+    content: ""; position: absolute; top: 0; bottom: 0; width: 1px; pointer-events: none;
+    left: calc(4px + var(--lg-n) + (var(--d) - 1) * var(--lg-i) + 11px);
+    background: color-mix(in oklab, var(--foreground) 16%, var(--card));
+  }
+  .lg-n {
+    grid-column: 1; align-self: stretch; display: flex; align-items: center; justify-content: flex-end;
+    padding-right: 7px; overflow: hidden; white-space: nowrap;
+    font: 10.5px ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums;
+    color: color-mix(in oklab, var(--muted-foreground) 70%, var(--card));
+  }
+  .lg-g { grid-column: 2; justify-self: end; display: grid; place-items: center; width: var(--lg-g); height: 100%; min-height: 28px; }
+  .lg-s {
+    grid-column: 3; display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden;
+    padding: 0 8px; white-space: nowrap;
+  }
+  .lg-v {
+    grid-column: 4; justify-self: end; display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+    white-space: nowrap; font: 11px ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums;
+  }
+  .lg-b { grid-column: 3 / -1; display: grid; gap: 8px; min-width: 0; padding: 0 8px 9px; }
+  .lg-b > * { min-width: 0; }
+
+  /* What goes in the cells. */
+  .lg-verb { flex: 0 0 auto; font-family: ui-monospace, "SF Mono", Menlo, monospace; color: var(--foreground); }
+  .lg-t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--foreground); }
+  .lg-strong { font-weight: 600; }
+  .lg-dim { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .lg-mono { font: 11.5px ui-monospace, "SF Mono", Menlo, monospace; }
+  .lg-cap { flex: 0 0 auto; font-size: 10.5px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--foreground); }
+  .lg-bad { color: var(--destructive); }
+  .lg-warn { color: color-mix(in oklab, var(--amber) 70%, var(--foreground)); }
+  .lg-k {
+    display: grid; place-items: center; width: 18px; height: 18px; border-radius: 5px;
+    font: 700 10.5px ui-monospace, "SF Mono", Menlo, monospace; color: var(--muted-foreground);
+    background: color-mix(in oklab, var(--foreground) 7%, var(--card));
+  }
+  .lg-k svg { width: 12px; height: 12px; }
+  /* A state mark that travels needs its own opaque ground. */
+  .lg-m { display: grid; place-items: center; width: 18px; height: 18px; flex: 0 0 auto; border-radius: 5px; background: var(--card); }
+  .lg-marks { display: inline-flex; align-items: center; gap: 1px; flex: 0 0 auto; }
+  .lg-marks .lg-m { width: 16px; height: 16px; }
+  .lg-c { display: grid; place-items: center; width: 14px; color: var(--muted-foreground); }
+  .lg-c svg { width: 12px; height: 12px; transition: transform 200ms var(--ease); }
+  .lg-r[data-open="true"] > .lg-v .lg-c svg { transform: rotate(90deg); }
+  .lg-x .ax-btn, .lg-pin .ax-btn { min-height: 28px; font-family: inherit; }
+  .lg-boxes { display: inline-flex; gap: 2px; flex: 0 0 auto; }
+  .lg-boxes i { width: 9px; height: 9px; border-radius: 2px; box-shadow: inset 0 0 0 1.2px color-mix(in oklab, var(--foreground) 34%, var(--card)); }
+  .lg-boxes i[data-done="true"] { background: color-mix(in oklab, var(--foreground) 60%, var(--card)); box-shadow: none; }
+  .lg-boxes i[data-active="true"] { box-shadow: inset 0 0 0 1.2px var(--green); }
+  .lg-dot { width: 4px; height: 4px; border-radius: 50%; background: color-mix(in oklab, var(--foreground) 30%, var(--card)); }
+
+  .lg-click > [data-ui] { cursor: pointer; }
+  .lg-click:hover { background: color-mix(in oklab, var(--foreground) 4%, var(--card)); }
+
+  /* A row whose subject is text, not a name: it wraps instead of clipping. */
+  .lg-wrap { align-items: start; }
+  .lg-wrap > .lg-s { display: block; padding-top: 6px; padding-bottom: 6px; white-space: normal; overflow: visible; }
+  .lg-wrap > .lg-n, .lg-wrap > .lg-v { align-self: start; padding-top: 7px; }
+  .lg-wrap > .lg-g { align-self: start; height: auto; padding-top: 5px; min-height: 0; }
+
+  /* The ask that opens a turn: the heaviest rule, and a tinted row. */
+  .lg-u { background: var(--surface); }
+  .lg-x > .lg-turn:not(:first-child) { margin-top: 16px; }
+  .lg-turn::after { background: color-mix(in oklab, var(--foreground) 30%, var(--card)); }
+  .lg-turn > .lg-n { color: var(--foreground); font-weight: 600; }
+  .lg-msg { font-size: 13px; font-weight: 500; line-height: 1.5; color: var(--foreground); overflow-wrap: anywhere; }
+  .lg-steer .lg-msg { font-weight: 400; }
+  .lg-meta > .lg-s { flex-wrap: wrap; gap: 4px 8px; padding-top: 3px; padding-bottom: 3px; white-space: normal; }
+  .lg-meta .th-files { justify-content: flex-start; }
+  .lg-meta .th-file { height: 22px; }
+
+  /* The row in hand: tall, edged in its state, holding what it is doing. */
+  .lg-hand { background: color-mix(in oklab, var(--s) 5%, var(--card)); box-shadow: inset 2px 0 0 var(--s); }
+  .lg-hand[data-s="running"] { animation: lg-edge 1.6s ease-in-out infinite; }
+  .lg-hand .lg-verb { color: color-mix(in oklab, var(--s) 55%, var(--foreground)); }
+  @keyframes lg-edge { 50% { box-shadow: inset 2px 0 0 color-mix(in oklab, var(--s) 30%, var(--card)); } }
+  .lg-hand .th-term, .lg-hand .th-diff { border-radius: 4px; }
+
+  .lg-sum > .lg-s { color: var(--muted-foreground); }
+  .lg-sum[data-s="failed"] { box-shadow: inset 2px 0 0 var(--destructive); }
+  .lg-par .lg-dim { color: var(--muted-foreground); }
+
+  /* What was said: prose, aligned to the same column as everything else. */
+  .lg-p .a-msg { padding: 0; }
+  .lg-p .prose { font-size: 13px; line-height: 1.6; color: var(--foreground); }
+  .lg-p .th-insight { margin-top: 6px; border-radius: 4px; }
+  .lg-clamp .prose p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--muted-foreground); }
+  .lg-clamp .th-insight { display: none; }
+
+  /* A total: the accountant's double rule above it. */
+  .lg-tot { background: var(--surface); }
+  .lg-tot::after { height: 3px; background: none; border-top: 1px solid color-mix(in oklab, var(--foreground) 26%, var(--card)); border-bottom: 1px solid color-mix(in oklab, var(--foreground) 26%, var(--card)); }
+  .lg-tot > .lg-s { flex-wrap: wrap; row-gap: 3px; padding-top: 5px; padding-bottom: 4px; }
+  .lg-tot > .lg-v { color: var(--foreground); }
+  .lg-tot .th-sugg { margin: 0; }
+  .lg-anchor > .lg-s { font-style: italic; }
+  .lg-gate > .lg-b { padding-top: 2px; }
+
+  /* The live line and a turn's tail sit on the same grid as the rows. */
+  .lg-x .th-work {
+    display: grid; grid-template-columns: var(--lg-n) var(--lg-g) minmax(0, 1fr) auto; column-gap: 0;
+    min-height: 28px; padding: 0 4px; background: var(--card);
+    border-top: 1px dashed color-mix(in oklab, var(--foreground) 18%, var(--card));
+  }
+  .lg-x .th-work > :first-child { grid-column: 2; justify-self: center; }
+  .lg-x .th-work > :nth-child(2) { grid-column: 3; min-width: 0; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lg-x .th-work > :nth-child(3) { grid-column: 4; }
+  .lg-x .th-held { margin: 8px 0 4px; border-radius: 6px; }
+  .lg-x > div > .ax-btn { margin: 4px 0; }
+
+  /* The run pinned to the composer: its row, still a ledger row, as a totals line. */
+  .lg-pin {
+    margin: 0 12px; overflow: hidden; background: var(--card);
+    border: 1px solid color-mix(in oklab, var(--s) 40%, var(--border)); border-bottom: 0; border-radius: 10px 10px 0 0;
+  }
+  .lg-pin .lg-x { padding: 0; }
+  .lg-pin .lg-pinhead::after { display: none; }
+  .lg-pin .lg-pinhead { background: color-mix(in oklab, var(--s) 6%, var(--card)); }
+  .lg-pinbody { display: grid; max-height: min(40vh, 320px); overflow-y: auto; }
+
+  /* Rows travel as rows: barely rounded while they move. */
+  ::view-transition-group(.lgrow) { border-radius: 4px; }
+
+  @container panel (max-width: 700px) {
+    .lg-x, .lg-pin { --lg-i: 14px; }
+    .lg-x { --lg-n: 0px; }
+    .lg-n { visibility: hidden; padding: 0; }
+    .lg-hide, .lg-s .ax-badge, .lg-x .th-work > .ax-dim { display: none; }
+    .lg-pin { margin: 0 2px; }
+  }
+  body[data-paused] .lg-hand { animation-play-state: paused; }
+  @media (prefers-reduced-motion: reduce) {
+    .lg-hand { animation: none !important; }
+    .lg-c svg { transition: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app"><aside class="sidebar" data-sidebar></aside><main class="main"><div data-tabs></div><div class="panel"><div class="tv"><div class="tv-scroll"><div class="col" data-flow></div></div><div data-dock></div></div></div></main></div>
+<script src="./shared-transcript.js"></script><script src="./shared-stage.js"></script><script src="./shared-thread.js"></script><script src="./kit-rows.js"></script><script src="./kit-composer.js"></script><script src="./kit-chrome.js"></script>
+<script>
+  TH.page("Journal compaction")
+  const I = TH.I
+  const tone = (run) => (run.status === "completed" ? "done" : run.status)
+  const over = (e) => e.state !== "running" && e.state !== "awaiting"
+  const HOT = ["running", "retrying", "awaiting", "failed"]
+  const CHEV = `<span class="lg-c">${I.chev}</span>`
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
+
+  /* The pieces, built once against the stage's helpers. */
+  let L = null
+  const ledger = (h) => L || (L = build(h))
+
+  function build(h) {
+    const V = (name) => h.vt(name, "morph lgrow")
+    const K = (glyph) => `<span class="lg-k">${glyph}</span>`
+    const M = (st, name) => `<span class="lg-m"${name ? ` style="${V(name)}"` : ""}>${h.mark(st)}</span>`
+    const AM = (a) => M(a.state, "lg-am-" + a.id)
+    const SM = (x) => M(x.state, "step-" + x.id)
+
+    /** One ledger row: number, gutter, subject, reading, and an optional body under them. */
+    const R = (o) => {
+      const style = (o.d ? `--d:${o.d};` : "") + (o.vt || "")
+      const hit = o.ui ? ` data-ui="${o.ui}"` : ""
+      const cls = "lg-r" + (o.cls ? " " + o.cls : "") + (o.d ? " lg-in" : "") + (o.ui ? " lg-click" : "")
+      return `<div class="${cls}"${style ? ` style="${style}"` : ""}${o.s ? ` data-s="${o.s}"` : ""}${o.ui ? ` data-open="${!!o.open}"` : ""}>`
+        + `<span class="lg-n"${hit}>${o.n || ""}</span>`
+        + `<span class="lg-g"${hit}>${o.g || ""}</span>`
+        + `<span class="lg-s"${hit}${o.ui ? ` role="button" aria-expanded="${!!o.open}"` : ""}>${o.sub || ""}</span>`
+        + `<span class="lg-v"${hit}>${o.v || ""}</span>`
+        + (o.body ? `<div class="lg-b">${o.body}</div>` : "")
+        + `</div>`
+    }
+    /* Line numbers: the order the turn's work happened in. */
+    const nums = (t) => {
+      const m = {}
+      t.work.forEach((e, i) => (m[e.id] = String(i + 1).padStart(2, "0")))
+      return m
+    }
+
+    /* The ask, and what came with it */
+    const user = (t) =>
+      R({ cls: "lg-u lg-turn lg-wrap", vt: h.msg(t), n: `T${t.n}`, g: K("&gt;"), sub: `<span class="lg-msg">${h.esc(t.user)}</span>`, v: h.esc(t.at) })
+      + (t.files || t.classified
+        ? R({ cls: "lg-meta", d: 1, g: K(I.clip), sub: `${t.files ? h.files(t.files) : ""}${t.classified ? h.classified(t.classified) : ""}` })
+        : "")
+    const steer = (ev) =>
+      R({ cls: "lg-u lg-steer lg-wrap", vt: h.vt("msg-" + ev.id, "morph"), g: K("&gt;&gt;"), sub: `<span class="lg-msg">${h.esc(ev.text)}</span>`, v: "steered" })
+
+    /* A step. In hand it is tall; settled it is its one line, and opens again on a press. */
+    const event = (ev, n, d) => {
+      const live = !over(ev)
+      const body = h.hasBody(ev)
+      const opened = h.ui("lg-ev", "") === ev.id
+      const tall = body && (live || opened)
+      const shim = ev.state === "running" ? " shimmer" : ""
+      const sub = ev.t === "thought"
+        ? `<span class="lg-verb${shim}">${ev.state === "running" ? "Thinking" : "Thought"}</span>${ev.state === "running" ? "" : `<span class="lg-dim">${h.esc(h.firstSentence(ev.text))}</span>`}`
+        : `<span class="lg-verb${shim}">${ev.title}</span><span class="lg-t">${h.esc(ev.target)}</span>`
+      const v = ev.state === "awaiting" ? `<span class="lg-warn">needs you</span>${h.mark("awaiting")}`
+        : ev.state === "running" ? h.mark("running")
+        : ev.state === "failed" ? `<span class="lg-bad">${h.esc(ev.meta)}</span>${h.mark("failed")}`
+        : `<span>${h.esc(ev.t === "thought" ? ev.secs : ev.meta)}</span>`
+      return R({
+        cls: tall ? "lg-hand" : "", d, s: ev.state, vt: V("lg-ev-" + ev.id), n, g: h.kind(ev, true), sub,
+        v: v + (body && !live ? CHEV : ""),
+        ui: body && !live ? `lg-ev=${opened ? "" : ev.id}` : "", open: opened,
+        body: tall ? h.body(ev) : "",
+      })
+    }
+
+    /* A run of work: its rows while it is the block in hand, one summary row once it is behind */
+    const work = (blk, t) => {
+      const n = nums(t)
+      const last = t.blocks[t.blocks.length - 1] === blk
+      const fold = blk.events.every(over) && (!t.live || !last)
+      if (!fold) return blk.events.map((e) => event(e, n[e.id], 0)).join("")
+      const key = "lg-g-" + blk.id
+      const open = h.ui(key, "") === "1"
+      const first = blk.events[0]
+      const end = blk.events[blk.events.length - 1]
+      const failed = blk.events.filter((e) => e.state === "failed").length
+      return R({
+        cls: "lg-sum", s: failed ? "failed" : "done", vt: V("lg-blk-" + blk.id),
+        n: n[first.id] + (first === end ? "" : `-${n[end.id]}`),
+        g: K(open ? "-" : "+"),
+        sub: `${open ? "" : h.chips(blk.events)}<span class="lg-dim">${h.summary(blk.events)}</span>`,
+        v: `${failed ? `<span class="lg-bad">${failed} failed</span>` : ""}<span class="lg-hide">${plural(blk.events.length, "step", "steps")}</span>${CHEV}`,
+        ui: `${key}=${open ? "" : "1"}`, open,
+      }) + (open ? blk.events.map((e) => event(e, n[e.id], 1)).join("") : "")
+    }
+
+    const prose = (ev, clamp) =>
+      R({ cls: "lg-p lg-wrap" + (clamp ? " lg-clamp" : ""), vt: V("lg-p-" + ev.id), g: K("&quot;"), sub: h.prose(ev), v: ev.state === "running" ? h.mark("running") : "" })
+
+    const plan = (t) => {
+      const open = h.ui("lg-plan", "") === "1"
+      const active = t.plan.find((td) => td.active)
+      return R({
+        vt: V("lg-plan-" + t.id), s: active ? "running" : "done", g: K(I.list),
+        sub: `<span class="lg-verb">Plan</span><span class="lg-boxes">${t.plan.map((td) => `<i data-done="${td.done}" data-active="${td.active}"></i>`).join("")}</span><span class="lg-dim">${h.esc(active ? active.text : "every item done")}</span>`,
+        v: `<span>${h.planCount(t)}</span>${CHEV}`, ui: `lg-plan=${open ? "" : "1"}`, open,
+        body: open ? h.plan(t) : "",
+      })
+    }
+
+    /* Work handed off: a parent row, and a row per worker indented under it */
+    const workers = (s) => {
+      const out = s.agents.filter((a) => a.state === "running").length
+      const open = h.ui("lg-g-wk", out ? "1" : "") === "1"
+      const head = R({
+        cls: "lg-par", vt: V("lg-wk"), s: out ? "running" : "done", g: K(I.users),
+        sub: `<span class="lg-verb">Handed off</span>${open ? "" : `<span class="lg-marks">${s.agents.map(AM).join("")}</span>`}<span class="lg-dim">${s.agents.map((a) => a.title).join(", ")}</span>`,
+        v: `<span>${out ? `${out} running` : `${s.agents.length} done`}</span>${CHEV}`,
+        ui: `lg-g-wk=${open ? "" : "1"}`, open,
+      })
+      return head + (open ? s.agents.map(worker).join("") : "")
+    }
+    const worker = (a) => {
+      const live = a.state === "running"
+      const opened = h.ui("lg-a", "") === a.id
+      const row = R({
+        d: 1, s: a.state, vt: V("lg-a-" + a.id), g: AM(a),
+        sub: `<span class="lg-t lg-strong">${a.title}</span>${h.ask(a)}<span class="lg-dim${live ? " lg-mono shimmer" : ""}">${h.esc(live ? a.now : h.firstSentence(a.report))}</span>`,
+        v: `<span class="lg-hide">${a.tokens}</span><span>${a.clock}</span>${CHEV}`,
+        ui: `lg-a=${opened ? "" : a.id}`, open: opened,
+      })
+      if (!opened) return row
+      return row
+        + R({ d: 2, cls: "lg-wrap", g: K("?"), sub: `<span class="ax-dim">${h.md(a.brief)}</span>`, v: `<span class="lg-hide">${a.kind}</span>` })
+        + a.acts.map((act, i) => {
+          const now = live && i === a.acts.length - 1
+          return R({ d: 2, g: '<i class="lg-dot"></i>', sub: `<span class="lg-dim lg-mono${now ? " shimmer" : ""}">${h.esc(act)}</span>`, v: now ? "now" : "" })
+        }).join("")
+        + (live ? "" : R({ d: 2, cls: "lg-wrap", g: K(I.check), sub: `<span class="lg-msg" style="font-size:12.5px;font-weight:400">${h.md(a.report)}</span>`, v: "report" }))
+    }
+
+    /* The run: its row, its phases under it, its steps under those */
+    const runHead = (s, open, pinned) => {
+      const run = s.run
+      const st = tone(run)
+      return {
+        s: st, g: M(st),
+        sub: `<b class="lg-t lg-strong">${run.name}</b>${h.badge(st, run.word)}${open ? "" : h.segs(run, true)}<span class="lg-dim">${h.esc(run.headline)}</span>`,
+        v: `${run.gate && !open ? '<button class="ax-btn solid" data-act="approve">Approve</button>' : ""}`
+          + `${run.settled ? "" : `<button class="ax-btn quiet" data-act="pause" title="${s.paused ? "Resume the run" : "Pause the run"}">${s.paused ? I.play : I.pause}<span class="lg-hide">${s.paused ? "Resume" : "Pause"}</span></button>`}`
+          + `${pinned ? `<span class="lg-hide">${run.budgets[0].reading}</span>` : ""}<span>${run.done}/${run.total} &middot; ${run.clock}</span>${CHEV}`,
+      }
+    }
+    const runRows = (run, base) => {
+      const out = []
+      run.phases.forEach((p) => {
+        const key = "lg-ph-" + p.id
+        const open = h.ui(key, p.steps.some((x) => HOT.includes(x.state)) ? "1" : "") === "1"
+        out.push(R({
+          d: base + 1, s: p.state, g: M(p.state),
+          sub: `<span class="lg-cap">${p.name}</span>${open ? "" : `<span class="lg-marks">${p.steps.map(SM).join("")}</span><span class="lg-dim">${p.steps.map((x) => x.name).join(", ")}</span>`}`,
+          v: `<span>${p.done}/${p.steps.length}</span>${CHEV}`, ui: `${key}=${open ? "" : "1"}`, open,
+        }))
+        if (!open) return
+        p.steps.forEach((x) => {
+          out.push(R({
+            d: base + 2, s: x.state, g: SM(x),
+            sub: `<span class="lg-t">${x.name}</span>${x.now ? `<span class="lg-dim lg-mono${x.state === "running" ? " shimmer" : ""}">${h.esc(x.now)}</span>` : ""}`,
+            v: `${x.state === "done" || x.state === "pending" ? "" : `<span class="${x.state === "failed" ? "lg-bad" : x.state === "running" ? "" : "lg-warn"} lg-hide">${h.WORD[x.state]}</span>`}<span>${x.clock || "--:--"}</span>`,
+          }))
+          if (x.gate) out.push(R({ d: base + 3, cls: "lg-gate", s: "awaiting", g: K(I.shield), sub: '<span class="lg-cap">Gate</span><span class="lg-dim">the run waits here for you</span>', body: h.gate(x.gate) }))
+        })
+      })
+      out.push(R({ d: base + 1, g: K(I.activity), sub: '<span class="lg-cap">Budgets</span>', body: h.budgets(run) }))
+      return out.join("")
+    }
+    const run = (s) => {
+      if (s.background) {
+        return R({ cls: "lg-anchor", vt: V("lg-anchor"), g: K(I.down), sub: `<span class="lg-verb">${s.run.name}</span><span class="lg-dim">is pinned to the composer while it works past this turn</span>`, v: `<span>${s.run.done}/${s.run.total}</span>` })
+      }
+      const open = h.ui("lg-run", !s.run.settled || s.run.status === "failed" ? "1" : "") === "1"
+      return R(Object.assign(runHead(s, open, false), { cls: "lg-par", vt: V("lg-run"), ui: `lg-run=${open ? "" : "1"}`, open }))
+        + (open ? runRows(s.run, 0) : "")
+    }
+    const pinned = (s) => {
+      const open = h.ui("lg-pin", "") === "1"
+      const head = runHead(s, open, true)
+      return `
+        <div class="lg-pin" data-s="${head.s}" style="${h.vt("lg-run", "morph lift lgrow")}"><div class="lg-x">
+          ${R(Object.assign(head, { cls: "lg-par lg-pinhead", ui: `lg-pin=${open ? "" : "1"}`, open }))}
+          ${open ? `<div class="lg-pinbody">${runRows(s.run, 0)}</div>` : ""}
+        </div></div>`
+    }
+
+    /* Totals: the foot of a settled turn, and the one row a past turn becomes */
+    const totals = (t, s, past) => {
+      const wk = t.blocks.some((b) => b.type === "workers") && s.agents.length
+      const rn = t.blocks.some((b) => b.type === "run") && s.run
+      const marks = past ? `${h.chips(t.work)}${wk ? `<span class="lg-marks">${s.agents.map(AM).join("")}</span>` : ""}${rn ? h.segs(s.run, true) : ""}` : ""
+      const words = past
+        ? [h.summary(t.work), wk && `${s.agents.length} workers`, rn && s.run.name].filter(Boolean).join(", ")
+        : `${plural(t.foot.steps, "step", "steps")}${t.foot.files ? `, ${plural(t.foot.files, "file", "files")} changed` : ""}`
+      return R({
+        cls: "lg-tot", vt: V("lg-foot-" + t.id), g: K("="),
+        sub: `<span class="lg-verb">Total</span>${marks}<span class="lg-dim">${words}</span>`,
+        v: `<span class="lg-hide">${t.foot.tokens} tok</span><span>${t.foot.dur}</span>${past ? CHEV : ""}`,
+        ui: past ? `turn-${t.id}=1` : "", open: false,
+        body: !past && t.sugg ? h.sugg(t) : "",
+      })
+    }
+    const past = (t, s) => user(t) + totals(t, s, true) + (t.answer ? prose(t.answer, true) : "")
+
+    return { user, steer, work, prose, plan, workers, run, pinned, totals, past }
+  }
+
+  TH.mount({
+    title: "T8 Ledger",
+    caption: "the thread is a ledger: every thing a turn does is one aligned row; the row in hand is tall and settles into its line, settled rows fold into a summary row of their marks, a past turn into one totals row, and a run that outlives its turn pins to the composer as a totals line",
+    /* The ledger is one column; a panel rises over the composer rather than taking width from it. */
+    panels: "sheet",
+    keep: ["lg-pin"],
+    flow: (s, h) => {
+      const g = ledger(h)
+      return `<div class="lg-x">${h.thread(s, {
+        bubble: (t) => g.user(t),
+        work: (blk, t) => g.work(blk, t),
+        steer: (ev) => g.steer(ev),
+        prose: (ev) => g.prose(ev, false),
+        plan: (t) => g.plan(t),
+        workers: (st) => g.workers(st),
+        run: (st) => g.run(st),
+        live: (t) => h.working(t),
+        past: (t, st) => g.past(t, st),
+        foot: (t, st) => g.totals(t, st, false),
+      })}</div>`
+    },
+    above: (s, h) => (s.background ? ledger(h).pinned(s) : ""),
+  })
+</script>
+</body>
+</html>

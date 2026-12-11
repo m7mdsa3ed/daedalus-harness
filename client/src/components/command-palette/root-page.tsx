@@ -270,7 +270,7 @@ export function RootPage() {
   if (!query) {
     const recents = sessions
       .filter(isListed)
-      .filter((session) => !session.deletedAt && session.id !== sessionId && !tabbed.has(session.id))
+      .filter((session) => !session.deletedAt && !session.closedAt && session.id !== sessionId && !tabbed.has(session.id))
       .sort((a, b) => activityAt(b) - activityAt(a))
       .slice(0, RECENT_LIMIT)
     for (const session of recents) {

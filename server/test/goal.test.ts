@@ -339,6 +339,7 @@ async function liveBridge(answers: Record<string, (params: any) => unknown> = {}
     onPermissionRequest: () => {},
     onElicitationRequest: () => {},
     onSessionTitle: () => {},
+    onBackgroundNotice: () => {},
     autonomy: () => null,
     deliveryContext: async () => ({ modalities: undefined, hasCatalog: false }),
     onAutonomyBlocked: () => {},

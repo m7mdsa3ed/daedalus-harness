@@ -1,0 +1,307 @@
+<!doctype html>
+<!-- T9 - Focus. Depth of field: one block of the turn is in focus, the work before it recedes. -->
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/logo.svg" type="image/svg+xml" />
+<title>T9 Focus</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="./transcript.css" />
+<link rel="stylesheet" href="./stage.css" />
+<link rel="stylesheet" href="./thread.css" />
+<link rel="stylesheet" href="./kit-rows.css" />
+<link rel="stylesheet" href="./kit-composer.css" />
+<link rel="stylesheet" href="./kit-chrome.css" />
+<style>
+  /* Depth of field. Exactly one block of work is in focus at full size: the
+     thing in hand. Every other piece of work in the turn is a slide, one dim
+     line in a strip; prose and steers are never dimmed. A slide and the
+     focused block carry the same name, so taking focus is the slide growing,
+     and losing it is the block shrinking back into its slide. */
+  .fc-strip { display: grid; gap: 2px; min-width: 0; margin: 4px 0 8px; padding: 3px; border-radius: 11px; background: color-mix(in oklab, var(--foreground) 3%, transparent); }
+  .fc-slide {
+    display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 28px; padding: 0 9px;
+    border-radius: 8px; background: var(--surface); color: var(--muted-foreground);
+    font-size: 12px; cursor: pointer; user-select: none;
+    transition: color 160ms var(--ease), background 160ms var(--ease);
+  }
+  .fc-slide:hover { color: var(--foreground); background: var(--surface-2); }
+  .fc-slide:focus-visible { outline: 2px solid var(--ring, var(--foreground)); outline-offset: 1px; }
+  .fc-slide > * { flex: 0 0 auto; }
+  .fc-slide .th-kind { filter: saturate(0.45); opacity: 0.8; }
+  .fc-slide:hover .th-kind { filter: none; opacity: 1; }
+  .fc-slide .ax-mark { transform: scale(0.85); }
+  .fc-slide .ax-btn { min-height: 22px; padding-block: 0; }
+  .fc-slide .ax-segs { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+  .fc-slide[data-s="running"], .fc-slide[data-s="awaiting"], .fc-slide[data-s="retrying"] { color: var(--foreground); }
+  .fc-slide[data-s="failed"] .fc-r { color: var(--destructive); }
+  .fc-t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fc-b { font-weight: 600; }
+  .fc-m { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.8; font-size: 11.5px; }
+  .fc-r { margin-left: auto; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .fc-m + .fc-r, .fc-m + .ax-btn { margin-left: 0; }
+  .fc-dots { display: inline-flex; gap: 2px; }
+  .fc-slide > svg { width: 13px; height: 13px; }
+  .fc-past .th-chips { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+  .fc-past .chev, .fc-past > svg:last-child { margin-left: 2px; }
+
+  /* The block in focus: full size, the state's colour on its edge. */
+  .fc-focus {
+    display: grid; gap: 10px; min-width: 0; overflow: hidden; margin: 4px 0 10px; padding: 11px 13px 12px;
+    border-radius: 14px; background: var(--surface);
+    border: 1px solid color-mix(in oklab, var(--s) 40%, var(--border));
+    box-shadow: 0 1px 0 color-mix(in oklab, var(--s) 18%, transparent), 0 10px 28px -18px color-mix(in oklab, var(--s) 60%, transparent);
+  }
+  .fc-focus > * { min-width: 0; }
+  .fc-focus[data-s="running"] { animation: fc-glow 2.4s ease-in-out infinite; }
+  .fc-focus pre { max-width: 100%; overflow-x: auto; }
+  .fc-focus .th-step { min-width: 0; }
+  .fc-focus .ax-gate { flex-wrap: wrap; }
+  @keyframes fc-glow { 50% { border-color: color-mix(in oklab, var(--s) 70%, var(--border)); } }
+  body[data-paused] .fc-focus { animation-play-state: paused; }
+  .fc-kick { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; }
+  .fc-kick svg { width: 14px; height: 14px; }
+  .fc-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .fc-head > * { min-width: 0; }
+  .fc-line { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 24px; }
+  .fc-line .fc-t { font-size: 12.5px; font-weight: 500; }
+  .fc-line .fc-m { color: var(--muted-foreground); }
+  .fc-note { margin: 0; font-size: 12.5px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+  .fc-meta { font-size: 11px; color: var(--muted-foreground); }
+  .fc-workers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .fc-agent { display: grid; align-content: start; gap: 6px; min-width: 0; padding: 9px 10px; border-radius: 10px; background: var(--surface-2); border: 1px solid color-mix(in oklab, var(--s) 26%, transparent); }
+  .fc-agent > * { min-width: 0; overflow-wrap: anywhere; }
+  .fc-board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .fc-phase { display: grid; align-content: start; gap: 4px; min-width: 0; padding: 6px; border-radius: 10px; background: color-mix(in oklab, var(--foreground) 4%, transparent); }
+  .fc-ph { display: flex; align-items: center; gap: 6px; padding: 0 2px 2px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-foreground); }
+  .fc-ph::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--s); }
+  .fc-ph span { margin-left: auto; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+  .fc-tile { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 2px 6px; min-width: 0; padding: 5px 7px; border-radius: 8px; background: var(--surface-2); border: 1px solid color-mix(in oklab, var(--s) 30%, transparent); }
+  .fc-tile .fc-t { font-size: 12px; font-weight: 500; }
+  .fc-tile[data-s="pending"] { background: transparent; border-style: dashed; border-color: var(--border); color: var(--muted-foreground); }
+  .fc-now { grid-column: 2 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted-foreground); }
+  .fc-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: var(--muted-foreground); }
+  .fc-foot .spacer { flex: 1 1 auto; }
+
+  /* Where the focused block stood, once the frame has moved to the composer. */
+  .fc-anchor { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; margin: 4px 0 8px; padding: 4px 10px; border-radius: 10px; border: 1px dashed var(--border); font-size: 12px; color: var(--muted-foreground); }
+  .fc-anchor span { min-width: 0; overflow-wrap: anywhere; }
+  .fc-anchor svg { width: 13px; height: 13px; flex: 0 0 auto; }
+
+  /* The frame on the composer: the run in focus while it works past its turn. */
+  .fc-focus[data-where="dock"] { margin: 0 12px; max-height: 42vh; overflow-y: auto; border-bottom: 0; border-radius: 14px 14px 0 0; gap: 8px; padding: 9px 12px 10px; }
+  .fc-kicker { display: flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-foreground); }
+  .fc-kicker svg { width: 12px; height: 12px; }
+  .fc-mini { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 30px; margin: 0 12px; padding: 0 10px; border-radius: 12px 12px 0 0; background: var(--surface); border: 1px solid var(--border); border-bottom: 0; font-size: 12px; cursor: pointer; }
+  .fc-mini > * { flex: 0 0 auto; }
+
+  @container panel (max-width: 700px) {
+    .fc-workers { grid-template-columns: minmax(0, 1fr); }
+    .fc-board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .fc-slide .ax-segs, .fc-past .fc-r { display: none; }
+    .fc-line .fc-m { display: none; }
+    .fc-line .fc-t { flex: 1 1 auto; }
+  }
+  @container panel (max-width: 460px) {
+    .fc-board { grid-template-columns: minmax(0, 1fr); }
+    .fc-slide .fc-m { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .fc-focus, .fc-slide { animation: none; transition: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app"><aside class="sidebar" data-sidebar></aside><main class="main"><div data-tabs></div><div class="panel"><div class="tv"><div class="tv-scroll"><div class="col" data-flow></div></div><div data-dock></div></div></div></main></div>
+<script src="./shared-transcript.js"></script><script src="./shared-stage.js"></script><script src="./shared-thread.js"></script><script src="./kit-rows.js"></script><script src="./kit-composer.js"></script><script src="./kit-chrome.js"></script>
+<script>
+  TH.page("Journal compaction")
+  const I = TH.I
+  const tone = (st) => (st === "completed" ? "done" : st)
+
+  /* -- A turn as entries: a unit of work (focusable), or a passage of talk -- */
+  const entries = (t, s) => {
+    const out = []
+    t.blocks.forEach((b) => {
+      if (b.type === "work") b.events.forEach((ev) => out.push({ id: ev.id, kind: "ev", ev }))
+      else if (b.type === "workers") { if (s.agents.length) out.push({ id: "wk", kind: "wk" }) }
+      else if (b.type === "run") { if (s.run) out.push({ id: "run", kind: "run" }) }
+      else out.push({ kind: b.type, ev: b.ev })
+    })
+    if (t.plan) out.push({ id: "plan-" + t.id, kind: "plan" })
+    return out
+  }
+  const units = (t, s) => entries(t, s).filter((e) => e.id)
+  const work = (t, s) => units(t, s).filter((u) => u.kind !== "plan")
+  /* A turn is drawn in depth while it is live, and while it still holds the run. */
+  const deep = (t) => t.live || (t.latest && t.blocks.some((b) => b.type === "run"))
+  const latest = (s) => s.turns[s.turns.length - 1]
+
+  /* The one focus in the thread: the reader's pick, or the beat's own default. */
+  const focusOf = (s, h) => {
+    const t = latest(s)
+    let def = ""
+    if (deep(t)) {
+      const w = work(t, s)
+      def = t.cur ? t.cur.id : w.length ? w[w.length - 1].id : ""
+    }
+    return h.ui("focus", def)
+  }
+  /* The turn ended and the run did not: the frame lives on the composer. */
+  const dockedUnit = (s, h) => {
+    if (!s.background) return null
+    const t = latest(s)
+    const f = focusOf(s, h)
+    return units(t, s).find((u) => u.id === f) || null
+  }
+
+  const unitState = (u, t, s) =>
+    u.kind === "ev" ? u.ev.state
+    : u.kind === "wk" ? (s.agents.some((a) => a.state === "running") ? "running" : "done")
+    : u.kind === "run" ? tone(s.run.status)
+    : t.plan.some((td) => td.active) ? "running" : "done"
+  const unitName = (u, t, s) =>
+    u.kind === "ev" ? (u.ev.t === "thought" ? "The thought" : `${u.ev.title} ${u.ev.target}`)
+    : u.kind === "wk" ? "The workers" : u.kind === "run" ? s.run.name : "The plan"
+  const approve = (run) => (run.gate ? `<button class="ax-btn solid" data-act="approve">Approve</button>` : "")
+
+  /* -- A slide: one dim line, the same box as its focused block -- */
+  const slide = (u, t, s, h) => {
+    const st = unitState(u, t, s)
+    let inner = ""
+    if (u.kind === "ev") {
+      const e = u.ev
+      const meta = e.state === "running" ? "" : e.state === "awaiting" ? "needs you" : e.t === "thought" ? "" : e.meta || ""
+      inner = `${h.kind(e)}<span class="fc-t">${h.esc(e.t === "thought" ? h.label(e) : e.title)}</span>${e.target ? `<span class="fc-m">${h.esc(e.target)}</span>` : '<span class="fc-m"></span>'}<span class="fc-r">${h.esc(meta)}</span>${e.state === "running" || e.state === "awaiting" || e.state === "failed" ? h.mark(e.state) : ""}`
+    } else if (u.kind === "wk") {
+      const out = s.agents.filter((a) => a.state === "running").length
+      inner = `<span class="fc-dots">${s.agents.map((a) => h.mark(a.state)).join("")}</span><span class="fc-m">${h.esc(s.agents.map((a) => a.title).join(", "))}</span><span class="fc-r">${out ? out + " running" : "reported"}</span>`
+    } else if (u.kind === "run") {
+      const run = s.run
+      inner = `${h.mark(st)}<span class="fc-t fc-b">${run.name}</span>${h.segs(run)}<span class="fc-m">${h.esc(run.headline)}</span>${approve(run)}<span class="fc-r">${run.done}/${run.total}</span>`
+    } else {
+      const active = t.plan.find((td) => td.active)
+      inner = `${I.list}<span class="fc-t">Plan ${h.planCount(t)}</span><span class="fc-m">${active ? h.esc(active.text) : "all done"}</span>`
+    }
+    return `<div class="fc-slide" role="button" tabindex="0" data-ui="focus=${u.id}" data-s="${st}" title="Bring into focus: ${h.esc(unitName(u, t, s))}" style="${h.vt("fc-" + u.id, "morph")}">${inner}</div>`
+  }
+
+  /* -- The block in focus -- */
+  const agentCard = (a, h) => {
+    const live = a.state === "running"
+    return `
+      <div class="fc-agent" data-s="${a.state}">
+        <div class="fc-line">${h.mark(a.state)}<span class="fc-t">${a.title}</span>${h.ask(a)}<span class="ax-clock">${a.clock}</span></div>
+        <p class="ax-text ax-dim">${h.md(a.brief)}</p>
+        <div><span class="ax-lab">${live ? "Doing" : "Did"}</span>${h.acts(a.acts, live)}</div>
+        ${live ? "" : `<div><span class="ax-lab">Report</span><p class="ax-text">${h.md(a.report)}</p></div>`}
+        <div class="fc-meta">${a.kind} &middot; ${a.tokens} tokens</div>
+      </div>`
+  }
+  const runBody = (s, h, where) => {
+    const run = s.run
+    const st = tone(run.status)
+    const head = `<div class="fc-line">${h.mark(st)}<span class="fc-t fc-b">${run.name}</span>${h.badge(st, run.word)}<span class="fc-m">${h.esc(run.headline)}</span><span class="ax-clock">${run.done}/${run.total} &middot; ${run.clock}</span></div>`
+    const gate = run.gate ? h.gate(run.gate) : ""
+    const controls = run.settled ? "" : `<button class="ax-btn quiet" data-act="pause">${s.paused ? I.play + "Resume" : I.pause + "Pause"}</button><button class="ax-btn quiet">${I.stop}Stop</button>`
+    if (where === "dock") {
+      return `${head}${h.segs(run)}${gate}
+        ${run.live.map((x) => `<div class="fc-line">${h.mark(x.state)}<span class="fc-t">${x.name}</span><span class="fc-m${x.state === "running" ? " shimmer" : ""}">${h.esc(x.now)}</span><span class="ax-clock">${x.clock}</span></div>`).join("")}
+        <div class="fc-foot"><span>Working past the turn that launched it</span><span class="spacer"></span>${controls}</div>`
+    }
+    return `${head}${gate}
+      <div class="fc-board">${run.phases.map((p) => `
+        <div class="fc-phase" data-s="${p.state}">
+          <div class="fc-ph">${p.name}<span>${p.done}/${p.steps.length}</span></div>
+          ${p.steps.map((x) => `<div class="fc-tile" data-s="${x.state}">${h.mark(x.state)}<span class="fc-t">${x.name}</span><span class="ax-clock">${x.clock}</span>${x.now ? `<span class="fc-now${x.state === "running" ? " shimmer" : ""}">${h.esc(x.now)}</span>` : ""}</div>`).join("")}
+        </div>`).join("")}</div>
+      ${h.budgets(run)}
+      <div class="fc-foot"><span>${run.settled ? "Run settled" : "Launched by this turn"}</span><span class="spacer"></span>${controls}<button class="ax-btn">${I.open}Open run</button></div>`
+  }
+  const focus = (u, t, s, h, where) => {
+    const st = unitState(u, t, s)
+    let body = ""
+    if (u.kind === "ev") {
+      const e = u.ev
+      body = `<div class="fc-head">${h.step(e)}</div>${
+        h.hasBody(e) ? h.body(e)
+        : e.state === "running" ? h.skel("text", 2)
+        : `<p class="fc-note">${h.esc(e.title)} <code>${h.esc(e.target)}</code>: ${h.esc(e.meta || "")}</p>`}`
+    } else if (u.kind === "wk") {
+      const out = s.agents.filter((a) => a.state === "running").length
+      body = `<div class="fc-head"><span class="fc-kick">${I.users}Workers</span><span class="ax-dim">${out ? out + " of " + s.agents.length + " running" : "both reported back"}</span></div>
+        <div class="fc-workers">${s.agents.map((a) => agentCard(a, h)).join("")}</div>`
+    } else if (u.kind === "run") {
+      body = runBody(s, h, where)
+    } else {
+      body = `<div class="fc-head"><span class="fc-kick">${I.list}Plan ${h.planCount(t)}</span></div>${h.plan(t)}`
+    }
+    const kicker = where === "dock" ? `<div class="fc-kicker">${I.flow}<span>In focus &middot; the turn is over, the work is not</span></div>` : ""
+    return `<section class="fc-focus" data-where="${where}" data-s="${st}" style="${h.vt("fc-" + u.id, "morph lift")}">${kicker}${body}</section>`
+  }
+
+  /* -- A turn -- */
+  const past = (t, s, h) => {
+    const w = work(t, s)
+    const last = w.length ? w[w.length - 1].id : ""
+    const extra = (t.blocks.some((b) => b.type === "workers") && s.agents.length ? `, ${s.agents.length} workers` : "")
+      + (t.blocks.some((b) => b.type === "run") && s.run ? `, ${s.run.name}` : "")
+    return `
+      ${h.bubble(t)}
+      <div class="fc-strip"><div class="fc-slide fc-past" role="button" tabindex="0" data-ui="turn-${t.id}=1" data-s="done" title="Open this turn's work" style="${last ? h.vt("fc-" + last, "morph") : ""}">
+        ${h.chips(t.work)}<span class="fc-t">${h.esc(h.summary(t.work) + extra)}</span>${t.foot ? `<span class="fc-r">${t.foot.dur} &middot; ${t.foot.tokens} tokens</span>` : ""}${I.chev}
+      </div></div>
+      ${t.answer ? h.row("p-" + t.answer.id, h.prose(t.answer)) : ""}`
+  }
+
+  const turn = (t, s, h, f, docked) => {
+    const opened = h.ui("turn-" + t.id, "") === "1"
+    if (!deep(t) && !opened) return past(t, s, h)
+    const out = [h.bubble(t)]
+    if (!deep(t)) out.push(`<div><button class="ax-btn quiet" data-ui="turn-${t.id}=">${I.chev}Fold this turn</button></div>`)
+    let strip = []
+    const flush = () => {
+      if (strip.length) out.push(`<div class="fc-strip">${strip.join("")}</div>`)
+      strip = []
+    }
+    entries(t, s).forEach((e) => {
+      if (!e.id) {
+        flush()
+        out.push(e.kind === "steer" ? h.steer(e.ev) : h.row("p-" + e.ev.id, h.prose(e.ev)))
+      } else if (e.id === f) {
+        flush()
+        out.push(docked && t.latest
+          ? `<div class="fc-anchor">${I.down}<span><b>${h.esc(unitName(e, t, s))}</b> is in focus on the composer while the run works past this turn</span></div>`
+          : focus(e, t, s, h, "inline"))
+      } else strip.push(slide(e, t, s, h))
+    })
+    flush()
+    if (t.live) out.push(s.tail ? h.tail(s) : h.working(t))
+    if (t.foot) out.push(h.row("foot-" + t.id, h.foot(t) + (t.sugg ? h.sugg(t) : "")))
+    return out.join("")
+  }
+
+  TH.mount({
+    title: "T9 Focus",
+    caption: "depth of field: one block of work is in focus at full size, the work before it recedes into a strip of one-line slides; a slide grows into focus when picked, prose is never dimmed, and when the turn ends the focus frame moves onto the composer",
+    /* The composer carries the focus frame in the background, so the panels open beside the transcript. */
+    panels: "side",
+    flow: (s, h) => {
+      const f = focusOf(s, h)
+      const docked = !!dockedUnit(s, h)
+      return s.turns.map((t, i) => turn(t, s, h, f, docked) + (i === 0 ? h.notice(s.notice) : "")).join("") + h.notices(s)
+    },
+    above: (s, h) => {
+      if (!s.background) return ""
+      const u = dockedUnit(s, h)
+      const run = s.run
+      /* Whatever the frame shows, the run still answers from the composer. */
+      const mini = `<div class="fc-mini" role="button" tabindex="0" data-ui="focus=run" data-s="${tone(run.status)}" title="Bring the run into focus">${h.mark(tone(run.status))}<span class="fc-t fc-b">${run.name}</span><span class="fc-m">${h.esc(run.headline)}</span>${approve(run)}</div>`
+      if (!u) return mini
+      return (u.kind === "run" ? "" : mini) + focus(u, latest(s), s, h, "dock")
+    },
+  })
+</script>
+</body>
+</html>

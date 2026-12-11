@@ -517,8 +517,8 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   step name when there is one, else what the worker was asked to do — so a step
   does not change its name depending on whether it is read inside the run or on
   its own.
-  **Parallel calls are bracketed, and the wait between steps is said under the step it follows**
-  (`lib/tool-batches.ts`, the parallel group's wash and `StepGap` in `thread-items/rows.tsx`). A batch is the
+  **Parallel calls are bracketed**
+  (`lib/tool-batches.ts` and the parallel group's wash in `thread-items/rows.tsx`). A batch is the
   calls of one model request. **The runtime's word beats a guess**: our agent stamps every call
   with `_meta.daedalus.stepId` (one per `start-step`, read through `stepIdOf`), and two
   neighbours are one batch exactly when the ids are equal. Only a call with no id — another
@@ -583,12 +583,9 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   lanes already say which rows went out together, and it cost every title the width it needed.
   The header's readings are still taken over the batch's *whole* member list, never over the part
   a peek shows. A notice between two
-  calls of one batch is inside the wash. The wait (`gapMin`, Off draws
-  none) is measured from the batch's *latest* end to the next batch's start, hangs off the batch's
-  last call, and never reads as a row of its own, because a row would take a mark and a rail
-  elbow. A reader's approval time is already out of a call's length (`waitedMs`), so the figure
-  is the agent's own. Both options are Segmented presets, not free numbers (`BATCH_BURSTS`,
-  `GAP_MINS`): `pick` drops a stored value outside the list.
+  calls of one batch is inside the wash.
+  The burst window is a Segmented preset, not a free number (`BATCH_BURSTS`):
+  `pick` drops a stored value outside the list.
   **A step row's stamp is the short clock** (`Timestamp compact`: `5:56`, no leading zero, no day
   period, a shade quieter than the readings) because a transcript is read in order and the tooltip
   carries the full date; a message's stamp keeps the long form. On a phone the readings give way
@@ -599,13 +596,15 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   writing, and by the subagent rail on its own while the child is active) opens the
   `thought` case for as long as it is being written (`autoOpen`, so a settled one folds again
   unless the reader opened it) and ticks the clock that is its title. **What is "still writing" is
-  `streamingRowIds`, not "the last row"**: a trailing thought stands outside the fold it explains
-  (`groupToolRuns` leaves it as the live tail), so a tail test answered by `rowTailId` alone
-  stopped matching the run the moment the model started thinking — the group folded shut on every
-  thinking block and opened again when the call after it landed. The reading is the newest row
-  plus the group under a thought standing at the tail (never prose: an answer already on screen
-  does not become unfinished because the agent thought again), and a work fold and a subagent rail
-  ask it of their own rows, because the newest item is a level down from both. **Thinking as a step**
+  `streamingRowIds`, not "the last row"**: a thought held behind a setting change or a note stands
+  outside the fold it explains, and so does prose that may yet turn out to be a note, so a tail test
+  answered by `rowTailId` alone stopped matching the run above them — the group folded shut and
+  opened again when the call after it landed. The reading is the newest row plus the group above a
+  thought or a *short* note standing at the tail (`NOTE_LIMIT` characters; past that it is the
+  answer and the group folds once, early in it — the prose itself is live only as the last row, since
+  an answer already on screen does not become unfinished because the agent thought again), and a
+  work fold and a subagent rail ask it of their own rows, because the newest item is a level down
+  from both. **Thinking as a step**
   (`thoughtStep`, on) draws it the way a tool call is drawn — `BrainIcon` in the same mark
   column, `Thinking 12s` / `Thought for 12s` as the title, the reasoning behind the same
   disclosure a call's body is behind, and `toolLayout`/`toolVariant` applied to it — so a
@@ -843,6 +842,219 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   row, "All settings", is lit when no section is (`section === null` in
   app-shell, which is also what drops the "Settings" suffix from the header).
 
+## Morphs
+
+- **A thing that is the same thing either side of a change is moved, not swapped**
+  (`lib/morph.ts`). The thread prototypes (`public/prototypes`, `shared-stage.js`) name
+  those boxes and let the View Transitions API morph them; the app cannot use that (a
+  document-wide transition snapshots the whole app on every change — the same reason the
+  assistant island uses motion's `layout`), and motion's `layoutId` cannot cross from the
+  composer into the transcript, whose scroller is paint-contained and sits *under* the
+  docked card. So a morph is one ghost drawn by hand in the thread's own layer
+  (`[data-morph-layer]`, a child of the `[data-morph-scope]` grid root; the layer is
+  not a stacking context, so each ghost takes its own level among the scope's children —
+  a message at z-25, over the dock and under the inspector's sheet): `takeoff(name, el, words)` keeps a leaving box's
+  rect, corner and a copy; `land(name, el, words)` flies a ghost from it to the element
+  that mounted, the old copy fading out of it and a copy of the new one fading in, while
+  the real element waits unseen at its place (a WAAPI opacity, so nothing is left to
+  undo); `morph(from, to)` is the pair when both ends exist and `morphOut(from, to)` when
+  `from` is unmounting.
+- **The ghost re-reads its target every frame.** The target moves under the flight — the
+  transcript follows the stream, the row rises in, the editor is easing shut — and a
+  flight aimed at where the row *was* jumps when it ends.
+- **A flight is matched inside one scope and by its words.** Scopes nest — a thread's
+  dock (`workspace/thread-dock.tsx`, `isolate`) holds the thread's own view — and two
+  ends in nested scopes share the outer one, whose layer covers both; unrelated scopes
+  share nothing, so the same thread open in two tabs never throws a bubble across the
+  dock, and two queued rows leaving together land in
+  their own messages; what is sent may trail blocks the box never showed (`<tasks>`,
+  `<context>`), so a prefix is a match (`sameWords`). Nothing here is state: an unlanded
+  flight expires after 1.6 s and the row draws its ordinary entrance.
+- **What is wired**: the typed words become their bubble, or the queued row when a turn
+  is running (`composer.tsx` send → `SentBubble` in `thread-items/rows.tsx`,
+  `QueuedMessageRow`); a queued row becomes its bubble when the queue drains, is sent now
+  or is steered, and flies back into the box on Edit or Escape's take-back; a picked
+  suggestion flies into the box (`suggestion-group.tsx`, `suggestion-ask.tsx`); the
+  staged-settings card opens out of the settings pill and folds back into it
+  (`pending-settings.tsx`, the pill found as `[data-slot="composer-model"] > :last-child`);
+  the editor eases to its new height after a send or a fill (`settleHeight`, whose
+  animation id the dock's `--composer-dock-h` measurement waits out like a height
+  transition); and the first message glides the centred composer down to its dock
+  (`glide`, a `transform`, so it never fights the keyboard's `translate`).
+- **A reading and the panel it opens are one thing.** Each composer reading's trigger
+  says which panel is its (`data-reading="changes"`, `"agents"`, `"details trace"`), and
+  the `⋯` that holds them on a narrow panel is `data-reading-more`; `readingMark(root, tab)`
+  (`lib/inspector.ts`) picks the one on screen, the one whose popover is open first.
+  "Open in inspector" takes it off as `ind-<tab>` in whichever door answers — the thread
+  dock's `openReading`, or `ThreadView`'s `openInspector` where the view is not in a dock
+  (an aside window, whose inspector is the sheet) — and the panel lands it with
+  `landSoon`, because a dock pane has no box on the commit that mounts it. Closing is
+  `morphOut(panel, () => readingMark(...), true)`: from the dock's `closePanel`, *before*
+  the pane is removed (by the time React unmounts its contents there is nothing to
+  measure), and from `ThreadInspector`'s cleanup for the sheet. A panel's flight is a **card, never a copy** (`flyCard`): a panel is a dock of its own, lazy, thousands of nodes and laid out by container queries a copy leaves behind, so a copied panel flew as a shell while the real one waited unseen and then popped, and a flight drawn a frame at a time crawled through the frames a mounting panel stalls. The card is one box in the scope's ground (z-1000), laid out once at the panel's rect and moved by `transform` and `opacity` alone, which the compositor runs while the page is busy. Opening, the panel is held unseen from the commit that mounts it, the card grows out of the reading and the panel fades in as it lands; closing, the card stands where the panel stood from the same commit (so the pane going and the transcript re-laying out are not seen), shrinks onto the reading and the reading takes it with one beat. A card cannot be re-aimed, so it starts only when its target has held still for a frame — a dock sizes a new pane, and swaps the `⋯` for the readings, a frame or two late.
+- **A flight can be re-aimed.** `morphOut`'s resolver rides along with the ghost: closing
+  a dock panel re-lays the transcript out a frame later, which swaps the `⋯` a narrow
+  panel showed for the readings themselves, so a target that loses its box is asked for
+  again and the ghost carries on to where the thing now is. **Nothing flies to a ghost's
+  own copy** (`inFlight`): copies keep `data-slot`/`data-reading`/`data-popup-open`, and a
+  flight aimed at one chases itself off the page — which is what closing a sheet while its
+  opening flight was still in the air did.
+- **A flight keeps its own clock.** Read off `performance.now()` (a late frame's
+  timestamp is the time it was due) and advanced at most 34 ms a frame while the box is
+  travelling: what a ghost flies to is often mounting under it, and a frame delivered
+  400 ms late used to find the flight over — the box sat on its start, then was at its
+  end. The settle after the travel runs on the wall clock, and a timer gives the target
+  back after four flight lengths whatever the frames did.
+- **A fold is morphed in place, with no ghost** (`unfoldFrom`/`foldInto`, `useFoldMorph`).
+  A step's detail opens out of the step's mark on the rail and shrinks back into it; a
+  run's rail and a work fold do the same with the header's stack of marks
+  (`RunAvatarStack`, the header button's first child). The box the disclosure already
+  animates is clipped to the mark's shape in the mark's column (`foldFrame`: an inset
+  with the mark's radius, kept inside the box for a right-to-left row) and slid to the
+  mark's centre line, on the same duration and curve as the height (`foldTiming` over
+  `DISCLOSE_OPEN`/`DISCLOSE_EXIT`/`RAIL_OPEN`) and started on the clock of the frame
+  that asked, or the width would trail the height through the long frame a detail mounts
+  in. In place because the layer is over the docked composer — a detail opening at the
+  foot of the transcript would sail across the card — and a copied diff is neither cheap
+  nor faithful. Only a change is drawn (a row that mounts open draws as it did), the
+  closing fold is filled forwards until motion removes the box and cancelled by a
+  re-open, and it needs no layer, so the helper transcripts and the island get it too.
+- **A group of steps is a capsule: a pill that grows into a card** (the prototypes' `.cap`,
+  `t1-capsule.html`). `ToolRun` and `WorkFoldRow` are a `.run-cap` grid: folded, a pill as wide
+  as the marks and the one-line summary; open, peeking, or a batch or script (whose strip is
+  part of its closed face), a card across the column (`data-wide`). The box is an empty grid
+  item of its own (`[data-cap-ground]`), so `useCapsuleMorph` grows it by animating its
+  `width` without anything inside being laid out again, on the rail's own clock, and what
+  rides the header's end travels with the edge. The body spans the flexible track, which
+  keeps it out of the pill's column sizing: a body on its way out keeps the card's width.
+  `groupTreatment`'s frame is no longer used by the rows; live and nested are `data-live` /
+  `data-nested` on the capsule.
+- **A step arrives as its mark, then the line that grows out of it** (`harness-mark-in`,
+  `harness-wipe-in`, `:dir()`-aware), takes its result with one beat of the mark
+  (`pulse`), and a fold wears the mark's tint where it is the mark, on a longer clock
+  (`DISCLOSE_OPEN` 380 ms, `DISCLOSE_EXIT` 280 ms, `RAIL_OPEN` 400 ms).
+- **The same row somewhere else travels there** (`leavePlace`/`takePlace`, keyed by
+  `persistKey`): regrouping remounts rows (a lone call joining a run, a batch getting its
+  frame, a view option re-laying the transcript out), and a row that mounts within 400 ms
+  of leaving starts from where it stood, with its entrances taken back (`data-rejoined`).
+- **A group's chips are its steps, and a chip is the row's own mark** (`thread-items/run-chips.tsx`).
+  Folded, a group wears one chip per step in the order they ran (the prototypes' `h.chips`), not a
+  stack of the distinct tools' icons: a legend cannot open into anything. `useToolMark` picks the
+  glyph and tint once for a call, and both the chip and `StepRow`'s mark draw it as the same 20px
+  tile with a 6px corner, so `useMarkMorph` only has to move it: on open each row's mark starts where
+  its chip stood (`data-mark-chip` / `data-step-mark`, read in the render that flips the fold) and
+  travels home on a WAAPI transform; on fold the chips fly up from the rows. In place, no ghost, no
+  copy, no per-frame measuring. The rail is clipped with `clip-path: inset(-56px -8px 0 -8px)` while
+  it animates rather than `overflow: hidden`, so a mark can fly in over its top edge. A chip that
+  joins a folded group later pops in (`harness-mark-in`); an open group wears one `GroupMark`. The
+  rail no longer folds into the header's mark, and a script's ribbon is gone (its chips are the same
+  sequence); a batch's lanes moved inside the rail's clip.
+- **A workflow run is a capsule whose closed face is its shape** (the prototypes' `.cap-run`;
+  `RunRow` in `workflow-run.tsx`). Always a card across the column (`.run-cap[data-run]`,
+  `data-wide` set for good): one line holding the mark, name, state badge, `RunSegs` — a segment a
+  step in outline order, phases parted by a wider gap — the caption and the readings. Each segment
+  carries `data-mark-chip={stepMarkKey}` and each board tile (`StepCard`) or list row's mark the
+  same key as `data-step-mark` (a spawned step's group id, else `plan:<phase>:<index>`), so opening
+  is `useMarkMorph(…, { scale: true, max: 40 })`: the tile starts at its segment's place **and
+  size** and grows home, and folding flies the segments back from the tiles, as a wash that
+  gathers (a segment at a tile's size is a slab of its own colour) while the tiles fade under
+  them. A mark flight runs on the clock of the frame that paints it, not the commit's: opening a
+  run mounts its whole board, and a back-dated flight had spent its fastest fifth unseen. The body
+  clips with `clip-path: inset(-48px -12px 0 -12px)` while it grows, and the staged board is a
+  wrapping grid rather than a sideways scroller — a scroller clips what flies in from above. The
+  frame says the state (`data-live`, `data-tone="warn" | "wait" | "failed"`). Gates, budgets and
+  the hold toggle are where they were; a run opens on the Board.
+- **A run past its turn is on the composer, and comes back when it settles** (the prototypes'
+  `runCapsule(…, "dock")`). One capsule, in the transcript or on the composer, never both. The
+  thread view says whose turn is over — `runsPastTheirTurn`, asked only while `thread.background`,
+  the newest three, a work fold's included, as `RunDockContext` — and mounts `RunDock` inside the
+  measured composer wrapper; each `RunRow` decides for itself whether it is still live from the
+  run's own read, so the row's instance and the docked one (`where="dock"`) agree: the row draws
+  `RunAnchor` (a line that sends focus to the dock) while the docked one draws the capsule. A run
+  stays docked through later turns and is in its row only during the turn that launched it. The
+  hand-over is a flight named `run-<group id>` (`MorphName`): taken off in the render that stops
+  drawing (the DOM still shows it there; a layout cleanup runs after React has removed the child)
+  or, for the dock unmounting, in its layout cleanup, and landed by the instance that mounted.
+  Docked it is a tab on the card's top edge (`.run-cap[data-where="dock"]`, opaque ground, one
+  line at every width, folded until asked) anchored to the foot of a slot one line tall, so
+  opening it grows upward as a floating card capped at `min(60dvh, 30rem)` and
+  `--composer-dock-h` reserves only the line.
+- **A worker is a capsule: a pill that grows into a card holding its brief and its report**
+  (`SubagentStep`, `.run-cap[data-worker]`). The same box and `useCapsuleMorph` as a group. The
+  head is a `div` with the toggle button inside it (`data-cap-title`: mark and name), because the
+  ask chip, the token popover and Stop are controls of their own and a button may not hold one; a
+  click anywhere on the line that is not one of those toggles it. Folded and at work the line says
+  what it is on this second (`currentActivity`); otherwise who it is and what it did. `data-wide`
+  is open **or peeking** — the peek (`subagentPeek`) hangs the last few steps under the head
+  without opening the capsule. Its open state is `useStepOpen` (extracted from `StepRow`, same
+  keys, same latch), its mark keeps `data-step-mark={group.id}`, and `variant="body"` is
+  unchanged. `useCapsuleMorph` skips an end that is not drawn (`display: none` on a narrow panel).
+- **A long rail mounts in pieces** (`useRailFill` in `thread-items/rows.tsx`). A full
+  `SubagentTranscript` (a worker's open body, never its peek) mounts its first 24 rows with the open
+  and the rest after the open has played (420ms), 24 rows a frame, each a `startTransition`. Filled
+  rows wear `data-revived` on the rail step, so their entrances and rail draw stay off; a row that
+  arrives live afterwards enters as usual, and the working line waits for the rail's real foot.
+  Measured on a 307-row, 7,562-node worker: first frame of the open 252ms (was ~1.6–1.8s), no long
+  frame under the height animation, fill frames 50–99ms, whole rail in about 4s. Until it is whole,
+  find-in-page and copy see only the rows mounted so far.
+- **No `:has()` on the thread's root, and no state attribute inside a `:has()`'s argument.** An
+  attribute named in any `:has()` argument makes every change to it, anywhere, re-check the
+  `:has()` anchors above the element; and Tailwind's `group-has-*` utilities compile to
+  `.util:is(:where(.group/x):has(…) *)`, for which the browser keeps a whole-subtree invalidation —
+  so one anchor with a big subtree restyles all of it. The thread root was one
+  (`group-has-[[data-composer-away]]/thread:` on the scroll-to-end button) and `aria-expanded`
+  was a trigger (the dock tab's ⋮, shadcn's `TableRow`): every disclosure in a transcript cost a
+  restyle of everything on screen, 380ms with a 7,500-node worker open, and `data-open`,
+  `data-state` and `data-popup-open` cost the same. Now the button is handed `away` as a prop,
+  the tab says `data-menu-open` itself, the row uses `has-data-popup-open`, and the run dock's
+  calm and stacking are the capsule's own attributes. Measured the same way: about 1ms each, and a
+  large worker's fold paints its first frame in under 100ms instead of 413–495ms. A new `group-has-*/thread`
+  or `[data-morph-scope]:has(…)` brings it straight back; measure with a long row open.
+- **A call is a capsule too.** An expandable `StepRow` that is open is a card: `.step-ground`, an
+  empty element on the row's own 4px bleed, mounted only while the row is open or closing
+  (`framed`), tinted live or failed. `leavePlace`/`takePlace` read no rects: a row leaving runs
+  inside the commit that removes it, and a measurement there was a forced layout per row.
+- **Every dock panel opens out of what asked for it and folds back into it, and there is one
+  implementation of that gesture.** `components/workspace/panel-morph.tsx` owns the shared half —
+  `PanelLanding` (wraps a panel's box as `data-panel-box`, lands `panelFlight(id)` = `ind-<id>`; a
+  dock's ground panel passes `ground` and lands nothing) and `panelKey` (the one element a panel
+  opens out of when nothing nearer did, `data-panel-key`) — and each dock supplies only its own
+  doors. **The thread dock** (`workspace/thread-dock.tsx`): `PanelLanding` wraps every non-transcript
+  panel, the dock's `add` takes off from the `+` (`data-panel-key`) unless a reading already did
+  (`pending`), and `closePanel` folds any panel into its reading where one is drawn, else the `+`.
+  **The signals builder** (`signals/mawared/BuilderDock.tsx`): its canvas is the ground and the
+  builder is a `data-morph-scope` of its own with a `data-morph-layer`, its canvas island is the
+  `data-panel-key`, and a panel opens out of the header button that asked for it (the `open` handle
+  takes the pressed element) or the canvas key, then folds back into the same button through one
+  `close` door — shared by the header's toggle and the strip tab's own ✕. **The Source Control dock**
+  (`workspace/scm/scm-dock.tsx`): its grid is a `data-morph-scope` with its own `data-morph-layer`,
+  its panes are wrapped in `PanelLanding`, and the Panes menu's top-right key is the
+  `data-panel-key`; the Panes menu's toggle takes off from that key and folds back into it, and the
+  strip tab's ✕ reaches the same `close` door through a context (the tabs are dockview's, drawn
+  outside the component). Takeoff is only on the doors: the first layout, a restore and the narrow
+  stack call the plain `open` and draw in place. Locations' edge-group rail is not a card and does
+  not fly. The card is `flyCard` in every dock, never a copy.
+- **The turn rail's tick grows into a pill, and a jump is a short glide at any distance**
+  (`thread-rail.tsx`). Hover or keyboard focus (`:focus-visible`) grows one `.turn-pill` out of the
+  tick — its `max-width` from the tick's length to the room the panel has — with the turn's number
+  and first words; it glides between ticks and shrinks back on leave. A finger keeps the preview
+  card. A far jump lets go of the tail, stands 0.6 of a view short of the turn, waits for two
+  on-time frames (the rows there are waking) and glides the rest; the landing is re-checked against
+  the scroller's own answer up to three times, then the bubble rings once. Calm and reduced motion
+  jump instantly.
+- **`fade` is the prototypes' stream and the default `streamEffect`.** A word fades in once, on its
+  own clock, from the moment it arrives (`stream-word-in`, an opacity animation on the word's node),
+  instead of a ramp tied to position; the newest word carries the caret. `WRAP_WORDS` (20) words
+  keep a node so a fade is never cut short, and only the newest `TAIL_WORDS` carry `data-tail`, so
+  every position-based effect draws the ramp it always did.
+- **Every door is a no-op where motion is not wanted or cannot be seen**: reduced motion,
+  the reader's Calm motion (`[data-motion="calm"]` inside the scope, or around the box for
+  a fold, which also takes the row's own `reduceMotion`), a hidden tab (no
+  frames, so the ghost would hang), a surface with no layer (the helper transcripts and
+  the island reuse the rows and get no flights), a target scrolled out of view, and a
+  target already being flown to. Effects are written to survive strict mode's rehearsal:
+  a cleanup that was not an unmount flies nothing.
+
 ## Composer
 
 - **The composer is one component, `components/composer/composer.tsx`, and one card of two rows** — the
@@ -965,14 +1177,32 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   motion gesture (`lib/motion-gesture.ts`, off until chosen in Settings › AI › Assistant) and its
   opt-in floating button all open it through `lib/assistant.ts`, and the header's key
   (`AssistantKey`, in `HeaderControls` on every frame) does the same. The surface is lazy and has
-  two bodies over one conversation: a floating bar over the bottom of the window on a desktop
-  (folding to a pill 8 s after an answer nobody is hovering) and a `ResponsiveDialog` sheet on a
-  phone, with the mic in the thumb zone and Approve as a 600 ms hold. Both draw one phase —
-  listening, transcribing, thinking, working, waiting for you, done, failed — read off the turn by
+  one body on every device, the T4 "Island" prototype's (`public/prototypes/t4-island.html`): a
+  single dark surface over the page in either theme (`.assistant-island`, `.dark` re-scoping the
+  tokens inside), no backdrop and no focus trap, so the page stays visible and usable. It sizes
+  itself — a pill while it listens or works (orb, phase, the running step or a level meter, a
+  trail of step marks); a card holding the last turn; open, the whole conversation — and an
+  approval rings it amber and forces at least the card. **Card and open are one renderer at two
+  heights** (`IslandRows` over `HelperRows`, the thread's own rows the signal Assistant uses, the
+  card sliced from the newest user row), so the transcript grows out of the island instead of a
+  dialog. The morph is motion `layout` on a spring: the box clips rather than stretches, every
+  child that moves is itself `layout` so motion counter-scales it, the closing body leaves with
+  `popLayout` so the box shrinks in one motion, and a summon picks its size in a layout effect
+  before paint (a new voice note never draws the last card for a frame). Motion's layout
+  animation, not the prototypes' View Transitions, because a document-wide transition would
+  snapshot the whole app on every change. Closing leaves through `AnimatePresence`: a `clipPath`
+  inset, from the box measured while open, narrows it to the 44px orb in its leading corner, then
+  it shrinks and fades with the glow; reduced motion is an instant fade. A finished answer folds
+  to the pill after 8 s; Escape
+  folds open to card, then closes; a voice-reactive glow runs along the bottom edge
+  (`.assistant-glow`). Every phase —
+  listening, transcribing, thinking, working, waiting for you, done, failed — is read off the turn by
   `lib/assistant-steps.ts`. The conversation is the `assistant` helper through `useHelperChat`;
   a `data-approval` part is transient, so it arrives through `onData` and lives in the surface's
-  state, and a `ui_*` tool's answer is run once, through `navigateActive`/`openTab`, with Undo
-  being the tab's own `goBack`.
+  state, and a `page_run` arrives as a transient `data-client-call` that the surface runs against
+  the app's tool registry (`lib/model-context.ts`, WebMCP-shaped; the dock, the theme and the
+  shortcuts register theirs with `useModelTool`) and posts back to `…/tool-result`, once per call.
+  Undo is `dock_layout back`.
   **The settings chip is a priority ladder read off the row it shares, never off the panel**
   (`PillLabel`, `--container-pill-md|lg|xl|2xl`): the model's name and the pair's marks, then
   the effort meter's word, then the permission mode's word, then the profile that owns the
@@ -1289,11 +1519,29 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   **Group `!` commands** folds a run of commands run back to back into one line (`ShellRun`,
   `groupShellRuns`). **Group tool calls** folds a stretch of consecutive *calls* into one
   expandable run (`ToolRunGroup`/`ToolGroup`, `groupToolRuns`).
-  **A thought rides inside the run it explains.** One that leads a run or sits between two of its
-  calls is a `RunItem`, drawn in place (`think -> read -> think -> read` is one fold); it was
-  once a break, and the thinking hung over a fold that did not own it. One no call follows —
-  trailing, or before prose — stands where it arrived, because it is the live tail and the group
-  folds when it settles. A run is calls, thoughts and the settings changed between them. What a
+  **A thought rides inside the run it explains, from the moment it arrives.** Leading a run,
+  between two of its calls or after the last one, it is a `RunItem`, drawn in place
+  (`think -> read -> think -> read -> think` is one fold). A trailing one used to stand outside
+  until the next call proved it was "between two", so every thought of a live turn was drawn
+  twice: as a row under the group, then as a step inside it. Only a thought behind something that
+  is itself waiting (a note, a setting change) waits with it, so arrival order holds.
+  **The thought before the answer stands outside** (`answering`): thoughts after a stretch's last
+  call come back out when what follows them is the answer, so the reasoning behind the reply is not
+  folded behind "read 12 files". Whether prose is the answer is certain only afterwards (a call
+  after it makes it a note, the turn ending on it makes it the answer) and nothing on the wire says
+  which while it streams, so settled rows are read as they ended and `live` rows keep the thought
+  in its group while the prose at their end is note-sized (`NOTE_LIMIT`), moving it out once, when
+  the prose outgrows a note or the turn ends.
+  **A note rides inside too** (`groupNotes`, "Notes inside groups", on): prose between two calls
+  of one stretch is narration, and as a break it cut one stretch into a group per sentence. It
+  does wait for the call after it — prose nothing follows is the answer and is never folded — and
+  it stands at the stretch's own level, between the same-kind runs and never inside one; the
+  group's line says how many it holds. Prose before a stretch's first call is still a break.
+  **The row that joins late travels there** (`useRegroupTravel`, `lib/morph.ts`): the live tail's
+  item rows are marked `[data-place]`, read once per change of `tailShape` (never per token) as
+  `offsetTop` sums so a running entrance is not read as distance, and an id whose element changed
+  is carried from where it stood on `translate`; main transcript only, off under calm or reduced
+  motion. A run is calls, thoughts, notes and the settings changed between them. What a
   group cannot be is a group of one call: that is still a step, not a fold.
   The counting line is the
   calls': it says what the group did, not what was on screen.
@@ -1406,9 +1654,20 @@ landed. Every rule here is gated on `useIsMobile()` (the device), never a panel'
   axis lock that lets a mostly-vertical touch go for good, a 56px commit, and
   `touch-action: pan-y` on the narrow strip so the browser hands over the horizontal half.
   A **downward** drag on the same strip is the tab overview (`workspace/tab-overview.tsx`,
-  state in `lib/workspace/tab-overview.ts`): it follows the finger as a clip-path morph from
-  the strip to the whole screen and is decided on release (35% of 220px, or a flick). The
-  tab-count button plays the same morph; a phone never gets the switcher as a dialog.
+  state in `lib/workspace/tab-overview.ts`): it follows the finger and is decided on release
+  (35% of 220px, or a flick). **It is a morph of the tab, not a reveal**: the box grows from
+  the tab's own pill (`originOf` measures `activeTabOf(strip)`, not the strip) to the whole
+  screen, and the pill travels to its row in the list as one ghost — `fly`'s shape
+  (`morph-ghost`, a copy of the tab gone by half way, a copy of the row whole by 0.7, corner
+  mixed, lifted mid-flight) but drawn on the overview's progress rather than a clock, because
+  a finger can hold it half way. The real tab waits unseen under a paused WAAPI opacity and
+  the real row takes over at 1. The tab's copy is `snapshotOf` (every node wears its computed
+  style), because a dock tab is drawn by its strip's selectors and variables and a plain copy
+  outside the strip is unstyled. A pick re-aims the ghost a frame later (`epoch`), so folding
+  away carries the picked row up into the strip. No ghost under reduced motion. **The phone's
+  strip has no switcher button** (the count beside the tab is removed: the tab is the handle);
+  "All tabs" in the tab's menu (`panel-tab.tsx`, `openTabOverview`) plays the same morph for
+  a reader who cannot drag, and a phone never gets the switcher as a dialog.
 - **Pull-to-refresh is the app's own and reloads nothing.** The browser's is off
   (`overscroll-behavior: none` on html/body — Android reloaded the app under a running
   turn). `hooks/use-pull-to-refresh.ts` is the gesture, iOS-shaped (UIScrollView's rubber

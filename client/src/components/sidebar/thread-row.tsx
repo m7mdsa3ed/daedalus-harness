@@ -15,6 +15,7 @@ import { ThreadInfoCard } from "./thread-info-card"
 import { ThreadServerProvider } from "@/lib/server-context"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { threadMenuItems, trashMenuItems } from "@/components/thread-menu"
+import { TagChip, effectiveTags, useThreadTags } from "@/lib/thread-tags"
 import { activityAt, childKindOf, type SessionMeta } from "@/lib/settings"
 import { threadPath } from "@/lib/router"
 import { startRouteDrag } from "@/lib/workspace/route-drag"
@@ -52,6 +53,10 @@ export interface ThreadRowHandlers {
   onPurge: (session: SessionMeta) => void
   onPin: (session: SessionMeta) => void
   onHide: (session: SessionMeta) => void
+  /** Close/reopen (a thread, not the tab — the tab's own X is `onCloseTab`). */
+  onToggleClosed?: (session: SessionMeta) => void
+  onSetTags?: (session: SessionMeta, tagIds: string[]) => void
+  onNewTag?: (session: SessionMeta) => void
   onToggleNotify: (session: SessionMeta) => void
   onRemoveWorktree?: (session: SessionMeta) => void
   onClose?: (session: SessionMeta) => void
@@ -125,7 +130,8 @@ export const ThreadRow = React.memo(function ThreadRow({
   setSize?: number
   measure?: (el: Element | null) => void
 }) {
-  const { onOpen, onRename, onDelete, onRestore, onPurge, onPin, onHide, onToggleNotify, onRemoveWorktree, onClose } = handlers
+  const { onOpen, onRename, onDelete, onRestore, onPurge, onPin, onHide, onToggleClosed, onSetTags, onNewTag, onToggleNotify, onRemoveWorktree, onClose } = handlers
+  const vocabulary = useThreadTags()
   /* One list feeds both the ⋯ menu and the right-click menu. */
   /* Delete is Trash, and Trash stops the agent: a turn in motion (or one
      waiting on an answer) is not something to throw away from a menu row —
@@ -146,18 +152,21 @@ export const ThreadRow = React.memo(function ThreadRow({
               onDelete,
               onPin,
               onHide,
+              onClose: onToggleClosed,
               onToggleNotify,
+              onSetTags,
+              onNewTag,
               onRemoveWorktree,
             },
             /* A phone folds every split back into one strip, so the row that
                makes one is not offered there (`open-in-menu`). */
-            { beside: !isMobile }
+            { beside: !isMobile, tags: vocabulary }
           ).map((item) =>
             busy && item.type !== "sub" && item.type !== "separator" && item.type !== "icons" && item.destructive
               ? { ...item, disabled: true, hint: "Stop the turn first" }
               : item
           ),
-    [session, trash, pinned, busy, isMobile, onRename, onDelete, onRestore, onPurge, onPin, onHide, onToggleNotify, onRemoveWorktree]
+    [session, trash, pinned, busy, isMobile, vocabulary, onRename, onDelete, onRestore, onPurge, onPin, onHide, onToggleClosed, onSetTags, onNewTag, onToggleNotify, onRemoveWorktree]
   )
   /* ── One line ──
      The agent's mark, the title, and at the trailing edge the status (a spinner,
@@ -235,6 +244,14 @@ export const ThreadRow = React.memo(function ThreadRow({
           <span className="sr-only"> on: {session.asideQuote}</span>
         </Badge>
       )}
+      {/* The thread's tags, first chip only — a row has one slot for them and
+          the rest are in its card. `deleted`/`hidden` never draw here (Trash
+          and the Hidden group say those); `closed`/`done`/sources do. */}
+      {!trash &&
+        effectiveTags(session, vocabulary)
+          .filter((t) => t.id !== "deleted" && t.id !== "hidden")
+          .slice(0, 1)
+          .map((tag) => <TagChip key={tag.id} tag={tag} />)}
       {projectLabel && showProject && (
         <span className="max-w-[35%] shrink-0 truncate text-xs text-muted-foreground">{project}</span>
       )}

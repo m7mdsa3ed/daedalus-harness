@@ -1,0 +1,243 @@
+<!doctype html>
+<!-- T3 — Braid. The turn is a line; everything it does is a mark on it, or a lane that leaves it and rejoins. -->
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/logo.svg" type="image/svg+xml" />
+<title>T3 — Braid</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="./transcript.css" />
+<link rel="stylesheet" href="./stage.css" />
+<link rel="stylesheet" href="./thread.css" />
+<link rel="stylesheet" href="./kit-rows.css" />
+<link rel="stylesheet" href="./kit-composer.css" />
+<link rel="stylesheet" href="./kit-chrome.css" />
+<style>
+  /* No cards. The turn is lane 0, running down the margin: a step is a mark on
+     it, prose passes beside it, and a worker forks off it, runs alongside for
+     as long as it is out, and folds back in when it reports. A lane still open
+     at the foot is a thing still running. */
+  .br { position: relative; display: grid; grid-template-columns: var(--gutter, 88px) minmax(0, 1fr); min-height: 26px; background: var(--card); }
+  .br-rail { position: relative; }
+  .br-main { min-width: 0; padding: 3px 0 5px; }
+  .br-main .a-msg { padding: 4px 0 6px; }
+  .br-main .th-foot, .br-main .th-sugg { margin: 0; }
+  .br-main .th-sugg { margin-top: 6px; }
+  .ln { position: absolute; width: 0; transform: translateX(-0.75px); border-left: 1.5px solid var(--lc); }
+  .el { position: absolute; border: 0 solid var(--lc); }
+  .el.fork { border-left-width: 1.5px; border-bottom-width: 1.5px; border-bottom-left-radius: 10px; }
+  .el.merge { border-right-width: 1.5px; border-bottom-width: 1.5px; border-bottom-right-radius: 10px; }
+  .ln, .el, .nd { --lc: color-mix(in oklab, var(--s) 62%, var(--card)); }
+  .ln[data-s="pending"], .el[data-s="pending"] { border-style: dashed; }
+  .ln.fade { -webkit-mask-image: linear-gradient(#000, transparent); mask-image: linear-gradient(#000, transparent); }
+  .nd { position: absolute; top: 13px; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; background: var(--s); box-shadow: 0 0 0 3px var(--card); }
+  .nd[data-s="pending"], .nd.cap { background: var(--card); box-shadow: 0 0 0 3px var(--card), inset 0 0 0 1.5px var(--s); }
+  .nd.tick { width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; }
+  .nd[data-s="running"], .nd[data-s="retrying"], .nd[data-s="awaiting"] { animation: nd-pulse 1.5s ease-in-out infinite; }
+  @keyframes nd-pulse { 50% { box-shadow: 0 0 0 3px var(--card), 0 0 0 7px color-mix(in oklab, var(--s) 30%, transparent); } }
+  body[data-paused] .nd { animation-play-state: paused; }
+
+  .b-line { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 20px; }
+  .b-line[data-ui] { cursor: pointer; border-radius: 6px; margin: 0 -6px; padding: 0 6px; }
+  .b-line[data-ui]:hover { background: var(--hover); }
+  .b-line .th-step { flex: 1 1 auto; }
+  .b-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; }
+  .b-title.strong { font-weight: 600; font-size: 13px; }
+  .b-tail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted-foreground); }
+  .b-phase { font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-foreground); white-space: nowrap; }
+  .b-count { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+  .b-body { display: grid; gap: 8px; padding: 4px 0 8px; }
+  .b-line .chev { color: var(--muted-foreground); width: 13px; height: 13px; transition: transform 200ms var(--ease); }
+  .b-line[aria-expanded="true"] .chev { transform: rotate(90deg); }
+  .br-main .ax-gate { padding: 3px 0 2px; }
+  .br-main .ax-budgets { padding: 4px 0 6px; }
+  .br-main .th-work { padding: 0; }
+
+  /* The turn ends and the run does not: the working line leaves the transcript
+     and becomes a tether in the composer's foot, tied to the lane still open. */
+  .tether { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px 0 6px; border-radius: 7px; font-size: 11.5px; white-space: nowrap; background: color-mix(in oklab, var(--s) 13%, var(--composer)); color: color-mix(in oklab, var(--s) 70%, var(--foreground)); }
+  .tether b { font-weight: 600; }
+  @container panel (max-width: 700px) { .tether .hide-sm { display: none; } }
+  @container panel (max-width: 520px) { .br { --gutter: 72px; } }
+</style>
+</head>
+<body>
+<div class="app"><aside class="sidebar" data-sidebar></aside><main class="main"><div data-tabs></div><div class="panel"><div class="tv"><div class="tv-scroll"><div class="col" data-flow></div></div><div data-dock></div></div></div></main></div>
+<script src="./shared-transcript.js"></script><script src="./shared-stage.js"></script><script src="./shared-thread.js"></script><script src="./kit-rows.js"></script><script src="./kit-composer.js"></script><script src="./kit-chrome.js"></script>
+<script>
+  TH.page("Journal compaction")
+
+  /* ── The rail: a column per lane, and per row what each lane does there ──
+     `top` and `bot` are the halves of its line, `node` its mark, `fork` and
+     `merge` the lane it leaves or rejoins, `open` an end still running. */
+  const L = 14, Y = 13
+  const x = (k) => 9 + k * L
+  const rail = (cells, id, h) => {
+    const draw = [[], [], []]
+    cells.forEach((c, k) => {
+      if (!c) return
+      const s = `data-s="${c.s || "done"}"`
+      if (c.fork !== undefined) draw[0].push(`<i class="el fork" ${s} style="left:${x(c.fork) - 0.75}px;width:${(k - c.fork) * L}px;top:0;height:${Y + 0.75}px"></i>`)
+      if (c.merge !== undefined) draw[0].push(`<i class="el merge" ${s} style="left:${x(c.merge)}px;width:${(k - c.merge) * L + 0.75}px;top:${Y}px;bottom:0"></i>`)
+      if (c.top) draw[1].push(`<i class="ln" ${s} style="left:${x(k)}px;top:0;height:${Y}px"></i>`)
+      if (c.bot) draw[1].push(`<i class="ln" ${s} style="left:${x(k)}px;top:${Y}px;bottom:0"></i>`)
+      if (c.open) draw[1].push(`<i class="ln fade" ${s} style="left:${x(k)}px;top:0;height:24px"></i>`)
+      if (c.node) draw[2].push(`<i class="nd${c.cap ? " cap" : ""}${c.tick ? " tick" : ""}" data-s="${c.node}" style="left:${x(k)}px;${h.vt("nd-" + (c.id || id))}"></i>`)
+    })
+    return draw.map((d) => d.join("")).join("")
+  }
+  /* `name` is what the row is from one beat to the next; a step's row carries
+     its step's name, so it folds into its mark and back. */
+  const br = (id, cells, html, h, name) =>
+    `<div class="br" style="${h.vt(name || "br-" + id, "morph")}"><div class="br-rail">${rail(cells, id, h)}</div><div class="br-main">${html}</div></div>`
+  const pass = (s) => ({ top: true, bot: true, s })
+  const on0 = (node, extra) => Object.assign({ top: true, bot: true, s: "done", node }, extra)
+  const over = (e) => e.state !== "running" && e.state !== "awaiting"
+  const runTone = (run) => (run.status === "completed" ? "done" : run.status)
+
+  /* ── The turn's own work: marks on lane 0 ── */
+  const work = (blk, h) => {
+    const done = blk.events.filter(over)
+    const open = h.ui("w-" + blk.id, "") === "1"
+    const sel = h.ui("ev", "")
+    const rows = []
+    if (done.length) {
+      rows.push(br("w-" + blk.id, [on0("done")], `
+        <div class="b-line" data-ui="w-${blk.id}=${open ? "" : "1"}" aria-expanded="${open}">
+          ${open ? `<span class="b-phase">${done.length} steps</span>` : h.chips(done)}<span class="b-tail">${open ? "" : h.summary(done)}</span>${TH.I.chev}
+        </div>`, h))
+      if (open) done.forEach((e) => rows.push(br("e-" + e.id, [on0(e.state, { tick: true })], `
+        <div class="b-line" ${h.hasBody(e) ? `data-ui="ev=${sel === e.id ? "" : e.id}"` : ""}>${h.step(e)}</div>
+        ${sel === e.id && h.hasBody(e) ? `<div class="b-body">${h.body(e)}</div>` : ""}`, h, "ev-" + e.id)))
+    }
+    blk.events.filter((e) => !over(e)).forEach((e) => rows.push(br("e-" + e.id, [on0(e.state)], `
+      <div class="b-line">${h.step(e)}</div>${h.hasBody(e) ? `<div class="b-body">${h.body(e)}</div>` : ""}`, h, "ev-" + e.id)))
+    return rows.join("")
+  }
+
+  /* ── Workers: one row each, on the first free lane ── */
+  const laneOf = (s) => {
+    const auditLive = s.agents[0].state === "running"
+    return { audit: 1, review: auditLive ? 2 : 1, auditLive }
+  }
+  const workers = (s, h) => {
+    const lanes = laneOf(s)
+    const row = (a, lane, between) => {
+      const live = a.state === "running"
+      const open = h.ui("open", "") === a.id
+      const cells = [pass("done"), ...between]
+      cells[lane] = { s: a.state, node: a.state, fork: 0, bot: live, merge: live ? undefined : 0 }
+      return br(a.id, cells, `
+        <div class="b-line" data-ui="open=${open ? "" : a.id}" aria-expanded="${open}">
+          <span class="b-title">${a.title}</span>${h.ask(a)}
+          <span class="b-tail${live ? " shimmer" : ""}">${h.esc(live ? a.now : h.firstSentence(a.report))}</span>
+          <span class="ax-clock">${a.clock}</span>${TH.I.chev}
+        </div>
+        ${open ? `<div class="b-body">
+          <div><span class="ax-lab">Brief</span><p class="ax-text">${h.md(a.brief)}</p></div>
+          <div><span class="ax-lab">${live ? "Doing" : "Did"}</span>${h.acts(a.acts, live)}</div>
+          ${live ? "" : `<div><span class="ax-lab">Report</span><p class="ax-text">${h.md(a.report)}</p></div>`}
+        </div>` : live ? `<div class="b-body">${h.acts(a.acts.slice(-2), true)}</div>` : ""}`, h)
+    }
+    return row(s.agents[0], lanes.audit, []) + row(s.agents[1], lanes.review, lanes.auditLive ? [pass(s.agents[0].state)] : [])
+  }
+
+  /* ── The run: its own lane, and a lane per step that runs in parallel ── */
+  const run = (s, h) => {
+    const r = s.run
+    const rs = runTone(r)
+    const rows = [br("run", [pass("done"), { s: rs, node: rs, fork: 0, bot: true }], `
+      <div class="b-line">
+        <span class="b-title strong">${r.name}</span>${h.badge(rs, r.word)}
+        <span class="b-tail">${h.esc(r.headline)}</span>
+        <span class="b-count">${r.done}/${r.total}</span><span class="ax-clock">${r.clock}</span>
+        ${r.settled ? "" : `<button class="ax-btn quiet" data-act="pause">${s.paused ? TH.I.play + "Resume" : TH.I.pause + "Pause"}</button>`}
+      </div>`, h)]
+    r.phases.forEach((p) => {
+      const open = h.ui("ph-" + p.id, p.id === r.current.id && !r.settled ? "1" : "") === "1"
+      const head = `
+        <div class="b-line" data-ui="ph-${p.id}=${open ? "" : "1"}" aria-expanded="${open}">
+          <span class="b-phase">${p.name}</span>
+          ${open ? "" : `<span class="ax-segs">${p.steps.map((st) => `<i class="ax-seg" data-s="${st.state}"></i>`).join("")}</span>`}
+          <span class="b-tail">${open ? "" : p.steps.map((st) => st.name).join(", ")}</span>
+          <span class="b-count">${p.done}/${p.steps.length}</span>${TH.I.chev}
+        </div>`
+      rows.push(br("ph-" + p.id, [pass("done"), { top: true, bot: true, s: rs, node: p.state }], head + (!open && p.gate ? h.gate(p.gate) : ""), h))
+      if (!open) return
+      p.steps.forEach((st, j) => {
+        const cells = [pass("done"), pass(rs)]
+        for (let i = 0; i < j; i++) cells[2 + i] = pass(p.steps[i].state)
+        cells[2 + j] = { s: st.state, node: st.state, fork: 1, bot: true, id: "step-" + st.id }
+        rows.push(br("step-" + st.id, cells, `
+          <div class="b-line">
+            <span class="b-title">${st.name}</span>
+            <span class="b-tail${st.state === "running" ? " shimmer" : ""}">${h.esc(st.now || (st.state === "pending" ? "Queued" : ""))}</span>
+            <span class="ax-clock">${st.clock}</span>
+          </div>${st.gate ? h.gate(st.gate) : ""}`, h))
+      })
+      const left = p.steps.length - p.done
+      const join = [pass("done"), { top: true, bot: true, s: rs, node: p.state === "done" ? "done" : "pending", id: "join-" + p.id }]
+      p.steps.forEach((st, j) => (join[2 + j] = { s: st.state, top: true, merge: 1 }))
+      rows.push(br("join-" + p.id, join, `<div class="b-line"><span class="b-tail">${left ? `Joins when ${left} more ${left === 1 ? "is" : "are"} back` : `Joined, ${p.steps.length} of ${p.steps.length} back`}</span></div>`, h))
+    })
+    /* Settled, the run's lane folds back into the turn's. */
+    if (r.settled) rows.push(br("end", [pass("done"), { s: rs, top: true, node: rs, merge: 0, id: "run-end" }], `
+      <div class="b-line"><span class="b-title">${r.status === "failed" ? "ship-change stopped" : "ship-change finished"}</span><span class="b-tail">${h.esc(r.headline)}</span><button class="ax-btn">${TH.I.open}Open run</button></div>
+      ${h.budgets(r)}`, h))
+    return rows.join("")
+  }
+
+  /* The lanes still open below a block: the run's, once it is launched. */
+  const beside = (t, s, id) => {
+    const at = t.blocks.findIndex((b) => b.id === id)
+    const launched = t.blocks.findIndex((b) => b.type === "run")
+    return s.run && !s.run.settled && launched >= 0 && (at < 0 || at > launched) ? [pass(runTone(s.run))] : []
+  }
+
+  TH.mount({
+    title: "T3 Braid",
+    caption: "no cards: the turn is a line down the margin, a step a mark on it, a worker a lane that leaves it and folds back in; parallel steps run side by side and join; an open lane is a thing still running",
+    keep: ["open"],
+    panels: "side",
+    flow: (s, h) => h.thread(s, {
+      work: (blk) => work(blk, h),
+      /* A steer joins the line where it landed. */
+      steer: (ev, t) => br("s-" + ev.id, [pass("done"), ...beside(t, s, ev.id)], h.steer(ev), h),
+      prose: (ev, t) => br("p-" + ev.id, [pass("done"), ...beside(t, s, ev.id)], h.prose(ev), h),
+      plan: (t) => {
+        const open = h.ui("plan", "") === "1"
+        const active = t.plan.find((td) => td.active)
+        return br("plan", [pass("done"), ...beside(t, s)], `
+          <div class="b-line" data-ui="plan=${open ? "" : "1"}" aria-expanded="${open}"><span class="b-phase">Plan ${h.planCount(t)}</span><span class="b-tail">${open || !active ? "" : h.esc(active.text)}</span>${TH.I.chev}</div>
+          ${open ? `<div class="b-body">${h.plan(t)}</div>` : ""}`, h)
+      },
+      /* The foot of a live turn: its own lane, and every lane still open. */
+      live: (t) => {
+        const cells = [{ top: true, s: "running", node: "running", id: "turn" }]
+        if (s.agents.length) {
+          const lanes = laneOf(s)
+          s.agents.forEach((a) => a.state === "running" && (cells[lanes[a.id]] = { open: true, s: a.state }))
+        }
+        if (s.run && !s.run.settled) cells[1] = { open: true, s: runTone(s.run) }
+        return br("live", cells, h.working(t), h)
+      },
+      /* The turn's lane stops here; a run still going does not. */
+      foot: (t) => br("foot-" + t.id, [{ top: true, s: "done", node: "done", cap: true, id: "end-" + t.id }, s.background && t.latest ? { open: true, s: runTone(s.run) } : null],
+        h.foot(t) + (s.background && t.latest ? `<div class="b-line"><span class="b-tail">The turn ended. <b>ship-change</b> works on, on its own lane.</span></div>` : "") + (t.sugg ? h.sugg(t) : ""), h),
+      past: (t) => `
+        ${h.bubble(t)}
+        ${br("w-turn-" + t.id, [on0("done")], `<div class="b-line" data-ui="turn-${t.id}=1" title="Unfold this turn">${h.chips(t.work)}<span class="b-tail">${h.summary(t.work)}${t.blocks.some((b) => b.type === "run") ? ", 2 workers, 1 run" : ""}</span><span class="ax-clock">${t.foot.dur}</span>${TH.I.chev}</div>`, h)}
+        ${t.answer ? br("p-" + t.answer.id, [{ top: true, s: "done" }], h.prose(t.answer), h) : ""}`,
+      workers: () => workers(s, h),
+      run: () => run(s, h),
+    }),
+    foot: (s, h) => {
+      if (!s.background) return ""
+      const r = s.run
+      return `<span class="tether" data-s="${r.status}" style="${h.vt("working")}">${h.mark(r.status)}<b>${r.name}</b><span class="hide-sm">${h.esc(r.word)} · ${r.done}/${r.total}</span>${r.gate ? `<button class="ax-btn solid" data-act="approve" style="height:20px">Approve</button>` : ""}</span>`
+    },
+  })
+</script>
+</body>
+</html>

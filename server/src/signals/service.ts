@@ -38,7 +38,7 @@ import { resolveValue } from "./expr.js";
 import { parseToolResult } from "./nodes/integration.js";
 import { PgStore, toSignalRecord } from "./pgStore.js";
 import { SignalRuntime, type RuntimeAdapters } from "./runtime.js";
-import { defaultTimezone } from "./timezones.js";
+import { triggerTimezone } from "./timezones.js";
 import type { McpServerDef } from "../library.js";
 import type { SessionManager } from "../sessions.js";
 import { SIGNAL_LIMITS, SignalThreads } from "./threads.js";
@@ -327,11 +327,12 @@ export class SignalService {
     }
   }
 
-  private async triggerDue(signalId: string, trigger: Extract<TriggerDef, { type: "schedule" | "poll" }>, now: number): Promise<boolean> {
-    const row = await triggerRow(signalId, trigger.id);
+  private async triggerDue(signal: SignalRecord, trigger: Extract<TriggerDef, { type: "schedule" | "poll" }>, now: number): Promise<boolean> {
+    const row = await triggerRow(signal.id, trigger.id);
     if (trigger.type === "schedule" && trigger.cron) {
-      const jitter = trigger.jitterMinutes && trigger.jitterMinutes >= 1 ? { minutes: trigger.jitterMinutes, seed: `${signalId}:${trigger.id}` } : undefined;
-      return cronDue(trigger.cron, row?.lastRunAt ?? null, now, trigger.tz || defaultTimezone(), trigger.catchup, jitter);
+      const jitter = trigger.jitterMinutes && trigger.jitterMinutes >= 1 ? { minutes: trigger.jitterMinutes, seed: `${signal.id}:${trigger.id}` } : undefined;
+      const tz = triggerTimezone(trigger.tz, { settings: signal.settings, $now: now });
+      return cronDue(trigger.cron, row?.lastRunAt ?? null, now, tz, trigger.catchup, jitter);
     }
     return !row?.lastRunAt || now - row.lastRunAt >= Math.max(1, Number(trigger.everyMinutes ?? 0)) * 60_000;
   }
@@ -341,7 +342,7 @@ export class SignalService {
     const now = this.runtime.now();
     const scopeBase = { settings: signal.settings, $now: now };
     if (trigger.type === "schedule") {
-      if (trigger.window && !isInWindow(now, trigger.window.tz, trigger.window)) return { started: 0, signalled: 0, unchanged: 0 };
+      if (trigger.window && !isInWindow(now, triggerTimezone(trigger.window.tz, scopeBase), trigger.window)) return { started: 0, signalled: 0, unchanged: 0 };
       const subject = trigger.subject
         ? { type: String(resolveValue(trigger.subject.type, scopeBase)), id: String(resolveValue(trigger.subject.id, scopeBase)) }
         : { type: "schedule", id: `${trigger.id}:${new Date(now).toISOString()}` };
@@ -423,16 +424,17 @@ export class SignalService {
     for (const signal of await this.store.listRunnableSignals()) {
       if (!signal.activeVersionId) continue;
       const version = await this.runtime.version(signal.activeVersionId);
+      const settings = version.settings ?? signal.settings;
       for (const trigger of version.definition.triggers) {
         if (trigger.type !== "schedule" && trigger.type !== "poll") continue;
-        if (!(await this.triggerDue(signal.id, trigger, now))) continue;
         try {
-          const res = await this.runTrigger(signal, trigger);
+          if (!(await this.triggerDue({ ...signal, settings }, trigger, now))) continue;
+          const res = await this.runTrigger({ ...signal, settings }, trigger);
           await markTrigger(signal.id, trigger.id, now, null);
           if (res.started || res.signalled) log("info", `trigger ${signal.slug}/${trigger.id} fired`, res);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          await markTrigger(signal.id, trigger.id, now, message);
+          await markTrigger(signal.id, trigger.id, now, message).catch(() => undefined);
           log("error", `trigger ${signal.slug}/${trigger.id} failed`, message);
         }
       }

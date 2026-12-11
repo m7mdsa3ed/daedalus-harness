@@ -37,6 +37,7 @@ import { Spinner } from "@/components/ui/spinner"
 import type { AskProfiles } from "@/lib/settings"
 import type { SuggestGroup, SuggestRow } from "@/lib/suggestions"
 import { dominantTextDir } from "@/lib/text-direction"
+import { takeoff } from "@/lib/morph"
 import { cn } from "@/lib/utils"
 
 /** The list's ground: the registry card's ring over `bg-card`, the same object
@@ -165,7 +166,10 @@ function PromptCards({
         >
           <button
             type="button"
-            onClick={() => onPick(row.fill)}
+            onClick={(event) => {
+              takeoff("msg", event.currentTarget, row.fill)
+              onPick(row.fill)
+            }}
             title={row.fill}
             className={cn(
               "flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 rounded-xl px-3 pt-3 pb-2.5 text-start",
@@ -252,7 +256,10 @@ function CommandPanel({
           <button
             key={row.line}
             type="button"
-            onClick={() => onPick(row.fill)}
+            onClick={(event) => {
+              takeoff("msg", event.currentTarget, row.fill)
+              onPick(row.fill)
+            }}
             title={`Insert into the composer: ${row.fill}`}
             className={cn(
               "group/suggestion flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-start ring-1 ring-foreground/10 transition duration-200 ease-out",
@@ -333,7 +340,10 @@ function RowList({
         >
           <button
             type="button"
-            onClick={() => onPick(row.fill)}
+            onClick={(event) => {
+              takeoff("msg", event.currentTarget, row.fill)
+              onPick(row.fill)
+            }}
             title={row.fill}
             className={cn(
               "flex min-w-0 flex-1 cursor-pointer px-3 py-2 text-start pointer-coarse:py-3",

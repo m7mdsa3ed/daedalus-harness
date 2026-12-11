@@ -23,6 +23,10 @@ import {
   ModelRoleInputSchema, ModelRolesInputSchema,
   addModelRole, deleteModelRole, listModelRoles, setModelRoles, updateModelRole,
 } from "../model-roles.js";
+import {
+  ThreadTagInputSchema,
+  addThreadTag, deleteThreadTag, listThreadTags, updateThreadTag,
+} from "../thread-tags.js";
 import { listThemes, createTheme, updateTheme, deleteTheme } from "../themes.js";
 import type { Push } from "../push.js";
 import { clearNotifications, listNotifications, markNotificationsRead, unreadNotifications, type NotificationSource } from "../notifications.js";
@@ -140,6 +144,27 @@ export function miscRoutes(
   })
   app.delete("/api/model-roles/:id", async (c) =>
     (await deleteModelRole(c.req.param("id"))) ? c.json({ ok: true }) : c.json({ error: "not found" }, 404)
+  )
+
+  /* Thread tags: the vocabulary threads are flagged with — builtins the
+     server ships (deleted/hidden/closed derived from the row's timestamps;
+     done/signal/github/bugsnag stored) beside the person's own (docs/
+     thread-tags.md). Global, ordered, the model-roles shape. A builtin's
+     words stay editable and it cannot be deleted (`thread-tags.ts`). */
+  app.get("/api/thread-tags", async (c) => c.json(await listThreadTags()))
+  app.post("/api/thread-tags", async (c) => {
+    const parsed = ThreadTagInputSchema.safeParse(await c.req.json())
+    if (!parsed.success) return c.json({ error: parsed.error.issues }, 400)
+    return c.json(await addThreadTag(parsed.data), 201)
+  })
+  app.put("/api/thread-tags/:id", async (c) => {
+    const parsed = ThreadTagInputSchema.partial().safeParse(await c.req.json())
+    if (!parsed.success) return c.json({ error: parsed.error.issues }, 400)
+    const updated = await updateThreadTag(c.req.param("id"), parsed.data)
+    return updated ? c.json(updated) : c.json({ error: "not found" }, 404)
+  })
+  app.delete("/api/thread-tags/:id", async (c) =>
+    (await deleteThreadTag(c.req.param("id"))) ? c.json({ ok: true }) : c.json({ error: "not found" }, 404)
   )
 
   /* Themes — the studio's saved user-made themes, stored server-side so a

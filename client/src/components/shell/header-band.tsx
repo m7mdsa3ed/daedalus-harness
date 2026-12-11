@@ -30,6 +30,7 @@ import type { SidebarVariant } from "@/lib/layout-options"
 import { IS_POPOUT } from "@/lib/popout"
 import { navigateTo, threadPath } from "@/lib/router"
 import type { SessionMeta } from "@/lib/settings"
+import { TagChip, effectiveTags, useThreadTags } from "@/lib/thread-tags"
 import { cn } from "@/lib/utils"
 
 export function HeaderBand({
@@ -82,6 +83,8 @@ export interface HeaderControlsProps {
   isMobile: boolean
   /** The thread in front's parent, when it is a branch. */
   forkedFrom: SessionMeta | undefined
+  /** The thread in front itself, for its tag chips. */
+  active?: SessionMeta
   /** The dock's arrangement presets. */
   onLayoutPick: (preset: PresetId) => void
   /** The sidebar's toggle. Off for a frame with no shadcn sidebar to toggle. */
@@ -91,7 +94,9 @@ export interface HeaderControlsProps {
 /** Classic's header occupants: the sidebar toggle, the dock's layout menu (not
     on a phone, which has no splits), a popout's close, and a branch's chip. No
     title and no crumb -- every route is a tab, and the tab says the name. */
-export function HeaderControls({ isMobile, forkedFrom, onLayoutPick, sidebarToggle = true }: HeaderControlsProps) {
+export function HeaderControls({ isMobile, forkedFrom, active, onLayoutPick, sidebarToggle = true }: HeaderControlsProps) {
+  const vocabulary = useThreadTags()
+  const tags = active ? effectiveTags(active, vocabulary).filter((t) => t.id !== "deleted" && t.id !== "hidden") : []
   return (
     <>
       {sidebarToggle && <SidebarTrigger className={cn(HEADER_CHIP, "pointer-events-auto shrink-0")} />}
@@ -113,6 +118,15 @@ export function HeaderControls({ isMobile, forkedFrom, onLayoutPick, sidebarTogg
         >
           <XIcon className="size-3.5" />
         </Button>
+      )}
+      {/* The thread in front's tags — what it is (Signal, GitHub, Done,
+          Closed, your own), drawn here once so the tab strip stays titles. */}
+      {tags.length > 0 && (
+        <span className="pointer-events-auto hidden shrink-0 items-center gap-1 md:inline-flex">
+          {tags.slice(0, 3).map((tag) => (
+            <TagChip key={tag.id} tag={tag} />
+          ))}
+        </span>
       )}
       {/* A branch says where it came from, once, beside the tab that names it.
           Clicking goes to the parent thread as it is now. */}

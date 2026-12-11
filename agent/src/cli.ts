@@ -138,6 +138,9 @@ async function main(): Promise<number> {
     DAEDALUS_AGENT_MODEL: model,
     ...(opt.effort ? { DAEDALUS_AGENT_EFFORT: opt.effort } : {}),
     DAEDALUS_AGENT_HOLD_ON_ERROR: "0",
+    /* Nor a door back for a command that outlives the call: the process
+       exits with the answer, and a backgrounded job would die with it. */
+    DAEDALUS_AGENT_BACKGROUND_SHELL: "0",
   });
   if (!opt.sessions && !env.apiKey) {
     fail(`no API key for provider "${opt.provider ?? loadConfig().provider}". Put "apiKey" in ${configPath()}${provider.apiKeyEnv ? ` or set ${provider.apiKeyEnv}` : ""}.`);

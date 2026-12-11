@@ -737,6 +737,13 @@ const BEHAVIOR: Record<string, AgentBehaviorSwitch[]> = {
         "Whether a new thread starts with the `repl` tool: the model writes one JavaScript script that calls its tools, so a rename across files is one step and only the answer enters the context. Each thread can switch it itself under Agent options > Code mode, live. Every call still asks permission like a direct one; the script runs with no network, filesystem or env of its own (Linux user namespaces — a host without them offers neither the tool nor the option).",
       fallback: false,
     },
+    {
+      key: "DAEDALUS_AGENT_BACKGROUND_SHELL",
+      label: "Move long commands to the background",
+      description:
+        "A shell command still running when its wait runs out (10s by default, or what the model asks for within 1s-10m — shown in the approval) moves to the background instead of being killed: the call returns what it printed so far, and the result comes back as a notice when it exits, starting a new turn if none is open. Tune the wait with DAEDALUS_AGENT_BACKGROUND_AFTER_MS, _MIN_MS and _MAX_MS. Off, a command is killed at its timeout. Workflow steps and asks never background.",
+      fallback: true,
+    },
   ],
 };
 
@@ -1316,7 +1323,10 @@ const DEFAULT_AGENTS: SeedAgent[] = [
     // spawn should delegate, written by the server per thread: `harness` on a
     // top-level thread, `off` on a child (one level, never a tree), absent
     // standalone. Env changed, so the probe cache is dropped once.
-    since: 39,
+    // Seed 42 declares the background-shell switch
+    // (`DAEDALUS_AGENT_BACKGROUND_SHELL`); the backfill below restates the
+    // switch list, so a row already past 39 learns it too.
+    since: 42,
     introduced: 14,
     backfill: (existing) => ({
       ...backfill20(existing),

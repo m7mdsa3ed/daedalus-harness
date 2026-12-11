@@ -5,6 +5,7 @@ import { AppToaster } from "@/components/app-toaster"
 import { TitleTooltips } from "@/components/title-tooltips"
 import { ConfirmProvider } from "@/components/confirm-dialog"
 import { PromptProvider } from "@/components/prompt-dialog"
+import { NewTagProvider } from "@/components/new-tag-dialog"
 import { CatalogFormProvider } from "@/lib/catalog-add"
 import { ConnectScreen } from "@/components/connect-screen"
 import { SshGate } from "@/components/ssh-connect"
@@ -65,28 +66,30 @@ function App() {
     <ThemeProvider>
       <ConfirmProvider>
         <PromptProvider>
-          <StoreProvider key={settings?.id ?? "none"}>
-            {settings && !adding ? (
-              <SshGate key={settings.id} settings={settings} onChooseAnother={() => setAdding(true)}>
-                <Connected key={settings.id} settings={settings} onAddServer={() => setAdding(true)} />
-              </SshGate>
-            ) : (
-              <ConnectScreen
-                onConnected={(next) => {
-                  if (adding) return location.assign("/")
-                  setSettings(next)
-                }}
-                onCancel={settings && adding ? () => setAdding(false) : undefined}
-              />
-            )}
-            {/* Bottom-trailing on a desktop, top on a phone, and no `theme` prop
-                to reconcile: the Base UI toast is drawn entirely out of the
-                palette's own tokens, so it follows the app's mode rather than the
-                OS's the way sonner's hardcoded per-theme colours had to be talked
-                out of. */}
-            <AppToaster />
-            <TitleTooltips />
-          </StoreProvider>
+          <NewTagProvider>
+            <StoreProvider key={settings?.id ?? "none"}>
+              {settings && !adding ? (
+                <SshGate key={settings.id} settings={settings} onChooseAnother={() => setAdding(true)}>
+                  <Connected key={settings.id} settings={settings} onAddServer={() => setAdding(true)} />
+                </SshGate>
+              ) : (
+                <ConnectScreen
+                  onConnected={(next) => {
+                    if (adding) return location.assign("/")
+                    setSettings(next)
+                  }}
+                  onCancel={settings && adding ? () => setAdding(false) : undefined}
+                />
+              )}
+              {/* Bottom-trailing on a desktop, top on a phone, and no `theme` prop
+                  to reconcile: the Base UI toast is drawn entirely out of the
+                  palette's own tokens, so it follows the app's mode rather than the
+                  OS's the way sonner's hardcoded per-theme colours had to be talked
+                  out of. */}
+              <AppToaster />
+              <TitleTooltips />
+            </StoreProvider>
+          </NewTagProvider>
         </PromptProvider>
       </ConfirmProvider>
     </ThemeProvider>

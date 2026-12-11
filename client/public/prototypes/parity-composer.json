@@ -1,0 +1,356 @@
+[
+  {
+    "feature": "Send",
+    "status": "partial",
+    "how": "Send key in the card: Send, Queue, Steer, Continue by state; disabled when empty, uploading (Box: loaded) or opening.",
+    "gap": "The Working… loading state during beforeSend is not drawn."
+  },
+  {
+    "feature": "Enter semantics",
+    "status": "partial",
+    "how": "Key titles say Enter sends and Cmd+Enter steers; the steer-first value of the Composer toggle swaps them.",
+    "gap": "A static page cannot break lines; enterSends off, mobile newline and IME are not drawn."
+  },
+  {
+    "feature": "Queue vs steer",
+    "status": "covered",
+    "how": "Queue and Steer while a turn runs; Composer: steer first flips the default; a held or paused turn steers: Add to the paused turn….",
+    "gap": ""
+  },
+  {
+    "feature": "Pause / Stop",
+    "status": "covered",
+    "how": "Pause at the next step, Resume and Stop while a turn runs; Continue on a held turn; no Pause in conversation mode.",
+    "gap": ""
+  },
+  {
+    "feature": "Reclaim on Stop/Escape",
+    "status": "partial",
+    "how": "Beat 13: Stop with an empty box takes the newest Up next row back into the box, named msg-<id>.",
+    "gap": "The Escape order (decline a question, reject a permission, then stop) is not drawn."
+  },
+  {
+    "feature": "ComposerQueue \"Up next\"",
+    "status": "covered",
+    "how": "Up next from beat 10: Next, Queued, Steer, Steering in 5s, Steer now, Send now, Edit, Remove, select, Send all, Setting, task row, fold.",
+    "gap": ""
+  },
+  {
+    "feature": "Multiline editor",
+    "status": "partial",
+    "how": "Box grows then scrolls; Expand composer / Collapse composer key; length reading at 240 chars (Box: long or loaded); disabled while opening.",
+    "gap": "Per-line right-to-left text is not drawn."
+  },
+  {
+    "feature": "Placeholder and lock notes",
+    "status": "partial",
+    "how": "Placeholder per state: Message the agent…, Queue a message…, Opening, Starting, Waking, Applying your change…, Listening, Recording, Transcribing, paused turn.",
+    "gap": "This thread is in Trash. is not reachable: no story state puts a thread in Trash."
+  },
+  {
+    "feature": "Draft persistence and prewarm",
+    "status": "missing",
+    "how": "",
+    "gap": "Per-device persistence and the prewarm on typing are invisible behaviours; nothing on screen marks them in the app either."
+  },
+  {
+    "feature": "Paste handling",
+    "status": "partial",
+    "how": "Box: loaded parks long pastes as chips in the strip and turns a link into a link chip; Attach files adds files.",
+    "gap": "Pasting itself and the same body pasted again expanding its chip are not performable."
+  },
+  {
+    "feature": "Inline chips",
+    "status": "covered",
+    "how": "Box: loaded, or picking an @ row: paste, quote, mention and link chips in the box, each with remove and a hover preview.",
+    "gap": ""
+  },
+  {
+    "feature": "FIM ghost completion",
+    "status": "partial",
+    "how": "Box: long shows ghost text at the caret with a Tab to accept hint (Accept suggestion on touch); clicking takes it.",
+    "gap": "Pending spinner, the shell-line variant, longer gap request, typed-through and cached states are not drawn."
+  },
+  {
+    "feature": "Prompt history walk",
+    "status": "covered",
+    "how": "+ > Earlier prompt > Walk them with the Up key: strip lists prompts, rows pick, Oldest reached note, Esc restores.",
+    "gap": ""
+  },
+  {
+    "feature": "External fills (ComposerHandle)",
+    "status": "partial",
+    "how": "Enhance replaces the box unsent; a quote chip lands in the box from Box: loaded.",
+    "gap": "Suggestion picks, Ask about this and Pick element filling the box are other kits' surfaces and not wired."
+  },
+  {
+    "feature": "Send-time interception",
+    "status": "partial",
+    "how": "/compact (Harness badge), /server:prompt rows fill the box, a ! line says it runs in the project; no ! without a project.",
+    "gap": "The compaction itself and mention expansion at send time are not shown."
+  },
+  {
+    "feature": "ComposerAddMenu \"+\"",
+    "status": "covered",
+    "how": "+ key: every row opens its target; Take a photo on touch, Set a goal without a goal, Clear message with content.",
+    "gap": ""
+  },
+  {
+    "feature": "ComposerHistorySubmenu \"Earlier prompt\"",
+    "status": "partial",
+    "how": "+ > Earlier prompt: search cycles a match and No prompt matches that., N shown of 212, Clear history… confirm, Nothing sent yet.",
+    "gap": "The Reading your history skeleton is not drawn."
+  },
+  {
+    "feature": "GoalDialog \"Set a goal\"",
+    "status": "covered",
+    "how": "+ > Set a goal: objective field, character count, Cmd+Enter hint, Cancel and Set goal; offered only while no goal exists.",
+    "gap": ""
+  },
+  {
+    "feature": "Completer shape",
+    "status": "covered",
+    "how": "Every completer in the strip: icon, label, hint, description, badge, sections, a note, key hints hidden on touch.",
+    "gap": ""
+  },
+  {
+    "feature": "SlashCommandMenu `/`",
+    "status": "covered",
+    "how": "+ > Run a command: agent and harness commands with argument hints, MCP prompts, Library commands on a draft.",
+    "gap": ""
+  },
+  {
+    "feature": "FileMentionMenu `@`",
+    "status": "covered",
+    "how": "+ > Mention a file: kind chips route to files, threads, git, MCP, tasks, runs; file: says Searching files…, kb: No matches.",
+    "gap": ""
+  },
+  {
+    "feature": "ProjectCommandMenu `!`",
+    "status": "covered",
+    "how": "+ > Run a project command: Recent, Project helpers with asks-first mark, package.json scripts, Save as project command dialog.",
+    "gap": ""
+  },
+  {
+    "feature": "ComposerAttachments",
+    "status": "partial",
+    "how": "Strip Files panel: image tiles and file chips uploading, ready, error with Retry, link mark, delivery note, lightbox, image editor, Remove all.",
+    "gap": "Drag-and-drop Drop to attach overlay is not drawn."
+  },
+  {
+    "feature": "VoiceButton",
+    "status": "covered",
+    "how": "Voice key with Voice options: note, call, screen; pulsing while listening, spinner transcribing, call disabled on a draft, screen settings.",
+    "gap": ""
+  },
+  {
+    "feature": "Voice note (dictation)",
+    "status": "partial",
+    "how": "Voice note key: Recording… stop to transcribe or Listening… by the Dictation pick, Transcribing…, destructive ring, text lands.",
+    "gap": "A failed clip offering to attach instead is not drawn."
+  },
+  {
+    "feature": "Voice call",
+    "status": "covered",
+    "how": "Voice options > Voice call, then the key: call bar replaces the card with wave, state, captions, length, Mute, End call.",
+    "gap": ""
+  },
+  {
+    "feature": "Screen recording",
+    "status": "partial",
+    "how": "Voice options > Screen recording, then the key: strip row with elapsed time, size budget and Stop; quality, frame rate, audio.",
+    "gap": "The unsupported-browser state is not drawn."
+  },
+  {
+    "feature": "ScreenRecordReview",
+    "status": "covered",
+    "how": "Stop on a recording opens Review: Trim, Mute audio, Apply edit with progress and Cancel, Apply edit first, Discard, Record again, Attach.",
+    "gap": ""
+  },
+  {
+    "feature": "EnhanceButton",
+    "status": "partial",
+    "how": "Sparkles key: disabled when empty, Enhancing… spinner and note, then the enhanced prompt replaces the box unsent.",
+    "gap": "The hidden state (no capable profile) and the failure toast are not drawn."
+  },
+  {
+    "feature": "Reading cluster",
+    "status": "covered",
+    "how": "Footer readings share one shape; on a narrow panel the context ring stays and the rest fold behind a counted overflow sheet.",
+    "gap": ""
+  },
+  {
+    "feature": "GoalIndicator",
+    "status": "partial",
+    "how": "+ > Set a goal adds a Goal chip: Active, Paused, Blocked (held), Complete (beat 12); popover with metrics and actions.",
+    "gap": "Limited is not reachable: no story state hits a goal budget."
+  },
+  {
+    "feature": "TodoIndicator",
+    "status": "covered",
+    "how": "Checklist ring with done/total from beat 4; popover lists the plan's todos.",
+    "gap": ""
+  },
+  {
+    "feature": "AgentsIndicator",
+    "status": "partial",
+    "how": "Agents reading from beat 7: N agents running; popover lists each with elapsed time and Open agents panel.",
+    "gap": "At zero running it shows the total instead of hiding, so the panel stays reachable."
+  },
+  {
+    "feature": "ChangesIndicator",
+    "status": "partial",
+    "how": "N files reading; popover lists files with A/M and +/- counts and Open in inspector.",
+    "gap": "Binary and renamed files are not in the story's changes."
+  },
+  {
+    "feature": "RepoIndicator",
+    "status": "covered",
+    "how": "Branch reading: popover with every checkout, uncommitted counts, worktree mark, detached repo, this thread highlighted, Open Source Control.",
+    "gap": ""
+  },
+  {
+    "feature": "PeakIndicator",
+    "status": "partial",
+    "how": "Peak reading: Peak in Nm (muted), Peak with time left (warn) from beat 10; popover: next change, 24-hour strip, zones, price; hidden on opus-lite.",
+    "gap": "The Listed price face and an off-peak discount card are not drawn."
+  },
+  {
+    "feature": "ContextIndicator",
+    "status": "partial",
+    "how": "Context ring: not reported, estimated ~, warning at 85% (opus-lite, late beats); popover with billed, cost, cache, speed, waits, subagents, plan, Open Trace panel.",
+    "gap": "The plan 90% notice is not drawn."
+  },
+  {
+    "feature": "ComposerRunEffect",
+    "status": "partial",
+    "how": "The card glows while a turn runs and holds still when paused, held, or the run is paused.",
+    "gap": "Only one effect; the other effects and runScope screen or both are not drawn."
+  },
+  {
+    "feature": "ComposerStrip",
+    "status": "covered",
+    "how": "One panel above the card; tab rail when several (horizontal narrow, vertical wide); completers take the front; tones; lone item; Stow.",
+    "gap": ""
+  },
+  {
+    "feature": "Scope row (DraftScopeRow)",
+    "status": "partial",
+    "how": "Draft: editable project and Isolate chips in the foot; started: read-only project beside the settings pill.",
+    "gap": "The strip layout with the scope row above or below the card is not drawn."
+  },
+  {
+    "feature": "Project picker (draft)",
+    "status": "covered",
+    "how": "Draft project chip: searchable list grouped by server, No project, New project…, Alt+P hint.",
+    "gap": ""
+  },
+  {
+    "feature": "WorktreeChip",
+    "status": "partial",
+    "how": "Draft: Isolate toggles to Worktree; hidden for a project that is not a repo (notes).",
+    "gap": "The started thread's branch read-out and the struck-through removed worktree are not drawn."
+  },
+  {
+    "feature": "ProjectSuggestionChip",
+    "status": "covered",
+    "how": "Draft foot: Looks like daedalus-harness with Switch and dismiss, reason in its tooltip.",
+    "gap": ""
+  },
+  {
+    "feature": "Settings pill (ConfigPopover, PillLabel)",
+    "status": "covered",
+    "how": "Pill names model, effort meter, mode and profile; opens Thread settings, or Start this thread with on a draft; icons only when narrow.",
+    "gap": ""
+  },
+  {
+    "feature": "RecentConfigsGroup",
+    "status": "covered",
+    "how": "Recent rows at the menu head switch model, effort and profile in one click (staged, or taken on a draft); chord shown.",
+    "gap": ""
+  },
+  {
+    "feature": "Agent and Profile rows",
+    "status": "covered",
+    "how": "Agent row on a draft only, Codex Not installed; Profile row with New profile…, restart glyph on an idle started thread.",
+    "gap": ""
+  },
+  {
+    "feature": "Model and Effort rows",
+    "status": "covered",
+    "how": "Model submenu with details, search, No match, Profile default, Recommended, Add model…; Effort with Default effort.",
+    "gap": ""
+  },
+  {
+    "feature": "Agent options",
+    "status": "partial",
+    "how": "Agent options: Mode and Sandbox selects; draft Refresh options shows the asking skeleton.",
+    "gap": "The probe-failed retry state is not drawn."
+  },
+  {
+    "feature": "MCP servers and Tools",
+    "status": "covered",
+    "how": "MCP servers submenu with statuses, locked required row, Cancel pending tool changes, Clear; Tools toggles skills and slash commands.",
+    "gap": ""
+  },
+  {
+    "feature": "Persona, Ask agents, Helper models",
+    "status": "covered",
+    "how": "Persona with None; Ask agents with Ask me per agent; Helper models with Session model, Remove, Add helper model, Every role is assigned.",
+    "gap": ""
+  },
+  {
+    "feature": "SessionSettingsSub",
+    "status": "covered",
+    "how": "Session settings: Suggestions kinds and Draw answers as UI groups as toggles, Layout master disables the rest, Off.",
+    "gap": ""
+  },
+  {
+    "feature": "Cost of a change",
+    "status": "covered",
+    "how": "Restart glyph on rows and the cost sentence atop each submenu, on idle started threads only.",
+    "gap": ""
+  },
+  {
+    "feature": "PendingSettings (staged config)",
+    "status": "partial",
+    "how": "Staged card from a settings pick: tiles, Settings on next send, Steering in 8s, held, nothing steerable, cost line, Apply now, Steer now, Cancel.",
+    "gap": "Applying settings and the tool links are not drawn."
+  },
+  {
+    "feature": "ComposerPrefs",
+    "status": "partial",
+    "how": "busySend via Composer: steer first, dictationEngine, voiceMode, screen quality, frame rate and audio in Voice options.",
+    "gap": "enterSends, steerGraceMs and configSteerMs have no surface."
+  },
+  {
+    "feature": "Composer view options",
+    "status": "missing",
+    "how": "",
+    "gap": "Card or strip layout, density, corner, elevation and the other View options are kit-chrome's menu and not wired here."
+  },
+  {
+    "feature": "Keyboard shortcuts",
+    "status": "partial",
+    "how": "Chords appear as hints and titles: Cmd+Enter, Up, Tab, Esc, Alt+M, Alt+Shift+M, Alt+P, @ / !.",
+    "gap": "Rebinding and the remaining chords are not drawn."
+  },
+  {
+    "feature": "Narrow and touch layout",
+    "status": "covered",
+    "how": "Under 700px: words shed to icons, readings fold, menus are bottom sheets; coarse: 32px keys, Take a photo, Accept suggestion, no key hints.",
+    "gap": ""
+  },
+  {
+    "feature": "Focus rules",
+    "status": "missing",
+    "how": "",
+    "gap": "Where the caret lands is a behaviour a static page cannot show."
+  },
+  {
+    "feature": "Conversation mode",
+    "status": "covered",
+    "how": "Composer: conversation: no attachments, ! lines, MCP prompts, queue, steer, readings; one turn at a time with Stop.",
+    "gap": ""
+  }
+]

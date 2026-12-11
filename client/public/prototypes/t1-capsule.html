@@ -1,0 +1,218 @@
+<!doctype html>
+<!-- T1 — Capsule. One shape in three sizes: a pill, a card, a board. -->
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/logo.svg" type="image/svg+xml" />
+<title>T1 — Capsule</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="./transcript.css" />
+<link rel="stylesheet" href="./stage.css" />
+<link rel="stylesheet" href="./thread.css" />
+<link rel="stylesheet" href="./kit-rows.css" />
+<link rel="stylesheet" href="./kit-composer.css" />
+<link rel="stylesheet" href="./kit-chrome.css" />
+<style>
+  /* Everything the agent does is a capsule, inline where it happened. Closed
+     it is a pill; opened it is the same box grown into a card. */
+  .cap-group { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; margin: 6px 0 8px; }
+  .cap {
+    display: inline-flex; flex-direction: column; min-width: 0; max-width: 100%; overflow: hidden;
+    border-radius: 17px; background: var(--surface);
+    border: 1px solid color-mix(in oklab, var(--s) 34%, var(--border));
+  }
+  .cap[data-open="true"] { display: flex; width: 100%; border-radius: 14px; }
+  .cap-head { display: flex; align-items: center; gap: 8px; min-width: 0; height: 32px; padding: 0 10px 0 9px; text-align: left; cursor: pointer; }
+  .cap-head:hover { background: var(--hover); }
+  .cap-head.still { cursor: default; }
+  .cap-head.still:hover { background: none; }
+  .cap-head .th-step { flex: 1 1 auto; }
+  .cap-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; }
+  .cap-title.dim { font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
+  .cap-title.keep { flex: 0 0 auto; }
+  .cap-head .ax-now { flex: 0 1 190px; color: var(--muted-foreground); }
+  .cap-head .chev { color: var(--muted-foreground); transition: transform 200ms var(--ease); }
+  .cap[data-open="true"] > .cap-head .chev { transform: rotate(90deg); }
+  .cap[data-open="true"] > .cap-head .cap-title { flex: 1 1 auto; }
+  .cap-body { display: grid; gap: 10px; padding: 4px 12px 12px; }
+  .cap-body.tight { gap: 2px; padding: 0 8px 8px; }
+  .cap-foot { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted-foreground); }
+
+  /* A run of work is a trail: the steps that are over are its marks, and the
+     one in hand is a capsule of its own. Done, that capsule shrinks into its
+     mark on the trail. */
+  .tr-row { display: grid; gap: 6px; min-width: 0; padding: 2px 6px; border-radius: 8px; background: var(--surface); }
+  .tr-row > * { min-width: 0; }
+  .tr-row .click { cursor: pointer; border-radius: 6px; }
+  .tr-row .click:hover { background: var(--hover); }
+  .cap.live { border-radius: 14px; }
+
+  /* The run is the same capsule, and its closed face is the run's shape: a
+     segment per step. Opened, each segment *becomes* that step's tile. */
+  .cap-run { display: flex; width: 100%; margin: 6px 0 8px; }
+  .cap-run > .cap-head { height: 36px; }
+  .cap-run .cap-title { font-weight: 600; }
+  .cap-run .count { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+  .cap-run .headline { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted-foreground); }
+  .cap-board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .cap-phase { display: grid; align-content: start; gap: 4px; min-width: 0; padding: 6px; border-radius: 10px; background: color-mix(in oklab, var(--foreground) 4%, transparent); }
+  .cap-phase-h { display: flex; align-items: center; gap: 6px; padding: 0 2px 2px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-foreground); }
+  .cap-phase-h i { width: 6px; height: 6px; border-radius: 50%; background: var(--s); }
+  .cap-phase-h span { margin-left: auto; letter-spacing: 0; font-weight: 600; font-variant-numeric: tabular-nums; opacity: 0.8; }
+  .cap-step {
+    display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 2px 6px; min-width: 0;
+    padding: 5px 7px; border-radius: 8px; background: var(--surface-2);
+    border: 1px solid color-mix(in oklab, var(--s) 30%, transparent);
+  }
+  .cap-step .n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; }
+  .cap-step .ax-now { grid-column: 2 / -1; color: var(--muted-foreground); }
+  .cap-step[data-s="pending"] { background: transparent; border-style: dashed; border-color: var(--border); color: var(--muted-foreground); }
+  .cap-step .ax-gate { grid-column: 1 / -1; margin-top: 3px; }
+  .cap-step .ax-gate .q { flex-basis: 100%; }
+
+  /* The turn is over and the run is not: the capsule leaves the transcript and
+     docks on the composer, where it stays in reach while the thread is read. */
+  .cap-anchor { display: flex; align-items: center; gap: 8px; margin: 6px 0 8px; padding: 6px 10px; border-radius: 10px; border: 1px dashed var(--border); font-size: 12px; color: var(--muted-foreground); }
+  .cap-anchor svg { width: 13px; height: 13px; }
+  .cap-run[data-where="dock"] { width: auto; margin: 0 12px; border-bottom: 0; border-radius: 14px 14px 0 0; }
+  .cap-run[data-where="dock"][data-open="true"] { margin: 0 0 8px; border-bottom: 1px solid color-mix(in oklab, var(--s) 34%, var(--border)); border-radius: 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18); }
+  @container panel (max-width: 700px) {
+    .cap-board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cap-run .headline { display: none; }
+    .cap-run > .cap-head .cap-title { flex: 1 1 auto; }
+  }
+</style>
+</head>
+<body>
+<div class="app"><aside class="sidebar" data-sidebar></aside><main class="main"><div data-tabs></div><div class="panel"><div class="tv"><div class="tv-scroll"><div class="col" data-flow></div></div><div data-dock></div></div></div></main></div>
+<script src="./shared-transcript.js"></script><script src="./shared-stage.js"></script><script src="./shared-thread.js"></script><script src="./kit-rows.js"></script><script src="./kit-composer.js"></script><script src="./kit-chrome.js"></script>
+<script>
+  TH.page("Journal compaction")
+  const over = (e) => e.state !== "running" && e.state !== "awaiting"
+
+  /* ── A run of the turn's own work ── */
+  const trail = (blk, h) => {
+    const done = blk.events.filter(over)
+    const on = h.ui("tr-" + blk.id, "") === "1"
+    const sel = h.ui("ev", "")
+    return `
+      <div class="cap-group">
+        ${done.length ? `
+        <div class="cap" data-s="done" data-open="${on}" style="${h.vt("tr-" + blk.id, "morph")}">
+          <button class="cap-head" data-ui="tr-${blk.id}=${on ? "" : "1"}" aria-expanded="${on}">
+            ${on ? "" : h.chips(done)}<span class="cap-title dim">${on ? done.length + " steps" : h.summary(done)}</span>${TH.I.chev}
+          </button>
+          ${on ? `<div class="cap-body tight">${done.map((e) => `
+            <div class="tr-row" style="${h.vt("ev-" + e.id, "morph")}">
+              <div ${h.hasBody(e) ? `class="click" data-ui="ev=${sel === e.id ? "" : e.id}"` : ""}>${h.step(e)}</div>
+              ${sel === e.id && h.hasBody(e) ? h.body(e) : ""}
+            </div>`).join("")}</div>` : ""}
+        </div>` : ""}
+        ${blk.events.filter((e) => !over(e)).map((e) => `
+        <div class="cap live" data-s="${e.state}" data-open="${h.hasBody(e)}" style="${h.vt("ev-" + e.id, "morph")}">
+          <div class="cap-head still">${h.step(e)}</div>
+          ${h.hasBody(e) ? `<div class="cap-body">${h.body(e)}</div>` : ""}
+        </div>`).join("")}
+      </div>`
+  }
+
+  /* A turn that is no longer the newest: its ask, its work as one trail, its answer. */
+  const past = (t, h) => {
+    const extra = t.blocks.some((b) => b.type === "run") ? ", 2 workers, 1 run" : ""
+    return `
+      ${h.bubble(t)}
+      <div class="cap-group"><div class="cap" data-s="done" data-open="false" style="${h.vt("tr-turn-" + t.id, "morph")}">
+        <button class="cap-head" data-ui="turn-${t.id}=1" title="Unfold this turn">${h.chips(t.work)}<span class="cap-title dim">${h.summary(t.work)}${extra}</span><span class="ax-clock">${t.foot.dur}</span>${TH.I.chev}</button>
+      </div></div>
+      ${t.answer ? h.row("p-" + t.answer.id, h.prose(t.answer)) : ""}`
+  }
+
+  const plan = (t, h) => {
+    const on = h.ui("plan", "") === "1"
+    const active = t.plan.find((td) => td.active)
+    return `
+      <div class="cap-group"><div class="cap" data-s="${active ? "running" : "done"}" data-open="${on}" style="${h.vt("plan", "morph")}">
+        <button class="cap-head" data-ui="plan=${on ? "" : "1"}" aria-expanded="${on}">${TH.I.list}<span class="cap-title keep">Plan ${h.planCount(t)}</span>${on || !active ? "" : `<span class="ax-now">${h.esc(active.text)}</span>`}${TH.I.chev}</button>
+        ${on ? `<div class="cap-body">${h.plan(t)}</div>` : ""}
+      </div></div>`
+  }
+
+  /* ── Work handed to something else ── */
+  const worker = (a, open, h) => {
+    const on = open === a.id
+    const live = a.state === "running"
+    return `
+      <div class="cap" data-s="${a.state}" data-open="${on}" style="${h.vt("cap-" + a.id, "morph")}">
+        <button class="cap-head" data-ui="open=${on ? "" : a.id}" aria-expanded="${on}">
+          ${h.mark(a.state)}<span class="cap-title">${a.title}</span>${h.ask(a)}
+          ${!on && live ? `<span class="ax-now shimmer">${h.esc(a.now)}</span>` : ""}
+          <span class="ax-clock">${a.clock}</span>${TH.I.chev}
+        </button>
+        ${on ? `
+        <div class="cap-body">
+          <div><span class="ax-lab">Brief</span><p class="ax-text">${h.md(a.brief)}</p></div>
+          <div><span class="ax-lab">${live ? "Doing" : "Did"}</span>${h.acts(a.acts, live)}</div>
+          ${live ? "" : `<div><span class="ax-lab">Report</span><p class="ax-text">${h.md(a.report)}</p></div>`}
+          <div class="cap-foot"><span>${a.kind} · ${a.tokens} tokens</span><span class="spacer"></span>${live ? `<button class="ax-btn quiet">${TH.I.stop}Stop</button>` : ""}<button class="ax-btn">${TH.I.open}Open thread</button></div>
+        </div>` : ""}
+      </div>`
+  }
+
+  const tile = (x, h) => `
+    <div class="cap-step" data-s="${x.state}" style="${h.vt("step-" + x.id, "morph")}">
+      ${h.mark(x.state)}<span class="n">${x.name}</span><span class="ax-clock">${x.clock}</span>
+      ${x.now ? `<span class="ax-now${x.state === "running" ? " shimmer" : ""}">${h.esc(x.now)}</span>` : ""}
+      ${x.gate ? h.gate(x.gate) : ""}
+    </div>`
+
+  /* One capsule, drawn in the transcript or on the composer — never both, so it
+     is one thing that moves and not two that trade places. */
+  const runCapsule = (s, h, where) => {
+    const run = s.run
+    const key = where === "dock" ? "docked" : "run"
+    const on = h.ui(key, where === "inline" && !run.settled ? "1" : "") === "1"
+    const tone = run.status === "completed" ? "done" : run.status
+    return `
+      <div class="cap cap-run" data-where="${where}" data-s="${tone}" data-open="${on}" style="${h.vt("cap-run", "morph lift")}">
+        <div class="cap-head" data-ui="${key}=${on ? "" : "1"}" role="button" aria-expanded="${on}">
+          ${h.mark(tone)}<span class="cap-title">${run.name}</span>${h.badge(tone, run.word)}
+          ${on ? "" : h.segs(run, true)}
+          <span class="headline">${h.esc(run.headline)}</span>
+          ${!on && run.gate ? `<button class="ax-btn solid" data-act="approve">Approve</button>` : ""}
+          <span class="count">${run.done}/${run.total}</span><span class="ax-clock">${run.clock}</span>${TH.I.chev}
+        </div>
+        ${on ? `
+        <div class="cap-body">
+          <div class="cap-board">${run.phases.map((p) => `
+            <div class="cap-phase" data-s="${p.state}">
+              <div class="cap-phase-h"><i></i>${p.name}<span>${p.done}/${p.steps.length}</span></div>
+              ${p.steps.map((x) => tile(x, h)).join("")}
+            </div>`).join("")}</div>
+          ${h.budgets(run)}
+          <div class="cap-foot"><span>${run.settled ? "Run settled" : s.background ? "Working past the turn that launched it" : "Launched by this turn"}</span><span class="spacer"></span>${run.settled ? "" : `<button class="ax-btn quiet" data-act="pause">${s.paused ? TH.I.play + "Resume" : TH.I.pause + "Pause"}</button><button class="ax-btn quiet">${TH.I.stop}Stop</button>`}<button class="ax-btn">${TH.I.open}Open run</button></div>
+        </div>` : ""}
+      </div>`
+  }
+
+  TH.mount({
+    title: "T1 Capsule",
+    caption: "pill, card and board are one box that grows: a step shrinks into its mark on the trail, a segment becomes its step, the run docks on the composer when its turn ends",
+    keep: ["open"],
+    /* A panel rises out of the composer, the way the docked run does. */
+    panels: "sheet",
+    flow: (s, h) => h.thread(s, {
+      work: (blk) => trail(blk, h),
+      past: (t) => past(t, h),
+      plan: (t) => plan(t, h),
+      live: (t) => h.working(t),
+      workers: () => `<div class="cap-group">${s.agents.map((a) => worker(a, h.ui("open", ""), h)).join("")}</div>`,
+      run: () => (s.background
+        ? `<div class="cap-anchor">${TH.I.down}<span><b>ship-change</b> is on the composer while it works past this turn</span></div>`
+        : runCapsule(s, h, "inline")),
+    }),
+    above: (s, h) => (s.background ? runCapsule(s, h, "dock") : ""),
+  })
+</script>
+</body>
+</html>

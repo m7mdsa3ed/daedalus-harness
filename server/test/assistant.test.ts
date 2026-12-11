@@ -17,7 +17,6 @@ import { HttpError } from "../src/http-error.js";
 import { appSettings, db } from "../src/db/index.js";
 import { eq } from "drizzle-orm";
 import { bindApiApp } from "../src/harness-dispatch.js";
-import { isAppPath } from "../src/helpers/assistant.js";
 import { buildHarnessRequest, findHarnessTool, HARNESS_TOOLS } from "../src/harness-tools.js";
 import { createProfile, deleteProfile } from "../src/profiles.js";
 import { aiHelperRoutes } from "../src/routes/ai-helpers.js";
@@ -138,11 +137,6 @@ await test("buildHarnessRequest splits flat args into path, query and body", () 
   assert.deepEqual(JSON.parse(create.body!), { name: "x" });
 });
 
-await test("ui paths must be app paths", () => {
-  assert.ok(isAppPath("/settings/ai"));
-  for (const bad of ["https://evil.example", "//evil.example", "settings", "/a b", "/a\\b"]) assert.ok(!isAppPath(bad), bad);
-});
-
 await test("the assistant lane offers chat models only, and is refused a completion model", async () => {
   const lane = (await (await call("/api/assistant-model")).json()) as { candidates: Array<{ model: string }> };
   assert.deepEqual(lane.candidates.filter((c) => c.model === "fim-only"), []);
@@ -174,7 +168,7 @@ await test("a request runs an operation through the real route and answers in wo
   /* What the model was given: the two catalog tools plus the ui tools, and the
      tab in front as context in the system prompt. */
   const first = requests.at(-2)!;
-  assert.deepEqual(first.tools!.map((t) => t.function.name).sort(), ["harness_help", "harness_run", "ui_dock", "ui_open", "ui_open_beside", "ui_open_tab", "ui_open_thread", "ui_shortcut", "ui_tab", "ui_theme"]);
+  assert.deepEqual(first.tools!.map((t) => t.function.name).sort(), ["harness_help", "harness_run", "page_help", "page_run"]);
   assert.match(String(first.messages[0]!.content), /The tab in front shows \/board/);
 });
 
@@ -214,6 +208,44 @@ await test("an approval runs it, and a second answer finds nothing waiting", asy
   assert.equal(again.status, 404);
   const list = await (await call("/api/commands")).text();
   assert.ok(!list.includes(commandId), "the command is gone");
+});
+
+await test("a page tool runs in the app and its answer reaches the model", async () => {
+  script.push({ tool: { name: "page_run", args: { tool: "dock_tabs", args: {} } } }, { text: "You have two tabs." });
+  let request: unknown;
+  let callId = "";
+  const chunks = await turn(sessionId, "what tabs are open", async (c) => {
+    const data = c.data as { state: string; toolCallId: string; request: unknown } | undefined;
+    if (c.type !== "data-client-call" || data?.state !== "pending") return;
+    request = data.request;
+    callId = data.toolCallId;
+    const res = await call(`/api/helper-sessions/${sessionId}/tool-result`, json("POST", { toolCallId: callId, result: [{ id: "a" }, { id: "b" }] }));
+    assert.equal(res.status, 200);
+  });
+  assert.deepEqual(request, { kind: "run", tool: "dock_tabs", args: {} });
+  assert.deepEqual(outputOf(chunks), [{ id: "a" }, { id: "b" }]);
+  /* The model's next request carried the app's answer as the tool result. */
+  assert.match(JSON.stringify(requests.at(-1)!.messages), /\[\{\\"id\\":\\"a\\"\}/);
+  const again = await call(`/api/helper-sessions/${sessionId}/tool-result`, json("POST", { toolCallId: callId, result: 1 }));
+  assert.equal(again.status, 404);
+});
+
+await test("an app error is the tool's error, and a bad page tool name never reaches the app", async () => {
+  script.push(
+    { tool: { name: "page_run", args: { tool: "dock_tab", args: { action: "close", id: "zz" } } } },
+    { tool: { name: "page_run", args: { tool: "../evil", args: {} } } },
+    { text: "That tab is not open." },
+  );
+  let asked = 0;
+  const chunks = await turn(sessionId, "close tab zz", async (c) => {
+    const data = c.data as { state: string; toolCallId: string } | undefined;
+    if (c.type !== "data-client-call" || data?.state !== "pending") return;
+    asked += 1;
+    await call(`/api/helper-sessions/${sessionId}/tool-result`, json("POST", { toolCallId: data.toolCallId, error: "no tab zz" }));
+  });
+  assert.equal(asked, 1, "only the valid name was sent to the app");
+  const errors = chunks.filter((c) => c.type === "tool-output-error").map((c) => c.errorText);
+  assert.deepEqual(errors, ["no tab zz", "tool must be a page tool name from page_help"]);
 });
 
 await call(`/api/helper-sessions/${sessionId}`, { method: "DELETE" });

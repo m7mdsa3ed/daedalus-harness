@@ -1014,6 +1014,22 @@ export interface ModelRole {
   sortOrder?: number
 }
 
+/** A thread-tag row (`thread_tags`): the vocabulary a thread is flagged
+    with — builtins the server ships beside the person's own. Every tag
+    carries its title, a description of what it means and an icon name the
+    client maps to a glyph, so a tag is data on every surface. `builtin`
+    tags cannot be deleted; their words stay editable. See
+    docs/thread-tags.md. */
+export interface ThreadTag {
+  id: string
+  title: string
+  description: string
+  /** The icon key drawn for this tag (`lib/thread-tags`); `tag` = generic. */
+  icon: string
+  builtin: boolean
+  sortOrder?: number
+}
+
 /** A model the agent itself advertised (POST /api/profiles/:id/fetch-models),
     or a models.dev search hit — a candidate for a profile's `models[]`. */
 export interface ModelCandidate extends ModelOption {
@@ -1198,6 +1214,15 @@ export interface SessionMeta {
   /** Whether this thread raises notifications; null/absent = the default,
       on for a shown thread and off for a hidden one (`threadNotifies`). */
   notify?: boolean | null
+  /** Epoch ms this thread was closed; null/absent = open. Closing stops the
+      process and takes the thread out of the open lists without trashing
+      it; the `closed` tag is derived from this timestamp server-side. */
+  closedAt?: number | null
+  /** The thread's tags, effective: the stored ones plus the derived
+      builtins its timestamps say (`deleted`/`hidden`/`closed`). Absent from
+      a server without thread tags, which reads as none beyond what
+      `deletedAt`/`hiddenAt` above already say. */
+  tagIds?: string[]
   /** Which profile and model this thread's `agent` tool uses for each agent;
       an agent not in it is asked about. The server's, and read at ask time,
       so changing it costs the thread nothing. */
@@ -1312,6 +1337,10 @@ export interface SessionPage {
       paged window, so the "Hidden" filter needs them handed over. Absent from
       a server that predates it. */
   hidden?: SessionMeta[]
+  /** Closed top-level threads, likewise: out of the paged window, handed over
+      so the Closed filter/group has every one. Absent from a server without
+      thread tags. */
+  closed?: SessionMeta[]
   /** The live child threads (asks, workflow steps) of the page's and the
       pins' rows — drawn under their parent, never paged themselves. Absent
       from a server that predates it. */
@@ -1408,6 +1437,8 @@ export function sameRow(a: SessionMeta, b: SessionMeta): boolean {
     (a.pinnedAt ?? null) === (b.pinnedAt ?? null) &&
     (a.hiddenAt ?? null) === (b.hiddenAt ?? null) &&
     (a.notify ?? null) === (b.notify ?? null) &&
+    (a.closedAt ?? null) === (b.closedAt ?? null) &&
+    (a.tagIds ?? []).join() === (b.tagIds ?? []).join() &&
     a.serverId === b.serverId &&
     JSON.stringify(a.askProfiles ?? {}) === JSON.stringify(b.askProfiles ?? {}) &&
     a.attached === b.attached &&

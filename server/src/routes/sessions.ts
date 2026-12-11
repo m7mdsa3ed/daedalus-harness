@@ -94,12 +94,15 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
     const top = all
       .filter((s) => s.deletedAt === null && !s.parentSessionId)
       .sort((a, b) => b.lastActivityAt - a.lastActivityAt);
-    /* Hidden threads take no slot in the paged window: they ride along as a
-       set of their own (`hidden`), the way the trash does, so the "Hidden"
-       filter has every one of them however old and a long hidden tail never
-       starves the default list. */
+    /* Hidden and closed threads take no slot in the paged window: both ride
+       along as sets of their own (`hidden`, `closed`), the way the trash
+       does, so the "Hidden"/"Closed" filters have every one of them however
+       old and a long tail of either never starves the default list. */
     const hidden = top.filter((s) => s.hiddenAt);
-    const live = top.filter((s) => !s.hiddenAt);
+    const closed = top
+      .filter((s) => s.closedAt !== null && !s.hiddenAt)
+      .sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0));
+    const live = top.filter((s) => !s.hiddenAt && s.closedAt === null);
     const trashed = all
       .filter((s) => s.deletedAt !== null)
       .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
@@ -109,13 +112,14 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
     const limit = clampInt(c.req.query("limit"), PAGE_SIZE_DEFAULT, 1, PAGE_SIZE_MAX);
     const offset = clampInt(c.req.query("offset"), 0, 0, Number.MAX_SAFE_INTEGER);
     const page = live.slice(offset, offset + limit);
-    const parents = new Set([...page, ...pinned, ...hidden].map((s) => s.id));
+    const parents = new Set([...page, ...pinned, ...hidden, ...closed].map((s) => s.id));
     return c.json({
       sessions: page,
       total: live.length,
       trashed,
       pinned,
       hidden,
+      closed,
       children: all.filter((s) => s.deletedAt === null && s.parentSessionId && parents.has(s.parentSessionId)),
     });
   });
@@ -863,7 +867,7 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
   });
 
   app.patch("/api/sessions/:id", async (c) => {
-    const { title, pinned, hidden, notify, askProfiles } = await c.req.json();
+    const { title, pinned, hidden, notify, closed, tags, askProfiles } = await c.req.json();
     if (!sessions.get(c.req.param("id"))) return c.json({ error: "not found" }, 404);
     // Which profile (and model) `ask_agent` uses per agent on this thread.
     // Travels alone, like a pin.
@@ -884,6 +888,20 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
     // Muting too; null hands the thread back to the default (off while hidden).
     if ((typeof notify === "boolean" || notify === null) && title === undefined) {
       return c.json({ notify: sessions.setNotify(c.req.param("id"), notify) ?? null });
+    }
+    // Closing/reopening travels alone for the same reason. It stops the
+    // process, so the refusal (a running turn) is the 409 `setClosed` throws.
+    if (typeof closed === "boolean" && title === undefined) {
+      return c.json({ closedAt: sessions.setClosed(c.req.param("id"), closed) ?? null });
+    }
+    // Tags replace the thread's stored set wholesale — one PATCH per menu
+    // toggle would race itself. The derived builtins are never stored; the
+    // answer is the effective set every list draws.
+    if (tags !== undefined && title === undefined) {
+      if (!Array.isArray(tags) || tags.some((t) => typeof t !== "string")) {
+        return c.json({ error: "tags must be an array of tag ids" }, 400);
+      }
+      return c.json({ tagIds: (await sessions.setTags(c.req.param("id"), tags)) ?? [] });
     }
     if (typeof title !== "string") return c.json({ error: "title must be a string" }, 400);
     const named = sessions.rename(c.req.param("id"), title);

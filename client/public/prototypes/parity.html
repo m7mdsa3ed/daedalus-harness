@@ -1,0 +1,69 @@
+<!doctype html>
+<!-- Feature parity: every feature of the real thread, and whether the prototypes draw it. -->
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/logo.svg" type="image/svg+xml" />
+<title>Thread redesign: feature parity</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="./shared.css" />
+<style>
+  body { background: var(--app-ground); height: auto; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+  .lede { max-width: 74ch; margin: 10px 0 0; color: var(--muted-foreground); text-wrap: pretty; }
+  .lede a { color: inherit; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 22px; }
+  .tile { padding: 12px 14px; border-radius: 12px; background: var(--card); border: 1px solid var(--sidebar-border); }
+  .tile b { display: block; font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile span { font-size: 12px; color: var(--muted-foreground); }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 22px 0 10px; }
+  .bar button { height: 28px; padding: 0 11px; border-radius: 999px; font-size: 12px; color: var(--muted-foreground); box-shadow: inset 0 0 0 1px var(--sidebar-border); }
+  .bar button[aria-pressed="true"] { background: var(--primary); color: var(--on-accent); box-shadow: none; }
+  h2 { margin: 26px 0 8px; font-size: 15px; font-weight: 600; }
+  h2 small { margin-left: 8px; font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
+  .item { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 4px 12px; padding: 9px 0; border-top: 1px solid var(--sidebar-border); }
+  .st { justify-self: start; align-self: start; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 20px; }
+  .st[data-s="covered"] { color: var(--green); background: color-mix(in oklab, var(--green) 14%, transparent); }
+  .st[data-s="partial"] { color: var(--amber); background: color-mix(in oklab, var(--amber) 16%, transparent); }
+  .st[data-s="missing"] { color: var(--destructive); background: color-mix(in oklab, var(--destructive) 14%, transparent); }
+  .item .f { font-weight: 500; overflow-wrap: anywhere; }
+  .item .h, .item .g { grid-column: 2; font-size: 12.5px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+  .item .g { color: color-mix(in oklab, var(--amber) 60%, var(--foreground)); }
+  .none { padding: 14px 0; color: var(--muted-foreground); }
+  @media (max-width: 560px) { .item { grid-template-columns: minmax(0, 1fr); } .item .h, .item .g { grid-column: 1; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Feature parity with the current thread</h1>
+  <p class="lede">Every feature of the real thread view, read out of <code>client/src</code>, and whether the prototypes draw it. The features live in three kits every prototype loads (transcript rows, composer, chrome), so one answer holds for all eleven designs. Statuses are reported by the authors of each kit, not measured: <b>covered</b> means drawn with its main states reachable, <b>partial</b> names what is absent, <b>missing</b> is not drawn. <a href="./index.html">All prototypes</a></p>
+  <div class="tiles" data-tiles></div>
+  <div class="bar" data-bar></div>
+  <div data-list></div>
+</div>
+<script>
+  const AREAS = [["rows", "Transcript rows and tool views"], ["composer", "Composer"], ["chrome", "Status, panels and thread chrome"]]
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]))
+  let filter = "all"
+  let data = []
+  const draw = () => {
+    const all = data.flatMap((a) => a.items)
+    const n = (s) => all.filter((x) => x.status === s).length
+    document.querySelector("[data-tiles]").innerHTML = [["Features", all.length], ["Covered", n("covered")], ["Partial", n("partial")], ["Missing", n("missing")]].map(([k, v]) => `<div class="tile"><b>${v}</b><span>${k}</span></div>`).join("")
+    document.querySelector("[data-bar]").innerHTML = ["all", "covered", "partial", "missing"].map((f) => `<button data-f="${f}" aria-pressed="${f === filter}">${f[0].toUpperCase() + f.slice(1)}</button>`).join("")
+    document.querySelector("[data-list]").innerHTML = data.map((a) => {
+      const items = a.items.filter((x) => filter === "all" || x.status === filter)
+      return `<h2>${esc(a.title)}<small>${a.error ? esc(a.error) : `${a.items.filter((x) => x.status === "covered").length} of ${a.items.length} covered`}</small></h2>${items.map((x) => `<div class="item"><span class="st" data-s="${esc(x.status)}">${esc(x.status)}</span><span class="f">${esc(x.feature)}</span>${x.how ? `<span class="h">${esc(x.how)}</span>` : ""}${x.gap ? `<span class="g">${esc(x.gap)}</span>` : ""}</div>`).join("") || `<p class="none">${a.error ? "" : "Nothing with this status."}</p>`}`
+    }).join("")
+  }
+  document.addEventListener("click", (e) => { const b = e.target.closest("[data-f]"); if (b) { filter = b.dataset.f; draw() } })
+  document.addEventListener("keydown", (e) => { if (e.key === "d" && !e.metaKey && !e.ctrlKey) document.documentElement.classList.toggle("dark") })
+  Promise.all(AREAS.map(([id, title]) => fetch(`./parity-${id}.json`, { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`parity-${id}.json is not written yet`))))
+    .then((items) => ({ title, items: Array.isArray(items) ? items : [] }), (err) => ({ title, items: [], error: err.message }))))
+    .then((areas) => { data = areas; draw() })
+</script>
+</body>
+</html>

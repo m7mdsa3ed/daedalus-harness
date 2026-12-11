@@ -69,14 +69,15 @@ export function useHelperTranscript(opts: {
         !options.expandEdits,
         options.answersOnly,
         options.parallelGroups ? burstMs(options.batchBurst) : undefined,
+        options.groupNotes,
       ),
-    [items, busy, options.groupTools, options.groupShellCommands, options.expandEdits, options.answersOnly, options.parallelGroups, options.batchBurst],
+    [items, busy, options.groupTools, options.groupShellCommands, options.expandEdits, options.answersOnly, options.parallelGroups, options.batchBurst, options.groupNotes],
   )
   const kinds = opts.suggestKinds ?? DEFAULT_SUGGEST_KINDS
   const suggestionsAfter = React.useMemo(() => withTurnSuggestions(items, busy, kinds, NO_COMMANDS), [items, busy, kinds])
   const streamingRows = React.useMemo(
-    () => (busy ? streamingRowIds(rows, items[items.length - 1]?.id) : EMPTY_ROWS),
-    [busy, rows, items],
+    () => (busy ? streamingRowIds(rows, items[items.length - 1]?.id, options.groupNotes) : EMPTY_ROWS),
+    [busy, rows, items, options.groupNotes],
   )
 
   /* The thread's working line: the turn's clock, and what it is doing. */

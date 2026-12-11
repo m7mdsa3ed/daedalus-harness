@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cronDue, jitterOffset, nextCronTime, parseCron } from "../../src/signals/cron.js";
 import { validateDefinition } from "../../src/signals/validate.js";
+import { defaultTimezone, triggerTimezone } from "../../src/signals/timezones.js";
 import { zonedTimeToUtc } from "../../src/signals/calendar.js";
 import { MemoryStore } from "../../src/signals/memoryStore.js";
 import type { SignalDefinition } from "../../src/signals/types.js";
@@ -99,6 +100,42 @@ test("schedule triggers validate their cron expression", () => {
   const def = (cron: string): SignalDefinition => ({ nodes: [{ id: "a", type: "end", config: {} }], edges: [], triggers: [{ id: "t", type: "schedule", cron }] });
   assert.equal(validateDefinition(def("0 19 * * *")).filter((i) => i.level === "error").length, 0);
   assert.match(validateDefinition(def("0 25 * * *"))[0].message, /hour/);
+});
+
+test("schedule trigger tz: =settings.tz resolves, a bad literal is refused, junk falls back", () => {
+  const scope = { settings: { tz: "Africa/Cairo" }, $now: cairo("2026-12-01", "10:00") };
+  assert.equal(triggerTimezone("=settings.tz", scope), "Africa/Cairo", "the template's spelling resolves against settings");
+  assert.equal(triggerTimezone("{{settings.tz}}", scope), "Africa/Cairo");
+  assert.equal(triggerTimezone("UTC", scope), "UTC", "a literal stands");
+  assert.equal(triggerTimezone(undefined, scope), defaultTimezone(), "absent is the server default");
+  assert.equal(triggerTimezone("=settings.missing", scope), defaultTimezone(), "unresolved is the default, never Intl's ear");
+  assert.equal(triggerTimezone("=settings.tz", { settings: { tz: "Mars/Olympus" } }), defaultTimezone(), "a bogus setting is the default");
+
+  const withTz = (tz: unknown, windowTz?: unknown): SignalDefinition =>
+    ({
+      nodes: [{ id: "a", type: "end", config: {} }],
+      edges: [],
+      triggers: [{ id: "t", type: "schedule", cron: "0 12 * * *", tz, ...(windowTz !== undefined ? { window: { start: "09:00", end: "18:00", tz: windowTz } } : {}) }],
+    }) as unknown as SignalDefinition;
+  const errors = (d: SignalDefinition) => validateDefinition(d).filter((i) => i.level === "error");
+  assert.equal(errors(withTz("Africa/Cairo")).length, 0);
+  assert.equal(errors(withTz("=settings.tz")).length, 0, "an expression is resolved at due-time");
+  assert.equal(errors(withTz("{{settings.tz}}")).length, 0);
+  assert.equal(errors(withTz(undefined)).length, 0, "absent: the default");
+  assert.equal(errors(withTz("Mars/Olympus")).some((i) => /tz/.test(i.message)), true, "a literal Intl cannot read is refused at publish");
+  assert.equal(errors(withTz("=settings.tz", "Mars/Olympus")).some((i) => /window tz/.test(i.message)), true, "the window's literal zone is refused too");
+  assert.equal(errors(withTz("UTC", "=settings.tz")).length, 0, "the window's expression resolves at fire-time");
+  assert.equal(errors(withTz("=settings.")).length > 0, true, "a broken expression is still refused");
+});
+
+test("schedule trigger: cronDue never sees the raw =settings.tz (the reported log line)", () => {
+  // The bug: trigger.tz was handed to Intl verbatim. Through triggerTimezone
+  // the same trigger is due in Cairo time whether tz comes from settings or
+  // is spelled literally.
+  const at = cairo("2026-12-01", "19:00");
+  const scope = { settings: { tz: "Africa/Cairo" }, $now: at };
+  assert.equal(cronDue("0 19 * * *", cairo("2026-12-01", "18:00"), at, triggerTimezone("=settings.tz", scope)), true);
+  assert.throws(() => cronDue("0 19 * * *", null, at, "=settings.tz"), /Invalid time zone/, "the raw expression is what Intl choked on");
 });
 
 test("cadence: counts fired jobs whoever planned them, restarts on reset, uses the contact's timezone", async () => {

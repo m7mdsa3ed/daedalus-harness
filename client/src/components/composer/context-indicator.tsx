@@ -338,6 +338,7 @@ export function ContextIndicator({
           <Button
             variant="ghost"
             size={size}
+            data-reading="details trace"
             className={cn(
               /* A reading, not a button: the dial is the mark, and the panel's
                  own width decides whether it also gets words. Deliberately
@@ -372,7 +373,13 @@ export function ContextIndicator({
         heading="Context window"
         meta={estimated ? "Size estimated" : undefined}
         className="gap-3"
-        action={modelCalls && <OpenInInspector tab="trace" label="Open Trace panel" onOpen={() => setOpen(false)} />}
+        action={
+          <>
+            {/* Where the window is read in full, beside what the thread runs on. */}
+            <OpenInInspector tab="details" label="Open Details panel" onOpen={() => setOpen(false)} />
+            {modelCalls && <OpenInInspector tab="trace" label="Open Trace panel" onOpen={() => setOpen(false)} />}
+          </>
+        }
       >
         {/* The window, first and largest: the dial the footer wears, at a size
             that can hold its own figure, beside what is held and what is left.

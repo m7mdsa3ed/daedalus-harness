@@ -3,6 +3,7 @@ import { getNodeType, handlerStepTypes, portsOf } from "./nodes/registry.js";
 import type { NodeTypeSpec, PortDef } from "./nodes/types.js";
 import type { NodeDef, SignalDefinition } from "./types.js";
 import { parseCron } from "./cron.js";
+import { isValidTimezone } from "./calendar.js";
 
 export type ValidationIssue = { level: "error" | "warning"; message: string; nodeId?: string; edgeId?: string; triggerId?: string };
 
@@ -89,6 +90,29 @@ export function validateDefinition(def: SignalDefinition): ValidationIssue[] {
         parseCron(trigger.cron);
       } catch (err) {
         issues.push({ level: "error", message: `Trigger ${trigger.id}: ${err instanceof Error ? err.message : String(err)}`, triggerId: trigger.id });
+      }
+      // A literal zone `Intl` cannot read throws on every scheduler pass;
+      // refuse it here. An expression (`=settings.tz`) is resolved against
+      // the signal's settings at due-time and falls back to the default,
+      // so only its syntax is checked (like every other expression field).
+      const tz = trigger.tz;
+      if (tz !== undefined && tz !== null && tz !== "") {
+        if (typeof tz !== "string") {
+          issues.push({ level: "error", message: `Trigger ${trigger.id}: tz must be a timezone name or an expression`, triggerId: trigger.id });
+        } else if (tz.startsWith("=") || tz.includes("{{")) {
+          for (const expr of collectExpressions(tz)) {
+            const err = checkExpression(expr);
+            if (err) issues.push({ level: "error", message: `Trigger ${trigger.id}: tz: ${err}`, triggerId: trigger.id });
+          }
+        } else if (!isValidTimezone(tz)) {
+          issues.push({ level: "error", message: `Trigger ${trigger.id}: "${tz}" is not a timezone (use an IANA name like Africa/Cairo, or =settings.tz)`, triggerId: trigger.id });
+        }
+      }
+      if (trigger.window?.tz != null && String(trigger.window.tz) !== "") {
+        const wtz = String(trigger.window.tz);
+        if (!wtz.startsWith("=") && !wtz.includes("{{") && !isValidTimezone(wtz)) {
+          issues.push({ level: "error", message: `Trigger ${trigger.id}: window tz "${wtz}" is not a timezone (use an IANA name like Africa/Cairo, or =settings.tz)`, triggerId: trigger.id });
+        }
       }
       if (trigger.catchup !== undefined && trigger.catchup !== "once" && trigger.catchup !== "none") {
         issues.push({ level: "error", message: `Trigger ${trigger.id}: catchup must be "once" or "none"`, triggerId: trigger.id });

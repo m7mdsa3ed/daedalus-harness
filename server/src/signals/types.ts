@@ -140,7 +140,7 @@ export type TriggerDef = TriggerLayout &
       everyMinutes?: number;
       /** Cron expression (minute hour day month weekday) in `tz`; overrides everyMinutes. */
       cron?: string;
-      /** Timezone of the cron expression (default SIGNAL_DEFAULT_TZ, else the server's). */
+      /** Timezone of the cron expression, resolved against `settings` (`=settings.tz` works); default SIGNAL_DEFAULT_TZ, else the server's. */
       tz?: string;
       /** Cron only: a minute missed while the server was off. once: run the latest if within 7 days; none: skip it; absent: run it however old. */
       catchup?: "once" | "none";

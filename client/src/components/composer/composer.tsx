@@ -174,6 +174,8 @@ import { cn } from "@/lib/utils"
 
 /* Lazy: the realtime providers ride this chunk, so a composer with no call
    never pays for them. */
+import { land, settleHeight, takeoff } from "@/lib/morph"
+
 const VoiceCall = React.lazy(() => import("@/components/thread-view/voice-call"))
 
 /* Past this the prompt is long enough that its size is worth a reading, and
@@ -287,6 +289,29 @@ export const Composer = React.memo(function Composer({
     setEditorOverflows(overflowing)
   }, [])
   textRef.current = text
+  /* ── The box's part in the thread's morphs (lib/morph.ts) ──
+     Sent, the words lift out of the editor into the bubble or the queued row
+     they become, and the editor eases down from the height they held. Filled
+     (a suggestion, a queued message's Edit, a send that never left), the words
+     fly in from the row that was holding them and the editor eases up to hold
+     them. Both are decided here and
+     drawn after the editor has taken the new text: Tiptap syncs `value` in its
+     own effect, which runs before this parent's. */
+  const morphRoot = React.useRef<HTMLDivElement>(null)
+  const editorBox = () => morphRoot.current?.querySelector<HTMLElement>(".composer-editor") ?? null
+  const morphSettle = React.useRef<number | null>(null)
+  const morphLanding = React.useRef<string | null>(null)
+  React.useEffect(() => {
+    const box = editorBox()
+    const words = morphLanding.current
+    const from = morphSettle.current
+    morphLanding.current = null
+    morphSettle.current = null
+    /* Landed first, while the box is at its natural height: the settle below
+       starts it back at the old one, and the ghost follows it open. */
+    if (words !== null) land("msg", box, words)
+    if (from !== null) settleHeight(box, from)
+  }, [text])
   React.useEffect(() => setText(loadDraft(sessionId)), [sessionId])
   React.useEffect(() => saveDraft(sessionId, text), [sessionId, text])
   /* ── Warming the draft's agent behind the keystrokes ──
@@ -512,6 +537,12 @@ export const Composer = React.memo(function Composer({
        was typed, tokens and all, not the expanded string that went out. */
     const carriedPastes = pastes
     const carriedFiles = files.attachments
+    /* The words leave the box as themselves: kept for the bubble (or the
+       queued row) that is about to hold them. An attachment with no sentence
+       has no words to carry. */
+    const box = editorBox()
+    if (value) takeoff("msg", box, outgoing)
+    morphSettle.current = box?.offsetHeight ?? null
     setText("")
     setPastes([])
     clearDraft(sessionId)
@@ -524,6 +555,15 @@ export const Composer = React.memo(function Composer({
        message, and `actions.send` keeps Retry on the row for exactly that. */
     const onUnsent = () => {
       if (textRef.current.trim()) return false
+      /* The way back is the way out, reversed: the bubble that was holding the
+         words took off as it was dropped (`SentBubble`), and the box lands it.
+         Matched on what went out, which is what the bubble drew. Only with
+         words to put back: no render follows an empty fill, and a ref left
+         set would fire on the next keystroke. */
+      if (value) {
+        morphSettle.current = editorBox()?.offsetHeight ?? null
+        morphLanding.current = outgoing
+      }
       setText(value)
       setPastes(carriedPastes)
       files.restore(carriedFiles)
@@ -860,6 +900,12 @@ export const Composer = React.memo(function Composer({
      is the same act — replaced, unsent, caret at the end. */
   const applySuggestion = React.useCallback(
     (prompt: string) => {
+      /* Nothing to draw when the box already holds these words: no render
+         follows, and a ref left set would fire on the next keystroke. */
+      if (prompt !== textRef.current) {
+        morphSettle.current = editorBox()?.offsetHeight ?? null
+        morphLanding.current = prompt
+      }
       setText(prompt)
       mentions.requestCaret(prompt.length)
       requestAnimationFrame(() => composerRef.current?.focus())
@@ -1067,6 +1113,7 @@ export const Composer = React.memo(function Composer({
        the caret and the tab order while it is clipped away. Out of a call the
        box never leaves. */
     <div
+      ref={morphRoot}
       data-composer-away={away || undefined}
       className={cn(
         "relative px-4 pt-1 pb-[max(0.75rem,var(--safe-bottom))]",
@@ -1392,6 +1439,7 @@ export const Composer = React.memo(function Composer({
                     <Button
                       variant="ghost"
                       size={iconSize}
+                      data-reading-more=""
                       className="text-muted-foreground @panel-sm:hidden"
                       title="Thread readings"
                       aria-label="Thread readings"

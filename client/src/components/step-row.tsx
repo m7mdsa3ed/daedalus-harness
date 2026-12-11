@@ -11,6 +11,7 @@ import { reportError } from "@/lib/errors"
 import { FileBadge, CHIP } from "@/components/tool-parts"
 import type { FileRange } from "@/lib/tools"
 import { toolVariantOf, useLayoutOptionsContext, type ToolLayout, type ToolVariant } from "@/lib/layout-options"
+import { leavePlace, nudge, pulse, takePlace, titleSettles, useFoldMorph, type FoldTiming } from "@/lib/morph"
 import { cn } from "@/lib/utils"
 import { useRowState } from "@/lib/row-open"
 import { dominantTextDir, textDir } from "@/lib/text-direction"
@@ -58,7 +59,17 @@ export const BATCH_CHIP = "shrink-0 bg-primary/10 font-medium tabular-nums text-
 
 /* Closing gets its own symmetric curve: the opening ease-out run backwards
    dropped ~70% of the height in the first frame and then crawled. */
-export const DISCLOSE_EXIT = { duration: 0.2, ease: [0.4, 0, 0.2, 1] as const }
+export const DISCLOSE_EXIT = { duration: 0.28, ease: [0.4, 0, 0.2, 1] as const }
+/* The disclosure's two timings, as the morph that rides them is told them
+   (lib/morph.ts): the detail's width and place move on the same clock as its
+   height, or the box would arrive at its mark before it had closed. */
+const DISCLOSE_OPEN = { duration: 0.38, ease: [0.16, 1, 0.3, 1] as const }
+/** A disclosure's motion timing, as the morph's (WAAPI: ms and a CSS curve). */
+export const foldTiming = (motion: { duration: number; ease: readonly number[] }): FoldTiming => ({
+  duration: motion.duration * 1000,
+  easing: `cubic-bezier(${motion.ease.join(", ")})`,
+})
+const STEP_FOLD = { open: foldTiming(DISCLOSE_OPEN), close: foldTiming(DISCLOSE_EXIT) }
 
 /** Whether a finished animation was the *open* one. `onAnimationComplete` also
     fires for the exit, and restoring `overflow: visible` there painted every
@@ -66,6 +77,66 @@ export const DISCLOSE_EXIT = { duration: 0.2, ease: [0.4, 0, 0.2, 1] as const }
     the flash on close. framer passes the target object, never "animate". */
 export const finishedOpening = (definition: unknown) =>
   typeof definition === "object" && definition !== null && (definition as { height?: unknown }).height === "auto"
+
+/**
+ * A step's disclosure: the reader's answer when they have given one, else the
+ * row's own default. Shared by `StepRow` and the rows that draw their own
+ * shape over the same rules (a worker's capsule, thread-items/rows.tsx).
+ */
+export function useStepOpen(
+  persistKey: string | undefined,
+  defaultOpen: boolean,
+  openSetting?: boolean | string,
+  autoOpen?: boolean
+): [boolean, (value: boolean | ((previous: boolean) => boolean)) => void] {
+  /* The reader's own answer, or `null` while they have not given one. Whatever
+     they last clicked outranks everything below until the view option moves. */
+  /* Through `useRowState`: a dormant row's revival starts from the answer the
+     reader gave before it went (`lib/row-open`), every other mount from null. */
+  const [chosen, setChosen] = useRowState<boolean | null>(persistKey, null, openSetting)
+
+  /* "This row opens by itself" is a fact that becomes true and then stays true:
+     a streamed call mounts before there is any input to read, so `toolViewOf`
+     answers `generic` — and the disclosure it would draw is nothing — until the
+     arguments land and it becomes an `edit`. Latched during render rather than
+     synced in an effect, so the row is open on the very commit that learns it
+     (an effect-driven open depended on this component re-rendering *after* the
+     one that raised `defaultOpen`, which is exactly what memo boundaries and
+     StrictMode make unreliable). Latched only *toward* opening: a view that
+     stops opening by default never closes a row the reader is reading. */
+  const [latched, setLatched] = useRowState(persistKey && `${persistKey}:latched`, defaultOpen, openSetting)
+  if (defaultOpen && !latched) setLatched(true)
+  /* `autoOpen` is a two-way switch where `defaultOpen` is one-way: a live row is
+     open while it is being written and folds the moment it stops, and only a
+     click by the reader holds it past that. */
+  const open = autoOpen === undefined ? (chosen ?? latched) : (chosen ?? autoOpen)
+  const setOpen = (value: boolean | ((previous: boolean) => boolean)) =>
+    setChosen(typeof value === "function" ? value(open) : value)
+
+  /* The view option is the one thing that takes a row back from the reader —
+     which is why "Show thinking" and "Expand tool output" appeared to do
+     nothing before there was any re-sync at all: the context update reached
+     every row and every row ignored it.
+
+     Keyed on the option, NOT on the whole `defaultOpen`: the other half of that
+     expression settles on its own mid-stream, and re-applying it here would
+     re-open, behind the reader's back, every row they had closed while it
+     streamed. Turning the setting *off* re-latches from `defaultOpen` too, which
+     lands on the natural default rather than closing everything: an edit goes
+     back to showing its diff, a read goes back to folded. */
+  const latestDefault = React.useRef(defaultOpen)
+  latestDefault.current = defaultOpen
+  /* Skipped on mount rather than relying on it being a no-op there: a revived
+     row mounts holding the reader's remembered answer, which this would undo. */
+  const appliedSetting = React.useRef(openSetting)
+  React.useEffect(() => {
+    if (Object.is(appliedSetting.current, openSetting)) return
+    appliedSetting.current = openSetting
+    setLatched(latestDefault.current)
+    setChosen(null)
+  }, [openSetting, setChosen, setLatched])
+  return [open, setOpen]
+}
 
 /* ── A step's trailing columns ──
    The elapsed clock, whatever the row filed as its `metric` (tokens, a stamp,
@@ -293,60 +364,52 @@ export const StepRow = React.memo(function StepRow({
   /** The layout's variant; resolved against `toolLayout`, so a stale one is harmless. */
   toolVariant?: ToolVariant
 }) {
-  /* The reader's own answer, or `null` while they have not given one. Whatever
-     they last clicked outranks everything below until the view option moves. */
-  /* Through `useRowState`: a dormant row's revival starts from the answer the
-     reader gave before it went (`lib/row-open`), every other mount from null. */
-  const [chosen, setChosen] = useRowState<boolean | null>(persistKey, null, openSetting)
-
-  /* "This row opens by itself" is a fact that becomes true and then stays true:
-     a streamed call mounts before there is any input to read, so `toolViewOf`
-     answers `generic` — and the disclosure it would draw is nothing — until the
-     arguments land and it becomes an `edit`. Latched during render rather than
-     synced in an effect, so the row is open on the very commit that learns it
-     (an effect-driven open depended on this component re-rendering *after* the
-     one that raised `defaultOpen`, which is exactly what memo boundaries and
-     StrictMode make unreliable). Latched only *toward* opening: a view that
-     stops opening by default never closes a row the reader is reading. */
-  const [latched, setLatched] = useRowState(persistKey && `${persistKey}:latched`, defaultOpen, openSetting)
-  if (defaultOpen && !latched) setLatched(true)
-  /* `autoOpen` is a two-way switch where `defaultOpen` is one-way: a live row is
-     open while it is being written and folds the moment it stops, and only a
-     click by the reader holds it past that. */
-  const open = autoOpen === undefined ? (chosen ?? latched) : (chosen ?? autoOpen)
-  const setOpen = (value: boolean | ((previous: boolean) => boolean)) =>
-    setChosen(typeof value === "function" ? value(open) : value)
-
-  /* The view option is the one thing that takes a row back from the reader —
-     which is why "Show thinking" and "Expand tool output" appeared to do
-     nothing before there was any re-sync at all: the context update reached
-     every row and every row ignored it.
-
-     Keyed on the option, NOT on the whole `defaultOpen`: the other half of that
-     expression settles on its own mid-stream, and re-applying it here would
-     re-open, behind the reader's back, every row they had closed while it
-     streamed. Turning the setting *off* re-latches from `defaultOpen` too, which
-     lands on the natural default rather than closing everything: an edit goes
-     back to showing its diff, a read goes back to folded. */
-  const latestDefault = React.useRef(defaultOpen)
-  latestDefault.current = defaultOpen
-  /* Skipped on mount rather than relying on it being a no-op there: a revived
-     row mounts holding the reader's remembered answer, which this would undo. */
-  const appliedSetting = React.useRef(openSetting)
-  React.useEffect(() => {
-    if (Object.is(appliedSetting.current, openSetting)) return
-    appliedSetting.current = openSetting
-    setLatched(latestDefault.current)
-    setChosen(null)
-  }, [openSetting, setChosen, setLatched])
+  const [open, setOpen] = useStepOpen(persistKey, defaultOpen, openSetting, autoOpen)
   const expandable =
     plainBody !== undefined || (detail !== undefined && detail !== null && detail !== false)
   const { calmMotion } = useLayoutOptionsContext()
   const systemReducedMotion = useReducedMotion()
   const reduceMotion = calmMotion || systemReducedMotion
   const detailClipRef = React.useRef<HTMLDivElement>(null)
+  /* ── The detail and the mark are one thing (lib/morph.ts) ──
+     Opened, the detail grows out of the step's mark on the rail; closed — by
+     the reader, or by a live row folding the moment it stops — it shrinks back
+     into it. In place, on the box the disclosure already animates. */
+  const markRef = React.useRef<HTMLSpanElement>(null)
+  /* A row drawn without a mark folds towards its own title line instead. */
+  const headRef = React.useRef<HTMLButtonElement>(null)
+  useFoldMorph(open, detailClipRef, () => markRef.current ?? headRef.current, STEP_FOLD, !!reduceMotion)
+  /* The same step, regrouped: it travels from where it stood rather than
+     rising in again (lib/morph.ts, "The same row, somewhere else"). */
+  const rootRef = React.useRef<HTMLDivElement>(null)
+  React.useLayoutEffect(() => {
+    if (!persistKey) return
+    const el = rootRef.current
+    takePlace(persistKey, el)
+    return () => leavePlace(persistKey, el)
+  }, [persistKey])
+  /* Running, then not: the mark takes the result with one beat, or flinches
+     at a failure. */
+  const wasActive = React.useRef(status === "in_progress" || status === "pending")
+  React.useEffect(() => {
+    const now = status === "in_progress" || status === "pending"
+    if (wasActive.current && !now && !reduceMotion) (status === "failed" ? nudge : pulse)(markRef.current)
+    wasActive.current = now
+  }, [status, reduceMotion])
   const belowContent = typeof below === "function" ? below(open, setOpen) : below
   const active = status === "in_progress" || status === "pending"
+  /* The title is one element for as long as the step runs, so a command
+     streaming in is rewritten in place; settling onto different words (the
+     call's final title) is a new sentence, and mounts as one
+     (`harness-phase-swap`, index.css). Read in render, like the morphs: the
+     key has to change in the commit that changes the words. */
+  const title = open && openTarget !== undefined ? openTarget : target
+  const titleWas = React.useRef({ active, title })
+  const titleSwaps = React.useRef(0)
+  if (titleWas.current.active !== active || titleWas.current.title !== title) {
+    if (!reduceMotion && titleSettles(titleWas.current, { active, title })) titleSwaps.current += 1
+    titleWas.current = { active, title }
+  }
   const failed = status === "failed"
   const runStart = (startedAt ?? 0) + (waitedMs ?? 0)
   const waiting = waitingSince !== undefined
@@ -361,6 +424,19 @@ export const StepRow = React.memo(function StepRow({
     !active && startedAt !== undefined && endedAt !== undefined && endedAt >= startedAt
       ? Math.max(0, endedAt - startedAt - (waitedMs ?? 0))
       : null
+  /* A row with something to open, drawn in the step shape: the plain thought
+     block is its own card already. */
+  const capsule = expandable && !plain
+  /* The frame is there only while the row is a card, and for the moment it
+     takes to stop being one: an element a row, on every row, for a state most
+     rows are never in, is a transcript's worth of nodes. */
+  const [grounded, setGrounded] = React.useState(open)
+  React.useEffect(() => {
+    if (open) return setGrounded(true)
+    const timer = window.setTimeout(() => setGrounded(false), 360)
+    return () => window.clearTimeout(timer)
+  }, [open])
+  const framed = capsule && (open || grounded)
   const runDir = React.useContext(StepDirContext)
   const d = runDir ?? dir ?? dominantTextDir(typeof target === "string" ? target : caption)
   const variant = toolLayout && toolVariant ? toolVariantOf(toolLayout, toolVariant) : undefined
@@ -369,13 +445,24 @@ export const StepRow = React.memo(function StepRow({
 
   return (
     <div
+      ref={rootRef}
       dir={d}
+      /* A call is a capsule too (index.css, "A step is a capsule"): a line while
+         it is folded, and the same line grown into a card that holds what it
+         did while it is open — the frame is one element under the row, so the
+         card is the row's own box and grows with the detail's height. */
+      data-step-cap={capsule ? "" : undefined}
+      data-open={capsule && open ? "" : undefined}
+      data-live={capsule && active ? "" : undefined}
+      data-failed={capsule && failed ? "" : undefined}
+      data-flush={capsule && toolLayout === "rail" ? "" : undefined}
       className={cn(
+        framed && "relative isolate",
         compact && "-my-0.5",
         minimal && "my-0",
         toolLayout === "rail" &&
           cn(
-            "my-1 border-s-2 ps-3",
+            "my-1 border-s-2 ps-3 transition-colors duration-300",
             failed
               ? "border-destructive"
               : active
@@ -386,6 +473,7 @@ export const StepRow = React.memo(function StepRow({
           )
       )}
     >
+      {framed && <span aria-hidden className="step-ground" />}
       {/* The row is the wrapper, not the button. The trailing columns — the
           metric and the label — sit OUTSIDE the disclosure control, because
           the metric is a popover trigger now (a step's tokens carry the same
@@ -418,6 +506,7 @@ export const StepRow = React.memo(function StepRow({
         )}
       >
         <button
+          ref={headRef}
           type="button"
           disabled={!expandable}
           onClick={() => setOpen((o) => !o)}
@@ -426,12 +515,16 @@ export const StepRow = React.memo(function StepRow({
         >
           {!plain && Icon && (
             <span
+              ref={markRef}
+              /* Named for the chip that stands for this step in a folded
+                 group's header: the two are one mark (lib/morph.ts). */
+              data-step-mark={persistKey}
               className={cn(
                 // h-6, not size-3.5: the mark has to occupy a whole line box, or
                 // `items-start` would hang it off the top of the text it marks.
                 // The row assembles mark → title → command (`harness-part-in`,
                 // index.css); the mark is part 0 and states no `--part-i`.
-                "harness-part-in relative flex h-6 w-5 shrink-0 items-center justify-center",
+                "harness-mark-in relative flex h-6 w-5 shrink-0 items-center justify-center transition-colors duration-300",
                 failed
                   ? "text-destructive"
                   : (iconAccent ?? (active ? "text-primary" : "text-muted-foreground"))
@@ -448,14 +541,14 @@ export const StepRow = React.memo(function StepRow({
               {iconChip && (
                 <span
                   aria-hidden
-                  className={cn("absolute size-5 rounded-full bg-background transition-colors duration-150", expandable && "group-hover/step:bg-muted")}
+                  className={cn("absolute size-5 rounded-[6px] bg-background transition-colors duration-150", expandable && "group-hover/step:bg-muted")}
                 />
               )}
               {iconChip && (
                 <span
                   aria-hidden
                   className={cn(
-                    "absolute size-5 rounded-full",
+                    "absolute size-5 rounded-[6px] transition-colors duration-300",
                     failed ? "bg-destructive/10" : (iconChip ?? "bg-muted")
                   )}
                 />
@@ -463,7 +556,7 @@ export const StepRow = React.memo(function StepRow({
               {Icon && (
                 <Icon
                   className={cn(
-                    "relative size-3 transition-opacity duration-100",
+                    "step-glyph relative size-3",
                     expandable && (open ? "opacity-0" : "group-hover/step:opacity-0")
                   )}
                 />
@@ -488,16 +581,20 @@ export const StepRow = React.memo(function StepRow({
             </div>
           ) : (
             <span className="flex min-w-0 flex-1 flex-col">
-              <div className="harness-part-in [--part-i:1] flex min-w-0 items-baseline gap-2">
+              <div className="harness-part-in harness-wipe-in [--part-i:1] flex min-w-0 items-baseline gap-2">
                 <span
+                  key={titleSwaps.current}
                   className={cn(
-                    "min-w-0 truncate text-sm leading-6",
+                    "min-w-0 truncate text-sm leading-6 transition-colors duration-300",
                     mono && "font-mono",
                     failed ? "text-destructive" : "text-muted-foreground",
-                    active && "harness-shimmer"
+                    active && "harness-shimmer",
+                    /* Only on a title that replaced another: the first one
+                       arrives with its row (`harness-part-in`). */
+                    titleSwaps.current > 0 && "harness-phase-swap"
                   )}
                 >
-                  {open && openTarget !== undefined ? openTarget : target}
+                  {title}
                 </span>
                 {chip}
                 {file && <FileBadge file={file} filePath={filePath} range={fileRange} />}
@@ -555,8 +652,16 @@ export const StepRow = React.memo(function StepRow({
             ref={detailClipRef}
             initial={reduceMotion ? false : { opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0, transition: reduceMotion ? { duration: 0 } : DISCLOSE_EXIT }}
-            transition={{ duration: reduceMotion ? 0 : 0.26, ease: [0.22, 1, 0.36, 1] }}
+            /* The fade leaves late (ease-in), so the box is still there to be
+               seen going into its mark; the height keeps the exit's own curve. */
+            exit={{
+              opacity: 0,
+              height: 0,
+              transition: reduceMotion
+                ? { duration: 0 }
+                : { ...DISCLOSE_EXIT, opacity: { duration: DISCLOSE_EXIT.duration, ease: "easeIn" } },
+            }}
+            transition={reduceMotion ? { duration: 0 } : DISCLOSE_OPEN}
             onAnimationStart={() => {
               if (detailClipRef.current) detailClipRef.current.style.overflow = "hidden"
             }}
@@ -576,7 +681,9 @@ export const StepRow = React.memo(function StepRow({
                 column the mark would otherwise cost it. */}
             <div
               className={cn(
-                "mt-1 mb-2 min-w-0 space-y-2",
+                /* `px-1.5`: the card's edge is on the row's 4px bleed, so what
+                   it holds stands a step inside it. */
+                "mt-1 mb-2 min-w-0 space-y-2 px-1.5",
                 compact && "mt-1 mb-1 space-y-1",
                 minimal && "mt-0 mb-1 space-y-1",
                 toolLayout === "rail" && "mt-1 ps-3"

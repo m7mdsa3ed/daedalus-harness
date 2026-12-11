@@ -20,7 +20,7 @@
 
    A staged tool link is part of the same `StagedConfig`, so it is named here
    too; the tools menu keeps its own header where the picks are made. */
-import { useState } from "react"
+import { useLayoutEffect, useRef, useState } from "react"
 import { Spinner } from "@/components/ui/spinner"
 import {
   BlocksIcon,
@@ -49,6 +49,7 @@ import { combineCosts, configCost, isCostly, type ConfigCost, type ConfigSetting
 import { reportError } from "@/lib/errors"
 import { useSessionMeta, type ThreadState } from "@/lib/store"
 import { useNow } from "@/components/composer/agents-indicator"
+import { morph, morphOut } from "@/lib/morph"
 
 /** The ids a tool patch names, resolved against the catalog that lists them.
     `undefined` is a field the patch did not touch; `[]` is a set emptied. */
@@ -118,11 +119,32 @@ export function PendingSettings({
   thread,
   sessionId,
   actions,
+  animate = false,
 }: {
   thread: ThreadState
   sessionId: string
   actions: Actions
+  /** Whether the card arriving is news. A thread opened with a change already
+      staged draws it in place; a pick made while reading opens it out of the
+      settings pill it was made on. */
+  animate?: boolean
 }) {
+  /* ── Pill and card are one thing (lib/morph.ts) ──
+     The card opens out of the composer's settings pill and, taken or cancelled,
+     folds back into it — where the setting it carried now reads. The pill is
+     found through the thread's scope rather than passed down: the composer is a
+     sibling of the transcript this card sits in. */
+  const card = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = card.current
+    if (!el) return
+    const pill = () =>
+      el.closest("[data-morph-scope]")?.querySelector<HTMLElement>('[data-slot="composer-model"] > :last-child') ?? null
+    if (animate) morph(pill(), el)
+    return () => morphOut(el, pill)
+    // Mount and unmount only: the card is mounted exactly while a change is held.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const profiles = useProfiles()
   /* The tool catalogs, because `configChanges` speaks only for the session
      row's own settings — a staged tool link is a change this card must be able
@@ -199,7 +221,11 @@ export function PendingSettings({
         </h3>
       </header>
       <div
-        className={cn("rounded-xl border bg-muted/50 px-3 py-2", applying && "border-primary/30")}
+        ref={card}
+        className={cn(
+          "rounded-xl border bg-muted/50 px-3 py-2 transition-colors duration-300",
+          applying && "border-primary/30"
+        )}
       >
         <div className="flex flex-wrap gap-1.5">
           {changes.map((change) => (

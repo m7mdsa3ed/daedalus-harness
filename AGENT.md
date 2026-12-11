@@ -245,8 +245,11 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   second copy of a route. **A destructive catalog entry waits for a person**: every `DELETE` is
   `destructive`, a helper tool's `needsApproval` parks the turn on a transient `data-approval`
   part answered at `POST /api/helper-sessions/:sid/approve`, and 90 s or a cancel is a denial.
-  `ui_*` tools run nothing on the server; the client runs their answers through the dock's own
-  doors. **One microphone, one owner** (`lib/mic.ts`): the note, the call and the assistant
+  **The app's own actions are WebMCP-shaped page tools, not server tools**: each surface
+  registers what it can do in `lib/model-context.ts` (`useModelTool`; the dock, the theme, the
+  shortcuts), and the assistant reaches them through two generic tools, `page_help`/`page_run`,
+  over the engine's client round trip (`callClient` → transient `data-client-call` → `POST
+  /api/helper-sessions/:sid/tool-result`, 30 s). Never a server tool per client action. **One microphone, one owner** (`lib/mic.ts`): the note, the call and the assistant
   refuse rather than end each other. The composer's voice key is unchanged.
   → `docs/plans/voice-assistant.md`.
 - **The profile decides who owns the model — and only the model and the effort.** Every other
@@ -479,6 +482,14 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   reopens it; "Open as tab" is the same thread in the dock.
 - **⌘K's root page never asks the server**; searching is a destination owning its own query,
   debounce and abort. Rows are data, not JSX, and cmdk's own filter is off.
+- **A thread's flags are tags, not booleans** (`thread_tags`, `docs/thread-tags.md`): one
+  vocabulary — builtins the server ships beside the person's custom tags, each with a title, a
+  description and an icon. `deleted`/`hidden`/`closed` are **derived** from the row's
+  timestamps (`deleted_at`/`hidden_at`/`closed_at`), never stored; `done`, `signal`, `github`
+  and `bugsnag` are stored builtins. Assignments live in `sessions.tag_ids`; `closed` stops
+  the process and leaves the open lists without trashing (sending reopens). Signals tag
+  their threads (`signal` + the subject's source) automatically; a board task entering done
+  tags its threads `done`.
 - Device-local state lives in tiny stores (`lib/drafts.ts`, `lib/view-options.ts`,
   `lib/keybindings.ts`) — how a transcript is drawn is the reader's property, not the
   conversation's. **A pin is not one of them**: it is a fact about the thread

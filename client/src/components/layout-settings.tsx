@@ -108,7 +108,7 @@ import { Button } from "@/components/ui/button"
 import { ComposerRunEffect, SCREEN_RUN_EFFECTS } from "@/components/composer/run-effect"
 import { Empty } from "@/components/empty"
 import { STREAM_SPEEDS } from "@/lib/stream-pace"
-import { BATCH_BURSTS, GAP_MINS } from "@/lib/tool-batches"
+import { BATCH_BURSTS } from "@/lib/tool-batches"
 import { Switch } from "@/components/ui/switch"
 import { ChoiceTiles, Group, Row, Segmented, Toolbar } from "@/components/settings/primitives"
 import { cn } from "@/lib/utils"
@@ -245,7 +245,7 @@ const STREAM_EFFECT_LIST: { id: LayoutOptions["streamEffect"]; label: string }[]
 
 const STREAM_EFFECT_COPY: Record<LayoutOptions["streamEffect"], string> = {
   sweep: "The newest words arrive soft and blurred, and sharpen as the edge moves past them.",
-  fade: "The newest words fade in, with no blur.",
+  fade: "Each word fades in as it arrives, with a caret after the newest. The default.",
   typewriter: "Words land at full strength, with a blinking caret after the newest one.",
   shimmer: "A light glint runs across the newest words while the agent writes.",
   rise: "Each new word slides up into place from just below the line.",
@@ -447,8 +447,15 @@ const TRANSCRIPT_GROUPS: Omit<Category, "scope">[] = [
         icon: Wrench,
         title: "Group the agent's steps",
         description:
-          "Fold consecutive tool calls into one expandable group, so a run of calls reads as one line you can open. Prose and thinking end a group: a row that says something, or reasons something out, stands where it arrived.",
+          "Fold consecutive tool calls into one expandable group, so a run of calls reads as one line you can open. The thinking around the calls is part of the group from the moment it starts; the answer always stands outside.",
         children: [
+          {
+            key: "groupNotes",
+            icon: MessageSquareText,
+            title: "Notes inside groups",
+            description:
+              "A sentence the agent writes between two calls stays in their group, in its place. Off, every note ends the group and the next call starts another.",
+          },
           {
             key: "openRunningGroup",
             icon: Wrench,
@@ -479,16 +486,6 @@ const TRANSCRIPT_GROUPS: Omit<Category, "scope">[] = [
         description:
           "Calls from an agent that does not name the request they came from count as parallel when they start this close together. Our own agent names it, so this never applies to it.",
         options: BATCH_BURSTS.map((entry) => ({ value: entry.id, label: entry.label })),
-      },
-      {
-        key: "gapMin",
-        icon: Clock,
-        title: "Show waits between steps",
-        description: (options) =>
-          `How long the agent sat between one step settling and the next starting — mostly the model answering. ${
-            (GAP_MINS.find((entry) => entry.id === options.gapMin) ?? GAP_MINS[0]).description
-          }`,
-        options: GAP_MINS.map((entry) => ({ value: entry.id, label: entry.label })),
       },
     ],
   },
@@ -958,12 +955,13 @@ const INTERFACE_GROUPS: Category[] = [
         key: "sidebarFilter",
         icon: ListFilter,
         title: "Show",
-        description: "Filter the list by status or Trash. Unread is a finished turn you have not looked at yet.",
+        description: "Filter the list by status, Closed, or Trash. Unread is a finished turn you have not looked at yet.",
         options: [
           { value: "all", label: "All" },
           { value: "running", label: "Running" },
           { value: "waiting", label: "Needs you" },
           { value: "unread", label: "Unread" },
+          { value: "closed", label: "Closed" },
           { value: "trash", label: "Trash" },
         ],
         children: [

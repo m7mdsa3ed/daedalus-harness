@@ -1,11 +1,11 @@
 <!doctype html>
-<!-- Static composer strip prototypes. -->
+<!-- The prototype gallery: one section per set of static variants. -->
 <html lang="en" class="dark">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="icon" href="/logo.svg" type="image/svg+xml" />
-<title>Composer strip prototypes</title>
+<title>Thread prototypes</title>
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
 <link rel="stylesheet" href="./shared.css" />
 <style>
@@ -25,12 +25,39 @@
   .cardlink p { margin:0;font-size:12.5px;color:var(--muted-foreground);text-wrap:pretty; }
   .sketch { display:flex;align-items:center;gap:4px;height:46px;margin-top:2px;padding:6px;border-radius:8px;background:var(--muted);border:1px solid var(--sidebar-border); }
   .sketch span { height:9px;border-radius:5px;background:color-mix(in oklab,var(--foreground) 20%,transparent); }.sketch .wide { width:42%; }.sketch .mid { width:25%; }.sketch .short { width:14%; }.sketch .pill { height:17px;border-radius:99px;background:color-mix(in oklab,var(--primary) 25%,transparent); }
+  h1.set { margin:0;font-size:17px;font-weight:600;letter-spacing:-.01em; }
+  section + section { margin-top:44px;padding-top:32px;border-top:1px solid var(--sidebar-border); }
+  .sketch .dot { width:9px;border-radius:50%;background:var(--green); }.sketch .tall { height:30px;border-radius:7px; }.sketch .edge { width:6px;height:26px;border-radius:3px; }.sketch .rule { width:2px;height:30px;border-radius:1px; }.sketch.center { justify-content:center; }.sketch .dark { height:20px;border-radius:99px;background:color-mix(in oklab,var(--foreground) 62%,transparent); }
   .recommend { margin-top:24px;padding:12px 14px;border-radius:10px;background:var(--muted);color:var(--muted-foreground);font-size:12px; }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="title"><span class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/></svg></span><h1>Composer strip prototypes</h1></div>
+  <div class="title"><span class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/></svg></span><h1>Thread prototypes</h1></div>
+
+  <section>
+  <h1 class="set">Thread redesign: turns, subagents, workflows, background runs, composer and panels</h1>
+  <p class="lede">Directions for the whole thread, each built around one morph. Every prototype plays the same fourteen beats: a message is typed (with an attachment and a classification) and sent, a thought streams, steps run, a plan and an edit arrive with prose while a second message is steered into the turn, a command asks permission and its output streams and fails, two workers go out (a subagent and an ask of another pair), a workflow run fans out and retries a step, the turn ends while the run is parked on an approval with a message queued, the run works on in the background and settles, and the queued message becomes the next turn.</p>
+  <p class="hint">Step with <kbd>&larr;</kbd> <kbd>&rarr;</kbd> or press <kbd>space</kbd> to play. <kbd>s</kbd> switches how arriving text is drawn (fade, blur, rise, type) and replays the beat. <kbd>e</kbd> walks the thread's states (opening, reconnecting, retrying, held, a failed turn, an agent that will not start, archived), <kbd>p</kbd> pauses the run, <kbd>f</kbd> makes its last step fail, <kbd>r</kbd> resets, <kbd>d</kbd> flips light/dark. In the composer: the model pill opens the thread's settings (a pick is staged, then applied, and said in the transcript), the readings on the right open the Changes, Agents, Details and Trace panels, and Queue / Steer appear when you type into a running turn. Send, Allow and Approve move the story. The morphs use the View Transitions API; a browser without it, or with reduced motion on, draws the same states without them.</p>
+  <div class="grid">
+    <a class="cardlink" href="./t1-capsule.html"><div class="top"><span class="no">T1</span><h2>Capsule</h2></div><p class="tagline">One shape, three sizes</p><p>Everything is a pill that grows into a card. A finished step shrinks into its mark on a trail, a worker opens into its brief and report, a run into a board whose segments become its steps. Past its turn the run docks on the composer. Closest to today's rows.</p><div class="sketch"><span class="pill mid"></span><span class="pill short"></span><span class="wide tall"></span></div></a>
+    <a class="cardlink" href="./t2-deck.html"><div class="top"><span class="no">T2</span><h2>Deck</h2></div><p class="tagline">Most spatial</p><p>Everything is a card. Steps square up into a stack as they finish, workers fan out while live, each phase is a deck, and a past turn squares up into a spine. Past its turn the run is tucked behind the composer like a wallet.</p><div class="sketch"><span class="edge"></span><span class="wide tall"></span><span class="edge"></span><span class="edge"></span></div></a>
+    <a class="cardlink" href="./t3-braid.html"><div class="top"><span class="no">T3</span><h2>Braid</h2></div><p class="tagline">No cards at all</p><p>The turn is a line down the margin: a step is a mark on it, prose runs beside it, and a worker is a lane that leaves it and folds back in. Parallel steps run side by side and join, so the run's shape is the drawing. A tether in the composer's foot keeps an open lane in reach.</p><div class="sketch"><span class="rule"></span><span class="dot"></span><span class="rule"></span><span class="wide"></span><span class="mid"></span></div></a>
+    <a class="cardlink" href="./t4-island.html"><div class="top"><span class="no">T4</span><h2>Island</h2></div><p class="tagline">Quietest transcript</p><p>The transcript keeps the conversation and one-line receipts. Everything live is a single dark surface over the composer that sizes itself: a pill while things work, a card for a thought, a diff or a command's output, an alert when it needs you. Done, each mark flies home to its receipt.</p><div class="sketch center"><span class="dark mid"></span></div></a>
+    <a class="cardlink" href="./t5-reel.html"><div class="top"><span class="no">T5</span><h2>Reel</h2></div><p class="tagline">One turn at a time</p><p>One turn is on stage and the others are chips on a rail that trade places with it. The work stands beside the conversation while the turn is live and folds to a strip of marks when it settles. The furthest from a scrolling transcript.</p><div class="sketch"><span class="pill short"></span><span class="pill short"></span><span class="wide tall"></span><span class="mid tall"></span></div></a>
+    <a class="cardlink" href="./t6-pulse.html"><div class="top"><span class="no">T6</span><h2>Pulse</h2></div><p class="tagline">Reads straight through</p><p>A turn's work is one tape of marks under the ask, a mark per step in the order it happened, and under it only the one thing in hand. Done, it shrinks into its mark; press a mark to open it. Past its turn the pulse rides the composer.</p><div class="sketch"><span class="short"></span><span class="short"></span><span class="short"></span><span class="pill short"></span><span class="wide"></span></div></a>
+    <a class="cardlink" href="./t7-workbench.html"><div class="top"><span class="no">T7</span><h2>Workbench</h2></div><p class="tagline">Two halves</p><p>The conversation on one side, the thing being worked on on the other. The bench changes shape with the work (a thought, a diff, a terminal, a worker, the run's board) and the four panels are its other tabs. On a phone it is a bar on the composer that opens into a sheet.</p><div class="sketch"><span class="mid tall"></span><span class="wide tall"></span></div></a>
+    <a class="cardlink" href="./t8-ledger.html"><div class="top"><span class="no">T8</span><h2>Ledger</h2></div><p class="tagline">Densest</p><p>The thread is a ledger: everything a turn does is one aligned row, with workers and run steps indented under their parent. The row in hand is tall and collapses into its line when it settles; a settled group folds into one summary row; a past turn into a totals row. Past its turn the run's row pins to the composer.</p><div class="sketch"><span class="short"></span><span class="wide"></span><span class="short"></span></div></a>
+    <a class="cardlink" href="./t9-focus.html"><div class="top"><span class="no">T9</span><h2>Focus</h2></div><p class="tagline">Depth of field</p><p>Exactly one block of work is in focus at full size; everything before it recedes into a dim strip of one-line slides, and picking a slide brings it into focus instead. Prose is never dimmed. Past its turn the focus frame moves onto the composer and keeps showing the run.</p><div class="sketch"><span class="short"></span><span class="short"></span><span class="wide tall"></span></div></a>
+    <a class="cardlink" href="./t10-roundtable.html"><div class="top"><span class="no">T10</span><h2>Roundtable</h2></div><p class="tagline">A group conversation</p><p>The agent, each worker and the run are participants with an avatar, and what they do arrives as their own attributed messages. A presence bar over the composer shows who is in the room; an avatar travels between the bar while live and its message when done.</p><div class="sketch"><span class="dot"></span><span class="mid"></span><span class="dot"></span><span class="wide"></span></div></a>
+    <a class="cardlink" href="./t11-mosaic.html"><div class="top"><span class="no">T11</span><h2>Mosaic</h2></div><p class="tagline">Attention as size</p><p>A turn's work is a bento grid under its ask: the tile in hand is large and shows its content, settled tiles are small marks, and the grid re-packs as tiles change size. Settled, the mosaic collapses into one strip of marks; past its turn the run's tile docks on the composer.</p><div class="sketch"><span class="mid tall"></span><span class="pill"></span><span class="pill"></span><span class="pill"></span></div></a>
+  </div>
+  <p class="hint" style="margin-top:18px"><a href="./parity.html" style="color:inherit"><b>Feature parity checklist</b></a>: every feature of the current thread view, and whether the prototypes draw it.</p>
+  <p class="recommend"><b>Starting recommendation:</b> T1 if the change should stay close to today's transcript, T4 or T6 if live work should stop pushing the conversation off screen, T3 if the shape of the work (what is parallel, what joined) is the thing to show, T7 if the thread should feel like a tool rather than a chat. T8 if the reader wants to see exactly what happened, T9 or T11 if attention should follow the work. T2 is the most expressive and the most motion; T5 and T10 change how a thread is read, not only how it is drawn.</p>
+  </section>
+
+  <section>
+  <h1 class="set">Composer strip</h1>
   <p class="lede">Three ways to surface transient composer items. Each prototype uses the same sample files, prompt history, and project command so the selector treatment is the only variable.</p>
   <p class="hint">Click a selector inside a prototype to switch its content. Press <kbd>d</kbd> to flip light/dark.</p>
   <div class="grid">
@@ -39,6 +66,7 @@
     <a class="cardlink" href="./c7-item-chips.html"><div class="top"><span class="no">C7</span><h2>Summary chips</h2></div><p class="tagline">Quieter chrome</p><p>Names and counts combine into small pills, reducing the feeling of a traditional tab bar while keeping destinations readable.</p><div class="sketch"><span class="pill wide"></span><span class="pill mid"></span><span class="pill short"></span></div></a>
   </div>
   <p class="recommend"><b>Starting recommendation:</b> C5 for clarity, C6 if narrow-panel density is the priority, or C7 if the strip should visually recede.</p>
+  </section>
 </div>
 <script>document.addEventListener("keydown",(event)=>{if(event.key==="d"&&!event.metaKey&&!event.ctrlKey)document.documentElement.classList.toggle("dark")})</script>
 </body>

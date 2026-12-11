@@ -1,0 +1,135 @@
+<!doctype html>
+<!-- T7 — Workbench. The conversation on one side; the thing being worked on, on the other. -->
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/logo.svg" type="image/svg+xml" />
+<title>T7 — Workbench</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="./transcript.css" />
+<link rel="stylesheet" href="./stage.css" />
+<link rel="stylesheet" href="./thread.css" />
+<link rel="stylesheet" href="./kit-rows.css" />
+<link rel="stylesheet" href="./kit-composer.css" />
+<link rel="stylesheet" href="./kit-chrome.css" />
+<style>
+  /* Two halves of one thread. The transcript is the conversation, with a line
+     of marks wherever work happened; the workbench beside it holds the thing
+     itself — the thought, the diff, the terminal, the worker, the run's board —
+     and changes shape as the work does. The four panels are its other tabs, so
+     nothing about the thread opens anywhere else. */
+  .panel { --side-w: min(46%, 520px); }
+  .wb-ref { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 26px; margin: 3px -6px; padding: 0 6px; border-radius: 7px; cursor: pointer; font-size: 12px; color: var(--muted-foreground); }
+  .wb-ref:hover { background: var(--hover); }
+  .wb-ref .sum { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wb-ref .t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--foreground); font-weight: 500; }
+  .wb-ref .go { width: 13px; height: 13px; opacity: 0.6; }
+
+  .wb { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border-radius: 14px; background: var(--surface); border: 1px solid var(--border-60); }
+  .wb header { display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 8px; border-bottom: 1px solid var(--border-60); }
+  .wb-body { display: grid; align-content: start; gap: 10px; min-height: 0; padding: 10px 12px 12px; overflow-y: auto; }
+  .wb-body > * { min-width: 0; }
+  .wb-art { display: grid; gap: 9px; min-width: 0; padding: 10px 12px; border-radius: 12px; background: var(--card); border: 1px solid color-mix(in oklab, var(--s) 34%, var(--border-60)); }
+  .wb-art > * { min-width: 0; }
+  .wb-line { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 22px; }
+  .wb-line .t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; }
+  .wb-line .tail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted-foreground); }
+  .wb-board { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 6px; }
+  .wb-ph { display: grid; align-content: start; gap: 4px; min-width: 0; padding: 6px; border-radius: 9px; background: var(--surface-2); }
+  .wb-ph .nm { display: flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-foreground); }
+  .wb-ph .nm i { width: 6px; height: 6px; border-radius: 50%; background: var(--s); }
+  .wb-st { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: center; gap: 1px 6px; padding: 4px 6px; border-radius: 7px; background: var(--card); font-size: 12px; }
+  .wb-st span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wb-st .ax-now { grid-column: 2; color: var(--muted-foreground); }
+  .wb-st .ax-gate { grid-column: 1 / -1; margin-top: 3px; }
+  .wb-plan { padding: 8px 10px; border-radius: 10px; background: var(--surface-2); }
+  /* On a narrow panel the workbench is a bar on the composer that opens into a sheet. */
+  .wb-bar { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0 12px; padding: 7px 11px; cursor: pointer; border-radius: 13px 13px 0 0; background: var(--surface); border: 1px solid color-mix(in oklab, var(--s) 34%, var(--border)); border-bottom: 0; font-size: 12px; }
+  .wb-bar .t { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wb-bar .chev { transform: rotate(-90deg); color: var(--muted-foreground); }
+</style>
+</head>
+<body>
+<div class="app"><aside class="sidebar" data-sidebar></aside><main class="main"><div data-tabs></div><div class="panel"><div class="tv"><div class="tv-scroll"><div class="col" data-flow></div></div><div data-dock></div></div></div></main></div>
+<script src="./shared-transcript.js"></script><script src="./shared-stage.js"></script><script src="./shared-thread.js"></script><script src="./kit-rows.js"></script><script src="./kit-composer.js"></script><script src="./kit-chrome.js"></script>
+<script>
+  TH.page("Journal compaction")
+  const tone = (run) => (run.status === "completed" ? "done" : run.status)
+  const TABS = [["now", "Now"], ["changes", "Changes"], ["agents", "Agents"], ["details", "Details"], ["trace", "Trace"]]
+  /* Where there is no room for two halves, the bench is a sheet the reader opens. */
+  const narrow = () => document.querySelector(".panel").clientWidth < 860
+
+  /* ── What is on the bench ── */
+  const eventArt = (e, h) => `<div class="wb-art" data-s="${e.state}" style="${h.vt("art", "morph")}">${h.step(e)}${h.hasBody(e) ? h.body(e) : `<p class="ax-text ax-dim">${h.esc(h.label(e))}: ${h.esc(e.meta || "")}</p>`}</div>`
+  const workersArt = (s, h) => `<div class="wb-art" data-s="running" style="${h.vt("art", "morph")}">${s.agents.map((a) => `
+    <div><div class="wb-line">${h.mark(a.state)}<span class="t">${a.title}</span>${h.ask(a)}<span class="tail">${a.kind}</span><span class="ax-clock">${a.clock}</span></div>
+    ${h.acts(a.acts.slice(-3), a.state === "running")}${a.state === "running" ? "" : `<p class="ax-text" style="margin-top:4px">${h.md(a.report)}</p>`}</div>`).join("")}</div>`
+  const runArt = (s, h) => {
+    const run = s.run
+    return `
+      <div class="wb-art" data-s="${tone(run)}" style="${h.vt("art", "morph")}">
+        <div class="wb-line">${h.mark(tone(run))}<span class="t">${run.name}</span>${h.badge(tone(run), run.word)}<span class="tail">${h.esc(run.headline)}</span><span class="ax-clock">${run.done}/${run.total} · ${run.clock}</span></div>
+        <div class="wb-board">${run.phases.map((p) => `
+          <div class="wb-ph" data-s="${p.state}"><span class="nm"><i></i>${p.name}</span>${p.steps.map((x) => `
+            <div class="wb-st" data-s="${x.state}">${h.mark(x.state)}<span>${x.name}</span>${x.now ? `<span class="ax-now${x.state === "running" ? " shimmer" : ""}">${h.esc(x.now)}</span>` : ""}${x.gate ? h.gate(x.gate) : ""}</div>`).join("")}</div>`).join("")}</div>
+        ${h.budgets(run)}
+        ${run.settled ? "" : `<div class="wb-line"><span class="tail">${s.background ? "Working past the turn that launched it" : "Launched by this turn"}</span><button class="ax-btn quiet" data-act="pause">${s.paused ? TH.I.play + "Resume" : TH.I.pause + "Pause"}</button><button class="ax-btn">${TH.I.open}Open run</button></div>`}
+      </div>`
+  }
+  /* What is in hand, unless the reader put something else on the bench. */
+  const now = (s, h) => {
+    const latest = s.turns[s.turns.length - 1]
+    const all = s.turns.flatMap((t) => t.work)
+    const picked = h.ui("art", "")
+    const e = all.find((x) => x.id === picked) || (picked ? null : latest.cur)
+    const out = s.agents.some((a) => a.state === "running")
+    const art = e ? eventArt(e, h)
+      : picked === "workers" || (!picked && out) ? workersArt(s, h)
+      : s.run && (picked === "run" || !picked) ? runArt(s, h)
+      : all.filter((x) => h.hasBody(x) && x.state !== "running").length ? eventArt(all.filter((x) => h.hasBody(x) && x.state !== "running").pop(), h)
+      : `<div class="wb-art" style="${h.vt("art", "morph")}"><p class="pn-empty">Nothing on the bench yet. Whatever the agent works on shows up here.</p></div>`
+    return `${art}${latest.plan ? `<div class="wb-plan"><span class="ax-lab">Plan ${h.planCount(latest)}</span>${h.plan(latest)}</div>` : ""}${picked ? `<div><button class="ax-btn quiet" data-ui="art=">Back to what is in hand</button></div>` : ""}`
+  }
+  const title = (s, h) => {
+    const latest = s.turns[s.turns.length - 1]
+    return latest.cur ? h.label(latest.cur) : s.run && !s.run.settled ? `${s.run.name}: ${s.run.headline}` : s.agents.some((a) => a.state === "running") ? "2 workers out" : "Workbench"
+  }
+
+  const bench = (s, h) => {
+    const tab = h.ui("panel", "") || "now"
+    return `
+      <section class="wb">
+        <header><div class="pn-tabs" role="tablist">${TABS.map(([id, label]) => `<button role="tab" data-ui="panel=${id === "now" ? "" : id}" aria-selected="${id === tab}"${id === tab && id !== "now" ? ` style="${h.vt("ind-" + id, "morph")}"` : ""}>${label}</button>`).join("")}</div>${narrow() ? `<button class="pn-x" data-ui="wb=" aria-label="Close workbench">${TH.I.x}</button>` : ""}</header>
+        <div class="wb-body">${tab === "now" ? now(s, h) : h.panelBody(s, tab)}</div>
+      </section>`
+  }
+
+  /* ── The transcript's side of it: a line of marks where work happened ── */
+  const ref = (inner, target) => `<div class="wb-ref" data-ui="${target}" title="Put this on the workbench">${inner}${TH.I.open.replace("<svg", '<svg class="go"')}</div>`
+
+  TH.mount({
+    title: "T7 Workbench",
+    caption: "the conversation on one side, the thing being worked on on the other: the bench changes shape with the work (thought, diff, terminal, worker, board), and the four panels are its other tabs",
+    panels: "own",
+    keep: ["wb"],
+    flow: (s, h) => h.thread(s, {
+      work: (blk) => ref(`${h.chips(blk.events)}<span class="sum">${h.summary(blk.events)}</span>`, `art=${(blk.events.filter((e) => h.hasBody(e)).pop() || blk.events[blk.events.length - 1]).id}`),
+      workers: () => ref(`${TH.I.users.replace("<svg", '<svg style="width:14px;height:14px"')}<span class="t">2 workers</span><span class="sum">${s.agents.map((a) => a.title).join(", ")}</span>`, "art=workers"),
+      run: () => ref(`${h.mark(tone(s.run))}<span class="t">${s.run.name}</span>${h.segs(s.run, true)}<span class="sum">${h.esc(s.run.headline)}</span>`, "art=run"),
+      live: (t) => h.working(t),
+    }),
+    /* Wide: the bench is always there. Narrow: it is there once it is opened,
+       or once a panel is asked for. */
+    side: (s, h) => (!narrow() || h.ui("wb", "") === "1" || h.ui("panel", "") ? bench(s, h) : ""),
+    above: (s, h) => {
+      if (!narrow() || h.ui("wb", "") === "1" || h.ui("panel", "")) return ""
+      /* Closed, the bar still carries the one thing that cannot wait: an answer. */
+      const cur = s.live && !s.tail ? s.live.cur : null
+      const needs = (cur && cur.state === "awaiting") || (s.run && s.run.gate)
+      return `<div class="wb-bar" data-ui="wb=1" data-s="${needs ? "awaiting" : s.turnActive || s.background ? "running" : "done"}">${TH.I.flow.replace("<svg", '<svg style="width:14px;height:14px"')}<span class="t">${h.esc(title(s, h))}</span>${needs ? `<button class="ax-btn solid" data-act="approve">${cur && cur.state === "awaiting" ? "Allow" : "Approve"}</button>` : ""}${TH.I.chev}</div>`
+    },
+  })
+</script>
+</body>
+</html>

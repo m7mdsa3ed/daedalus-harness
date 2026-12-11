@@ -25,6 +25,7 @@ import {
   AppWindowIcon,
   BotIcon,
   CheckIcon,
+  Archive,
   CopyIcon,
   DownloadIcon,
   FolderIcon,
@@ -150,17 +151,18 @@ function ProjectOverview({ project, actions }: { project: Project; actions: Acti
 
   /* The live half. Steps and unsent drafts are excluded exactly as they are
      everywhere else (`isListed`) — the one is reached from its parent's
-     transcript and the other does not exist yet — and the trashed ones are
-     counted but not listed: Trash is the sidebar's tier. */
-  const { threads, trashed, running, waiting } = React.useMemo(() => {
+     transcript and the other does not exist yet — and the trashed and closed
+     ones are counted but not listed: both are the sidebar's tiers. */
+  const { threads, trashed, closed, running, waiting } = React.useMemo(() => {
     const mine = sessions.filter(isListed).filter((s) => s.projectId === project.id)
     const threads = mine
-      .filter((s) => !s.deletedAt)
+      .filter((s) => !s.deletedAt && !s.closedAt)
       .sort((a, b) => activityAt(b) - activityAt(a))
     const statusOf = (s: SessionMeta) => statuses.get(s.id) ?? "idle"
     return {
       threads,
       trashed: mine.filter((s) => !!s.deletedAt).length,
+      closed: mine.filter((s) => !!s.closedAt && !s.deletedAt).length,
       running: threads.filter((s) => statusOf(s) === "running").length,
       waiting: threads.filter((s) => statusOf(s) === "waiting").length,
     }
@@ -210,7 +212,9 @@ function ProjectOverview({ project, actions }: { project: Project; actions: Acti
                     ? `${waiting} waiting on you`
                     : trashed > 0
                       ? `${trashed} in trash`
-                      : "none running",
+                      : closed > 0
+                        ? `${closed} closed`
+                        : "none running",
             },
             {
               label: "Turns",
@@ -260,6 +264,7 @@ function ProjectOverview({ project, actions }: { project: Project; actions: Acti
           <ThreadsCard
             threads={threads}
             trashed={trashed}
+            closed={closed}
             statuses={statuses}
             actions={actions}
             onOpen={(id) => navigateTo(threadPath(id), { pick: true })}
@@ -556,6 +561,7 @@ function ActivityStrip({ stats }: { stats: ProjectStats | null }) {
 function ThreadsCard({
   threads,
   trashed,
+  closed,
   statuses,
   actions,
   onOpen,
@@ -563,6 +569,7 @@ function ThreadsCard({
 }: {
   threads: SessionMeta[]
   trashed: number
+  closed: number
   statuses: ReadonlyMap<string, ThreadActivity>
   actions: Actions
   onOpen: (id: string) => void
@@ -719,7 +726,7 @@ function ThreadsCard({
           {w.after > 0 && <li aria-hidden style={{ height: w.after }} />}
         </ul>
       )}
-      {(threads.length > THREAD_PAGE || trashed > 0) && (
+      {(threads.length > THREAD_PAGE || trashed > 0 || closed > 0) && (
         <footer className="flex items-center justify-between gap-2 py-2 text-xs text-muted-foreground">
           {threads.length > THREAD_PAGE ? (
             <Button type="button" variant="link" size="xs" className="h-auto px-0" onClick={() => setAll((v) => !v)}>
@@ -731,6 +738,11 @@ function ThreadsCard({
           {trashed > 0 && (
             <span className="flex items-center gap-1">
               <Trash2 aria-hidden className="size-3" /> {trashed} in trash
+            </span>
+          )}
+          {closed > 0 && (
+            <span className="flex items-center gap-1">
+              <Archive aria-hidden className="size-3" /> {closed} closed
             </span>
           )}
         </footer>

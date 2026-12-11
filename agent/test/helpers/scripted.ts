@@ -12,6 +12,7 @@ import {
   type PausedNotification,
   type RetryNotification,
 } from "../../src/hold.js";
+import { BACKGROUND_NOTIFICATION, type BackgroundNotification } from "../../src/background.js";
 import { connectLocal } from "../../src/local.js";
 import type { UpdateParams } from "../../src/types.js";
 
@@ -49,7 +50,11 @@ export function testEnv(overrides: Partial<AgentEnv> = {}): AgentEnv {
        what the agent has — which is what the subagent tests exercise. */
     subagents: "local",
     goalMaxIterations: 25,
-    maxSteps: 100,
+    /* The runtime's own defaults; tools.test.ts shortens the wait. */
+    backgroundShell: true,
+    backgroundAfterMs: 10_000,
+    backgroundMinMs: 1_000,
+    backgroundMaxMs: 600_000,
     modelPromptsFile: null,
     home: mkdtempSync(join(tmpdir(), "daedalus-agent-test-")),
     ...overrides,
@@ -142,6 +147,9 @@ export interface Harness {
   /** `_daedalus/session/retry` — a failed attempt the runtime is retrying on
       its own, `attempt: null` being the take-back. */
   retries: RetryNotification[];
+  /** `_daedalus/session/background_shell` — the running count of backgrounded
+      shell jobs, and a notice for one that ended between turns. */
+  background: BackgroundNotification[];
   permissionRequests: acp.RequestPermissionRequest[];
   elicitations: acp.CreateElicitationRequest[];
   answerPermission: (optionId: string) => void;
@@ -172,6 +180,7 @@ export function makeClient(options: ClientOptions = {}): { app: acp.ClientApp; h
     updates: [],
     holds: [],
     retries: [],
+    background: [],
     permissionRequests: [],
     elicitations: [],
     answerPermission: () => {},
@@ -217,6 +226,13 @@ export function makeClient(options: ClientOptions = {}): { app: acp.ClientApp; h
       (params: unknown) => params as RetryNotification,
       ({ params }) => {
         harness.retries.push(params);
+      },
+    )
+    .onNotification(
+      BACKGROUND_NOTIFICATION,
+      (params: unknown) => params as BackgroundNotification,
+      ({ params }) => {
+        harness.background.push(params);
       },
     )
     .onRequest("session/request_permission", ({ params }) => {

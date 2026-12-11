@@ -49,7 +49,9 @@ const STEP_TIMEOUT_MS = 120_000;
 export type HelperTool = {
   description: string;
   inputSchema: Record<string, unknown>;
-  execute: (input: never, opts: { abortSignal?: AbortSignal }) => Promise<unknown> | unknown;
+  /** `callClient` runs a request in the app the person has open and answers what
+      it returned; it throws with the app's error. Present on a turn with a client. */
+  execute: (input: never, opts: { abortSignal?: AbortSignal; callClient?: (request: unknown) => Promise<unknown> }) => Promise<unknown> | unknown;
   /** This call waits for a person before it runs: the sentence they are asked
       to approve, or null when this input needs no one. */
   needsApproval?: (input: never) => string | null;
@@ -58,6 +60,10 @@ export type HelperTool = {
 /** A call a person must approve. The turn waits on the answer; a denial is the
     tool's answer to the model, never the turn's end. */
 export type ApprovalRequest = { toolCallId: string; toolName: string; input: unknown; title: string };
+
+/** A request for the client to run, on a tool call's behalf. */
+export type ClientCallRequest = { toolCallId: string; toolName: string; request: unknown };
+export type ClientCallResult = { ok: true; result: unknown } | { ok: false; error: string };
 
 /** What a declined call answers the model. */
 export const DECLINED = { declined: true, message: "The user declined this operation. Do not retry it unless they ask again." };
@@ -81,6 +87,8 @@ export type HelperTurnInput = {
   /** Asks a person about a call whose tool `needsApproval`. Absent, such a call
       is declined: nobody is there to say yes. */
   approve?: (request: ApprovalRequest) => Promise<boolean>;
+  /** Runs a request in the app (`HelperTool.execute`'s `callClient`). */
+  callClient?: (request: ClientCallRequest) => Promise<ClientCallResult>;
 };
 
 export type HelperTurnEnd =
@@ -141,6 +149,7 @@ function describe(error: unknown, label: string): string {
 function toolSet(
   tools: Record<string, HelperTool> | undefined,
   approve: HelperTurnInput["approve"],
+  callClient: HelperTurnInput["callClient"],
 ): ToolSet | undefined {
   if (!tools || Object.keys(tools).length === 0) return undefined;
   const out: ToolSet = {};
@@ -154,7 +163,14 @@ function toolSet(
           const approved = approve ? await approve({ toolCallId: opts.toolCallId, toolName: name, input, title }) : false;
           if (!approved) return DECLINED;
         }
-        return t.execute(input as never, { abortSignal: opts.abortSignal });
+        const client = callClient
+          ? async (request: unknown) => {
+              const answer = await callClient({ toolCallId: opts.toolCallId, toolName: name, request });
+              if (!answer.ok) throw new Error(answer.error);
+              return answer.result;
+            }
+          : undefined;
+        return t.execute(input as never, { abortSignal: opts.abortSignal, ...(client ? { callClient: client } : {}) });
       },
     });
   }
@@ -175,7 +191,7 @@ function toolSet(
  */
 export async function streamHelperTurn(input: HelperTurnInput, onChunk: (chunk: UIMessageChunk) => void, repair = false): Promise<HelperTurnEnd> {
   const model = providerModel(input.profile, input.model, input.label);
-  const tools = toolSet(input.tools, input.approve);
+  const tools = toolSet(input.tools, input.approve, input.callClient);
   let messages;
   try {
     messages = await convertToModelMessages(input.messages, { ignoreIncompleteToolCalls: true });

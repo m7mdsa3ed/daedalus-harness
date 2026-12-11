@@ -274,7 +274,7 @@ export interface NodeTypesAnswer {
   events: Array<{ name: string; description: string; owner: string; delivery: string; fields?: Array<{ name: string; description: string }> }>
 }
 
-export type SignalTemplateCategory = "code" | "agents" | "board" | "ops" | "inbox"
+export type SignalTemplateCategory = "code" | "agents" | "board" | "ops" | "inbox" | "personal"
 
 export interface SignalTemplateInfo {
   slug: string

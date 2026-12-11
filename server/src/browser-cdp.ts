@@ -28,7 +28,7 @@ import { WebSocket } from "ws";
 
 import { onClaimChange, openHostChannel, recheckClaims } from "./browser-hosts.js";
 import type { BrowserAgentAction, BrowserAgentActivity, BrowserRect, BrowserTabId } from "./browser-protocol.js";
-import { BrowserError, cdpEndpointFor, countRelay, emitAgentActivity, onBrowserGone, relayInput } from "./browsers.js";
+import { BrowserError, cdpEndpointFor, countRelay, emitAgentActivity, onBrowserGone, relayInput, setAgentViewport } from "./browsers.js";
 
 /** The relay's websocket path prefix: `/cdp/<key>/<sessionId>`. */
 export const CDP_RELAY_PREFIX = "/cdp/";
@@ -83,6 +83,8 @@ interface Relay {
   inputs: Map<number, () => void>;
   /** Tabs this relay drew activity on, and the timer that clears each. */
   activity: Map<BrowserTabId, ReturnType<typeof setTimeout>>;
+  /** Tabs whose viewport this relay has taken for its thread. */
+  claimed: Set<BrowserTabId>;
   /** Counted against the host's `relays` (once the browser is up). */
   counted: boolean;
   closed: boolean;
@@ -122,6 +124,7 @@ export function attachCdpRelay(client: WebSocket, caller: { projectId: string; s
     tabs: new Map(),
     inputs: new Map(),
     activity: new Map(),
+    claimed: new Set(),
     counted: false,
     closed: false,
   };
@@ -298,6 +301,7 @@ function noteActivity(relay: Relay, frame: CdpFrame, tabId: BrowserTabId | undef
   if (!tabId) return;
   const mapped = actionFor(frame);
   if (!mapped) return;
+  claimViewport(relay, frame, tabId);
   const activity: BrowserAgentActivity = { sessionId: relay.sessionId, tabId, action: mapped.action, rect: mapped.rect, at: Date.now() };
   showActivity(relay, tabId, activity);
   const previous = relay.activity.get(tabId);
@@ -313,6 +317,39 @@ function noteActivity(relay: Relay, frame: CdpFrame, tabId: BrowserTabId | undef
     announced.add(relay.sessionId);
     deps.announce(relay.sessionId, relay.projectId, tabId);
   }
+}
+
+/**
+ * The first thing an agent does in a tab sizes it: 16:9 by default, or what its
+ * own `Emulation.setDeviceMetricsOverride` asked for, which this same door hears
+ * and records. The tab then belongs to the agent (`owner.kind === "agent"`)
+ * until a person resizes a panel or presses Reset, so a panel's re-declared
+ * size — every tab switch sends one — no longer lands on top of it.
+ *
+ * The default is claimed **once** per tab, so a later click cannot put 16:9 back
+ * over a size the agent emulated itself — while every emulation it asks for is
+ * recorded as it arrives, which is what keeps the panel's reading honest. A
+ * desktop app's browser is skipped, as its tabs are the panel's own views.
+ */
+function claimViewport(relay: Relay, frame: CdpFrame, tabId: BrowserTabId): void {
+  if (relay.upstream?.kind === "desktop") return;
+  const emulated = frame.method === "Emulation.setDeviceMetricsOverride" ? emulatedSize(frame.params) : null;
+  if (!emulated && relay.claimed.has(tabId)) return;
+  relay.claimed.add(tabId);
+  void setAgentViewport(relay.projectId, tabId, relay.sessionId, emulated ?? undefined).catch((error: unknown) =>
+    console.warn(`[browser ${relay.projectId}] agent viewport:`, error instanceof Error ? error.message : error),
+  );
+}
+
+/** `Emulation.setDeviceMetricsOverride`'s size, or null when the frame is not
+    one this can read (puppeteer's own mobile emulation sets `mobile` too, and
+    a zero width means "do not override"). */
+function emulatedSize(params: CdpFrame["params"]): { width: number; height: number; dpr: number } | null {
+  const width = Number(params?.width);
+  const height = Number(params?.height);
+  if (!(width > 0 && height > 0)) return null;
+  const dpr = Number(params?.deviceScaleFactor);
+  return { width, height, dpr: dpr > 0 ? dpr : 1 };
 }
 
 /** The overlay goes where the browser is: the server Chrome's panel viewers,

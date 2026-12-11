@@ -65,6 +65,19 @@ export async function answerHelperApproval(settings: ServerSettings, id: string,
   })
 }
 
+/** The app's answer to a client call (a transient `data-client-call` part). */
+export async function respondHelperToolCall(
+  settings: ServerSettings,
+  id: string,
+  toolCallId: string,
+  answer: { result: unknown } | { error: string },
+): Promise<void> {
+  await api(settings, `/api/helper-sessions/${encodeURIComponent(id)}/tool-result`, {
+    method: "POST",
+    body: JSON.stringify({ toolCallId, ...answer }),
+  })
+}
+
 export async function cancelHelperTurn(settings: ServerSettings, id: string): Promise<void> {
   await api(settings, `/api/helper-sessions/${encodeURIComponent(id)}/cancel`, { method: "POST" })
 }

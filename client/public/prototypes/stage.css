@@ -1,0 +1,237 @@
+/* ── The stage, for the thread-redesign prototypes (T1-T5) ──
+   Sibling of `transcript.css`, which every T-page loads first: the tokens, the
+   shell and the transcript's own rows are that file's. This one is the engine
+   `shared-stage.js` drives — the state colours and marks, the stage controls,
+   the morph and the stream — and nothing about the story it plays; that is
+   `thread.css`.
+
+   The morph is the View Transitions API: the stage re-renders inside
+   `document.startViewTransition`, and anything that carries a
+   `view-transition-name` is moved and resized from where it was to where it is.
+   In the app that is `motion`'s `layoutId`, which the transcript already ships
+   (`thread-items/rows.tsx`, `step-row.tsx`); the two draw the same thing, and
+   the names are the layout ids a wired version would use. */
+
+:root {
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
+  /* A critically-quick spring with the faintest overshoot: it settles instead of
+     stopping. `linear()` where the browser has it, the emphasized curve where not. */
+  --spring: var(--ease-emphasized);
+  --morph: 520ms;
+  --s-running: var(--green);
+  --s-wait: var(--amber);
+  --s-failed: var(--destructive);
+  --s-done: color-mix(in oklab, var(--foreground) 60%, transparent);
+  --s-pending: color-mix(in oklab, var(--foreground) 28%, transparent);
+  /* Anything that morphs is opaque: the old picture sits under the new one
+     while it fades in, and a see-through surface would show both. */
+  --surface: color-mix(in oklab, var(--muted) 42%, var(--card));
+  --surface-2: color-mix(in oklab, var(--muted) 78%, var(--card));
+}
+
+@supports (animation-timing-function: linear(0, 1)) {
+  :root { --spring: linear(0, 0.006, 0.025 2.8%, 0.101 6.1%, 0.539 18.9%, 0.721 25.3%, 0.849 31.5%, 0.937 38.1%, 0.968 41.8%, 0.991 45.7%, 1.006 50.1%, 1.015 55%, 1.017 63.9%, 1.001); }
+}
+
+/* Everything below adapts to the width of the *panel*, not the window: a
+   thread in a split is narrow on a wide screen, and a phone is just the
+   narrowest panel there is. */
+.panel { container: panel / inline-size; }
+
+/* One colour per state, read as `var(--s)` by whatever wears the attribute. */
+[data-s] { --s: var(--s-pending); }
+[data-s="running"] { --s: var(--s-running); }
+[data-s="retrying"], [data-s="awaiting"], [data-s="paused"], [data-s="held"] { --s: var(--s-wait); }
+[data-s="failed"] { --s: var(--s-failed); }
+[data-s="done"], [data-s="completed"] { --s: var(--s-done); }
+
+/* ── The mark: what a row's state *is*, before a word is read ── */
+.ax-mark { display: grid; place-items: center; width: 16px; height: 16px; flex: 0 0 auto; color: var(--s); }
+.ax-mark svg { width: 13px; height: 13px; }
+.ax-mark[data-s="pending"] svg { width: 14px; height: 14px; }
+.ax-spin {
+  width: 12px; height: 12px; border-radius: 50%;
+  border: 1.6px solid color-mix(in oklab, var(--s) 26%, transparent); border-top-color: var(--s);
+  animation: ax-spin 0.9s linear infinite;
+}
+.ax-mark[data-s="retrying"] svg { animation: ax-spin 1.5s linear infinite; }
+@keyframes ax-spin { to { transform: rotate(360deg); } }
+
+/* A paused run's clocks stand still, and so does everything that moves for it. */
+body[data-paused] .ax-spin,
+body[data-paused] .ax-mark svg,
+body[data-paused] .shimmer { animation-play-state: paused; }
+
+.ax-badge {
+  display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; flex: 0 0 auto;
+  border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap;
+  color: color-mix(in oklab, var(--s) 78%, var(--foreground));
+  background: color-mix(in oklab, var(--s) 14%, transparent);
+}
+
+/* What a worker did, newest last. */
+.ax-acts { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.ax-acts li {
+  position: relative; padding-left: 14px; font: 11.5px/1.7 ui-monospace, "SF Mono", Menlo, monospace;
+  color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ax-acts li::before {
+  content: ""; position: absolute; left: 3px; top: 0.72em; width: 4px; height: 4px; border-radius: 50%;
+  background: color-mix(in oklab, var(--foreground) 30%, transparent);
+}
+.ax-lab {
+  display: block; margin-bottom: 3px; font-size: 10px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase;
+  color: color-mix(in oklab, var(--muted-foreground) 82%, transparent);
+}
+.ax-text { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--foreground); text-wrap: pretty; }
+.ax-text code { font: 11.5px ui-monospace, Menlo, monospace; background: var(--surface-2); padding: 0.1em 0.35em; border-radius: 5px; }
+.ax-dim { color: var(--muted-foreground); }
+.ax-now { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11.5px ui-monospace, Menlo, monospace; }
+.ax-clock { flex: 0 0 auto; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+
+.ax-btn {
+  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; flex: 0 0 auto;
+  border-radius: 7px; font-size: 11.5px; font-weight: 500; white-space: nowrap;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.ax-btn svg { width: 12px; height: 12px; }
+.ax-btn:hover { background: var(--hover); }
+.ax-btn.solid { background: var(--primary); color: var(--primary-foreground); box-shadow: none; }
+.ax-btn.solid:hover { filter: brightness(1.08); }
+.ax-btn.quiet { box-shadow: none; color: var(--muted-foreground); }
+
+/* A transcript row. Named, so a row below a card that grew slides rather than
+   dissolving from where it was to where it is. */
+.ax-row { min-width: 0; }
+
+/* ── The composer: what is typed, what is queued, and its foot ── */
+.ax-foot { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: color-mix(in oklab, var(--shelf) 86%, transparent); }
+.ax-queue { background: color-mix(in oklab, var(--shelf) 86%, transparent); }
+.ax-queue .qrow:first-child { border-top: 0; }
+.q-text { display: inline-block; min-width: 0; }
+.tbox .ph.typed { color: var(--foreground); }
+.tbox .send[data-act] { cursor: pointer; }
+/* The transcript fades out under the stage controls instead of running through them. */
+.tv-scroll {
+  padding-top: 100px; scroll-behavior: auto;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 62px, #000 104px); mask-image: linear-gradient(to bottom, transparent 62px, #000 104px);
+}
+
+/* ── The stream: text that arrives, a word (or a line) after the last ──
+   Four ways to draw the same arrival, switched from the control bar. */
+.sw { animation: sw-fade 280ms var(--ease) both; animation-delay: calc(240ms + var(--i) * 26ms); }
+.sl { display: block; animation: sw-fade 240ms var(--ease) both; animation-delay: calc(260ms + var(--i) * 130ms); }
+.sl[data-still] { animation: none; }
+body[data-stream="blur"] .sw, body[data-stream="blur"] .sl { animation-name: sw-blur; animation-duration: 460ms; }
+body[data-stream="rise"] .sw { display: inline-block; animation-name: sw-rise; animation-duration: 360ms; }
+body[data-stream="rise"] .sl { animation-name: sw-rise; animation-duration: 360ms; }
+body[data-stream="type"] .sw, body[data-stream="type"] .sl { animation-name: sw-fade; animation-duration: 1ms; }
+@keyframes sw-fade { from { opacity: 0; } }
+@keyframes sw-blur { from { opacity: 0; filter: blur(5px); } }
+@keyframes sw-rise { from { opacity: 0; transform: translateY(0.4em); } }
+.ax-caret {
+  display: inline-block; width: 0.48em; height: 1em; margin-left: 2px; vertical-align: -0.16em; border-radius: 2px;
+  background: currentColor; opacity: 0.65; animation: ax-blink 1.05s steps(2, jump-none) infinite;
+}
+@keyframes ax-blink { 50% { opacity: 0; } }
+body[data-paused] .ax-caret { animation-play-state: paused; }
+
+/* ── Stage controls: the same beats on every variant ── */
+.ax-ctl {
+  position: absolute; top: 10px; left: 50%; z-index: 40; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 4px; max-width: calc(100% - 24px);
+  view-transition-name: ax-ctl;
+}
+.ax-ctl .bar {
+  display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 12px; max-width: 100%;
+  background: color-mix(in oklab, var(--card) 96%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 0 0 1px var(--border), 0 6px 20px rgba(0, 0, 0, 0.14);
+}
+.ax-ctl button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 26px; min-width: 26px; padding: 0 7px; border-radius: 8px; font-size: 11.5px; font-weight: 500; color: var(--muted-foreground); white-space: nowrap; }
+.ax-ctl button svg { width: 13px; height: 13px; }
+.ax-ctl button:hover { background: var(--hover); color: var(--foreground); }
+.ax-ctl button[aria-pressed="true"] { background: var(--primary); color: var(--primary-foreground); }
+.ax-ctl .sep { width: 1px; height: 16px; background: var(--border); margin: 0 2px; flex: 0 0 auto; }
+.ax-ctl .beats { display: flex; align-items: center; gap: 1px; padding: 0 4px; }
+.ax-ctl .beats button { min-width: 0; width: 12px; height: 14px; padding: 0; border-radius: 50%; }
+.ax-ctl .beats button::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: color-mix(in oklab, var(--foreground) 26%, transparent); transition: transform 200ms var(--ease), background 200ms var(--ease); }
+.ax-ctl .beats button[data-on="past"]::after { background: color-mix(in oklab, var(--foreground) 62%, transparent); }
+.ax-ctl .beats button[data-on="now"]::after { background: var(--foreground); transform: scale(1.7); }
+.ax-ctl .label { min-width: 150px; padding: 0 6px; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ax-ctl .ax-cap {
+  max-width: 104ch; padding: 3px 10px; border-radius: 9px; font-size: 11px; text-align: center; color: var(--muted-foreground); text-wrap: balance;
+  background: color-mix(in oklab, var(--card) 92%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+}
+.ax-ctl .ax-cap b { color: var(--foreground); font-weight: 600; }
+.ax-ctl .ax-cap a { color: inherit; }
+.ax-ctl .bar { overflow-x: auto; scrollbar-width: none; }
+.ax-ctl .bar::-webkit-scrollbar { display: none; }
+.ax-ctl .bar > * { flex: 0 0 auto; }
+@container panel (max-width: 1000px) { .ax-ctl .hide-sm { display: none; } .ax-ctl .label { min-width: 0; } }
+@container panel (max-width: 640px) {
+  .ax-ctl { left: 8px; right: 8px; transform: none; max-width: none; align-items: stretch; }
+  .ax-ctl .ax-cap { display: none; }
+  .ax-ctl .beats button { width: 9px; }
+}
+@media (max-width: 760px) { .sidebar { display: none; } .main { padding: 4px; } .tabs { display: none; } }
+/* A finger needs more to land on than a cursor does. */
+@media (pointer: coarse) {
+  .ax-btn { height: 32px; padding: 0 12px; font-size: 12.5px; }
+  .ax-ctl button { height: 32px; min-width: 32px; }
+  .ax-ctl .beats button { height: 32px; }
+}
+
+/* What floats over the thread. The layer takes no clicks; what is in it does. */
+.ax-over { position: absolute; inset: 0; z-index: 35; pointer-events: none; }
+.ax-over > * { pointer-events: auto; }
+
+/* ── The pane beside the transcript ──
+   A column the transcript makes room for; on a narrow panel, a sheet that
+   rises over the foot of the thread, above the composer. */
+.ax-side { position: absolute; z-index: 15; top: 0; right: 0; bottom: 0; width: var(--side-w, 340px); display: none; padding: 58px 10px 10px 0; }
+.panel[data-side-open] .ax-side { display: flex; }
+.panel[data-side-open] .tv { right: var(--side-w, 340px); }
+.ax-side > * { flex: 1 1 auto; min-width: 0; }
+@container panel (max-width: 860px) {
+  .panel[data-side-open] .tv { right: 0; }
+  .ax-side { top: auto; left: 0; width: auto; height: min(62%, 460px); padding: 0 8px 8px; z-index: 30; }
+  .ax-side > * { box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.3); }
+}
+
+/* ── The morph ──
+   A named box travels from where it was to where it is on a spring, and what
+   is inside it cross-dissolves. */
+::view-transition-group(*) { animation-duration: var(--morph); animation-timing-function: var(--spring); }
+::view-transition-group(root) { animation-duration: 220ms; animation-timing-function: var(--ease); }
+::view-transition-group(.lift) { z-index: 10; }
+
+/* A morphing surface keeps its content at its own size, pinned to the leading
+   corner, and the box that grows or shrinks around it is what clips it: a pill
+   opening into a card *reveals* the card rather than stretching the pill. The
+   two pictures dissolve into each other (the default, additive blend), so
+   whatever they share — a title, a mark — holds still and stays solid, and
+   only what differs changes. The box is rounded while it travels, so a card is
+   never a hard-cornered rectangle mid-flight. */
+::view-transition-group(.morph) { overflow: clip; border-radius: 13px; }
+::view-transition-old(.morph),
+::view-transition-new(.morph) { width: 100%; height: 100%; object-fit: none; object-position: left top; overflow: clip; }
+::view-transition-old(.morph) { animation-duration: calc(var(--morph) * 0.5); }
+::view-transition-new(.morph) { animation-duration: calc(var(--morph) * 0.7); }
+
+/* Arriving and leaving: nothing to morph from, or to. */
+::view-transition-new(*):only-child,
+::view-transition-new(.morph):only-child { animation: ax-enter calc(var(--morph) * 0.9) var(--ease-emphasized) both; }
+::view-transition-old(*):only-child,
+::view-transition-old(.morph):only-child { animation: ax-exit calc(var(--morph) * 0.4) var(--ease) both; }
+::view-transition-new(root):only-child, ::view-transition-old(root):only-child { animation: none; }
+::view-transition-old(ax-ctl), ::view-transition-new(ax-ctl) { animation: none; }
+::view-transition-old(ax-ctl) { display: none; }
+
+@keyframes ax-enter { from { opacity: 0; transform: translateY(6px) scale(0.985); } }
+@keyframes ax-exit { to { opacity: 0; transform: scale(0.985); } }
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+  .ax-spin, .shimmer, .sw, .sl, .ax-caret { animation: none !important; }
+}

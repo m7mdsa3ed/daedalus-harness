@@ -1,0 +1,234 @@
+/* ── The thread's vocabulary, for the thread-redesign prototypes (T1-T5) ──
+   What `shared-thread.js` fills, and every variant shares: a step and what it
+   acted on, a thought, a diff, a command's output, a permission, a plan, a
+   turn's footer — and for work handed to something else, the pair that
+   answered an ask, a run's shape, its budgets and its gate. A variant decides
+   where these sit and what they morph into; it does not restyle them, so a
+   difference on screen is the layout under test. */
+
+/* A step's kind gives its mark a colour, as `KIND_COLORS` does in the app. */
+[data-k] { --k: var(--step-tool); }
+[data-k="think"] { --k: var(--step-think); }
+[data-k="execute"] { --k: var(--step-command); }
+.th-kind {
+  display: grid; place-items: center; width: 18px; height: 18px; flex: 0 0 auto; border-radius: 5px;
+  color: var(--k); background: color-mix(in oklab, var(--k) 16%, var(--card));
+}
+.th-kind svg { width: 12px; height: 12px; }
+.th-kind[data-s="failed"] { --k: var(--destructive); }
+.th-kind[data-s="awaiting"] { --k: var(--amber); }
+.th-chips { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; }
+
+/* One line: the mark, the verb, the thing acted on, and the reading at the end. */
+.th-step { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 24px; font-size: 12px; color: var(--muted-foreground); }
+.th-step .t { flex: 0 0 auto; font-family: ui-monospace, "SF Mono", Menlo, monospace; white-space: nowrap; }
+.th-step .file-chip { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
+.th-step .meta { margin-left: auto; flex: 0 0 auto; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; opacity: 0.85; }
+.th-step[data-s="failed"] .meta { color: var(--destructive); opacity: 1; }
+.th-step[data-s="awaiting"] .meta { color: color-mix(in oklab, var(--amber) 70%, var(--foreground)); opacity: 1; }
+
+.th-thought { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--muted-foreground); text-wrap: pretty; }
+.th-thought code { font: 11.5px ui-monospace, Menlo, monospace; }
+.th-term, .th-diff {
+  margin: 0; padding: 7px 10px; overflow: hidden; border-radius: 8px;
+  border: 1px solid var(--border-60); background: color-mix(in oklab, var(--foreground) 5%, var(--card));
+  font: 11.5px/1.65 ui-monospace, "SF Mono", Menlo, monospace; color: var(--muted-foreground); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.th-term .cmd { color: var(--foreground); }
+.th-term .ok { color: color-mix(in oklab, var(--green) 75%, var(--foreground)); }
+.th-term .bad { color: var(--destructive); }
+.th-diff { padding: 5px 0; }
+.th-diff .sl { padding: 0 10px; }
+.th-diff .add { color: color-mix(in oklab, var(--green) 78%, var(--foreground)); background: color-mix(in oklab, var(--green) 10%, transparent); }
+.th-diff .del { color: var(--destructive); background: color-mix(in oklab, var(--destructive) 9%, transparent); }
+
+/* The agent is blocked on a person: a permission, or a run's gate. */
+.th-perm, .ax-gate { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.th-perm .q, .ax-gate .q { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 180px; font-size: 12.5px; font-weight: 500; color: color-mix(in oklab, var(--amber) 62%, var(--foreground)); }
+.th-perm .q svg, .ax-gate .q svg { width: 14px; height: 14px; }
+.th-perm code { font: 11.5px ui-monospace, Menlo, monospace; }
+
+.th-plan { display: grid; gap: 2px; }
+.th-todo { display: flex; align-items: center; gap: 7px; min-height: 20px; font-size: 12px; color: var(--muted-foreground); }
+.th-todo .box { display: grid; place-items: center; width: 13px; height: 13px; flex: 0 0 auto; border-radius: 4px; box-shadow: inset 0 0 0 1.4px color-mix(in oklab, var(--foreground) 34%, transparent); }
+.th-todo .box svg { width: 9px; height: 9px; }
+.th-todo[data-done="true"] .box { background: color-mix(in oklab, var(--foreground) 62%, transparent); color: var(--card); box-shadow: none; }
+.th-todo[data-done="true"] .txt { text-decoration: line-through; opacity: 0.7; }
+.th-todo[data-active="true"] { color: var(--foreground); }
+.th-todo[data-active="true"] .box { box-shadow: inset 0 0 0 1.4px var(--green); }
+
+/* What a settled turn says about itself, and where it can go next. */
+.th-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0 6px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+.th-foot svg { width: 12px; height: 12px; }
+.th-foot i { width: 2px; height: 2px; border-radius: 50%; background: currentColor; opacity: 0.6; }
+.th-sugg { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
+.th-sugg button { height: 26px; padding: 0 11px; border-radius: 999px; font-size: 12px; color: var(--foreground); box-shadow: inset 0 0 0 1px var(--border); }
+.th-sugg button:hover { background: var(--hover); }
+.th-notice { display: flex; align-items: center; gap: 10px; margin: 10px 0; font-size: 11px; color: var(--muted-foreground); }
+.th-notice::before, .th-notice::after { content: ""; flex: 1 1 0; height: 1px; background: var(--border-60); }
+.th-held { display: grid; gap: 6px; margin: 8px 0; padding: 10px 12px; border-radius: 12px; background: color-mix(in oklab, var(--amber) 8%, var(--card)); border: 1px solid color-mix(in oklab, var(--amber) 40%, transparent); }
+.th-held .top { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 500; color: color-mix(in oklab, var(--amber) 62%, var(--foreground)); }
+.th-held p { margin: 0; font-size: 12px; color: var(--muted-foreground); }
+.th-held .acts { display: flex; gap: 6px; margin-top: 2px; }
+.th-work { display: flex; align-items: center; gap: 8px; padding: 4px 2px; font-size: 12px; color: var(--muted-foreground); }
+.th-work .orb { width: 12px; height: 12px; border-radius: 4px; flex: 0 0 auto; background: linear-gradient(140deg, var(--violet), var(--blue)); }
+
+/* Which pair answered an ask — the app's `AskAgentChip`. */
+.ax-ask {
+  display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px 0 3px; flex: 0 0 auto;
+  border-radius: 999px; font-size: 11px; font-weight: 500; white-space: nowrap;
+  color: color-mix(in oklab, var(--violet) 70%, var(--foreground));
+  background: color-mix(in oklab, var(--violet) 14%, transparent);
+}
+.ax-ask i {
+  width: 14px; height: 14px; border-radius: 50%; display: grid; place-items: center;
+  font-style: normal; font-size: 8px; font-weight: 700; color: #fff; background: var(--violet);
+}
+
+/* A run's shape: a segment per step, phases parted by a gap. */
+.ax-segs { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }
+.ax-segs b { width: 3px; }
+.ax-seg { display: block; width: 13px; height: 5px; border-radius: 3px; background: var(--s); }
+.ax-seg[data-s="running"], .ax-seg[data-s="retrying"] { animation: ax-breathe 1.4s ease-in-out infinite; }
+@keyframes ax-breathe { 50% { opacity: 0.45; } }
+body[data-paused] .ax-seg { animation-play-state: paused; }
+
+/* A run's budgets against what it has used. */
+.ax-budgets { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 14px; }
+.ax-meter { min-width: 0; }
+.ax-meter .top { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; }
+.ax-meter .top span:last-child { color: var(--muted-foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ax-meter .bar { height: 4px; margin-top: 3px; border-radius: 3px; background: color-mix(in oklab, var(--foreground) 10%, transparent); overflow: hidden; }
+.ax-meter .bar i { display: block; height: 100%; border-radius: 3px; background: color-mix(in oklab, var(--foreground) 62%, transparent); }
+.ax-meter[data-warn] .bar i { background: var(--amber); }
+
+/* ── Around a message: what was attached, what it was classified as, a steer ── */
+.th-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.th-file { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px 0 7px; border-radius: 7px; font-size: 11.5px; white-space: nowrap; color: var(--muted-foreground); background: var(--surface-2); }
+.th-file svg { width: 12px; height: 12px; }
+.u-meta { display: flex; align-items: center; gap: 8px; }
+.th-class { display: inline-flex; align-items: center; gap: 4px; }
+.th-class svg { width: 11px; height: 11px; }
+.th-steer .u-bubble { padding: 7px 13px; font-size: 0.8125rem; box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 16%, transparent); }
+.th-insight { margin: 8px 0 2px; padding: 9px 12px; border-radius: 10px; background: var(--surface); border-left: 2px solid color-mix(in oklab, var(--foreground) 40%, transparent); }
+.th-held.bad { background: color-mix(in oklab, var(--destructive) 7%, var(--card)); border-color: color-mix(in oklab, var(--destructive) 38%, transparent); }
+.th-held.bad .top { color: var(--destructive); }
+.th-work[data-s="retrying"] { color: color-mix(in oklab, var(--amber) 64%, var(--foreground)); flex-wrap: wrap; }
+
+.th-wbody { display: grid; gap: 9px; min-width: 0; }
+.th-wbody > * { min-width: 0; }
+.th-wfoot { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted-foreground); }
+
+/* ── Skeletons: a shape standing in for content that has not arrived ── */
+.sk { display: grid; gap: 7px; min-width: 0; padding: 4px 0; }
+.sk i {
+  display: block; height: 9px; border-radius: 5px;
+  background: linear-gradient(90deg, color-mix(in oklab, var(--foreground) 9%, transparent) 25%, color-mix(in oklab, var(--foreground) 17%, transparent) 50%, color-mix(in oklab, var(--foreground) 9%, transparent) 75%);
+  background-size: 220% 100%; animation: sk-sweep 1.5s linear infinite;
+}
+.sk-diff i { height: 11px; border-radius: 3px; }
+.sk-rows i { height: 16px; border-radius: 6px; }
+@keyframes sk-sweep { to { background-position: -220% 0; } }
+.sk-thread { display: grid; gap: 14px; padding: 6px 0 12px; }
+.sk-bubble { justify-self: end; width: min(70%, 420px); padding: 8px 14px; border-radius: 16px 16px 4px 16px; background: var(--surface); }
+
+/* ── The composer ── */
+.q-grow { flex: 1 1 0; min-width: 0; }
+.ax-queue .qrow { gap: 8px; }
+.ax-queue .qrow > svg { width: 14px; height: 14px; flex: 0 0 auto; }
+.ax-queue .q-when { font-size: 11px; }
+.th-staged { background: color-mix(in oklab, var(--amber) 9%, var(--composer)); color: var(--foreground); }
+.th-key { width: 30px; height: 30px; justify-content: center; padding: 0; flex: 0 0 auto; }
+.tbox { align-items: center; }
+.tbox .ph { align-self: center; }
+.tbox .ax-btn { height: 30px; }
+.th-inds { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.th-ind {
+  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px 0 6px; flex: 0 0 auto; cursor: pointer;
+  border-radius: 7px; font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap;
+  color: var(--muted-foreground); background: color-mix(in oklab, var(--foreground) 6%, var(--composer));
+}
+.th-ind:hover { color: var(--foreground); }
+.th-ind.plain { cursor: default; background: none; }
+.th-ind svg { width: 13px; height: 13px; }
+.th-cfg { min-width: 0; flex: 0 1 auto; overflow: hidden; }
+.th-cfg span { overflow: hidden; text-overflow: ellipsis; }
+.ring { background: conic-gradient(var(--step-think) 0 var(--pct, 32%), color-mix(in oklab, var(--muted-foreground) 30%, transparent) var(--pct, 32%) 100%); }
+.th-ind .ring { width: 14px; height: 14px; }
+.th-ind .ring::after { inset: 3px; background: color-mix(in oklab, var(--foreground) 6%, var(--composer)); }
+
+/* The settings menu: the pill it opened from, grown. */
+.cf-menu { display: grid; gap: 10px; margin-bottom: 8px; padding: 11px 12px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border-60); box-shadow: 0 12px 34px rgba(0, 0, 0, 0.2); }
+.cf-h { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; }
+.cf-h .ax-dim { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 400; }
+.cf-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 10px; }
+.cf-g { display: grid; align-content: start; gap: 2px; min-width: 0; }
+.cf-opt { display: flex; align-items: center; gap: 7px; min-width: 0; height: 28px; padding: 0 8px; border-radius: 7px; font-size: 12.5px; text-align: left; }
+.cf-opt:hover { background: var(--hover); }
+.cf-opt svg, .cf-opt i { width: 12px; height: 12px; flex: 0 0 auto; }
+.cf-opt span { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-opt em { font-style: normal; font-size: 10.5px; color: var(--muted-foreground); }
+.cf-opt[aria-checked="true"] { background: var(--surface-2); font-weight: 500; }
+.cf-rows { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-top: 8px; border-top: 1px solid var(--border-60); font-size: 11.5px; color: var(--muted-foreground); }
+.cf-rows span { display: inline-flex; align-items: center; gap: 5px; }
+.cf-rows svg { width: 12px; height: 12px; }
+.cf-rows b { font-weight: 500; color: var(--foreground); }
+
+/* What is wrong with the thread itself, said once, over the composer. */
+.th-banner { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; padding: 9px 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border-60); }
+.th-banner > svg { width: 16px; height: 16px; flex: 0 0 auto; }
+.th-banner[data-tone="wait"] { border-color: color-mix(in oklab, var(--amber) 45%, transparent); }
+.th-banner[data-tone="wait"] > svg { color: var(--amber); }
+.th-banner[data-tone="bad"] { border-color: color-mix(in oklab, var(--destructive) 45%, transparent); }
+.th-banner[data-tone="bad"] > svg { color: var(--destructive); }
+.bn-text { display: grid; gap: 1px; flex: 1 1 0; min-width: 0; font-size: 12px; }
+.bn-text b { font-size: 12.5px; font-weight: 600; }
+.bn-text span { color: var(--muted-foreground); overflow-wrap: anywhere; }
+.bn-text code { justify-self: start; margin-top: 3px; padding: 2px 7px; border-radius: 5px; font: 11px ui-monospace, Menlo, monospace; background: var(--surface-2); }
+
+/* ── The panels ── */
+.th-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border-radius: 14px; background: var(--surface); border: 1px solid var(--border-60); }
+.composer > .th-panel { max-height: min(46vh, 380px); margin-bottom: 8px; box-shadow: 0 12px 34px rgba(0, 0, 0, 0.2); }
+.th-panel header { display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 8px; border-bottom: 1px solid var(--border-60); }
+.pn-tabs { display: flex; gap: 2px; flex: 1 1 0; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.pn-tabs button { height: 26px; padding: 0 10px; flex: 0 0 auto; border-radius: 7px; font-size: 12px; color: var(--muted-foreground); }
+.pn-tabs button:hover { color: var(--foreground); }
+.pn-tabs button[aria-selected="true"] { background: var(--surface-2); color: var(--foreground); font-weight: 500; }
+.pn-x { display: grid; place-items: center; width: 26px; height: 26px; flex: 0 0 auto; border-radius: 7px; color: var(--muted-foreground); }
+.pn-x:hover { background: var(--hover); color: var(--foreground); }
+.pn-x svg { width: 13px; height: 13px; }
+.pn-body { display: grid; align-content: start; gap: 2px; min-height: 0; padding: 8px 10px 10px; overflow-y: auto; }
+.pn-body > .th-diff, .pn-body > .ax-meter { margin-top: 8px; }
+.pn-row { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; font-size: 12px; }
+.pn-row.sub { padding-left: 22px; color: var(--muted-foreground); }
+.pn-row > .sk { flex: 1 1 0; }
+.pn-t { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pn-t.mono { font: 11.5px ui-monospace, Menlo, monospace; }
+.pn-n { flex: 0 0 30px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+.pn-add { color: color-mix(in oklab, var(--green) 78%, var(--foreground)); font: 11.5px ui-monospace, Menlo, monospace; }
+.pn-del { color: var(--destructive); font: 11.5px ui-monospace, Menlo, monospace; }
+.pn-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 11.5px; color: var(--muted-foreground); }
+.pn-empty { margin: 0; padding: 14px 4px; font-size: 12px; color: var(--muted-foreground); text-align: center; }
+.pn-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 14px; font-size: 12px; }
+.pn-kv span { color: var(--muted-foreground); }
+.pn-kv b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── Narrow: the composer keeps every control and sheds its words ── */
+@container panel (max-width: 700px) {
+  .th-ind .lbl, .th-proj .lbl, .th-opt { display: none; }
+  .th-ind { padding: 0 6px; }
+  .th-cfg { max-width: 34vw; }
+  .ax-foot { gap: 4px; padding: 6px; }
+  .dock { padding: 0 8px 8px; }
+  .col { padding: 0 12px; }
+  .u-bubble { max-width: 90%; }
+  .cf-rows { display: none; }
+  .th-banner { align-items: flex-start; flex-wrap: wrap; }
+  .ax-queue .q-when { display: none; }
+}
+@media (pointer: coarse) {
+  .th-ind, .pn-tabs button, .pn-x, .cf-opt { min-height: 32px; }
+  .th-key, .tbox .send { width: 34px; height: 34px; }
+}
+
+@media (prefers-reduced-motion: reduce) { .ax-seg, .sk i { animation: none !important; } }

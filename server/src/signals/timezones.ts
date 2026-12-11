@@ -1,4 +1,5 @@
 import { isValidTimezone } from "./calendar.js";
+import { resolveValue } from "./expr.js";
 
 /**
  * Which timezone a run's local-time rules use: an explicit one, else the
@@ -21,4 +22,17 @@ export function defaultTimezone(): string {
 export function resolveTimezone(explicit?: string | null): string {
   const tz = typeof explicit === "string" ? explicit.trim() : "";
   return tz && isValidTimezone(tz) ? tz : defaultTimezone();
+}
+
+/**
+ * A trigger's timezone field as the scheduler reads it: `=settings.tz` and
+ * `{{settings.tz}}` resolve against the signal's settings (the template that
+ * ships `tz: "=settings.tz"` is counting on exactly that), a literal IANA
+ * name stands, and anything else — empty, unresolved, not a zone — is the
+ * default. Resolving here is what keeps `Intl` from ever seeing the raw
+ * expression (`Invalid time zone specified: =settings.tz`).
+ */
+export function triggerTimezone(value: unknown, scope: Record<string, unknown>): string {
+  const resolved = resolveValue(value, scope);
+  return resolveTimezone(typeof resolved === "string" ? resolved : null);
 }

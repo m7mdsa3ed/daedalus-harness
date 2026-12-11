@@ -647,13 +647,14 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
       const t = SHEETS.find((x) => x.id === p)!
       return { title: t.label, icon: t.icon }
     })()
-  const openPanel = (p: SheetId) => dockRef.current?.open(p)
+  const openPanel = (p: SheetId, from?: Element | null) => dockRef.current?.open(p, from)
   /* The header's islands and the run menu both answer to container queries now,
      so the menu's rows are matched to the header's breakpoints (`@md`, `@lg`) in
      CSS rather than measured here. The ResizeObserver that this page once kept
      to read the canvas's width in pixels is gone with that need. */
-  /** A header button: opens its panel, or closes it when it is open. */
-  const toggleSheet = (p: SheetId) => (openPanels.has(p) ? dockRef.current?.close(p) : openPanel(p))
+  /** A header button: opens its panel (out of the button itself), or closes it
+      when it is open. */
+  const toggleSheet = (p: SheetId, from?: Element | null) => (openPanels.has(p) ? dockRef.current?.close(p) : openPanel(p, from))
   const sheetActive = (p: SheetId) => openPanels.has(p)
   const warnings = issues.length - errors.length
 
@@ -670,6 +671,7 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
           render={renderPanel}
           canvas={
         <div
+          data-panel-key=""
           className="wf-canvas @container relative h-full min-h-0 min-w-0 flex-1"
           // Right-hand overlays (minimap, trace pill) move clear of the side sheet.
           style={{ "--wf-panel-offset": "0px" } as React.CSSProperties}
@@ -794,7 +796,7 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
               Publish at that width, and clipping the third is how `Settings`
               became `Settin`. Menu items below carry the same set. */}
           <div className={cn(ISLAND, "hidden @md:flex")}>
-            <Button type="button" variant="ghost" size="sm" aria-pressed={sheetActive("assistant")} onClick={() => toggleSheet("assistant")} className={cn(headerButtonClass(sheetActive("assistant")), "hidden @md:inline-flex")}>
+            <Button type="button" variant="ghost" size="sm" aria-pressed={sheetActive("assistant")} onClick={(e) => toggleSheet("assistant", e.currentTarget)} className={cn(headerButtonClass(sheetActive("assistant")), "hidden @md:inline-flex")}>
               <SparklesIcon className="size-3.5" />
               <span className="hidden @3xl:inline">Assistant</span>
             </Button>
@@ -816,11 +818,11 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            <Button type="button" variant="ghost" size="sm" aria-pressed={sheetActive("events")} onClick={() => toggleSheet("events")} className={cn(headerButtonClass(sheetActive("events")), "hidden @lg:inline-flex")}>
+            <Button type="button" variant="ghost" size="sm" aria-pressed={sheetActive("events")} onClick={(e) => toggleSheet("events", e.currentTarget)} className={cn(headerButtonClass(sheetActive("events")), "hidden @lg:inline-flex")}>
               <ZapIcon className="size-3.5" />
               <span className="hidden @3xl:inline">Events</span>
             </Button>
-            <Button type="button" variant="ghost" size="sm" aria-pressed={sheetActive("settings")} onClick={() => toggleSheet("settings")} className={cn(headerButtonClass(sheetActive("settings")), "hidden @lg:inline-flex")}>
+            <Button type="button" variant="ghost" size="sm" aria-pressed={sheetActive("settings")} onClick={(e) => toggleSheet("settings", e.currentTarget)} className={cn(headerButtonClass(sheetActive("settings")), "hidden @lg:inline-flex")}>
               <SlidersHorizontalIcon className="size-3.5" />
               <span className="hidden @3xl:inline">Settings</span>
             </Button>

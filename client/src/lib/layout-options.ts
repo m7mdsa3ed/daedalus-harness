@@ -49,7 +49,7 @@ import { createContext, useContext, useSyncExternalStore } from "react"
 
 import { createLocalStore } from "./local-store"
 import { isStreamSpeed, type StreamSpeed } from "./stream-pace"
-import { isBatchBurst, isGapMin, type BatchBurst, type GapMin } from "./tool-batches"
+import { isBatchBurst, type BatchBurst } from "./tool-batches"
 import type { StreamEffect } from "./stream-words"
 
 /** When a folded subagent shows its latest steps under its row. A mode, not a
@@ -176,7 +176,7 @@ export type SidebarSort = (typeof SIDEBAR_SORTS)[number]
    read the list, it is a thing the list can be told to stop doing.
    `sidebarShowHidden` is that switch, and it adds the Hidden group under the
    list rather than swapping the list for it. */
-export const SIDEBAR_FILTERS = ["all", "running", "waiting", "unread", "trash"] as const
+export const SIDEBAR_FILTERS = ["all", "running", "waiting", "unread", "closed", "trash"] as const
 export type SidebarFilter = (typeof SIDEBAR_FILTERS)[number]
 /** Only threads with a turn inside the window. "Any" is no filter. */
 export const SIDEBAR_WITHIN = ["any", "day", "week", "month"] as const
@@ -205,10 +205,14 @@ export interface LayoutOptions {
   /** Wall-clock time beside each message and step. */
   showTimestamps: boolean
   /** Fold runs of consecutive tool calls into one expandable block
-   *  (`groupToolRuns`). Prose and a thought end a run and are drawn where they
-   *  arrived: a fold counts calls, and reasoning folded behind a line that never
-   *  mentions it is reasoning the reader cannot see. */
+   *  (`groupToolRuns`). The thinking around the calls rides inside, from the
+   *  moment it arrives; the answer ends a run and is drawn where it arrived. */
   groupTools: boolean
+  /** Prose the agent wrote between two calls of one stretch rides inside their
+   *  group, in its place, instead of ending it (`groupToolRuns`). Off, every
+   *  sentence between two calls is a row of its own and a group on each side.
+   *  The answer — prose nothing follows — is never folded either way. */
+  groupNotes: boolean
   /** Keep the group the agent is still working in open. Off, it folds like a
    *  finished one and peeks its last few steps under the counting line. */
   openRunningGroup: boolean
@@ -269,9 +273,6 @@ export interface LayoutOptions {
    *  parallel batch (`lib/tool-batches.ts`). A runtime that sends the id is
    *  never read by this. */
   batchBurst: BatchBurst
-  /** The shortest wait between two batches of calls worth drawing; Off draws
-   *  none. */
-  gapMin: GapMin
   /** Render file diffs side by side instead of unified. */
   splitDiffs: boolean
   /** Hide the workspace tab strips without closing panels or changing the saved layout. */
@@ -407,6 +408,9 @@ export interface LayoutOptions {
   sidebarSort: SidebarSort
   /** Which threads the list shows, by what they are doing. */
   sidebarFilter: SidebarFilter
+  /** Only threads carrying this tag (`thread-tags.ts`); `""` = any tag. A
+      reading of the list, like the filter above, and device-local with it. */
+  sidebarTag: string
   /** Keep hidden threads out of every list. On, they are still out of the
       ordinary list — that is what hiding *is* — but a Hidden group sits under
       it, which is the only place they can be read and unhidden again. Off, the
@@ -448,6 +452,7 @@ export interface LayoutOptions {
 export const LAYOUT_DEFAULTS: LayoutOptions = {
   showTimestamps: true,
   groupTools: false,
+  groupNotes: true,
   openRunningGroup: true,
   parallelGroups: true,
   groupShellCommands: false,
@@ -468,7 +473,6 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   toolLayout: "timeline",
   toolVariant: "default",
   batchBurst: "250ms",
-  gapMin: "1s",
   splitDiffs: false,
   stepDividers: false,
   hideWorkspaceTabs: false,
@@ -489,7 +493,7 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   steerRingGradient: false,
   answersOnly: false,
   streamSpeed: "natural",
-  streamEffect: "sweep",
+  streamEffect: "fade",
   composerLayout: "card",
   composerRunEffect: "smoke",
   runScope: "composer",
@@ -515,6 +519,7 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   sidebarVariant: "sidebar",
   sidebarSort: "recent",
   sidebarFilter: "all",
+  sidebarTag: "",
   sidebarShowHidden: true,
   sidebarWithin: "any",
   sidebarCompact: false,
@@ -633,8 +638,6 @@ function pick(raw: unknown): Partial<LayoutOptions> {
       if (isStreamSpeed(value)) out[key] = value
     } else if (key === "batchBurst") {
       if (isBatchBurst(value)) out[key] = value
-    } else if (key === "gapMin") {
-      if (isGapMin(value)) out[key] = value
     } else if (key === "sidebarFilter") {
       /* "hidden" was a position of this choice — one that swapped the whole
          list for the hidden threads. It is a switch now, so a reader parked on
@@ -645,6 +648,8 @@ function pick(raw: unknown): Partial<LayoutOptions> {
         out[key] = "all"
         if (typeof source.sidebarShowHidden !== "boolean") out.sidebarShowHidden = true
       } else if (CHOICES[key]?.includes(value as string)) out[key] = value
+    } else if (key === "sidebarTag") {
+      if (typeof value === "string") out[key] = value
     } else if (CHOICES[key]?.includes(value as string)) {
       out[key] = value
     }

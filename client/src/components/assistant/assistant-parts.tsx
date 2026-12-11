@@ -230,6 +230,8 @@ function HoldButton({ onHeld, children, ms = 600 }: { onHeld: () => void; childr
 export interface PendingApproval {
   toolCallId: string
   title: string
+  /** Asked in the app (a destructive page tool), answered here rather than on the server. */
+  resolve?: (approved: boolean) => void
 }
 
 /** What will happen, by name, with Deny first. On a phone Approve is a hold. */

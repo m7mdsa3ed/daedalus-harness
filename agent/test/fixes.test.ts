@@ -318,9 +318,11 @@ function mcpServer(pidFile: string): acp.McpServer {
 }
 
 // --- (6) bash timeout kills the whole process group ---
+// The kill contract: with the background switch off (and for a step child),
+// a command is killed at its timeout rather than moved to the background.
 {
   const agent = buildAgentApp({
-    env: testEnv(),
+    env: testEnv({ backgroundShell: false }),
     makeModel: scriptedModel([
       toolCallScript("bash", {
         command: "sleep 30 & echo CHILD:$!; sleep 30",

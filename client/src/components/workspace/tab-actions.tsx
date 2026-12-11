@@ -49,7 +49,6 @@ import { LAYOUT_PRESETS } from "@/components/workspace/panel-items"
 import { descriptorOf, useDock, useDockOpeners } from "@/components/workspace/dock-context"
 import { activityAt, relativeAge } from "@/lib/settings"
 import { TabOverview, useRecentThreads } from "@/components/workspace/tab-overview"
-import { openTabOverview, originOf } from "@/lib/workspace/tab-overview"
 import { usePanelPinned } from "@/lib/workspace/panel-pins"
 import { usePanelStatus } from "@/lib/workspace/panel-status"
 import { PANEL_SPECS, isPanelKind } from "@/lib/workspace/panels"
@@ -67,10 +66,12 @@ const LIST_FROM = 3
    at 16px. One recipe, so the toggle, the + and the switcher cannot drift. */
 const STRIP_CONTROL = HEADER_CHIP
 
-/* The switcher. On a phone it is the tab overview (`tab-overview.tsx`), which
-   grows out of the strip — the button's tap and the strip's drag-down
-   (`dock-surface.tsx`) draw the same morph. On a desktop it is a centred
-   dialog beside the chevron. */
+/* The switcher. On a desktop it is a centred dialog beside the chevron. On a
+   phone it has **no button**: the tab overview (`tab-overview.tsx`) is the tab
+   itself, morphed — pulled down out of the strip (`dock-surface.tsx`), or
+   opened by name from the tab's own menu ("All tabs", `panel-tab.tsx`) — and a
+   count beside the tab was a second handle on the thing the tab already is.
+   The overview is still mounted from here, once per strip. */
 function TabGrid({
   group,
   panels,
@@ -89,6 +90,17 @@ function TabGrid({
   const [open, setOpen] = React.useState(false)
   const isMobile = useIsMobile()
   const recent = useRecentThreads(open && !isMobile)
+  if (isMobile)
+    return (
+      <TabOverview
+        group={group}
+        panels={panels}
+        onClose={onClose}
+        onCloseAll={onCloseAll}
+        onNew={onNew}
+        onOpenThread={onOpenThread}
+      />
+    )
   return (
     <>
       <Button
@@ -97,29 +109,11 @@ function TabGrid({
         title={`Switch tabs (${panels.length})`}
         aria-label={`Switch tabs, ${panels.length} open`}
         className={STRIP_CONTROL}
-        onClick={(e) => {
-          if (!isMobile) return setOpen(true)
-          openTabOverview(group, originOf(e.currentTarget.closest(".dv-tabs-and-actions-container")))
-        }}
+        onClick={() => setOpen(true)}
       >
-        {/* On a phone the count is the glyph: bare, like the toggle's icon. */}
-        {isMobile ? (
-          <span className="text-sm font-medium tabular-nums">{panels.length}</span>
-        ) : (
-          <ChevronDownIcon className="size-4" />
-        )}
+        <ChevronDownIcon className="size-4" />
       </Button>
-      {isMobile ? (
-        <TabOverview
-          group={group}
-          panels={panels}
-          onClose={onClose}
-          onCloseAll={onCloseAll}
-          onNew={onNew}
-          onOpenThread={onOpenThread}
-        />
-      ) : (
-        <ResponsiveDialog open={open} onOpenChange={setOpen}>
+      <ResponsiveDialog open={open} onOpenChange={setOpen}>
           <ResponsiveDialogContent bodyClassName="gap-1 p-2" className="sm:max-w-md">
             <ResponsiveDialogHeader className="flex-row items-center gap-2">
               <ResponsiveDialogTitle>Tabs</ResponsiveDialogTitle>
@@ -188,8 +182,7 @@ function TabGrid({
               </ResponsiveDialogFooter>
             )}
           </ResponsiveDialogContent>
-        </ResponsiveDialog>
-      )}
+      </ResponsiveDialog>
     </>
   )
 }
@@ -316,8 +309,8 @@ export function TabActions({ panels, group }: IDockviewHeaderActionsProps) {
       )}
       {/* Below `LIST_FROM` the list is a button that does nothing for you — the
           tabs are all on screen. On a phone the strip is the one tab you are on
-          and nothing else, so the list is the switcher from two tabs up: it is
-          the only place the other one is, by name. The + stays either way, which
+          and nothing else, and the switcher is the tab itself (pulled down, or
+          "All tabs" in its menu), so this mounts the overview and draws nothing. The + stays either way, which
           is the whole reason this row no longer returns null. */}
       {(isMobile || panels.length >= LIST_FROM) && (
         <TabGrid

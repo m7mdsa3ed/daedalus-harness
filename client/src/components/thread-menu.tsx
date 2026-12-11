@@ -17,8 +17,10 @@
 import * as React from "react"
 import {
   Activity,
+  Archive,
   Bell,
   BellOff,
+  Check,
   Copy,
   ExternalLink,
   Eye,
@@ -30,6 +32,7 @@ import {
   MoreHorizontal,
   Pencil,
   Pin,
+  Plus,
   PinOff,
   Play,
   Plug,
@@ -37,9 +40,11 @@ import {
   RotateCcw,
   Square,
   SquareTerminal,
+  Tag,
   Trash2,
   Undo2,
 } from "lucide-react"
+import { tagIcon, useThreadTags } from "@/lib/thread-tags"
 import { useNavigate } from "react-router"
 
 import { Button } from "@/components/ui/button"
@@ -52,12 +57,14 @@ import { useAppMeta } from "@/lib/queries"
 import { releaseUnseen, useSeenRelease } from "@/lib/whats-new"
 import { useConfirm } from "@/components/confirm-dialog"
 import { usePrompt } from "@/components/prompt-dialog"
+import { useNewTag } from "@/components/new-tag-dialog"
 import type { Actions } from "@/lib/actions"
 import { describeError, reportError } from "@/lib/errors"
 import { usePins } from "@/lib/pins"
 import { projectPath, settingsFormPath, threadPath } from "@/lib/router"
 import { ApiError, threadNotifies, type HelperCommand, type Project, type SessionMeta } from "@/lib/settings"
 import { useProjects } from "@/lib/queries/catalog"
+import { useCreateThreadTag } from "@/lib/queries/thread-tags"
 import { useServer } from "@/lib/server-context"
 import { useStoreSelect } from "@/lib/store"
 import { toast } from "@/lib/toast"
@@ -94,6 +101,70 @@ const hideItem = (
   icon: session.hiddenAt ? <Eye /> : <EyeOff />,
   onClick: () => hide(session),
 })
+
+const closeItem = (
+  session: SessionMeta,
+  close: (session: SessionMeta) => void
+): MenuItemSpec => ({
+  label: session.closedAt ? "Reopen" : "Close",
+  icon: session.closedAt ? <Play /> : <Archive />,
+  hint: session.closedAt
+    ? "Run it again when you send"
+    : "Stop it and take it out of the open lists",
+  onClick: () => close(session),
+})
+
+/** The derived builtins follow their timestamps — toggling one here would
+    store a flag the next restore strands. They are drawn by their own
+    actions (Trash, Hide, Close), never as checkboxes. */
+const DERIVED_TAGS = new Set(["deleted", "hidden", "closed"])
+
+/** The Tags submenu: every stored tag with its check, toggling one sends the
+    whole set in one PATCH (the server refuses an unknown id). Built from
+    the loaded vocabulary; under a server without thread tags there is
+    nothing to offer, and the submenu is omitted rather than drawn empty.
+    "New tag…" closes it: make a custom tag and put it on this thread in one
+    go, without a trip to Settings › Thread tags. */
+const tagsSubmenu = (
+  session: SessionMeta,
+  tags: readonly { id: string; title: string; description: string; icon: string }[],
+  setTags: (session: SessionMeta, tagIds: string[]) => void,
+  newTag?: (session: SessionMeta) => void
+): MenuItemSpec | null => {
+  const offered = tags.filter((t) => !DERIVED_TAGS.has(t.id))
+  if (offered.length === 0) return null
+  const current = new Set(session.tagIds ?? [])
+  return {
+    type: "sub",
+    label: "Tags",
+    icon: <Tag />,
+    hint: current.size ? `${current.size} on` : undefined,
+    items: [
+      ...offered.map((tag): MenuItemSpec => {
+        const Icon = tagIcon(tag.icon)
+        const on = current.has(tag.id)
+        return {
+          label: tag.title,
+          icon: <Icon />,
+          hint: tag.description || undefined,
+          trailing: on ? <Check aria-hidden className="size-4" /> : undefined,
+          onClick: () => {
+            const next = new Set(current)
+            if (on) next.delete(tag.id)
+            else next.add(tag.id)
+            setTags(session, [...next])
+          },
+        }
+      }),
+      ...(newTag
+        ? ([
+            { type: "separator" },
+            { label: "New tag…", icon: <Plus />, onClick: () => newTag(session) },
+          ] satisfies MenuItemSpec[])
+        : []),
+    ],
+  }
+}
 
 /** Muting reads the effective state: a hidden thread is muted until someone
     says otherwise, so its row offers "Unmute". */
@@ -144,10 +215,13 @@ export function threadMenuItems(
     onDelete: (session: SessionMeta) => void
     onPin: (session: SessionMeta) => void
     onHide: (session: SessionMeta) => void
+    onClose?: (session: SessionMeta) => void
     onToggleNotify: (session: SessionMeta) => void
+    onSetTags?: (session: SessionMeta, tagIds: string[]) => void
+    onNewTag?: (session: SessionMeta) => void
     onRemoveWorktree?: (session: SessionMeta) => void
   },
-  options: { beside?: boolean } = {}
+  options: { beside?: boolean; tags?: readonly { id: string; title: string; description: string; icon: string }[] } = {}
 ): MenuItemSpec[] {
   /* ── Open comes first ──
      Clicking the row navigates the tab in front, which is what a tab is for;
@@ -161,6 +235,10 @@ export function threadMenuItems(
     renameItem(session, handlers.onRename),
     pinItem(session, pinned, handlers.onPin),
     hideItem(session, handlers.onHide),
+    ...(handlers.onClose ? [closeItem(session, handlers.onClose)] : []),
+    ...(handlers.onSetTags && options.tags
+      ? [tagsSubmenu(session, options.tags, handlers.onSetTags, handlers.onNewTag)].filter((i): i is MenuItemSpec => i !== null)
+      : []),
     notifyItem(session, handlers.onToggleNotify),
     { label: "Copy link", icon: <LinkIcon />, onClick: () => copyThreadLink(session) },
     { type: "separator" },
@@ -202,6 +280,8 @@ export function useThreadRowActions(
 ) {
   const confirm = useConfirm()
   const prompt = usePrompt()
+  const askNewTag = useNewTag()
+  const createTag = useCreateThreadTag()
   const { activeThreadId } = opts
   /* Held in a ref, not closed over: the sidebar hands over an inline arrow and
      its rows are memoized on these handlers — a fresh identity per render
@@ -297,6 +377,42 @@ export function useThreadRowActions(
     [actions]
   )
 
+  const close = React.useCallback(
+    (session: SessionMeta) => {
+      actions
+        .toggleClosed(session.id)
+        .catch((err) => reportError(err, session.closedAt ? "Couldn't reopen the thread" : "Couldn't close the thread"))
+    },
+    [actions]
+  )
+
+  const setTags = React.useCallback(
+    (session: SessionMeta, tagIds: string[]) => {
+      actions
+        .setThreadTags(session.id, tagIds)
+        .catch((err) => reportError(err, "Couldn't update the thread's tags"))
+    },
+    [actions]
+  )
+
+  /* Naming the tag, creating it and putting it on the thread are one action.
+     The dialog asks for a title and an icon; the id is minted by the server
+     and the description is Settings › Thread tags' to add. The thread's set
+     is sent whole, like a toggle; the server drops the derived ids it carries. */
+  const newTag = React.useCallback(
+    async (session: SessionMeta) => {
+      const answer = await askNewTag({ description: `Create a tag and add it to "${session.title}".` })
+      if (!answer) return
+      try {
+        const tag = await createTag.mutateAsync({ title: answer.title, description: "", icon: answer.icon })
+        await actions.setThreadTags(session.id, [...(session.tagIds ?? []), tag.id])
+      } catch (err) {
+        reportError(err, "Couldn't add the tag")
+      }
+    },
+    [actions, askNewTag, createTag.mutateAsync]
+  )
+
   const toggleNotify = React.useCallback(
     (session: SessionMeta) => {
       actions
@@ -376,7 +492,7 @@ export function useThreadRowActions(
     [confirm, actions]
   )
 
-  return { rename, remove, restore, purge, pin, hide, toggleNotify, removeWorktree }
+  return { rename, remove, restore, purge, pin, hide, close, setTags, newTag, toggleNotify, removeWorktree }
 }
 
 import { writeClipboard } from "@/lib/clipboard"

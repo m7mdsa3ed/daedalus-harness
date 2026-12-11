@@ -57,6 +57,8 @@ export const rulesKey = (s: ServerSettings) => scope(s).concat(["rules"])
 export const sideModelKey = (s: ServerSettings, lane: string) => scope(s).concat(["side-model", lane])
 /** The model-role vocabulary (`GET /api/model-roles`) and its CRUD. */
 export const modelRolesKey = (s: ServerSettings) => scope(s).concat(["model-roles"])
+/** The thread-tag vocabulary (`GET /api/thread-tags`) and its CRUD. */
+export const threadTagsKey = (s: ServerSettings) => scope(s).concat(["thread-tags"])
 /** The coding-plan presets a new profile starts from — read once per session,
     since the list is the server build's and the catalogs are models.dev's. */
 export const profilePresetsKey = (s: ServerSettings) => scope(s).concat(["profile-presets"])

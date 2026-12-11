@@ -85,6 +85,8 @@ export interface ShellFrameProps {
   header: HeaderControlsProps
   /** The routed thread's parent when it is a branch (also in `header`). */
   forkedFrom: SessionMeta | undefined
+  /** The routed thread itself (also in `header`), for its tag chips. */
+  active: SessionMeta | undefined
   /** The sidebar's drag-to-resize handle. It finds its column by
       `closest('[data-slot="sidebar"]')`, so it only works inside a shadcn
       `<Sidebar>`; a frame without one leaves it out. */

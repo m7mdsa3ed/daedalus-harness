@@ -60,10 +60,9 @@ summoned from anywhere: a chord on desktop, a shake or a twist on a phone.
 7. **Destructive operations wait for a person.** A `HarnessTool` marked `destructive` is never
    run directly: the stream emits `confirm` and the loop waits. A denial goes back to the model
    as the tool's result ("the user declined"), not as an error.
-8. **The browser is reached through events, never driven.** `ui_open`, `ui_open_tab` and
-   `ui_open_thread` run nothing on the server. They arrive as `ui` events, and the client runs
-   them through the dock's own doors (`navigateActive`, `openTab`), so the model's path gets
-   the same handling as a sidebar click. Every navigation is undoable from the surface.
+8. **The app is reached through its own registered tools, never driven from the server.**
+   Superseded the first design's `ui_*` server tools: see "WebMCP" below. Every action goes
+   through the same door a click or a shortcut does, and navigation is undoable from the surface.
 9. **A motion gesture is opt-in, per device, and only while the app is in front.** A shake or
    a twist is a device property, like the dictation engine pick, so it lives in device-local
    prefs and is off until the reader turns it on. The web cannot listen to sensors with the
@@ -189,8 +188,8 @@ same part with `approved` / `denied`; a denial answers the model with `DECLINED`
 ### The assistant (`server/src/helpers/assistant.ts`) - built
 
 Tools: `harness_help`, `harness_run` (gated when the catalog entry is `destructive`, dispatched
-with actor `Assistant`, answers over 16 KB cut with a note), and `ui_open`, `ui_open_tab`,
-`ui_open_thread`, which validate an app path and run nothing. The system prompt carries the
+with actor `Assistant`, answers over 16 KB cut with a note), and `page_help`, `page_run`, which
+run in the app through the client round trip (see "WebMCP"). The system prompt carries the
 client's per-turn `data` (`path`, `title`, `sessionId`) as context. Model: the `assistant`
 lane. 12 steps, 2 048 output tokens.
 
@@ -239,6 +238,32 @@ leaves the row, an approval deletes it and a second answer is a 404).
    the first guess.
 7. **UI tools and undo.** Done.
 8. **Docs and changelog.** Done.
+
+## WebMCP: the app's tools, registered where they live - built
+
+The eight `ui_*` server tools are gone. The client is a tool registry in the shape of the W3C
+WebMCP draft (`document.modelContext`: `registerTool(tool, { signal })`, `getTools`,
+`executeTool`, `toolchange`), at `client/src/lib/model-context.ts`, and each surface registers
+what it can do for as long as it is mounted (`useModelTool`): the dock (`dock_tabs`, `dock_open`,
+`dock_tab`, `dock_layout`, `components/workspace/dock-tools.ts`), the theme (`theme_set`) and
+the shell (`shortcut_press`, every global shortcut). One deviation from the draft: a duplicate
+name stacks (newest wins, unmounting restores) instead of throwing, because a surface can mount
+twice.
+
+The assistant reaches them through `page_help` / `page_run`, the mirror of
+`harness_help` / `harness_run`, so its whole toolset is four tools. They run in the app through
+the engine's client round trip: `HelperTool.execute` gets `callClient(request)`; the run streams
+a transient `data-client-call` part `{ toolCallId, toolName, request, state }` and waits on
+`POST /api/helper-sessions/:sid/tool-result { toolCallId, result | error }` (30 s, or a cancel,
+is an error the model reads). Approvals and client calls share one wait in `HelperRun`. A page
+tool with `annotations.destructiveHint` is confirmed in the app before it runs; none of today's
+are (a closed tab comes back with `reopen_closed`).
+
+Not done yet: **page-specific tools** (a board's visible tasks, the thread on screen) — the
+registry supports them, nothing registers one; and **mirroring into the browser's own
+`document.modelContext`** (Chrome's origin trial), which would expose the same tools to the
+browser's agent behind a setting. A client call executes once per tab (`handledCalls`); the
+surface never resumes a turn, so a replayed pending part cannot re-run a tool.
 
 ## Open questions
 

@@ -1,0 +1,131 @@
+<!doctype html>
+<!-- T6 — Pulse. A turn's work is one line: a tape of marks, and the one thing in hand. -->
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/logo.svg" type="image/svg+xml" />
+<title>T6 — Pulse</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="./transcript.css" />
+<link rel="stylesheet" href="./stage.css" />
+<link rel="stylesheet" href="./thread.css" />
+<link rel="stylesheet" href="./kit-rows.css" />
+<link rel="stylesheet" href="./kit-composer.css" />
+<link rel="stylesheet" href="./kit-chrome.css" />
+<style>
+  /* The conversation reads straight through: an ask, then the answer. All of a
+     turn's work is one line under the ask — a tape, a mark per step in the
+     order it happened — and under the tape, only while the turn is live, the
+     one thing in hand. A step that finishes shrinks into its mark. */
+  .tp { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; min-width: 0; margin: 2px 0 8px; }
+  .tp button { cursor: pointer; }
+  .tp-t { width: 16px; height: 16px; flex: 0 0 auto; border-radius: 5px; background: color-mix(in oklab, var(--k) 46%, var(--card)); }
+  .tp-t[data-k="think"] { width: 26px; }
+  .tp-t[data-s="running"], .tp-t[data-s="awaiting"] { width: 34px; background: var(--s); animation: tp-beat 1.3s ease-in-out infinite; }
+  .tp-t[data-s="failed"] { background: var(--destructive); }
+  .tp-t:hover, .tp-w:hover { filter: brightness(1.25); }
+  .tp-t[aria-pressed="true"], .tp-w[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--card), 0 0 0 3.5px var(--foreground); }
+  .tp-w { width: 16px; height: 16px; flex: 0 0 auto; border-radius: 50%; background: color-mix(in oklab, var(--violet) 60%, var(--card)); box-shadow: inset 0 0 0 2px var(--s); }
+  .tp-w[data-s="running"] { animation: tp-beat 1.3s ease-in-out infinite; }
+  .tp-r { display: inline-flex; align-items: center; height: 16px; padding: 0 5px; flex: 0 0 auto; border-radius: 5px; background: var(--surface-2); }
+  .tp-gap { width: 5px; height: 2px; flex: 0 0 auto; border-radius: 1px; background: color-mix(in oklab, var(--foreground) 24%, transparent); }
+  .tp-sum { flex: 1 1 120px; min-width: 0; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted-foreground); }
+  @keyframes tp-beat { 50% { opacity: 0.5; } }
+  body[data-paused] .tp-w, body[data-paused] .tp-t { animation-play-state: paused; }
+
+  /* The pulse: what the turn is doing now, and nothing else. */
+  .pl { display: grid; gap: 8px; min-width: 0; margin: 0 0 10px; padding: 9px 12px; border-radius: 13px; background: var(--surface); border: 1px solid color-mix(in oklab, var(--s) 36%, var(--border)); }
+  .pl > * { min-width: 0; }
+  .pl-line { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 22px; }
+  .pl-line .t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; }
+  .pl-line .tail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted-foreground); }
+  .pl .th-work { padding: 0; }
+  .pl-plan { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--muted-foreground); cursor: pointer; }
+  .pl-plan svg { width: 12px; height: 12px; }
+  .pl.peek { border-style: dashed; }
+  /* Past its turn, the pulse rides the composer's top edge. */
+  .pl[data-where="dock"] { margin: 0 12px; border-bottom: 0; border-radius: 13px 13px 0 0; }
+</style>
+</head>
+<body>
+<div class="app"><aside class="sidebar" data-sidebar></aside><main class="main"><div data-tabs></div><div class="panel"><div class="tv"><div class="tv-scroll"><div class="col" data-flow></div></div><div data-dock></div></div></div></main></div>
+<script src="./shared-transcript.js"></script><script src="./shared-stage.js"></script><script src="./shared-thread.js"></script><script src="./kit-rows.js"></script><script src="./kit-composer.js"></script><script src="./kit-chrome.js"></script>
+<script>
+  TH.page("Journal compaction")
+  const tone = (run) => (run.status === "completed" ? "done" : run.status)
+
+  /* ── The tape: every step of the turn, as a mark ── */
+  const tape = (t, s, h) => {
+    const sel = h.ui("tick", "")
+    const press = (id) => `data-ui="tick=${sel === id ? "" : id}" aria-pressed="${sel === id}"`
+    return `
+      <div class="tp">${t.blocks.map((b) =>
+        b.type === "work" ? b.events.map((e) => `<button class="tp-t" data-k="${e.k}" data-s="${e.state}" ${press(e.id)} title="${h.esc(h.label(e))}" style="${h.vt("ev-" + e.id, "morph")}"></button>`).join("")
+        : b.type === "workers" ? s.agents.map((a) => `<button class="tp-w" data-s="${a.state}" ${press(a.id)} title="${h.esc(a.title)}" style="${h.vt("cap-" + a.id, "morph")}"></button>`).join("")
+        : b.type === "run" && s.run ? `<button class="tp-r" ${press("run")} title="${s.run.name}">${h.segs(s.run, true)}</button>`
+        : b.type === "prose" ? '<i class="tp-gap"></i>' : "").join("")}
+        <span class="tp-sum">${h.summary(t.work)}${t.blocks.some((b) => b.type === "run") && s.run ? ", 2 workers, " + s.run.name : ""}</span>
+      </div>`
+  }
+
+  /* A mark the reader pressed, opened under the tape. */
+  const peek = (t, s, h) => {
+    const sel = h.ui("tick", "")
+    const e = t.work.find((x) => x.id === sel)
+    const a = t.blocks.some((b) => b.type === "workers") ? s.agents.find((x) => x.id === sel) : null
+    const run = sel === "run" && t.blocks.some((b) => b.type === "run") ? s.run : null
+    if (!e && !a && !run) return ""
+    return `
+      <div class="pl peek" data-s="${e ? e.state : a ? a.state : tone(run)}" style="${h.vt("peek", "morph")}">
+        ${e ? `${h.step(e)}${h.hasBody(e) ? h.body(e) : ""}` : ""}
+        ${a ? `<div class="pl-line">${h.mark(a.state)}<span class="t">${a.title}</span>${h.ask(a)}<span class="tail">${a.kind} · ${a.tokens} tokens</span><span class="ax-clock">${a.clock}</span></div><p class="ax-text ax-dim">${h.md(a.brief)}</p>${h.acts(a.acts, a.state === "running")}${a.state === "running" ? "" : `<div><span class="ax-lab">Report</span><p class="ax-text">${h.md(a.report)}</p></div>`}` : ""}
+        ${run ? `<div class="pl-line">${h.mark(tone(run))}<span class="t">${run.name}</span>${h.badge(tone(run), run.word)}<span class="tail">${h.esc(run.headline)}</span><span class="ax-clock">${run.done}/${run.total} · ${run.clock}</span></div>
+          ${run.phases.map((p) => `<div class="pl-line"><span class="ax-lab" style="margin:0;flex:0 0 56px">${p.name}</span><span class="tail">${p.steps.map((x) => x.name + (x.state === "done" ? "" : " (" + h.WORD[x.state].toLowerCase() + ")")).join(", ")}</span></div>`).join("")}
+          ${h.budgets(run)}` : ""}
+      </div>`
+  }
+
+  /* ── The pulse: the one thing in hand ── */
+  const pulse = (t, s, h, where) => {
+    const run = s.run && !s.run.settled ? s.run : null
+    const out = s.agents.filter((a) => a.state === "running")
+    const cur = t ? t.cur : null
+    const planOpen = h.ui("plan", "") === "1"
+    const st = cur ? cur.state : run ? tone(run) : "running"
+    return `
+      <div class="pl" data-where="${where}" data-s="${st}" style="${h.vt("pulse", "morph lift")}">
+        ${cur ? `${h.step(cur)}${h.hasBody(cur) ? h.body(cur) : ""}`
+        : out.length ? out.map((a) => `<div class="pl-line">${h.mark(a.state)}<span class="t">${a.title}</span>${h.ask(a)}<span class="tail shimmer">${h.esc(a.now)}</span><span class="ax-clock">${a.clock}</span></div>`).join("")
+        : run ? `<div class="pl-line">${h.mark(tone(run))}<span class="t">${run.name}</span>${h.badge(tone(run), run.word)}<span class="tail">${h.esc(run.headline)}</span><span class="ax-clock">${run.done}/${run.total} · ${run.clock}</span><button class="ax-btn quiet" data-act="pause">${s.paused ? TH.I.play + "Resume" : TH.I.pause + "Pause"}</button></div>
+            ${run.gate ? h.gate(run.gate) : run.live.map((x) => `<div class="pl-line">${h.mark(x.state)}<span class="t">${x.name}</span><span class="tail${x.state === "running" ? " shimmer" : ""}">${h.esc(x.now)}</span><span class="ax-clock">${x.clock}</span></div>`).join("")}`
+        : h.working(t)}
+        ${t && t.plan && where === "inline" ? `<div class="pl-plan" data-ui="plan=${planOpen ? "" : "1"}">${TH.I.list}<span>Plan ${h.planCount(t)}</span>${planOpen ? "" : `<span>· ${h.esc((t.plan.find((td) => td.active) || t.plan[t.plan.length - 1]).text)}</span>`}</div>${planOpen ? h.plan(t) : ""}` : ""}
+      </div>`
+  }
+
+  const turn = (t, s, h) => {
+    const folded = !t.latest && h.ui("turn-" + t.id, "") !== "1"
+    const talk = t.blocks.filter((b) => b.type === "prose" || b.type === "steer")
+    /* A past turn keeps its ask, its tape and its answer; pressing its summary opens the rest. */
+    const shown = folded ? talk.filter((b) => b.type === "prose").slice(-1) : talk
+    return `
+      ${h.bubble(t)}
+      ${t.work.length || t.blocks.length ? tape(t, s, h) : ""}
+      ${peek(t, s, h)}
+      ${t.live ? (s.tail ? h.tail(s) : pulse(t, s, h, "inline")) : ""}
+      ${shown.map((b) => (b.type === "steer" ? h.steer(b.ev) : h.row("p-" + b.ev.id, h.prose(b.ev)))).join("")}
+      ${folded && talk.length > 1 ? `<div><button class="ax-btn quiet" data-ui="turn-${t.id}=1">${TH.I.chev}Show the whole turn</button></div>` : ""}
+      ${t.foot ? h.row("foot-" + t.id, h.foot(t) + (t.sugg ? h.sugg(t) : "")) : ""}`
+  }
+
+  TH.mount({
+    title: "T6 Pulse",
+    caption: "the conversation reads straight through: a turn's work is one tape of marks under the ask, and under it only the one thing in hand; done, it shrinks into its mark; past its turn it rides the composer",
+    panels: "sheet",
+    flow: (s, h) => s.turns.map((t, i) => turn(t, s, h) + (i === 0 ? h.notice(s.notice) : "")).join("") + h.notices(s),
+    above: (s, h) => (s.background ? pulse(null, s, h, "dock") : ""),
+  })
+</script>
+</body>
+</html>

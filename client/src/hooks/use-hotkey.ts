@@ -1,7 +1,8 @@
 import * as React from "react"
 
 import { useBinding } from "@/lib/keybindings"
-import { matchesChord, type ShortcutId } from "@/lib/shortcuts"
+import { matchesChord, SHORTCUTS, type ShortcutId } from "@/lib/shortcuts"
+import { oneOf, useModelTool } from "@/lib/model-context"
 
 export type HotkeyScope = "modal" | "composer" | "panel" | "global"
 
@@ -140,6 +141,26 @@ const commands = new EventTarget()
     mounted, enabled `useShortcut(id)` answers, exactly as it would to the key. */
 export function runShortcut(id: ShortcutId): void {
   commands.dispatchEvent(new Event(id))
+}
+
+/* Every global shortcut, minus the assistant's own: a model may press any key
+   a person could, by id (`lib/model-context.ts`). */
+const PRESSABLE = SHORTCUTS.filter((s) => s.scope === "Global" && s.id !== "assistant")
+const PRESSABLE_IDS = PRESSABLE.map((s) => s.id)
+
+/** Offer the shortcuts to agents while mounted. Called once, by the shell. */
+export function useShortcutTool(): void {
+  useModelTool({
+    name: "shortcut_press",
+    title: "Pressing a shortcut",
+    description: `Press one of the app's global keyboard shortcuts, as if its keys were pressed: ${PRESSABLE.map((s) => `${s.id} (${s.label})`).join(", ")}.`,
+    inputSchema: { type: "object", properties: { id: { type: "string", enum: PRESSABLE_IDS } }, required: ["id"], additionalProperties: false },
+    execute: ({ id }) => {
+      const shortcut = oneOf(PRESSABLE_IDS, id, "id")
+      runShortcut(shortcut)
+      return { pressed: shortcut }
+    },
+  })
 }
 
 /** A menu a named shortcut opens. The chord toggles it, and the close hands the

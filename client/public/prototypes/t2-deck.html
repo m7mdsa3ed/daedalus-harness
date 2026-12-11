@@ -1,0 +1,251 @@
+<!doctype html>
+<!-- T2 — Deck. Everything is a card: stacked when it is over, fanned while it is live. -->
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/logo.svg" type="image/svg+xml" />
+<title>T2 — Deck</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="./transcript.css" />
+<link rel="stylesheet" href="./stage.css" />
+<link rel="stylesheet" href="./thread.css" />
+<link rel="stylesheet" href="./kit-rows.css" />
+<link rel="stylesheet" href="./kit-composer.css" />
+<link rel="stylesheet" href="./kit-chrome.css" />
+<style>
+  /* A turn that is over is a spine: its ask, what came of it, how long it took.
+     The bubble itself squares up into it. */
+  .spine { display: flex; align-items: center; gap: 10px; min-width: 0; margin: 8px 0; padding: 9px 12px; border-radius: 12px; cursor: pointer; background: var(--surface); border: 1px solid var(--border-60); }
+  .spine:hover { border-color: color-mix(in oklab, var(--foreground) 30%, transparent); }
+  .spine .ask { flex: 0 1 auto; min-width: 0; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; }
+  .spine .ans { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted-foreground); }
+
+  /* The turn's own work is a deck too. Steps that are over square up into a
+     stack; the one in hand is the card on the table. */
+  .wdeck { display: grid; justify-items: start; gap: 6px; margin: 6px 0 10px; }
+  .wstack {
+    display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; padding: 7px 11px; cursor: pointer;
+    border-radius: 11px; background: var(--surface); border: 1px solid var(--border-60);
+  }
+  .wstack[data-n="2"] { box-shadow: 4px 4px 0 -1px var(--surface-2), 4px 4px 0 0 var(--border-60); margin-bottom: 4px; }
+  .wstack[data-n="3"] { box-shadow: 4px 4px 0 -1px var(--surface-2), 4px 4px 0 0 var(--border-60), 8px 8px 0 -1px var(--surface-2), 8px 8px 0 0 var(--border-60); margin-bottom: 8px; }
+  .wstack:hover { border-color: color-mix(in oklab, var(--foreground) 30%, transparent); }
+  .wstack .sum { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted-foreground); }
+  .wfan { display: grid; gap: 4px; width: 100%; }
+  .wcard { display: grid; gap: 7px; width: 100%; min-width: 0; padding: 6px 10px; overflow: hidden; border-radius: 10px; background: var(--surface); border: 1px solid var(--border-60); }
+  .wcard > * { min-width: 0; }
+  .wcard .click { cursor: pointer; }
+  .wcard.live { padding: 9px 11px; border-radius: 12px; border-color: color-mix(in oklab, var(--s) 42%, var(--border)); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14); }
+  .wcard .lab { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; }
+  .wcard .lab svg { width: 13px; height: 13px; }
+
+  /* A worker is a card. While any is out the hand is fanned, side by side;
+     once they are all back it squares up into a stack, newest on top. */
+  .deck-h { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px; font-size: 11.5px; color: var(--muted-foreground); }
+  .deck { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0 0 10px; }
+  .deck[data-fan="false"] { grid-template-columns: minmax(0, 360px); padding: 0 14px 12px 0; }
+  .deck[data-fan="false"] .dcard { grid-area: 1 / 1; }
+  .deck[data-fan="false"] .dcard[data-depth="1"] { transform: translate(12px, 10px) rotate(1.4deg); filter: brightness(0.86); }
+  .deck[data-fan="false"] .dcard[data-depth="0"] { z-index: 1; }
+  .dcard {
+    display: grid; align-content: start; gap: 4px; min-width: 0; padding: 9px 11px; text-align: left; overflow: hidden;
+    border-radius: 12px; background: var(--surface); cursor: pointer;
+    border: 1px solid color-mix(in oklab, var(--s) 30%, var(--border));
+    box-shadow: 0 1px 0 color-mix(in oklab, var(--foreground) 6%, transparent) inset, 0 2px 8px rgba(0, 0, 0, 0.1);
+  }
+  .dcard:hover { border-color: color-mix(in oklab, var(--s) 55%, var(--border)); }
+  .dcard[data-open="true"] { grid-column: 1 / -1; cursor: default; gap: 10px; }
+  .d-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .d-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; }
+  .d-sub { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 20px; font-size: 11.5px; color: var(--muted-foreground); }
+  .d-sub .ax-now { flex: 1 1 auto; }
+  .d-foot { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted-foreground); }
+
+  /* The run is a row of decks, one per phase. The phase being worked is fanned
+     into its steps; the others stand on edge, a bar per card. */
+  .rdeck { display: grid; gap: 8px; margin: 6px 0 10px; padding: 10px; border-radius: 14px; background: var(--surface); border: 1px solid color-mix(in oklab, var(--s) 30%, var(--border)); }
+  .r-head { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 2px; }
+  .r-head .name { font-size: 13px; font-weight: 600; }
+  .r-head .headline { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted-foreground); }
+  .r-head .count { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+  .r-phases { display: flex; align-items: stretch; gap: 6px; min-width: 0; }
+  .pdeck {
+    display: grid; align-content: start; gap: 5px; min-width: 0; padding: 7px; overflow: hidden;
+    border-radius: 10px; background: var(--surface-2); border: 1px solid color-mix(in oklab, var(--s) 26%, transparent);
+  }
+  .pdeck[data-mode="edge"] { flex: 0 0 88px; cursor: pointer; }
+  .pdeck[data-mode="edge"]:hover { border-color: color-mix(in oklab, var(--s) 60%, var(--border)); }
+  .pdeck[data-mode="fan"] { flex: 1 1 0; }
+  .pdeck[data-s="pending"] { background: transparent; border: 1px dashed var(--border); }
+  .p-head { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-foreground); }
+  .p-head i { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; background: var(--s); }
+  .p-head span { margin-left: auto; letter-spacing: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .p-edges { display: grid; gap: 3px; }
+  .p-edges .ax-seg { width: auto; height: 6px; }
+  .scard {
+    display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 2px 7px; min-width: 0; padding: 7px 9px;
+    border-radius: 9px; background: var(--surface); border: 1px solid color-mix(in oklab, var(--s) 32%, transparent);
+  }
+  .scard .n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; }
+  .scard .ax-now { grid-column: 2 / -1; color: var(--muted-foreground); }
+  .scard .ax-gate { grid-column: 1 / -1; margin-top: 4px; }
+  .scard[data-s="pending"] { background: transparent; border: 1px dashed var(--border); color: var(--muted-foreground); }
+
+  /* Past its turn the run is put away: tucked behind the composer like cards in
+     a wallet, a tab per phase, the live one standing proud of the rest. */
+  .tucked { display: flex; align-items: center; gap: 8px; margin: 6px 0 8px; padding: 6px 10px; border-radius: 10px; border: 1px dashed var(--border); font-size: 12px; color: var(--muted-foreground); }
+  .tucked svg { width: 13px; height: 13px; }
+  .wallet { position: relative; display: flex; align-items: flex-end; gap: 4px; margin: 0 14px -8px; cursor: pointer; }
+  .wtab {
+    display: flex; align-items: center; gap: 7px; min-width: 0; height: 34px; padding: 0 10px 8px; overflow: hidden;
+    border-radius: 11px 11px 0 0; background: var(--surface-2); border: 1px solid color-mix(in oklab, var(--s) 30%, var(--border)); border-bottom: 0;
+    font-size: 11.5px; color: var(--muted-foreground); white-space: nowrap;
+  }
+  .wtab[data-mode="up"] { flex: 1 1 0; height: 50px; background: var(--surface); color: var(--foreground); }
+  .wtab .nm { font-weight: 600; }
+  .wtab .hl { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted-foreground); }
+  .wtab .ax-segs .ax-seg { width: 9px; }
+  .composer-card { position: relative; z-index: 1; }
+  .rdeck[data-where="dock"] { margin: 0 0 8px; box-shadow: 0 12px 34px rgba(0, 0, 0, 0.22); }
+  @container panel (max-width: 700px) {
+    .r-head .headline, .wtab[data-mode="low"] .nm { display: none; }
+    .r-head .name { flex: 1 1 auto; }
+    .pdeck[data-mode="edge"] { flex-basis: 48px; }
+    .pdeck[data-mode="edge"] .p-head span { display: none; }
+    .deck { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</head>
+<body>
+<div class="app"><aside class="sidebar" data-sidebar></aside><main class="main"><div data-tabs></div><div class="panel"><div class="tv"><div class="tv-scroll"><div class="col" data-flow></div></div><div data-dock></div></div></div></main></div>
+<script src="./shared-transcript.js"></script><script src="./shared-stage.js"></script><script src="./shared-thread.js"></script><script src="./kit-rows.js"></script><script src="./kit-composer.js"></script><script src="./kit-chrome.js"></script>
+<script>
+  TH.page("Journal compaction")
+  const over = (e) => e.state !== "running" && e.state !== "awaiting"
+
+  /* ── A run of the turn's own work ── */
+  const stack = (blk, h) => {
+    const done = blk.events.filter(over)
+    const fan = h.ui("fan-" + blk.id, "") === "1"
+    const sel = h.ui("ev", "")
+    return `
+      <div class="wdeck">
+        ${!done.length ? "" : fan ? `
+        <div class="wfan">${done.map((e) => `
+          <div class="wcard" data-s="${e.state}" style="${h.vt("ev-" + e.id, "morph")}">
+            <div ${h.hasBody(e) ? `class="click" data-ui="ev=${sel === e.id ? "" : e.id}"` : ""}>${h.step(e)}</div>
+            ${sel === e.id && h.hasBody(e) ? h.body(e) : ""}
+          </div>`).join("")}
+          <div><button class="ax-btn quiet" data-ui="fan-${blk.id}=">Stack</button></div>
+        </div>` : `
+        <div class="wstack" data-n="${Math.min(done.length, 3)}" data-ui="fan-${blk.id}=1" title="Fan out" style="${h.vt("stack-" + blk.id, "morph")}">${h.chips(done)}<span class="sum">${h.summary(done)}</span></div>`}
+        ${blk.events.filter((e) => !over(e)).map((e) => `
+        <div class="wcard live" data-s="${e.state}" style="${h.vt("ev-" + e.id, "morph")}">${h.step(e)}${h.hasBody(e) ? h.body(e) : ""}</div>`).join("")}
+      </div>`
+  }
+
+  const spine = (t, h) => `
+    <div class="spine" data-ui="turn-${t.id}=1" title="Open this turn" style="${h.msg(t)}">
+      <span class="ask">${h.esc(t.user)}</span>
+      <span class="ans">${t.answer ? h.esc(h.firstSentence(t.answer.text)) : ""}</span>
+      ${h.chips(t.work)}<span class="ax-clock">${t.foot.dur}</span>
+    </div>`
+
+  const plan = (t, h) => `
+    <div class="wdeck"><div class="wcard" style="${h.vt("plan", "morph")}"><div class="lab">${TH.I.list}Plan ${h.planCount(t)}</div>${h.plan(t)}</div></div>`
+
+  /* ── Work handed to something else ── */
+  const workers = (s, h) => {
+    const live = s.agents.filter((a) => a.state === "running")
+    const fan = h.ui("fan", live.length ? "1" : "") === "1"
+    const open = fan ? h.ui("open", "") : ""
+    /* Squared up, the card still out — or the last one back — is on top. */
+    const top = live[0] || s.agents[s.agents.length - 1]
+    const card = (a) => {
+      const on = open === a.id
+      const running = a.state === "running"
+      return `
+        <div class="dcard" data-s="${a.state}" data-open="${on}" data-depth="${a === top ? 0 : 1}" style="${h.vt("card-" + a.id, "morph")}" ${on ? "" : `data-ui="${fan ? "open=" + a.id : "fan=1"}"`}>
+          <div class="d-top" ${on ? 'data-ui="open=" style="cursor:pointer"' : ""}>${h.mark(a.state)}<span class="d-title">${a.title}</span><span class="ax-clock">${a.clock}</span></div>
+          <div class="d-sub">${h.ask(a)}${running ? `<span class="ax-now shimmer">${h.esc(a.now)}</span>` : `<span class="ax-now">${a.kind} · ${a.tokens} tokens</span>`}</div>
+          ${on ? `
+          <div><span class="ax-lab">Brief</span><p class="ax-text">${h.md(a.brief)}</p></div>
+          <div><span class="ax-lab">${running ? "Doing" : "Did"}</span>${h.acts(a.acts, running)}</div>
+          ${running ? "" : `<div><span class="ax-lab">Report</span><p class="ax-text">${h.md(a.report)}</p></div>`}
+          <div class="d-foot"><span class="spacer"></span>${running ? `<button class="ax-btn quiet">${TH.I.stop}Stop</button>` : ""}<button class="ax-btn">${TH.I.open}Open thread</button></div>` : ""}
+        </div>`
+    }
+    return `
+      <div class="deck-h"><span>${s.agents.length} workers · ${live.length ? live.length + " out" : "all back"}</span><span class="spacer"></span><button class="ax-btn quiet" data-ui="fan=${fan ? "" : "1"}">${fan ? "Stack" : "Fan out"}</button></div>
+      <div class="deck" data-fan="${fan}">${s.agents.map(card).join("")}</div>`
+  }
+
+  const stepCard = (x, h) => `
+    <div class="scard" data-s="${x.state}" style="${h.vt("step-" + x.id, "morph")}">
+      ${h.mark(x.state)}<span class="n">${x.name}</span><span class="ax-clock">${x.clock}</span>
+      ${x.now ? `<span class="ax-now${x.state === "running" ? " shimmer" : ""}">${h.esc(x.now)}</span>` : ""}
+      ${x.gate ? h.gate(x.gate) : ""}
+    </div>`
+  const edges = (p, h, cls) => `<span class="${cls}">${p.steps.map((x) => `<i class="ax-seg" data-s="${x.state}" style="${h.vt("step-" + x.id, "morph")}"></i>`).join("")}</span>`
+  const tone = (run) => (run.status === "completed" ? "done" : run.status)
+
+  const runDeck = (s, h, where) => {
+    const run = s.run
+    const picked = h.ui("phase", run.current.id)
+    return `
+      <div class="rdeck" data-where="${where}" data-s="${tone(run)}" style="${h.vt("deck-run", "morph lift")}">
+        <div class="r-head">
+          ${h.mark(tone(run))}<span class="name">${run.name}</span>${h.badge(tone(run), run.word)}
+          <span class="headline">${h.esc(run.headline)}</span>
+          <span class="count">${run.done}/${run.total}</span><span class="ax-clock">${run.clock}</span>
+          ${run.settled ? "" : `<button class="ax-btn quiet" data-act="pause">${s.paused ? TH.I.play + "Resume" : TH.I.pause + "Pause"}</button>`}
+          ${where === "dock" ? `<button class="ax-btn quiet" data-ui="wallet=">${TH.I.down}Tuck</button>` : ""}
+        </div>
+        <div class="r-phases">${run.phases.map((p) => {
+          const fan = p.id === picked
+          return `
+            <div class="pdeck" data-mode="${fan ? "fan" : "edge"}" data-s="${p.state}" style="${h.vt("phase-" + p.id, "morph")}" ${fan ? "" : `data-ui="phase=${p.id}"`}>
+              <div class="p-head"><i></i>${p.name}<span>${p.done}/${p.steps.length}</span></div>
+              ${fan ? p.steps.map((x) => stepCard(x, h)).join("") : edges(p, h, "p-edges")}
+            </div>`
+        }).join("")}</div>
+        ${h.budgets(run)}
+      </div>`
+  }
+
+  const wallet = (s, h) => {
+    const run = s.run
+    return `
+      <div class="wallet" data-ui="wallet=1" title="Pull the run up">${run.phases.map((p) => {
+        const up = p.id === run.current.id
+        return `
+          <div class="wtab" data-mode="${up ? "up" : "low"}" data-s="${p.state}" style="${h.vt("phase-" + p.id, "morph")}">
+            ${up ? h.mark(tone(run)) : ""}<span class="nm">${up ? run.name + " · " + p.name : p.name}</span>
+            ${edges(p, h, "ax-segs")}
+            ${up ? `<span class="hl">${h.esc(run.headline)}</span>${run.gate ? `<button class="ax-btn solid" data-act="approve">Approve</button>` : `<span class="ax-clock">${run.clock}</span>`}` : ""}
+          </div>`
+      }).join("")}</div>`
+  }
+
+  TH.mount({
+    title: "T2 Deck",
+    caption: "everything is a card: steps square up into a stack as they finish, workers fan out while live, a past turn is a spine, and past its turn the run is tucked behind the composer",
+    keep: ["wallet"],
+    /* A panel is one more card, dealt beside the thread. */
+    panels: "side",
+    flow: (s, h) => h.thread(s, {
+      work: (blk) => stack(blk, h),
+      past: (t) => spine(t, h),
+      plan: (t) => plan(t, h),
+      live: (t) => h.working(t),
+      workers: () => workers(s, h),
+      run: () => (s.background
+        ? `<div class="tucked">${TH.I.down}<span><b>ship-change</b> is tucked behind the composer while it works past this turn</span></div>`
+        : runDeck(s, h, "inline")),
+    }),
+    above: (s, h) => (!s.background ? "" : h.ui("wallet", "") === "1" ? runDeck(s, h, "dock") : wallet(s, h)),
+  })
+</script>
+</body>
+</html>

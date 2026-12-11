@@ -77,6 +77,7 @@ export function ChangesIndicator({
           <Button
             variant="ghost"
             size="icon-xs"
+            data-reading="changes"
             className={cn(READING_TRIGGER, "text-muted-foreground hover:text-foreground")}
             title={`${label} — +${added} −${removed}`}
             aria-label={`${label} changed`}

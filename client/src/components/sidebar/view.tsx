@@ -6,6 +6,7 @@
    `sidebarWithin`), so Settings › Appearance › Sidebar edits the same ones;
    this is the quick menu on the Threads label. */
 import { ListFilter } from "lucide-react"
+import { tagIcon, useThreadTags } from "@/lib/thread-tags"
 import { useNavigate } from "react-router"
 import { Button } from "@/components/ui/button"
 import { Panel, PanelCheckboxItem, PanelContent, PanelItem, PanelRadioGroup, PanelRadioItem, PanelSeparator, PanelSub, PanelSubContent, PanelSubTrigger, PanelTrigger } from "@/components/ui/panel"
@@ -33,6 +34,7 @@ export const FILTER_LABELS: Record<SidebarFilter, string> = {
   running: "Running",
   waiting: "Needs you",
   unread: "Unread",
+  closed: "Closed",
   trash: "Trash",
 }
 export const SUBS_LABELS: Record<SidebarSubs, string> = {
@@ -117,8 +119,12 @@ export function ViewMenu({
   split?: boolean
 }) {
   const navigate = useNavigate()
-  const { tabNavigation, tabSwitchHint } = useLayoutOptions()
-  const filtered = filter !== "all" || within !== "any" || subs !== "all"
+  const { tabNavigation, tabSwitchHint, sidebarTag } = useLayoutOptions()
+  const vocabulary = useThreadTags()
+  const filtered = filter !== "all" || within !== "any" || subs !== "all" || !!sidebarTag
+  const tagLabel = sidebarTag
+    ? (vocabulary.find((t) => t.id === sidebarTag)?.title ?? sidebarTag)
+    : "Any tag"
   return (
     <Panel>
       <PanelTrigger
@@ -162,6 +168,33 @@ export function ViewMenu({
           value={subs}
           onChange={(value) => setLayoutOption("sidebarSubThreads", value)}
         />
+        {/* The tag reading: one tag at a time, intersecting the Show filter
+            above. Offered only when the vocabulary loaded — a server
+            without thread tags has nothing to pick from. */}
+        {vocabulary.length > 0 && (
+          <PanelSub>
+            <PanelSubTrigger className={MENU_ROW}>
+              <span className="flex-1">Tag</span>
+              <span className="text-xs text-muted-foreground">{tagLabel}</span>
+            </PanelSubTrigger>
+            <PanelSubContent className={MENU_WIDTH}>
+              <PanelRadioGroup value={sidebarTag} onValueChange={(next) => setLayoutOption("sidebarTag", next)}>
+                <PanelRadioItem value="">Any tag</PanelRadioItem>
+                {vocabulary.map((tag) => {
+                  const Icon = tagIcon(tag.icon)
+                  return (
+                    <PanelRadioItem key={tag.id} value={tag.id}>
+                      <span className="inline-flex items-center gap-1.5">
+                        <Icon aria-hidden className="size-3.5 text-muted-foreground" />
+                        {tag.title}
+                      </span>
+                    </PanelRadioItem>
+                  )
+                })}
+              </PanelRadioGroup>
+            </PanelSubContent>
+          </PanelSub>
+        )}
         <PanelSeparator />
         {/* A switch, not a position: picked anywhere it adds the group, so a
             hidden thread is found without leaving the list you were reading. */}

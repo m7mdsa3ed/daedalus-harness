@@ -133,11 +133,17 @@ Not on the thread socket, for the reason terminals are not: a frame stream is no
 - **State, absolute** (JSON): tabs (id, url, title, favicon, loading), the front tab per viewer,
   a pending dialog, and `agent` activity `{sessionId, tabId, action, rect}` for the overlay.
 - **Commands in**: `navigate {url|back|forward|reload|stop}`, `tab {new|close|select}`,
-  `viewport {width, height, dpr}` (debounced), `mouse`, `wheel`, `key`, `text` (IME commit and
-  paste), `dialog {accept, promptText}`. Coordinates arrive in CSS pixels; the client does the
-  mapping from frame metadata.
-- **Viewport follows the panel** that last had input. An agent's `viewport` call wins until a
-  person resizes or clicks Reset; the panel letterboxes rather than fighting it.
+  `viewport {width, height, dpr, force?}` (debounced), `mouse`, `wheel`, `key`, `text` (IME
+  commit and paste), `dialog {accept, promptText}`. Coordinates arrive in CSS pixels; the client
+  does the mapping from frame metadata.
+- **Viewport follows the panel** that last had input. **A driving agent sizes the tab first,
+  at 16:9** (`AGENT_VIEWPORT`, 1280x720): the relay claims any tab an agent acts in on its
+  first mapped frame (`setAgentViewport`), or at the size that frame emulated when it is
+  `Emulation.setDeviceMetricsOverride`, which the relay records as it arrives. The tab is the
+  agent's until a person resizes a panel (`viewport` with a size that changed) or presses Reset
+  (`force:true`); the panel letterboxes rather than fighting it. A panel re-declaring its own
+  size — what every tab switch sends — is not a resize and does not take it back. Desktop
+  browsers are skipped: their tabs are the panel's own views.
 
 ### The MCP: `server/src/browser-mcp.ts` + `server/src/routes/browser.ts`
 

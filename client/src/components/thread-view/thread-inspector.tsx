@@ -29,6 +29,7 @@ import {
   INSPECTOR_MAX,
   INSPECTOR_MIN,
   inspectorPrefs,
+  readingMark,
   setInspectorPref,
   type InspectorTab,
 } from "@/lib/inspector"
@@ -61,6 +62,7 @@ import { buildRows, type Row, type SubagentGroup, type WorkflowGroup } from "@/l
 import { extractSubagent, formatMcpName, loadedTools, parseMcpToolName, toolHeading, type LoadedTool } from "@/lib/tools"
 import { useAgents, useProfiles, useAllProjects } from "@/lib/queries/catalog"
 import { useFeature } from "@/lib/queries/surfaces"
+import { landSoon, morphOut } from "@/lib/morph"
 
 function workflowProgress(workflow: WorkflowGroup) {
   const total = workflow.plan?.reduce((sum, phase) => sum + phase.steps.length, 0) ?? workflow.steps.length
@@ -569,6 +571,18 @@ export function ThreadInspector({
       root.style.removeProperty("--inspector-w")
     }
   }, [mode, width])
+
+  /* ── A reading and its panel are one thing (lib/morph.ts) ──
+     Opened from one of the composer's readings, the column grows out of that
+     reading; hidden, it folds back into the reading its tab belongs to. A
+     column that was simply already open lands nothing. */
+  React.useLayoutEffect(() => {
+    const el = asideRef.current
+    const root = el?.parentElement
+    if (!el || !root) return
+    landSoon(`ind-${inspectorPrefs.get().tab}`, el)
+    return () => morphOut(el, () => readingMark(root, inspectorPrefs.get().tab), true)
+  }, [])
 
   return (
     <aside

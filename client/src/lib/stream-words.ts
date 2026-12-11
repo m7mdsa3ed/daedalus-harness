@@ -43,6 +43,15 @@ export function needsTail(effect: StreamEffect | undefined): boolean {
  *  the two have to move together. */
 export const TAIL_WORDS = 8
 
+/** How many of the newest words keep a node of their own. Longer than the ramp
+ *  on purpose: `fade` is the prototypes' stream, where a word fades in once, on
+ *  its own clock, from the moment it arrives — and at a brisk pace eight words
+ *  go by in less time than that fade takes, so a word unmounted at the ramp's
+ *  end would be cut off mid-fade and pop. Only the first `TAIL_WORDS` carry
+ *  `data-tail`, which is what every position-based effect selects on, so the
+ *  ramp those draw is exactly as long as it was. */
+export const WRAP_WORDS = 20
+
 /** Minimal hast, spelled locally: the pass touches four fields, and taking a
  *  dependency on `@types/hast` for them would be the larger commitment. */
 interface Node {
@@ -91,7 +100,9 @@ function collect(node: Node, out: Slot[]): void {
    `--tail` changes under it, and the CSS transition glides. A custom element
    (the hyphen) renders inline like a span and takes the same class. The cycle
    is wider than the ramp so no two live tail words share a name. */
-const IDENTITY_CYCLE = TAIL_WORDS * 2
+const IDENTITY_CYCLE = 48
+/** The phase cycle looping effects were tuned on (`--w`). */
+const PHASE_CYCLE = TAIL_WORDS * 2
 
 const wordSpan = (word: string, tail: number, absolute: number): Node => ({
   type: "element",
@@ -100,12 +111,12 @@ const wordSpan = (word: string, tail: number, absolute: number): Node => ({
     className: ["t-stream-w"],
     /* `--tail` is what CSS divides down into a 0…1 position; the attribute is
        what the selector matches, so words past the ramp carry no filter. */
-    "data-tail": String(tail),
+    ...(tail < TAIL_WORDS ? { "data-tail": String(tail) } : {}),
     /* `--w` is the word's own identity, fixed for its whole life in the ramp:
        an animation phased on it (wave, shimmer) keeps its phase as `--tail`
        moves, where phasing on `--tail` would jump every word one beat on
        every arrival. */
-    style: `--tail:${tail};--w:${absolute % IDENTITY_CYCLE}`,
+    style: `--tail:${Math.min(tail, TAIL_WORDS)};--w:${absolute % PHASE_CYCLE}`,
   },
   children: [{ type: "text", value: word }],
 })
@@ -121,7 +132,7 @@ function wrapTail(tree: Node): void {
   const slots: Slot[] = []
   collect(tree, slots)
 
-  const budget = TAIL_WORDS
+  const budget = WRAP_WORDS
   let taken = 0
   /* Words in the document, so each tail word's absolute index is known. */
   let total = 0

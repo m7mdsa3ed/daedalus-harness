@@ -20,12 +20,15 @@ import {
   relaySessions,
   type CdpRelayDeps,
 } from "../src/browser-cdp.js";
+import type { BrowserServerMessage } from "../src/browser-protocol.js";
 import { attachBrowserHost, closeBrowserHosts, isClaimWaiting, isClaimed, recheckClaims, setClaimGate } from "../src/browser-hosts.js";
 import { locateChrome } from "../src/browser-status.js";
 import {
+  AGENT_VIEWPORT,
   IDLE_MS,
   _setLauncherForTest,
   _setNowForTest,
+  attachBrowserViewer,
   getOrLaunch,
   isBrowserRunning,
   killProjectBrowsers,
@@ -76,7 +79,11 @@ class FakePage extends EventEmitter {
   async evaluate() {
     return null;
   }
-  async setViewport() {}
+  /** The last size `applyViewport` asked for, as the page would take it. */
+  viewport: { width: number; height: number; dpr: number } | null = null;
+  async setViewport(size: { width: number; height: number; deviceScaleFactor?: number }) {
+    this.viewport = { width: size.width, height: size.height, dpr: size.deviceScaleFactor ?? 1 };
+  }
   async bringToFront() {}
   async close() {}
 }
@@ -210,6 +217,32 @@ async function relayClient(projectId: string, sessionId: string, deps: CdpRelayD
   };
 }
 
+/** A bare viewer socket: `attachBrowserViewer` only needs an EventEmitter with
+    a working `send`, and the viewport cases below drive it with commands. */
+class ViewerSocket extends EventEmitter {
+  readonly OPEN = 1;
+  readyState = 1;
+  bufferedAmount = 0;
+  json: BrowserServerMessage[] = [];
+  send(data: string | Uint8Array) {
+    if (typeof data === "string") this.json.push(JSON.parse(data) as BrowserServerMessage);
+  }
+  close() {
+    if (this.readyState !== 1) return;
+    this.readyState = 3;
+    this.emit("close");
+  }
+  command(body: unknown) {
+    this.emit("message", Buffer.from(JSON.stringify(body)), false);
+  }
+  /** The newest viewport the server said is true of `tabId`. */
+  viewportOf(tabId: string) {
+    return this.json
+      .filter((m): m is Extract<BrowserServerMessage, { type: "viewport" }> => m.type === "viewport" && m.tabId === tabId)
+      .at(-1);
+  }
+}
+
 const deps = (over: Partial<CdpRelayDeps> = {}): CdpRelayDeps & { announced: string[] } => {
   const announced: string[] = [];
   return { isPaused: () => false, announce: (sessionId, _projectId, tabId) => announced.push(`${sessionId}:${tabId}`), announced, ...over };
@@ -278,6 +311,70 @@ test("an input frame names the tab: activity, the panel opens once, then clears"
   assert.equal(tab?.agent, null, "activity clears after the linger");
   client.ws.close();
   await client.closed;
+});
+
+test("an agent's first frame sizes the tab 16:9, and a panel's re-declared size leaves it alone", async () => {
+  const viewer = new ViewerSocket();
+  await attachBrowserViewer("p1", null, viewer as never);
+  viewer.command({ type: "watch", tabId: "T1" });
+  // The panel opening: the first size it declares.
+  viewer.command({ type: "viewport", width: 900, height: 700, dpr: 1 });
+  await sleep(50);
+  assert.equal(viewer.viewportOf("T1")?.owner.kind, "viewer");
+
+  const client = await relayClient("p1", "thread-v", deps());
+  await client.call("Target.setAutoAttach", { autoAttach: true, flatten: true });
+  await sleep(20);
+  await client.call("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 10 }, "S1");
+  const page = (await getOrLaunch("p1")).tabs.get("T1")?.page as unknown as { viewport: { width: number; height: number; dpr: number } | null };
+  await sleep(50);
+  const claimed = viewer.viewportOf("T1");
+  assert.equal(claimed?.owner.kind, "agent");
+  assert.deepEqual({ width: claimed?.width, height: claimed?.height }, { width: AGENT_VIEWPORT.width, height: AGENT_VIEWPORT.height });
+  assert.deepEqual(page.viewport, AGENT_VIEWPORT, "the page itself took 16:9");
+
+  // A tab switch re-declares the panel's *own* size, unchanged: not a resize,
+  // so it must not land on top of the agent's.
+  viewer.command({ type: "viewport", width: 900, height: 700, dpr: 1 });
+  await sleep(50);
+  assert.equal(viewer.viewportOf("T1")?.owner.kind, "agent", "still the agent's");
+  assert.deepEqual(page.viewport, AGENT_VIEWPORT);
+
+  // Reset: the size is taken even though it is the one already on the tab.
+  viewer.command({ type: "viewport", width: 900, height: 700, dpr: 1, force: true });
+  await sleep(50);
+  const reset = viewer.viewportOf("T1");
+  assert.equal(reset?.owner.kind, "viewer", "Reset gives the size back");
+  assert.deepEqual(page.viewport, { width: 900, height: 700, dpr: 1 });
+
+  // A person actually resizing the panel takes it back too, agent or not.
+  viewer.command({ type: "viewport", width: 1000, height: 800, dpr: 1 });
+  await sleep(50);
+  const taken = viewer.viewportOf("T1");
+  assert.equal(taken?.owner.kind, "viewer");
+  assert.equal(taken?.width, 1000);
+  assert.deepEqual(page.viewport, { width: 1000, height: 800, dpr: 1 });
+
+  client.ws.close();
+  await client.closed;
+  viewer.close();
+});
+
+test("what the agent emulates is the size recorded, not the default", async () => {
+  const viewer = new ViewerSocket();
+  await attachBrowserViewer("p1", null, viewer as never);
+  viewer.command({ type: "watch", tabId: "T1" });
+  const client = await relayClient("p1", "thread-e", deps());
+  await client.call("Target.setAutoAttach", { autoAttach: true, flatten: true });
+  await sleep(20);
+  await client.call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, "S1");
+  await sleep(50);
+  const size = viewer.viewportOf("T1");
+  assert.equal(size?.owner.kind, "agent");
+  assert.deepEqual({ width: size?.width, height: size?.height, dpr: size?.dpr }, { width: 390, height: 844, dpr: 2 });
+  client.ws.close();
+  await client.closed;
+  viewer.close();
 });
 
 test("a paused thread's input is refused at once and never reaches Chrome", async () => {

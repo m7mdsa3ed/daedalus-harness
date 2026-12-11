@@ -67,6 +67,7 @@ import { PanelIcon } from "@/components/workspace/panel-kinds"
 import { PanelStatusDot } from "@/components/workspace/panel-status-dot"
 import { useDock, useDockOpeners, type TabGroupRow } from "@/components/workspace/dock-context"
 import { useIsMobile } from "@/hooks/use-device"
+import { openTabOverview, originOf } from "@/lib/workspace/tab-overview"
 import { writeClipboard } from "@/lib/clipboard"
 import { reportError } from "@/lib/errors"
 import { pageKey } from "@/lib/workspace/panels"
@@ -438,6 +439,10 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
              element is ours alone and is still a descendant of the tab. */
           ref={ref}
           data-active={active || undefined}
+          /* The ⋮ holding the chip's controls up while its menu is open
+             (index.css) — said here, so no `:has([aria-expanded])` has to
+             ask for it. */
+          data-menu-open={menuOpen || undefined}
           className={cn(
             /* `--dock-chip-h` and not a height of its own: in the header's band
                the chip is the height of the sidebar toggle and the view-settings
@@ -797,6 +802,17 @@ function useTabMenuItems({
       items: [
         { label: "Next tab", shortcut: "nextTab", disabled: !hasOthers, onClick: () => stepTabInGroup(api, 1) },
         { label: "Previous tab", shortcut: "prevTab", disabled: !hasOthers, onClick: () => stepTabInGroup(api, -1) },
+        /* The phone's strip has no switcher button: its overview is the tab
+           pulled down. This is the same door for a reader who cannot drag. */
+        ...(isMobile
+          ? ([
+              {
+                label: "All tabs",
+                onClick: () =>
+                  openTabOverview(api.group.id, originOf(api.group.element.querySelector(".dv-tabs-and-actions-container"))),
+              },
+            ] satisfies MenuItemSpec[])
+          : []),
       ],
     },
     { type: "separator" },

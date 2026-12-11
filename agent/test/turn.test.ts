@@ -787,25 +787,14 @@ console.log("turn.test.ts passed");
   console.log("turn: step ids ok");
 }
 
-// --- the step cap: `maxSteps` bounds a turn, and 0 lifts it entirely ---
+// --- no step cap: a turn keeps stepping until the model finishes itself ---
 {
   const steps = (id: string) => toolCallScript("bash", { command: "true" }, { id });
-  const capped = buildAgentApp({
-    env: testEnv({ maxSteps: 2 }),
-    makeModel: scriptedModel([steps("a"), steps("b"), steps("c")]),
-  });
-  const { app: client } = makeClient();
-  await connectPair(capped, client, async (ctx) => {
-    await initialize(ctx);
-    const { sessionId } = await ctx.request("session/new", { cwd, mcpServers: [] });
-    await ctx.request("session/set_mode", { sessionId, modeId: "bypassPermissions" });
-    const response = await ctx.request("session/prompt", { sessionId, prompt: promptOf("go") });
-    assert.equal(response.stopReason, "max_turn_requests", "two steps is the cap");
-  });
-
+  /* Past the old 100-step default, and still going: the cap is gone, not raised. */
+  const many = Array.from({ length: 120 }, (_, i) => steps(`s${i}`));
   const open = buildAgentApp({
-    env: testEnv({ maxSteps: 0 }),
-    makeModel: scriptedModel([steps("a"), steps("b"), steps("c"), textScript("finished ")]),
+    env: testEnv(),
+    makeModel: scriptedModel([...many, textScript("finished ")]),
   });
   const pair = makeClient();
   await connectPair(open, pair.app, async (ctx) => {
@@ -815,5 +804,5 @@ console.log("turn.test.ts passed");
     const response = await ctx.request("session/prompt", { sessionId, prompt: promptOf("go") });
     assert.equal(response.stopReason, "end_turn", "no cap, so the model ends the turn itself");
   });
-  console.log("turn: step cap ok");
+  console.log("turn: no step cap ok");
 }

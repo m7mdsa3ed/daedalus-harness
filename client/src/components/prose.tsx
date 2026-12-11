@@ -19,7 +19,7 @@ import { rehypeHighlight } from "@/lib/highlight"
 import { HEADING_ID_PREFIX, rehypeHeadingIds } from "@/lib/heading-ids"
 import { fencedBlock } from "@/lib/pretty"
 import { PrettyButton, usePretty } from "@/components/ui/pretty-button"
-import { TAIL_WORDS, needsTail, rehypeStreamWords, type StreamEffect } from "@/lib/stream-words"
+import { WRAP_WORDS, needsTail, rehypeStreamWords, type StreamEffect } from "@/lib/stream-words"
 import { CheckIcon, CopyIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -310,7 +310,7 @@ export const Prose = React.memo(function Prose({
      fading words to rest all at once. Kept after the settle, so the blocks are
      the same shape either side of it. */
   if (blocks) {
-    while (blocks.length > 1 && (blocks[blocks.length - 1].match(/\S+/g)?.length ?? 0) < TAIL_WORDS) {
+    while (blocks.length > 1 && (blocks[blocks.length - 1].match(/\S+/g)?.length ?? 0) < WRAP_WORDS) {
       const tail = blocks.pop()!
       blocks[blocks.length - 1] += tail
     }

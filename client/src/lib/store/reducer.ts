@@ -240,6 +240,8 @@ export type Action =
   | { type: "promote-draft"; id: string }
   | { type: "pin-session"; id: string; pinnedAt: number | null }
   | { type: "hide-session"; id: string; hiddenAt: number | null }
+  | { type: "close-session"; id: string; closedAt: number | null }
+  | { type: "tags-session"; id: string; tagIds: string[] }
   | { type: "notify-session"; id: string; notify: boolean | null }
   | { type: "ask-profiles-session"; id: string; askProfiles: AskProfiles }
   /** Absolute state, with one hole: an event may carry modes and leave the
@@ -806,6 +808,26 @@ export function reducer(state: State, action: Action): State {
         ...state,
         sessions: state.sessions.map((s) =>
           s.id === action.id ? { ...s, hiddenAt: action.hiddenAt } : s
+        ),
+      }
+    /* Closing/reopening is the server's row, answered before the list read —
+       the same bargain a pin makes. `closedAt` moves the derived `closed`
+       tag with it, so the row's tags never disagree with its timestamp. */
+    case "close-session":
+      return {
+        ...state,
+        sessions: state.sessions.map((s) => {
+          if (s.id !== action.id) return s
+          const tagIds = (s.tagIds ?? []).filter((t) => t !== "closed")
+          if (action.closedAt) tagIds.push("closed")
+          return { ...s, closedAt: action.closedAt, tagIds }
+        }),
+      }
+    case "tags-session":
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.id ? { ...s, tagIds: action.tagIds } : s
         ),
       }
     case "notify-session":

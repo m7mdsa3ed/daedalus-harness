@@ -547,6 +547,12 @@ export const PAUSED_NOTIFICATION = "_daedalus/session/paused";
    work the user never learns anything happened at all. Absolute and live-only
    for the same reasons the hold is — a retry that succeeded is not history. */
 export const RETRY_NOTIFICATION = "_daedalus/session/retry";
+/* A shell command the agent moved to the background when it outlived its wait
+   (`agent/src/background.ts`). `running` is absolute — how many are still
+   going, which is background work on this thread — and `notice` is a
+   `<task-notification>` for one that ended between turns: ACP gives an agent
+   no way to open a turn, so the harness sends it back as a queued prompt. */
+export const BACKGROUND_SHELL_NOTIFICATION = "_daedalus/session/background_shell";
 
 /* The harness's own compaction trigger, spelled the same in
    `agent/src/compaction.ts`. ACP *reports* compaction — `compaction_update`
@@ -572,6 +578,15 @@ export interface PausedParams {
 }
 
 export const parsePausedParams = (params: unknown): PausedParams => (params ?? {}) as PausedParams;
+
+export interface BackgroundShellParams {
+  sessionId?: string;
+  running?: number;
+  notice?: string;
+}
+
+export const parseBackgroundShellParams = (params: unknown): BackgroundShellParams =>
+  (params ?? {}) as BackgroundShellParams;
 
 export interface RetryParams {
   sessionId?: string;
@@ -842,6 +857,9 @@ export interface BridgeHost {
   onElicitationRequest(): void;
   /** Apply an agent-authored session title to the thread row. */
   onSessionTitle(title: string): void;
+  /** A background job's end, said by the agent with no turn open: prompt the
+      thread with it, through the same door a finished run's notice takes. */
+  onBackgroundNotice(text: string): void;
   /** How this session answers a permission or an elicitation for the user, or
       null for the ordinary park-and-wait (`autonomy.ts`).
 
@@ -1056,6 +1074,11 @@ export class AcpBridge implements ConnectionRoute {
       lifecycle above never sees it; without this the thread reads done the moment
       the turn that started the ask ends. */
   private runsActive = false;
+  /** How many of the agent's backgrounded shell commands are still running
+      (`BACKGROUND_SHELL_NOTIFICATION`, the Daedalus agent's). Work that holds
+      the process — idle-retiring it would kill them — and, like the rest of
+      this, it dies with the process. */
+  private shellJobs = 0;
 
   private readonly host: BridgeHost;
   /** What the running turn's output speed is measured on (decode-clock.ts). */
@@ -3000,7 +3023,7 @@ export class AcpBridge implements ConnectionRoute {
       working, no turn open" is a fact about the thread rather than a guess the
       browser makes from a transcript it had to have open to see. */
   get background(): boolean {
-    if (this.runsActive) return true;
+    if (this.runsActive || this.shellJobs > 0) return true;
     for (const state of this.backgroundTasks.values()) if (state === "running") return true;
     return this.goalWorking;
   }
@@ -3040,6 +3063,18 @@ export class AcpBridge implements ConnectionRoute {
       busy — never retired, never notified — with nothing running. A runtime
       that does work on publishes as it goes, which takes this back. */
   private goalStopped = false;
+
+  /** The agent's word on its backgrounded shell commands: how many still run,
+      and the notice for one that ended with no turn open, which goes back to
+      the thread as a queued prompt. Live-only, like the rest of `background`;
+      the notice is journaled by the prompt it becomes. */
+  onAgentBackgroundShell(params: BackgroundShellParams): void {
+    if (typeof params.running === "number" && Number.isFinite(params.running)) {
+      this.shellJobs = Math.max(0, Math.floor(params.running));
+      this.sayBackground();
+    }
+    if (typeof params.notice === "string" && params.notice.trim()) this.host.onBackgroundNotice(params.notice);
+  }
 
   /** The runner's word on whether this thread has live asks/workflow runs. */
   setRunsActive(active: boolean): void {

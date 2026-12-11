@@ -5,6 +5,7 @@ import { activityAt, type SessionMeta } from "@/lib/settings"
 import { useAgents, useProfiles, useAllProjects } from "@/lib/queries/catalog"
 import { useStoreSelect } from "@/lib/store"
 import { useConnectedServers, useServer } from "@/lib/server-context"
+import { TagChip, effectiveTags, useThreadTags } from "@/lib/thread-tags"
 import type { ThreadStatus } from "./thread-row"
 
 /** The reading's one shape: a title over a two-column list of label → value.
@@ -53,6 +54,7 @@ export function ThreadInfoCard({
   /* Three catalog reads. This card is rendered per row of the sidebar; the
      catalog lives in the query cache, so only a refresh of one of these three
      re-renders it — never a token from some other open thread. */
+  const vocabulary = useThreadTags()
   const project = useAllProjects().find((p) => p.id === session.projectId)
   const profile = useProfiles().find((p) => p.id === session.profileId)?.name
   const agent = useAgents().find((a) => a.id === session.agentId)?.name ?? session.agentId
@@ -151,5 +153,18 @@ export function ThreadInfoCard({
     rows.push(["On", <span key="on" title={session.asideQuote}>“{session.asideQuote}”</span>])
   }
   if (trash && session.deletedAt) rows.push(["Deleted", readingStamp(session.deletedAt)])
+  /* Every tag the thread carries, derived ones included — the row itself
+     draws at most one, and this card is where the rest (and what each
+     means, on the chip's tooltip) live. */
+  const tags = effectiveTags(session, vocabulary)
+  if (tags.length > 0)
+    rows.push([
+      "Tags",
+      <span key="tags" className="flex flex-wrap gap-1">
+        {tags.map((tag) => (
+          <TagChip key={tag.id} tag={tag} />
+        ))}
+      </span>,
+    ])
   return <ReadingCard title={session.title} rows={rows} />
 }

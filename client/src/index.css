@@ -1695,17 +1695,25 @@
    - Looping animations are phased on the word's fixed identity `--w`, never
      on `--tail`, so a new word never jumps every other word a beat. */
 
-/* Fade: the sweep without the blur. */
-[data-stream="fade"] .t-stream-w[data-tail] {
-  --p: calc(var(--tail) / var(--stream-ramp));
-  transition: opacity var(--stream-sweep-fade) var(--stream-glide);
-  opacity: calc(0.22 + 0.78 * var(--p));
+/* Fade: the prototypes' stream (`public/prototypes/stage.css`, `.sw`). A word
+   fades in once, from nothing, on its own clock, starting the moment it
+   arrives — so every word gets the whole fade however fast the next ones come,
+   where a ramp tied to position steps whenever several land together. It is an
+   animation on the word's own node, which outlives the ramp (`WRAP_WORDS`,
+   lib/stream-words) for long enough to finish it. Opacity only: composited,
+   and nothing is ever blurred. The newest word carries the caret, as the
+   prototypes' live text does. */
+@keyframes stream-word-in {
+  from { opacity: 0; }
+}
+[data-stream="fade"] .t-stream-w {
+  animation: stream-word-in 280ms var(--ease) both;
 }
 
 /* Caret: words land whole; the newest wears a block caret. The caret is drawn
    on whichever word is newest, so it moves word to word, and it fades in on
    each move instead of popping. It blinks only when the stream pauses. */
-[data-stream="typewriter"] .t-stream-w[data-tail="0"]::after {
+:is([data-stream="typewriter"], [data-stream="fade"]) .t-stream-w[data-tail="0"]::after {
   content: "";
   display: inline-block;
   width: 0.5em;
@@ -1724,7 +1732,7 @@
 @keyframes stream-caret {
   50% { opacity: 0; }
 }
-[data-stream-idle] [data-stream="typewriter"] .t-stream-w[data-tail="0"]::after {
+[data-stream-idle] :is([data-stream="typewriter"], [data-stream="fade"]) .t-stream-w[data-tail="0"]::after {
   animation: stream-caret 1.05s steps(1) infinite;
 }
 
@@ -2726,9 +2734,13 @@ html[data-window-controls-overlay="true"] {
    Two pixels of blur under a simultaneous 10px rise and a fade is below the
    threshold where anyone can see it; the cost was not. The streaming sweep
    keeps its blur because it is bounded to the eight words at the edge. */
+/* The fade is over by two thirds of the way, so the last of the rise is a
+   whole row settling rather than a faint one still arriving; the 1.2% of scale
+   is the same composited transform and gives the rise a little depth. */
 @keyframes harness-item-in {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translateY(10px) scale(0.988); }
+  65% { opacity: 1; }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 .harness-item-in {
   animation: harness-item-in var(--dur-slow) var(--ease) backwards;
@@ -2762,6 +2774,519 @@ html[data-window-controls-overlay="true"] {
 }
 .harness-fade-in {
   animation: harness-fade-in var(--dur-slow) var(--ease) backwards;
+}
+
+/* ── Morphs in flight (lib/morph.ts) ──
+   The layer is the thread's own, over the docked composer (z-20) and under the
+   inspector's sheet (z-30), and it is empty at rest. A ghost is one box moved
+   and resized from where a thing was to where it is, the prototypes'
+   `::view-transition-group(.morph)`: it clips, and the two copies inside keep
+   their natural size from the top-left corner, so nothing is stretched while
+   the box changes shape. Position, size, corner and the crossfade are written
+   per frame by the engine, which is also where reduced motion and the reader's
+   Calm motion are honoured — nothing is ever appended here under either. */
+.morph-layer {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  pointer-events: none;
+}
+/* The layer is deliberately not a stacking context: each ghost takes its own
+   level among the scope's children. A message flies between the dock (z-20)
+   and the inspector's sheet (z-30/40); a reading on its way to its panel
+   (`data-over`) flies over everything in the scope, the sheet and a dock's own
+   panes included. */
+.morph-ghost {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 25;
+  overflow: clip;
+  pointer-events: none;
+  will-change: transform, width, height;
+  /* The lift, in three parts that are all nothing at either end of a flight
+     (`--morph-lift` is 0 there): a hairline that keeps the box's edge while it
+     crosses other surfaces, a contact shadow, and a soft ambient one. */
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--foreground) calc(var(--morph-lift, 0) * 9%), transparent),
+    0 2px 4px -1px rgb(0 0 0 / calc(var(--morph-lift, 0) * 0.12)),
+    0 18px 40px -18px rgb(0 0 0 / calc(var(--morph-lift, 0) * 0.34));
+}
+/* A panel's flight is a card in the scope's ground, never a copy of the panel. */
+.morph-ghost[data-over] {
+  z-index: 1000;
+  border-radius: 14px;
+  /* Lit from above, like the capsules it shares a corner with. */
+  background:
+    linear-gradient(180deg, color-mix(in oklab, var(--foreground) 3%, transparent), transparent 72px),
+    var(--background);
+  will-change: transform, opacity;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--foreground) 10%, transparent),
+    0 2px 6px -2px rgb(0 0 0 / 0.14),
+    0 24px 48px -24px rgb(0 0 0 / 0.36);
+}
+.morph-pane {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+/* ── A group is a capsule ──
+   The prototypes' `.cap` (`public/prototypes/t1-capsule.html`): a group of
+   steps is one box, a pill while it is folded and the same box grown into a
+   card when it is open. It is a grid so the box can be an element of its own:
+   the pill's column is as wide as the header's line (`fit-content`), the ground
+   sits in that column under everything, and the body spans the whole row — an
+   item that crosses the flexible track is not counted when the pill's column is
+   sized, so a body on its way out keeps the card's width and is not re-wrapped
+   while it folds. `data-wide` (open, peeking, or a batch or script, whose strip
+   is part of its closed face) drops to one column, and the ground with it; the
+   growth between the two is `useCapsuleMorph` (lib/morph.ts) animating the
+   ground's width — an empty element, so nothing inside is laid out again. The
+   edge is a border, not a ring: every ancestor here clips (see group-style). */
+.run-cap {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: fit-content(100%) minmax(0, 1fr);
+  min-width: 0;
+  margin-block: 2px;
+  border-radius: 16px;
+}
+.run-cap[data-wide] {
+  grid-template-columns: minmax(0, 1fr);
+  border-radius: 14px;
+}
+.run-cap > [data-cap-ground] {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  z-index: -1;
+  pointer-events: none;
+  border: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+  border-radius: inherit;
+  background: color-mix(in oklab, var(--muted) 30%, transparent);
+  transition:
+    border-color 300ms var(--ease),
+    background-color 300ms var(--ease),
+    border-radius var(--dur-slow) var(--ease);
+}
+/* ── The card's light ──
+   Open, a capsule is lit from its header: a wash in the state's own colour that
+   is gone a line and a half down, so the head reads as the card's top and the
+   body as its ground. It is the frame's pseudo-element and only its opacity
+   moves — a gradient cannot be transitioned, and the frame's own colour still
+   is — so it fades in as the pill grows and leaves with the body. Inside the
+   frame's edge, because every ancestor here clips (see above). */
+:is(.run-cap > [data-cap-ground], .step-ground)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--cap-tint, var(--foreground)) var(--cap-light, 4%), transparent),
+    transparent min(100%, 60px)
+  );
+  opacity: 0;
+  transition: opacity var(--dur-slow) var(--ease);
+}
+.run-cap > [data-cap-ground] {
+  position: relative;
+}
+:is(.run-cap[data-wide], .run-cap[data-open]) > [data-cap-ground]::before,
+[data-step-cap][data-open] > .step-ground::before {
+  opacity: 1;
+}
+:is(.run-cap[data-live], .run-cap[data-tone="wait"]) > [data-cap-ground],
+[data-step-cap][data-live] > .step-ground {
+  --cap-tint: var(--primary);
+  --cap-light: 9%;
+}
+.run-cap[data-tone="warn"] > [data-cap-ground] {
+  --cap-tint: var(--warning);
+  --cap-light: 9%;
+}
+.run-cap[data-tone="failed"] > [data-cap-ground],
+[data-step-cap][data-failed] > .step-ground {
+  --cap-tint: var(--destructive);
+  --cap-light: 8%;
+}
+/* One level down the wash is dropped with the ground's: see below. */
+:is(.run-cap[data-nested], .run-cap .run-cap) > [data-cap-ground]::before {
+  display: none;
+}
+[data-motion="calm"] :is(.run-cap > [data-cap-ground], .step-ground)::before {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.run-cap > [data-cap-ground], .step-ground)::before {
+    transition: none;
+  }
+}
+.run-cap[data-live] > [data-cap-ground] {
+  border-color: color-mix(in oklab, var(--primary) 30%, transparent);
+  background: color-mix(in oklab, var(--primary) 4%, transparent);
+}
+/* One level down it keeps the edge and drops the wash: two tinted grounds
+   stacked read as two surfaces. */
+.run-cap[data-nested] > [data-cap-ground] {
+  border-color: color-mix(in oklab, var(--foreground) 8%, transparent);
+  background: transparent;
+}
+.run-cap > [data-cap-head] {
+  grid-column: 1;
+  grid-row: 1;
+}
+/* Folded, the line hugs its words so the pill is as wide as what it says. */
+.run-cap:not([data-wide]) > [data-cap-head] > [data-cap-title] {
+  flex: 0 1 auto;
+}
+/* 10px in: the rail's trunk then drops from under the header's first mark. */
+.run-cap > [data-cap-body] {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  min-width: 0;
+  padding-inline: 10px;
+  transition: padding-bottom var(--dur) var(--ease);
+}
+.run-cap[data-wide] > [data-cap-body] {
+  padding-bottom: 6px;
+}
+
+/* ── A workflow run, and a worker, are capsules too ──
+   The prototypes' `.cap-run` and worker `.cap` (`t1-capsule.html`). A run is
+   always a card across the column — its closed face is its shape, a segment a
+   step (`.run-seg`), which is a line's worth of reading whatever the run's
+   size — and opening it grows the body under that line, the segments flying to
+   the tiles they are (`useMarkMorph` with `scale`, lib/morph.ts). A worker is
+   the group capsule as it stands: a pill folded, a card open. The frame says
+   the state the way the prototypes' `--s` border does. */
+.run-cap[data-run] > [data-cap-body] {
+  padding-inline: 12px;
+}
+.run-cap[data-run]:not([data-open]) > [data-cap-body] {
+  padding-bottom: 0;
+}
+.run-cap[data-tone="warn"] > [data-cap-ground] {
+  border-color: color-mix(in oklab, var(--warning) 40%, transparent);
+  background: color-mix(in oklab, var(--warning) 4%, transparent);
+}
+.run-cap[data-tone="wait"] > [data-cap-ground] {
+  border-color: color-mix(in oklab, var(--primary) 30%, transparent);
+}
+.run-cap[data-tone="failed"] > [data-cap-ground] {
+  border-color: color-mix(in oklab, var(--destructive) 28%, transparent);
+  background: color-mix(in oklab, var(--destructive) 4%, transparent);
+}
+/* ── A run past its turn is on the composer ──
+   The prototypes' `.cap-run[data-where="dock"]`: folded, a tab on the card's
+   top edge, inset and open at the bottom so the two read as one object; open,
+   a card of its own floating over the transcript's foot. Anchored to the foot
+   of a slot one line tall (workflow-run.tsx), so it grows upward and reserves
+   no more of the transcript than its line. Its ground is opaque: the
+   transcript scrolls under it. */
+.run-cap[data-where="dock"] {
+  position: absolute;
+  inset-inline: 12px;
+  bottom: 0;
+  margin: 0;
+  border-radius: 14px 14px 0 0;
+  transition:
+    inset-inline 220ms var(--ease),
+    bottom 220ms var(--ease),
+    border-radius 220ms var(--ease);
+}
+.run-cap[data-where="dock"] > [data-cap-ground] {
+  border-bottom-width: 0;
+  background: color-mix(in oklab, var(--muted) 45%, var(--background));
+  transition:
+    border-color 300ms var(--ease),
+    background-color 300ms var(--ease),
+    box-shadow 220ms var(--ease);
+}
+.run-cap[data-where="dock"][data-live] > [data-cap-ground] {
+  background: color-mix(in oklab, var(--primary) 6%, var(--background));
+}
+.run-cap[data-where="dock"][data-tone="warn"] > [data-cap-ground] {
+  background: color-mix(in oklab, var(--warning) 7%, var(--background));
+}
+.run-cap[data-where="dock"][data-open] {
+  z-index: 10;
+  inset-inline: 0;
+  bottom: 8px;
+  border-radius: 14px;
+}
+.run-cap[data-where="dock"][data-open] > [data-cap-ground] {
+  border-bottom-width: 1px;
+  box-shadow: 0 14px 34px -14px rgb(0 0 0 / 0.32);
+}
+@media (prefers-reduced-motion: reduce) {
+  .run-cap[data-where="dock"] {
+    transition: none;
+  }
+}
+/* Said by the capsule itself (`data-still`), not asked of the transcript with
+   a `:has()`: see the dock tab's note on what naming an attribute there costs. */
+.run-cap[data-where="dock"][data-still] {
+  transition: none;
+}
+/* A capsule inside a capsule (a step's row in an open run, a worker's worker)
+   keeps its edge and drops its wash, as a nested group does. */
+.run-cap .run-cap > [data-cap-ground] {
+  border-color: color-mix(in oklab, var(--foreground) 8%, transparent);
+  background: transparent;
+}
+/* One segment per step, phases parted by a wider gap (the prototypes'
+   `.ax-segs`). They shrink before they wrap: a run of thirty steps is still
+   one line. */
+.run-segs {
+  display: flex;
+  min-width: 0;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 2px;
+}
+.run-seg {
+  display: block;
+  width: 13px;
+  min-width: 3px;
+  height: 5px;
+  flex: 0 1 13px;
+  border-radius: 3px;
+}
+.run-seg[data-phase-start] {
+  margin-inline-start: 4px;
+}
+
+/* ── A step is a capsule ──
+   Folded, a call is its line. Open, the same row is a card holding what the
+   call did — the group capsule's box one level down, tinted by state the way
+   the prototypes' `.cap.live` is. The frame is an empty element under the row
+   (`.step-ground`), on the row's own 4px hover bleed, so it is as tall as the
+   row at every frame of the detail's fold and nothing is laid out for it. It
+   leaves late: the detail folds into the mark first, then the frame lets go. */
+.step-ground {
+  position: absolute;
+  inset-block: 0;
+  inset-inline: -4px;
+  z-index: -1;
+  pointer-events: none;
+  border: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+  border-radius: 14px;
+  background: color-mix(in oklab, var(--muted) 30%, transparent);
+  opacity: 0;
+  transition:
+    opacity 160ms var(--ease) 160ms,
+    border-color 300ms var(--ease),
+    background-color 300ms var(--ease);
+}
+/* The frame mounts with the card, so its first style is no frame at all. */
+@starting-style {
+  [data-step-cap][data-open] > .step-ground {
+    opacity: 0;
+  }
+}
+[data-step-cap][data-flush] > .step-ground {
+  inset-inline: 0;
+}
+[data-step-cap][data-open] > .step-ground {
+  opacity: 1;
+  transition-delay: 0s;
+}
+[data-step-cap][data-live] > .step-ground {
+  border-color: color-mix(in oklab, var(--primary) 30%, transparent);
+  background: color-mix(in oklab, var(--primary) 4%, transparent);
+}
+[data-step-cap][data-failed] > .step-ground {
+  border-color: color-mix(in oklab, var(--destructive) 28%, transparent);
+  background: color-mix(in oklab, var(--destructive) 4%, transparent);
+}
+/* A card among lines keeps a breath from its neighbours. */
+[data-step-cap] {
+  transition: margin-block var(--dur) var(--ease);
+}
+[data-step-cap][data-open] {
+  margin-block: 3px;
+}
+/* The reasoning's own surface would be a card in a card. */
+[data-step-cap] .thought-surface {
+  padding: 0 0.25rem 0.25rem;
+  background: transparent;
+}
+[data-motion="calm"] :is(.step-ground, [data-step-cap]) {
+  transition: none;
+}
+
+/* A chip whose step is still out. */
+@keyframes harness-chip-live {
+  50% { opacity: 0.45; }
+}
+.harness-chip-live {
+  animation: harness-chip-live 1.4s ease-in-out infinite;
+}
+[data-motion="calm"] .harness-chip-live {
+  animation: none;
+}
+
+/* ── The turn rail's pill ──
+   A tick under the pointer or the focus grows into a pill with the turn's
+   first words (`thread-rail.tsx`). One element for the whole rail, laid over
+   the strip (which scrolls, so it would clip a pill of its own): at rest it is
+   the tick — two pixels tall, the tick's width, the tick's colour — and its
+   `max-width` grows to the room the panel has, so the pill is as long as what
+   it says and no longer.
+   Moving between ticks it glides (`data-glide`); arriving from rest it starts
+   where the tick is. */
+.turn-pill {
+  position: absolute;
+  z-index: 1;
+  inset-inline-start: 6px;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  /* Its own words' width, not the band's (an absolute box would shrink to the
+     24px it stands in) — and never more than `max-width`, which is what grows:
+     from the tick's length to the room the panel has. */
+  width: max-content;
+  min-width: var(--tick-w, 6px);
+  max-width: var(--tick-w, 6px);
+  height: 2px;
+  padding-inline: 0;
+  translate: 0 -50%;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--foreground);
+  color: var(--popover-foreground);
+  font-size: var(--text-xs);
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    height 220ms var(--ease-emphasized),
+    max-width 320ms var(--ease-emphasized),
+    padding-inline 220ms var(--ease-emphasized),
+    background-color 160ms var(--ease),
+    box-shadow 220ms var(--ease),
+    opacity 100ms var(--ease) 160ms;
+}
+.turn-pill[data-on] {
+  max-width: var(--pill-room, 18rem);
+  height: 26px;
+  padding-inline: 8px 10px;
+  background: var(--popover);
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--foreground) 12%, transparent),
+    0 8px 20px -10px rgb(0 0 0 / 0.35);
+  opacity: 1;
+  transition-delay: 0s;
+}
+/* The pill mounts already named, so its first style is the tick's. */
+@starting-style {
+  .turn-pill[data-on] {
+    max-width: var(--tick-w, 6px);
+    height: 2px;
+    padding-inline: 0;
+    background: var(--foreground);
+    opacity: 0;
+  }
+}
+.turn-pill[data-glide] {
+  transition-property: top, height, max-width, padding-inline, background-color, box-shadow, opacity;
+}
+.turn-pill > span {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  .turn-pill,
+  .step-ground,
+  [data-step-cap] {
+    transition: none;
+  }
+  .harness-chip-live {
+    animation: none;
+  }
+}
+
+/* ── A step arriving: its mark, then the line that grows out of it ──
+   The capsule's pill growing into a row: the mark pops in and the title is
+   wiped out of it, from the mark's side. A row that only moved (regrouped, a
+   view option flipped: `data-rejoined`, lib/morph.ts) plays neither. */
+/* An overshoot small enough to read as settling rather than bouncing, and no
+   filter: a mark mounts with every row (see `harness-item-in`). */
+@keyframes harness-mark-in {
+  from { opacity: 0; scale: 0.6; }
+  60% { opacity: 1; scale: 1.06; }
+  to { opacity: 1; scale: 1; }
+}
+
+/* ── A step changing where it stands ──
+   Running becomes done or failed without the row moving, and each of those was
+   a cut: the mark's colour, its tile's tint, the title's. The colours ease
+   (`transition-colors` at the call sites); the glyph is the part that is
+   *replaced* — a different icon is a different element, so it mounts — and
+   `@starting-style` gives that mount a from-state: the new glyph grows out of
+   the tile's centre as the old one is gone. `scale` and `opacity`, both the
+   compositor's. A row that is itself arriving plays this under its mark's pop,
+   where it adds nothing and costs nothing. */
+.step-glyph {
+  transition:
+    opacity 120ms var(--ease),
+    scale 360ms var(--ease-emphasized);
+}
+@starting-style {
+  .step-glyph {
+    opacity: 0;
+    scale: 0.5;
+  }
+}
+[data-motion="calm"] .step-glyph,
+[data-rejoined] .step-glyph {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .step-glyph {
+    transition: none;
+  }
+}
+.harness-mark-in {
+  animation: harness-mark-in 420ms var(--ease-emphasized) backwards;
+  animation-delay: calc(min(var(--item-i, 0), 6) * 60ms);
+}
+/* Opacity and a slide only: a clip would be the truer wipe, and it is painted
+   on the main thread every frame, on every row that mounts. */
+@keyframes harness-wipe-in {
+  from { opacity: 0; translate: -8px 0; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes harness-wipe-in-rtl {
+  from { opacity: 0; translate: 8px 0; }
+  to { opacity: 1; translate: 0 0; }
+}
+.harness-part-in.harness-wipe-in {
+  animation-name: harness-wipe-in;
+  animation-duration: 420ms;
+  animation-timing-function: var(--ease-emphasized);
+}
+/* `:dir()`, not `[dir]`: a row states its own direction, and a left-to-right
+   row inside a right-to-left ancestor must still wipe from its own start. */
+.harness-part-in.harness-wipe-in:dir(rtl) {
+  animation-name: harness-wipe-in-rtl;
+}
+[data-motion="calm"] :is(.harness-mark-in, .harness-wipe-in),
+[data-rejoined] :is(.harness-part-in, .harness-mark-in, .harness-wipe-in) {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .harness-mark-in,
+  .harness-part-in.harness-wipe-in {
+    animation: none;
+  }
 }
 
 /* ── A run's rail drawing itself ──
@@ -3092,6 +3617,9 @@ html[data-window-controls-overlay="true"] {
   /* The sweep has no animation to cancel — its softness is a resting state,
      so it has to be flattened rather than stopped, or reduced motion would
      leave the newest words permanently dimmed and blurred. */
+  [data-stream] .t-stream-w {
+    animation: none;
+  }
   [data-stream] .t-stream-w[data-tail] {
     opacity: 1;
     filter: none;
@@ -3136,7 +3664,11 @@ html[data-window-controls-overlay="true"] {
    never taken off — removing an `animation: none` is what starts one. */
 [data-revived] :is(.harness-item-in, .harness-fade-in, .harness-part-in),
 [data-revived] .harness-rail-draw::before,
-[data-revived] .harness-rail-draw::after {
+[data-revived] .harness-rail-draw::after,
+/* A rail step filled in after its rail opened (thread-items/rows.tsx,
+   `useRailFill`) carries the attribute on the step itself. */
+.harness-rail-draw[data-revived]::before,
+.harness-rail-draw[data-revived]::after {
   animation: none;
 }
 /* Belt and braces for the reveal: `resolveStreamEffect` already stops the
@@ -4759,9 +5291,15 @@ html .dv-tab-ghost-drag .dock-tab {
    disappear together. A strip where every tab carries a permanent ✕ and a
    permanent ⋮ is a strip of things to be careful around.
 
-   `[aria-expanded]` is the ⋮ holding itself open: the menu is a popover, so the
+   `[data-menu-open]` is the ⋮ holding itself open: the menu is a popover, so the
    pointer leaves the tab to reach it, and a trigger that faded out under the
-   list it opened would look like the menu had come from nowhere. The pin is not
+   list it opened would look like the menu had come from nowhere. It is the
+   chip's own attribute (`panel-tab.tsx`) and never `:has([aria-expanded])`:
+   naming an attribute inside a `:has()` makes every change to it, anywhere in
+   the app, re-check the `:has()` anchors above it — and the thread's root is
+   one, so each disclosure in a transcript restyled everything on screen (380ms
+   with a long worker open). The class is doubled to keep the weight the
+   `:has()` had over the pin's rule below. The pin is not
    an action at all — it is a *state* (see `panel-tab.tsx`) — so it is the one
    control drawn before you point at the tab, and its own `[data-tab-action]`
    says so.
@@ -4784,7 +5322,7 @@ html .dock-tab {
 
 html .dock-tab:hover,
 html .dv-tab:focus-visible .dock-tab,
-html .dock-tab:has([data-tab-action="menu"][aria-expanded="true"]) {
+html .dock-tab.dock-tab[data-menu-open] {
   --tab-fade-w: calc(2 * var(--dock-control-h) + 1.25rem);
 }
 
@@ -4819,7 +5357,7 @@ html .dock-tab [data-tab-controls] {
 
 html .dock-tab:hover [data-tab-controls],
 html .dv-tab:focus-visible .dock-tab [data-tab-controls],
-html .dock-tab:has([data-tab-action="menu"][aria-expanded="true"]) [data-tab-controls] {
+html .dock-tab.dock-tab[data-menu-open] [data-tab-controls] {
   pointer-events: auto;
 }
 
@@ -5524,4 +6062,72 @@ html[data-sidebar-density="compact"] [data-nest] {
 }
 html[data-sidebar-density="compact"] [data-nest] > [data-sidebar="menu"] {
   gap: calc(var(--spacing) * 0.5);
+}
+
+/* ── The voice assistant's edge glow (components/assistant/assistant-surface.tsx) ──
+   Soft colour rising from the bottom edge, scaled by `--va-level` (0..1, the
+   voice while listening, a breath while working). Its own hues rather than
+   the theme's chart tokens, which are grey in the default palette; never takes
+   the pointer, so the page under it stays usable. */
+.assistant-glow {
+  --va-a: oklch(0.7 0.16 240);
+  --va-b: oklch(0.78 0.14 185);
+  --va-c: oklch(0.82 0.13 75);
+  opacity: calc(0.35 + var(--va-level) * 0.65);
+  background:
+    radial-gradient(60% 120% at 18% 100%, color-mix(in oklch, var(--va-a) 70%, transparent), transparent 70%),
+    radial-gradient(55% 110% at 52% 100%, color-mix(in oklch, var(--va-b) 60%, transparent), transparent 70%),
+    radial-gradient(50% 100% at 86% 100%, color-mix(in oklch, var(--va-c) 55%, transparent), transparent 70%);
+  filter: blur(28px) saturate(1.15);
+  transform: translateY(calc((1 - var(--va-level)) * 28%)) scaleY(calc(0.7 + var(--va-level) * 0.6));
+  transform-origin: bottom center;
+  mask-image: linear-gradient(to top, black 30%, transparent);
+  animation: assistant-glow-in 420ms ease-out both;
+}
+.dark .assistant-glow {
+  filter: blur(32px) saturate(1.3);
+}
+@keyframes assistant-glow-in {
+  from { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .assistant-glow { animation: none; transform: none; }
+}
+
+/* ── The voice assistant's island (components/assistant/assistant-surface.tsx) ──
+   After the T4 "Island" prototype (public/prototypes/t4-island.html): one
+   dark surface over the page in either theme, so it reads as an object above
+   the work rather than another card in it. `.dark` on the element re-scopes
+   the tokens for what it holds; these set the surface itself. Its size morphs
+   (motion `layout`), and an alert wears an amber ring instead of the hairline. */
+.assistant-island {
+  background: oklch(0.17 0 0 / 0.94);
+  backdrop-filter: blur(18px) saturate(1.2);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  box-shadow: 0 0 0 1px oklch(1 0 0 / 13%), 0 14px 40px rgb(0 0 0 / 0.42);
+  transition: box-shadow 240ms cubic-bezier(0.2, 0, 0, 1);
+}
+.assistant-island[data-mode="alert"] {
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--color-warning) 60%, transparent), 0 14px 40px rgb(0 0 0 / 0.42);
+}
+
+/* The orb: violet into blue, swelling with the voice (`--orb`, set per frame
+   while listening), turning while the turn works, and settling to a status
+   colour when it is done, failed or waiting on you. */
+.assistant-orb {
+  --orb: 1;
+  border-radius: 6px;
+  background: conic-gradient(from var(--orb-turn, 0deg), oklch(0.61 0.25 293), oklch(0.71 0.17 255), oklch(0.78 0.14 185), oklch(0.61 0.25 293));
+  transform: scale(var(--orb));
+  transition: transform 90ms linear, border-radius 300ms cubic-bezier(0.16, 1, 0.3, 1), background 300ms ease;
+}
+@property --orb-turn { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+.assistant-orb[data-phase="listening"] { border-radius: 50%; }
+.assistant-orb[data-busy] { animation: assistant-orb-turn 2.4s linear infinite; }
+.assistant-orb[data-phase="done"] { background: var(--color-success); }
+.assistant-orb[data-phase="error"] { background: var(--color-destructive); }
+.assistant-orb[data-phase="confirm"] { background: var(--color-warning); border-radius: 50%; }
+@keyframes assistant-orb-turn { to { --orb-turn: 360deg; } }
+@media (prefers-reduced-motion: reduce) {
+  .assistant-orb { transition: none; animation: none !important; transform: none; }
 }

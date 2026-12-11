@@ -16,6 +16,12 @@ function threadMode(v: unknown): ThreadMode {
   return typeof v === "string" && (THREAD_MODES as readonly string[]).includes(v) ? (v as ThreadMode) : "run";
 }
 
+function tagsOf(raw: unknown): string[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out = raw.filter((t): t is string => typeof t === "string" && t.trim().length > 0).map((t) => t.trim());
+  return out.length ? [...new Set(out)] : null;
+}
+
 function eventsOf(raw: unknown): Array<{ name: string; description: string; schema?: Record<string, unknown> | null }> {
   if (!Array.isArray(raw)) return [];
   return raw
@@ -157,6 +163,7 @@ const agentRunNode: NodeTypeSpec = {
     { key: "configChoices", label: "Agent options", kind: "json", section: "Agent", help: "{ optionId: value } for the agent's own config options. Default: the project's when the pair is the project's, else the agent's", when: { key: "thread", notIn: ["session"] } },
     { key: "worktree", label: "Run in a git worktree", kind: "boolean", section: "Agent", when: { key: "thread", notIn: ["session"] } },
     { key: "title", label: "Thread title", kind: "text", section: "Advanced", help: "Default: <signal> · <subject>" },
+    { key: "tags", label: "Thread tags", kind: "json", section: "Advanced", help: "Tag ids to put on the thread (see Settings › Thread tags). The thread also gets `signal` and its source's tag (github, bugsnag, …) automatically" },
     {
       key: "events",
       label: "Agent events",
@@ -193,6 +200,7 @@ const agentRunNode: NodeTypeSpec = {
           model: c.config.model ? String(c.config.model) : null,
           effort: c.config.effort ? String(c.config.effort) : null,
           title: titleOf(c),
+          tags: tagsOf(c.config.tags),
           spawn: threadMode(c.config.thread) === "session" ? null : spawnOf(c.config),
           events: eventsOf(c.config.events),
           ...(c.services.dryRun ? { dryRun: true } : {}),

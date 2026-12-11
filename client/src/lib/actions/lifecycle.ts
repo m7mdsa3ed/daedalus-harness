@@ -75,6 +75,35 @@ export function lifecycleActions(core: ActionsCore) {
       dispatch({ type: "hide-session", id: sessionId, hiddenAt })
     },
 
+    /** Close a thread, or reopen it. Server-owned like a pin (`sessions.
+     * closed_at`): closing stops the process and takes the thread out of the
+     * open lists without trashing it — the `closed` tag derives from the
+     * timestamp. The server refuses while a turn runs; the caller says why. */
+    async toggleClosed(sessionId: string) {
+      const session = getState().sessions.find((s) => s.id === sessionId)
+      if (!session || session.draft) return
+      const { closedAt } = await api<{ closedAt: number | null }>(
+        serverOf(sessionId),
+        `/api/sessions/${sessionId}`,
+        { method: "PATCH", body: JSON.stringify({ closed: !session.closedAt }) }
+      )
+      dispatch({ type: "close-session", id: sessionId, closedAt })
+    },
+
+    /** Replace a thread's stored tags. The server answers the effective set
+     * (stored plus derived), and the store takes it whole — a tag toggled
+     * here is drawn before the next list read, like a pin. */
+    async setThreadTags(sessionId: string, tagIds: string[]) {
+      const session = getState().sessions.find((s) => s.id === sessionId)
+      if (!session || session.draft) return
+      const { tagIds: effective } = await api<{ tagIds: string[] }>(
+        serverOf(sessionId),
+        `/api/sessions/${sessionId}`,
+        { method: "PATCH", body: JSON.stringify({ tags: tagIds }) }
+      )
+      dispatch({ type: "tags-session", id: sessionId, tagIds: effective })
+    },
+
     /** Turn a thread's notifications off, or back on.
      *
      * Server-owned (`sessions.notify`) and moved in the store with the answer.

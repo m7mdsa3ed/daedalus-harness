@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react"
 import { BOOT_COLORS } from "./boot-colors"
+import { oneOf, useModelTool } from "./model-context"
 import { BUILTIN_THEMES, type BuiltinTheme } from "./builtin-themes"
 import {
   customThemeId,
@@ -177,6 +178,19 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
        "system" there, or the OS could never move it again. */
     window.desktop?.setTitleBarTheme?.(resolved, theme, colorTheme)
   }, [theme, resolved, colorTheme, customThemes])
+
+  /* The mode, offered to agents (`lib/model-context.ts`). */
+  useModelTool({
+    name: "theme_set",
+    title: "Switching the theme",
+    description: "Switch the app between light, dark and following the system. Answers the mode and what it resolved to.",
+    inputSchema: { type: "object", properties: { mode: { type: "string", enum: ["light", "dark", "system"] } }, required: ["mode"], additionalProperties: false },
+    execute: ({ mode }) => {
+      const next = oneOf(["light", "dark", "system"] as const, mode, "mode")
+      setThemeState(next)
+      return { mode: next, resolved: next === "system" ? getSystemTheme() : next }
+    },
+  })
 
   return (
     <Ctx.Provider value={{ theme, setTheme: setThemeState, resolved, colorTheme, setColorTheme }}>

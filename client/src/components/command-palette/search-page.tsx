@@ -113,7 +113,7 @@ export function SearchPage({ threadScoped = false }: { threadScoped?: boolean })
   /* Deleted threads live in the sidebar's Trash, not here — searching is for
      going somewhere, and a deleted thread is nowhere to go. */
   const threads = React.useMemo(() => {
-    const live = sessions.filter(isListed).filter((session) => !session.deletedAt)
+    const live = sessions.filter(isListed).filter((session) => !session.deletedAt && !session.closedAt)
     if (!query) {
       return [...live].sort((a, b) => activityAt(b) - activityAt(a)).slice(0, RECENT_LIMIT)
     }

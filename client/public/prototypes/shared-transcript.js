@@ -329,5 +329,5 @@
     theme()
   }
 
-  window.TX = { flow, queuedFlow, render, step, run, user, agent, thought, plan, error, notice, ask, approval, queue, working, composer, sidebar, tabs, page, esc, I }
+  window.TX = { flow, queuedFlow, render, step, run, user, agent, thought, plan, error, notice, ask, approval, queue, working, composer, sidebar, tabs, theme, page, esc, I }
 })()

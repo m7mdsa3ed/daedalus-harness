@@ -1,8 +1,8 @@
 /* ── Reading an assistant turn ──
    The voice assistant answers as an AI SDK `UIMessage` (a helper turn), and
-   its surface draws three things off it: the steps it took, in plain words;
-   the places it asked to open (`ui_*` tools, run by the dock); and the
-   answer. Pure, so `assistant-steps.check.mjs` reads it without a browser. */
+   its surface draws two things off it: the steps it took, in plain words, and
+   the answer. Page tools (`page_run`) are named by the title the app registered
+   them under (`lib/model-context.ts`), passed in as `titleOf`. Pure, so `assistant-steps.check.mjs` reads it without a browser. */
 import { getToolName, isToolUIPart, type UIMessage } from "ai"
 
 export type StepState = "running" | "done" | "failed" | "declined"
@@ -13,12 +13,6 @@ export interface AssistantStep {
   state: StepState
   /** Something the step made or opened, as a chip that links to it. */
   ref?: { label: string; path: string }
-}
-
-export interface AssistantNavigation {
-  id: string
-  path: string
-  newTab: boolean
 }
 
 /* The catalog's operations are `group_verb` (`tasks_create`). Said as a
@@ -61,32 +55,19 @@ export function operationLabel(operation: string): string {
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null
 
-export function stepLabel(toolName: string, input: unknown): string {
+export function stepLabel(toolName: string, input: unknown, titleOf?: (tool: string) => string | undefined): string {
   const args = record(input) ?? {}
   switch (toolName) {
     case "harness_help":
       return typeof args.search === "string" && args.search ? `Looking up "${args.search}"` : "Looking up operations"
     case "harness_run":
       return typeof args.tool === "string" ? operationLabel(args.tool) : "Running an operation"
-    case "ui_open":
-    case "ui_open_tab":
-      return typeof args.path === "string" ? `Opening ${args.path}` : "Opening a page"
-    case "ui_open_thread":
-      return "Opening the thread"
-    case "ui_open_beside":
-      return typeof args.path === "string" ? `Opening ${args.path} beside` : "Opening a page beside"
-    case "ui_tab":
-      return args.action === "close" ? "Closing a tab" : args.action === "pin" ? "Pinning a tab" : "Switching tabs"
-    case "ui_dock":
-      return args.action === "preset" && typeof args.preset === "string"
-        ? `Arranging as ${args.preset}`
-        : typeof args.action === "string"
-          ? `${args.action.charAt(0).toUpperCase()}${args.action.slice(1).replaceAll("_", " ")}`
-          : "Arranging the workspace"
-    case "ui_theme":
-      return typeof args.mode === "string" ? `Switching to ${args.mode}` : "Switching the theme"
-    case "ui_shortcut":
-      return typeof args.id === "string" ? `Pressing ${args.id}` : "Pressing a shortcut"
+    case "page_help":
+      return "Looking at what the app can do"
+    case "page_run": {
+      if (typeof args.tool !== "string") return "Using the app"
+      return titleOf?.(args.tool) ?? `Running ${args.tool.replaceAll("_", " ")}`
+    }
     default:
       return `Running ${toolName}`
   }
@@ -108,7 +89,7 @@ function refOf(operation: unknown, output: unknown): AssistantStep["ref"] {
   return undefined
 }
 
-export function stepsOf(message: UIMessage | undefined): AssistantStep[] {
+export function stepsOf(message: UIMessage | undefined, titleOf?: (tool: string) => string | undefined): AssistantStep[] {
   if (!message || message.role !== "assistant") return []
   const steps: AssistantStep[] = []
   for (const part of message.parts) {
@@ -123,63 +104,9 @@ export function stepsOf(message: UIMessage | undefined): AssistantStep[] {
       state = output?.declined === true ? "declined" : "done"
       if (state === "done" && name === "harness_run") ref = refOf(record(input)?.tool, part.output)
     }
-    steps.push({ id: part.toolCallId, label: stepLabel(name, input), state, ...(ref ? { ref } : {}) })
+    steps.push({ id: part.toolCallId, label: stepLabel(name, input, titleOf), state, ...(ref ? { ref } : {}) })
   }
   return steps
-}
-
-/** The places this turn asked to open, once their tool has answered. */
-export function navigationsOf(message: UIMessage | undefined): AssistantNavigation[] {
-  if (!message || message.role !== "assistant") return []
-  const out: AssistantNavigation[] = []
-  for (const part of message.parts) {
-    if (!isToolUIPart(part) || part.state !== "output-available") continue
-    const name = getToolName(part)
-    if (name !== "ui_open" && name !== "ui_open_tab" && name !== "ui_open_thread") continue
-    const opened = record(part.output)?.opened
-    if (typeof opened !== "string" || !opened.startsWith("/") || opened.startsWith("//")) continue
-    out.push({ id: part.toolCallId, path: opened, newTab: name === "ui_open_tab" })
-  }
-  return out
-}
-
-/** Something a client tool asked the app to do (`server/src/helpers/assistant.ts` `clientTools`). */
-export type ClientAction =
-  | { action: "beside"; path: string; side: "right" | "below" | "left" | "above" }
-  | { action: "tab_focus" | "tab_close" | "tab_pin"; id: string }
-  | { action: "preset"; preset: "focus" | "columns" | "rows" | "columns3" | "grid" }
-  | { action: "theme"; mode: "light" | "dark" | "system" }
-  | { action: "shortcut"; id: string }
-  | {
-      action:
-        | "back"
-        | "forward"
-        | "reopen_closed"
-        | "split_right"
-        | "split_below"
-        | "maximize"
-        | "fullscreen"
-        | "float"
-        | "equalize"
-        | "stack_all"
-        | "reset_layout"
-        | "next_tab"
-        | "previous_tab"
-        | "close_others"
-    }
-
-/** The client actions this turn's tools answered with, in order, each once by call id. */
-export function clientActionsOf(message: UIMessage | undefined): Array<{ id: string; act: ClientAction }> {
-  if (!message || message.role !== "assistant") return []
-  const out: Array<{ id: string; act: ClientAction }> = []
-  for (const part of message.parts) {
-    if (!isToolUIPart(part) || part.state !== "output-available") continue
-    const act = record(record(part.output)?.client)
-    if (!act || typeof act.action !== "string") continue
-    if (act.action === "beside" && (typeof act.path !== "string" || !act.path.startsWith("/") || act.path.startsWith("//"))) continue
-    out.push({ id: part.toolCallId, act: act as unknown as ClientAction })
-  }
-  return out
 }
 
 export function answerOf(message: UIMessage | undefined): string {

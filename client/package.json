@@ -20,7 +20,7 @@
     "cap:open": "cap open android",
     "android:apk": "pnpm cap:sync && cd android && ./gradlew assembleDebug",
     "icons": "node scripts/render-icons.mjs",
-    "test": "tsc -b && pnpm test:subagents && pnpm test:browser-input && pnpm test:browser-tools && pnpm test:cdp-browser && pnpm test:code && pnpm test:openui-args && pnpm test:replay-buffer && pnpm test:server-events && pnpm test:goal && pnpm test:dictation && pnpm test:panel-keys && pnpm test:assistant-steps && pnpm test:motion-gesture",
+    "test": "tsc -b && pnpm test:subagents && pnpm test:browser-input && pnpm test:browser-tools && pnpm test:cdp-browser && pnpm test:code && pnpm test:openui-args && pnpm test:replay-buffer && pnpm test:server-events && pnpm test:goal && pnpm test:dictation && pnpm test:panel-keys && pnpm test:assistant-steps && pnpm test:motion-gesture && pnpm test:model-context && pnpm test:morph",
     "test:signal-payload": "pnpm exec tsx --tsconfig tsconfig.app.json src/lib/signal-payload.check.mjs",
     "test:panel-keys": "pnpm exec tsx --tsconfig tsconfig.app.json src/lib/panel-keys.check.mjs",
     "test:code": "pnpm exec tsx src/lib/tools/code.check.mjs",
@@ -36,7 +36,9 @@
     "openui:check": "node scripts/gen-openui.mjs --check",
     "test:cdp-browser": "node electron/cdp-browser.check.cjs",
     "test:assistant-steps": "pnpm exec tsx --tsconfig tsconfig.app.json src/lib/assistant-steps.check.mjs",
-    "test:motion-gesture": "pnpm exec tsx --tsconfig tsconfig.app.json src/lib/motion-gesture.check.mjs"
+    "test:motion-gesture": "pnpm exec tsx --tsconfig tsconfig.app.json src/lib/motion-gesture.check.mjs",
+    "test:model-context": "pnpm exec tsx --tsconfig tsconfig.app.json src/lib/model-context.check.mjs",
+    "test:morph": "pnpm exec tsx --tsconfig tsconfig.app.json src/lib/morph.check.mjs"
   },
   "build": {
     "appId": "com.daedalus.harness",

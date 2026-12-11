@@ -911,6 +911,32 @@ export const modelRoles = pgTable("model_roles", {
   updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
 });
 
+/** A thread tag — one entry of the vocabulary threads are flagged with
+    (`thread-tags.ts`). Every tag carries what a reader needs to draw it: a
+    `title` (the words), a `description` (what being tagged means) and an
+    `icon` name the client maps to a glyph, so a tag is data and no surface
+    spells a case per tag. `builtin` rows ship with the server (deleted,
+    hidden, closed, done, signal, github, bugsnag) and cannot be deleted —
+    their titles/descriptions stay editable, because the words are the
+    person's. A thread's assignment is `sessions.tag_ids`, so deleting a
+    custom tag leaves a dangling id every reader ignores. See
+    docs/thread-tags.md. */
+export const threadTags = pgTable("thread_tags", {
+  id: text("id").primaryKey(),
+  /** What a person reads. */
+  title: text("title").notNull(),
+  /** One line on what the tag means — drawn in pickers and tooltips. */
+  description: text("description").notNull().default(""),
+  /** The client's icon name for this tag (a lucide key in `lib/thread-tags`). */
+  icon: text("icon").notNull().default("tag"),
+  /** Shipped with the server: seeded once, never deletable. */
+  builtin: boolean("builtin").notNull().default(false),
+  /** Declared order, used when listing. */
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+});
+
 /** A user-made theme, exactly as the studio edits it: the per-mode colour
     halves `light`/`dark` and the mode-independent `base` (radius, the three
     font roles, depth, tracking, blur, width — preset and font ids, never
@@ -1208,6 +1234,19 @@ export const sessions = pgTable(
         the sidebar's "Hidden" filter), it just leaves the default list. Like a
         pin it is the server's, so it follows the thread to every device. */
     hiddenAt: bigint("hidden_at", { mode: "number" }),
+    /** Epoch ms this thread was closed; null = open. Closing is the finished
+        state of a ticket-like thread: its process is stopped and it leaves the
+        default lists, but the conversation, its worktree and its right to be
+        reopened all stay — reopening is a spawn away, deleting is not. The
+        `closed` tag is derived from this timestamp (`thread-tags.ts`), the
+        same way `deleted` is derived from `deletedAt`. */
+    closedAt: bigint("closed_at", { mode: "number" }),
+    /** The thread's tags (`thread_tags.id`), in the order they were put on.
+        A junction column rather than a join table: a thread's tags are read
+        whole with its row on every list, written as one field by one PATCH,
+        and never counted or joined server-side beyond "has tag X". The
+        vocabulary itself is `thread_tags` below. */
+    tagIds: jsonb("tag_ids").$type<string[]>().notNull().default([]),
     /** Whether this thread raises notifications (inbox, push, toast, sound).
         Null = the default, which is on for a shown thread and off for a hidden
         one (`threadNotifies`); true/false is a person's explicit choice and
@@ -2599,6 +2638,11 @@ export const signalThreads = pgTable(
     turnId: text("turn_id"),
     /** run = the run's own thread (continued by later Agent turns), new, or session. */
     mode: text("mode").$type<"run" | "new" | "session">().notNull(),
+    /** The tags the step asked to put on the thread (`agent.run`'s `tags`),
+        remembered here because a run-mode thread is continued without
+        re-reading its step: the next run's tags must not silently drop the
+        ones the first turn set. Null on rows from before the column existed. */
+    tagIds: jsonb("tag_ids").$type<string[]>(),
     startedAt: bigint("started_at", { mode: "number" }).notNull(),
     settledAt: bigint("settled_at", { mode: "number" }),
   },

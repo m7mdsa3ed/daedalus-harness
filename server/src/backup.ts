@@ -45,6 +45,7 @@ import {
   wfSaved as wfSavedTable,
   rules as rulesTable,
   modelRoles as modelRolesTable,
+  threadTags as threadTagsTable,
   voiceProviders as voiceTable,
   searchProviders as searchProvidersTable,
   themes as themesTable,
@@ -398,6 +399,19 @@ const ModelRolesRow = z.object({
   updatedAt: int,
 });
 
+/** A thread tag — the vocabulary threads are flagged with, as individual
+    global rows. `builtin` absent in an older bundle reads as a person's tag. */
+const ThreadTagsRow = z.object({
+  id: str.min(1),
+  title: str,
+  description: str.default(""),
+  icon: str.default("tag"),
+  builtin: z.boolean().default(false),
+  sortOrder: int.default(0),
+  createdAt: int,
+  updatedAt: int,
+});
+
 /** A voice backend. `apiKey` is absent under `secrets=0`, and a blank one
     keeps the install's own — the profile-key rule. */
 /** A web-search backend. `apiKey` is absent under `secrets=0`, and a blank
@@ -517,6 +531,11 @@ const SessionRow = z.object({
   hiddenAt: int.nullish(),
   /* Absent in a bundle from before muting existed: the default. */
   notify: z.boolean().nullish(),
+  /* Absent in a bundle from before closing existed: an open thread. */
+  closedAt: int.nullish(),
+  /* The thread's stored tags. Absent in an older bundle: no tags; the
+     derived builtins still follow the timestamps. */
+  tagIds: z.array(str).default([]),
   /* Absent in a bundle from before the setting: ask each time, as every thread did. */
   askProfiles: z.record(z.string(), z.object({ profileId: z.string(), model: z.string().optional() })).nullish(),
   parentSessionId: optStr,
@@ -1023,6 +1042,8 @@ export const BundleSchema = z.object({
   rules: z.array(RulesRow).default([]),
   /** The model-role vocabulary — individual global rows. */
   modelRoles: z.array(ModelRolesRow).default([]),
+  /** The thread-tag vocabulary — individual global rows. */
+  threadTags: z.array(ThreadTagsRow).default([]),
   /** User-made themes from the studio, whole rows. */
   themes: z.array(ThemeRow).default([]),
   /** Realtime voice backends (Settings › Voice). */
@@ -1132,6 +1153,7 @@ export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
     composerHistory: await db.select().from(composerHistoryTable),
     rules: await db.select().from(rulesTable),
     modelRoles: await db.select().from(modelRolesTable),
+    threadTags: await db.select().from(threadTagsTable),
     themes: await db.select().from(themesTable),
     voiceProviders: (await db.select().from(voiceTable)).map(({ apiKey, ...row }) =>
       opts.includeSecrets ? { ...row, apiKey } : row,
@@ -1154,7 +1176,7 @@ export type ImportMode = "merge" | "replace";
 
 export type ImportSummary = Record<
   | "agents" | "profiles" | "mcpServers" | "mcpOauth" | "skills" | "commands" | "personas" | "modelPrompts" | "spaces" | "projects" | "projectHelpers" | "knowledge" | "settings"
-  | "rules" | "modelRoles" | "themes" | "voiceProviders" | "sessions" | "queue" | "scheduled" | "wfRuns" | "wfEvents" | "wfSaved" | "events" | "boards" | "boardStatuses" | "sprints" | "boardViews" | "boardLists" | "tasks" | "taskComments" | "taskActivity" | "taskLinks"
+  | "rules" | "modelRoles" | "threadTags" | "themes" | "voiceProviders" | "sessions" | "queue" | "scheduled" | "wfRuns" | "wfEvents" | "wfSaved" | "events" | "boards" | "boardStatuses" | "sprints" | "boardViews" | "boardLists" | "tasks" | "taskComments" | "taskActivity" | "taskLinks"
   | "routines" | "routineTriggers" | "routineRuns" | "signals" | "signalVersions" | "signalSimulations"
   | "webSearchUsage" | "searchProviders" | "pushTokens" | "notifications" | "composerHistory",
   number
@@ -1370,7 +1392,7 @@ function convertRoutines(legacy: LegacyRoutine[], takenSlugs: Set<string>, summa
 export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<ImportSummary> {
   const summary: ImportSummary = {
     agents: 0, profiles: 0, mcpServers: 0, mcpOauth: 0, skills: 0, commands: 0, personas: 0, modelPrompts: 0, spaces: 0, projects: 0, projectHelpers: 0, knowledge: 0, settings: 0,
-    rules: 0, modelRoles: 0, themes: 0, voiceProviders: 0, searchProviders: 0, sessions: 0, queue: 0, scheduled: 0, wfRuns: 0, wfEvents: 0, wfSaved: 0, events: 0, boards: 0, boardStatuses: 0, sprints: 0, boardViews: 0, boardLists: 0, tasks: 0, taskComments: 0, taskActivity: 0, taskLinks: 0,
+    rules: 0, modelRoles: 0, threadTags: 0, themes: 0, voiceProviders: 0, searchProviders: 0, sessions: 0, queue: 0, scheduled: 0, wfRuns: 0, wfEvents: 0, wfSaved: 0, events: 0, boards: 0, boardStatuses: 0, sprints: 0, boardViews: 0, boardLists: 0, tasks: 0, taskComments: 0, taskActivity: 0, taskLinks: 0,
     routines: 0, routineTriggers: 0, routineRuns: 0, signals: 0, signalVersions: 0, signalSimulations: 0,
     webSearchUsage: 0, pushTokens: 0, notifications: 0, composerHistory: 0,
     orphaned: 0, missingSecrets: false, notes: [],
@@ -1576,6 +1598,11 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
     upsertChunked(tx, modelRolesTable, "id", bundle.modelRoles.map((r) => ({ ...r })));
     summary.modelRoles = bundle.modelRoles.length;
 
+    /* The thread-tag vocabulary — individual global rows, imported wholesale.
+       An older bundle carries none, and the builtins are re-seeded at boot. */
+    upsertChunked(tx, threadTagsTable, "id", bundle.threadTags.map((r) => ({ ...r })));
+    summary.threadTags = bundle.threadTags.length;
+
     const voiceRows = bundle.voiceProviders.map((v) => {
       const apiKey = v.apiKey || existingVoice.get(v.provider)?.apiKey || "";
       if (!apiKey) summary.missingSecrets = true;
@@ -1650,6 +1677,8 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
           pinnedAt: columns.pinnedAt ?? null,
           hiddenAt: columns.hiddenAt ?? null,
           notify: columns.notify ?? null,
+          closedAt: columns.closedAt ?? null,
+          tagIds: columns.tagIds ?? [],
           askProfiles: columns.askProfiles ?? null,
           parentSessionId: columns.parentSessionId ?? null,
           childKind: columns.childKind ?? null,

@@ -24,6 +24,7 @@ import {
 import type { Actions } from "@/lib/actions"
 import { KEYBOARD_CENTER_FLOW, KEYBOARD_LIFT, KEYBOARD_LIFT_FOCUSED } from "@/lib/keyboard-inset"
 import { holdOf } from "@/lib/thread/hold"
+import { glide, HEIGHT_ANIMATION_ID, takeoff, useRegroupTravel } from "@/lib/morph"
 import { isOpening } from "@/lib/thread/phase"
 import { currentThreadId, navigateTo, threadPath } from "@/lib/router"
 import { openInNewTab } from "@/lib/workspace/open-threads"
@@ -39,7 +40,7 @@ import { Link, useLocation } from "react-router"
 import { useLayoutOptions, LayoutOptionsContext } from "@/lib/layout-options"
 import { useFollowStream } from "@/hooks/use-follow-stream"
 import { cn, stagger } from "@/lib/utils"
-import { burstMs, gapMinMs } from "@/lib/tool-batches"
+import { burstMs } from "@/lib/tool-batches"
 import { ThreadIdContext } from "@/lib/thread-id-context"
 import { OpenuiActionsContext } from "@/lib/openui/actions"
 import { StepTokensProvider, createStepTokensStore } from "@/components/token-usage"
@@ -50,9 +51,10 @@ import { InlineHeldTurn } from "@/components/held-turn"
 import { ThreadStatus } from "@/components/thread-view/thread-status"
 import { PendingSettings } from "@/components/thread-view/pending-settings"
 import { useThreadStatus } from "@/lib/thread/status"
-import { RowView, StepGap } from "@/components/thread-items/rows"
+import { RowView, RunDock } from "@/components/thread-items/rows"
+import { RunDockContext } from "@/components/workflow-run"
 import type { TurnSources } from "@/lib/sources"
-import { buildRows, proseGapAfter, rowTailId, separatorAfterRun, shareRows, streamingRowIds, type Row } from "@/lib/transcript-rows"
+import { buildRows, rowTailId, separatorAfterRun, shareRows, streamingRowIds, tailShape, type Row, type WorkflowGroup } from "@/lib/transcript-rows"
 import { Composer, type ComposerHandle } from "@/components/composer/composer"
 import { ScreenRunEffect, effectOnScreen } from "@/components/composer/run-effect"
 import { ThreadRail } from "@/components/thread-rail"
@@ -75,11 +77,12 @@ import {
   InspectorContext,
   ThreadJumpContext,
   inspectorPrefs,
+  readingMark,
   setInspectorPref,
   type InspectorTab,
 } from "@/lib/inspector"
 import { useServer } from "@/lib/server-context"
-import { useVoiceCallLifetime } from "@/lib/voice-call"
+import { useVoiceCallActive, useVoiceCallLifetime } from "@/lib/voice-call"
 
 import { sessionChanges } from "@/lib/workspace/git-api"
 import { useThreadKeys } from "@/components/thread-view/thread-keys"
@@ -119,6 +122,42 @@ const NO_SCRIPTS: readonly never[] = []
 /* The same, for the rows a closed turn is still writing: none. Kept at one
    identity so the memo below does not hand every row a new set per render. */
 const EMPTY_ROWS: ReadonlySet<string> = new Set()
+const NO_RUNS: WorkflowGroup[] = []
+/** As many runs as the composer carries at once: the newest. */
+const DOCK_MAX = 3
+
+/**
+ * The workflow runs that are past the turn that launched them: every one in
+ * the transcript (a fold's included) above the turn still open, newest last.
+ * Whether one of them is still *going* is the run's own to say (its card reads
+ * the run) — this only says whose turn is over.
+ */
+function runsPastTheirTurn(rows: Row[], turnActive: boolean): WorkflowGroup[] {
+  let end = rows.length
+  if (turnActive) {
+    /* The open turn starts at its first user row; a message steered into it
+       is a later row of the same turn. */
+    let at = rows.length - 1
+    while (at >= 0 && rows[at].kind !== "user") at--
+    const last = at >= 0 ? rows[at] : null
+    const turn = last?.kind === "user" ? last.turnId : undefined
+    if (turn) for (let i = at - 1; i >= 0; i--) {
+      const row = rows[i]
+      if (row.kind === "user" && row.turnId === turn) at = i
+    }
+    end = Math.max(0, at)
+  }
+  const found: WorkflowGroup[] = []
+  const walk = (list: Row[], until: number) => {
+    for (let i = 0; i < until; i++) {
+      const row = list[i]
+      if (row.kind === "workflow-group") found.push(row)
+      else if (row.kind === "work-fold") walk(row.rows, row.rows.length)
+    }
+  }
+  walk(rows, end)
+  return found.length > DOCK_MAX ? found.slice(-DOCK_MAX) : found
+}
 
 /** Whether an item is drawn inside this row — the row itself, or a group any
     level down (a subagent, tool group, workflow, or batch). */
@@ -148,10 +187,20 @@ type RowHandlers = {
 /** A row's entrance, decided once, when it mounts. Toggling the class on a
     mounted row would start the animation there and then, so a thread that
     finished replaying would rise in whole a second time. */
-export function Entrance({ animate, children }: { animate: boolean; children: React.ReactNode }) {
+export function Entrance({
+  animate,
+  place,
+  children,
+}: {
+  animate: boolean
+  /** The item this row IS, when it is one item and not a group of them: where
+      the regroup travel finds it (`useRegroupTravel`, lib/morph.ts). */
+  place?: string
+  children: React.ReactNode
+}) {
   const [on] = React.useState(animate)
   return (
-    <div className={on ? "harness-item-in" : undefined} style={on ? stagger(0) : undefined}>
+    <div data-place={place} className={on ? "harness-item-in" : undefined} style={on ? stagger(0) : undefined}>
       {children}
     </div>
   )
@@ -346,13 +395,15 @@ export function ThreadView({
           options.groupShellCommands,
           !options.expandEdits,
           options.answersOnly,
-          options.parallelGroups ? burstMs(options.batchBurst) : undefined
+          options.parallelGroups ? burstMs(options.batchBurst) : undefined,
+          options.groupNotes
         )
       )),
     [
       options.answersOnly,
       options.batchBurst,
       options.expandEdits,
+      options.groupNotes,
       options.groupTools,
       options.groupShellCommands,
       options.parallelGroups,
@@ -492,14 +543,23 @@ export function ThreadView({
      it — and `rowTailId` recurses through a fold, so exactly one row answers. */
   const last = thread.items[thread.items.length - 1]
   /* The rows still being written, by this reading — the newest one, and the
-     group under a thought that is standing at the tail (`streamingRowIds`).
-     Asked against the rows rather than `rowTailId` alone, because a trailing
-     thought is outside the fold it explains and left the group above it
-     folding shut every time the model started thinking. */
+     group above a thought or a short note standing at the tail
+     (`streamingRowIds`): either may be about to join it, and a group that
+     folded shut for the length of one sentence rewrote the transcript twice. */
   const streamingRows = React.useMemo(
-    () => (thread.turnActive ? streamingRowIds(rows, last?.id) : EMPTY_ROWS),
-    [rows, last?.id, thread.turnActive]
+    () => (thread.turnActive ? streamingRowIds(rows, last?.id, options.groupNotes) : EMPTY_ROWS),
+    [rows, last?.id, thread.turnActive, options.groupNotes]
   )
+  /* A row that changes wrappers while the turn is written — a note joining the
+     group above it, a lone call becoming a run's first step — travels to where
+     it now stands instead of being cut there (lib/morph.ts, "the travel").
+     Keyed on the tail's shape and on which rows are live, since a group
+     folding moves what is under it; never on a token. */
+  const travelShape = React.useMemo(
+    () => (thread.turnActive ? `${tailShape(rows)}/${[...streamingRows].join(",")}` : ""),
+    [rows, streamingRows, thread.turnActive]
+  )
+  useRegroupTravel(follow.viewport, travelShape)
   /* A turn the agent's process ended under is resumable the same way: its row
      is the last thing that happened, and sending "Continue." revives the agent
      first (`ready`). Unlike an interrupt it stays offered beside a `failed`
@@ -540,6 +600,9 @@ export function ThreadView({
   const agents = useAgents()
   const meta = useSessionMeta(sessionId)
   useVoiceCallLifetime(sessionId, !!meta?.deletedAt)
+  /* A call has the composer's box away, which moves the scroll-to-end button
+     beside its pill (scroll-to-end.tsx). */
+  const inCall = useVoiceCallActive(sessionId)
   /* A mention or file link opens in the project's Preview — inside this
      thread's dock when it has one (its `openPanel` keeps a preview there), the
      outer dock's otherwise. Null in a popout, which has no dock. */
@@ -671,6 +734,17 @@ export function ThreadView({
     composer: composerApiRef,
     enabled: routed,
   })
+  /* ── Runs working past their turn ride the composer ──
+     Asked only while the server says the thread has work in the background
+     (`thread.background`): which runs are past the turn that launched them.
+     The transcript's rows read the set to leave an anchor where a docked run
+     was, and `RunDock` mounts those runs over the composer; each decides for
+     itself whether it is still live (workflow-run.tsx). */
+  const dockRuns = React.useMemo(
+    () => (thread.background ? runsPastTheirTurn(rows, thread.turnActive) : NO_RUNS),
+    [rows, thread.background, thread.turnActive]
+  )
+  const dockIds = React.useMemo(() => new Set(dockRuns.map((run) => run.id)), [dockRuns])
   // Shared with the hero behind the whole inset, which the shell paints — the
   // two must agree about when this thread counts as empty. See lib/store.
   const empty = threadIsEmpty(thread, meta?.draft)
@@ -779,6 +853,9 @@ export function ThreadView({
   const sheet = !docked && !wide && sheetOpen && !!meta
   const openInspector = React.useCallback(
     (tab?: InspectorTab) => {
+      /* The reading it was asked from becomes the panel (lib/morph.ts): taken
+         off here, landed by the inspector when it mounts. */
+      if (tab) takeoff(`ind-${tab}`, readingMark(rootRef.current, tab))
       if (tab) setInspectorPref("tab", tab)
       if (wide) setInspectorPref("open", true)
       else setSheetOpen(true)
@@ -831,7 +908,11 @@ export function ThreadView({
     const publish = () => {
       const sliding = composer
         .getAnimations({ subtree: true })
-        .filter((a) => a instanceof CSSTransition && a.transitionProperty === "height")
+        /* The editor's height settle after a send (lib/morph.ts) is the same
+           slide by another door, and is waited out the same way. */
+        .filter(
+          (a) => (a instanceof CSSTransition && a.transitionProperty === "height") || a.id === HEIGHT_ANIMATION_ID
+        )
       if (sliding.length > 0) {
         void Promise.allSettled(sliding.map((a) => a.finished)).then(publish)
         return
@@ -842,6 +923,29 @@ export function ThreadView({
     const observer = new ResizeObserver(publish)
     observer.observe(composer)
     return () => observer.disconnect()
+  }, [centred])
+
+  /* ── The composer travels to its dock ──
+     The first message turns the centred composer into the docked one: the same
+     card, in flow one frame and an overlay at the foot the next. Where the card
+     was is read in the render that flips `centred` (the DOM is still the old
+     layout there) and the wrapper glides from it once the new one is laid out,
+     so the box the words were typed in is seen going to where it now lives.
+     Only for a thread somebody is in front of: a transcript that is merely
+     being read in lands docked, without the journey. */
+  const dockedFrom = React.useRef<DOMRect | null>(null)
+  const wasCentred = React.useRef(centred)
+  if (wasCentred.current !== centred) {
+    wasCentred.current = centred
+    dockedFrom.current = animateEntrance
+      ? (composerRef.current?.querySelector('[data-slot="composer-card"]')?.getBoundingClientRect() ?? null)
+      : null
+  }
+  React.useLayoutEffect(() => {
+    const from = dockedFrom.current
+    dockedFrom.current = null
+    const to = composerRef.current?.querySelector('[data-slot="composer-card"]')?.getBoundingClientRect()
+    if (from && to) glide(composerRef.current, from.left - to.left, from.top - to.top)
   }, [centred])
 
   return (
@@ -866,6 +970,9 @@ export function ThreadView({
     {docked && <PublishJump locate={locate} turnRow={turnRow} />}
     <div
       ref={rootRef}
+      /* Where this thread's morphs are matched and drawn (lib/morph.ts): a
+         flight never leaves the view it took off in. */
+      data-morph-scope=""
       data-empty={centred || undefined}
       className={cn(
         "group/thread relative grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto_minmax(0,0fr)] data-empty:grid-rows-[minmax(0,1fr)_auto_minmax(0,1fr)]",
@@ -881,7 +988,7 @@ export function ThreadView({
               tabIndex={-1}
               /* A dim, not a blur: a backdrop filter over the whole scroller
                  re-blurs it every frame the transcript streams or scrolls. */
-              className="absolute inset-0 z-30 bg-background"
+              className="harness-fade-in absolute inset-0 z-30 bg-background"
               onClick={() => setSheetOpen(false)}
             />
           )}
@@ -941,6 +1048,7 @@ export function ThreadView({
             <StepTokensProvider value={stepTokens}>
             <DormancyProvider value={dormancy}>
             <RowMemoryContext.Provider value={rowMemory}>
+            <RunDockContext.Provider value={dockIds}>
             <MessageScrollerContent
               ref={follow.contentRef}
               data-density={options.compactDensity ? "compact" : undefined}
@@ -1024,15 +1132,6 @@ export function ThreadView({
                       child, so that hid every one. `firstUserIndex` already
                       skips the first turn. */}
                   {divider && <div aria-hidden className="my-2 h-px bg-border" />}
-                  {/* The wait between the last tool settling and the reply
-                      starting to be written: prose ends its run, so the run's
-                      own step gaps (`layoutBatches`) never reach it. */}
-                  {(() => {
-                    const floor = gapMinMs(options.gapMin)
-                    if (floor === null) return null
-                    const wait = proseGapAfter(rows, i)
-                    return wait !== undefined && wait > 0 && wait >= floor ? <StepGap ms={wait} /> : null
-                  })()}
                   {/* The entrance wrapper (index.css): one per row, so the
                       divider and the Sources strip sit beside it — each mounts
                       at its own moment and rises in on its own.
@@ -1047,7 +1146,10 @@ export function ThreadView({
                       token figure, the changes chip and the follow-ups all
                       resolve on one frame, and a replay, where the whole row is
                       one mount. Both used to land as a single block. */}
-                  <Entrance animate={animateEntrance && i >= freshFrom}>
+                  <Entrance
+                    animate={animateEntrance && i >= freshFrom}
+                    place={row.kind === "tool" || row.kind === "thought" || row.kind === "agent" ? row.id : undefined}
+                  >
                     <RowView
                       row={row}
                       onContinue={resumable === row.id ? handlers.resume : undefined}
@@ -1220,13 +1322,15 @@ export function ThreadView({
               {(thread.pendingConfig || thread.stagedConfig) && (
                 <MessageScrollerItem messageId="pending-settings">
                   <div className="py-1">
-                    <PendingSettings thread={thread} sessionId={sessionId} actions={actions} />
+                    <PendingSettings thread={thread} sessionId={sessionId} actions={actions} animate={animateEntrance} />
                   </div>
                 </MessageScrollerItem>
               )}
               {thread.queue.length > 0 && (
                 <MessageScrollerItem messageId="queue" className="-mx-1 px-1">
-                  <div className="py-1">
+                  {/* Faded, not risen: a row lands here by morph, and a wrapper
+                      that also travelled would move its target under it. */}
+                  <div className="harness-fade-in py-1">
                     <ComposerQueue
                       sessionId={sessionId}
                       thread={thread}
@@ -1237,6 +1341,7 @@ export function ThreadView({
                 </MessageScrollerItem>
               )}
             </MessageScrollerContent>
+            </RunDockContext.Provider>
             </RowMemoryContext.Provider>
             </DormancyProvider>
             </StepTokensProvider>
@@ -1245,7 +1350,7 @@ export function ThreadView({
           {/* The primitive's own scroll-to-end runs on click; re-pinning here as
               well is what makes the button mean "and keep up from now on"
               instead of "put me at the bottom once". */}
-          {!centred && <ScrollToEnd pinned={follow.pinned} onClick={follow.follow} />}
+          {!centred && <ScrollToEnd pinned={follow.pinned} away={inCall} onClick={follow.follow} />}
           {/* The turn rail: one tick per turn, riding the transcript's left
               edge as an absolute overlay, centred in the view — a sibling of
               the viewport, so it does not scroll with the content. Under the
@@ -1327,6 +1432,15 @@ export function ThreadView({
         )}
       >
         {centred && <ThreadWelcome draft={meta?.draft} landing={!!landing} />}
+        {/* Above the card and inside the measured wrapper, so the transcript
+            reserves its line (`--composer-dock-h`). */}
+        {!centred && dockRuns.length > 0 && (
+          <LayoutOptionsContext.Provider value={options}>
+            <StepTokensProvider value={stepTokens}>
+              <RunDock runs={dockRuns} showTimestamps={options.showTimestamps} />
+            </StepTokensProvider>
+          </LayoutOptionsContext.Provider>
+        )}
         <Composer
           ref={composerApiRef}
           sessionId={sessionId}
@@ -1358,6 +1472,11 @@ export function ThreadView({
       {/* The spacer that collapses. Nothing renders in it — its whole job is to
           be the bottom half of the centring while the thread is empty. */}
       <div className="col-start-1 row-start-3 min-w-0">{centred && landing?.strip}</div>
+      {/* The morph layer: ghosts in flight are drawn here, over the docked
+          composer and under the inspector's sheet. Empty at rest; its children
+          are the engine's, never React's. `data-read-surface` gives a copied
+          bubble the transcript's reading size. */}
+      <div data-morph-layer="" data-read-surface="" aria-hidden className="morph-layer" />
     </div>
     </InspectorContext.Provider>
     </FilePreviewContext.Provider>

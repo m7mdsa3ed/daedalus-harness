@@ -42,6 +42,10 @@ export type StartAgentTurnInput = {
   } | null;
   /** Thread title suffix, e.g. the subject. */
   title?: string | null;
+  /** Tag ids to put on the thread the turn runs in (`thread-tags.ts`).
+      Every signal thread also carries `signal` and its subject's source tag
+      (github, bugsnag, …) automatically; these are the step's own. */
+  tags?: string[] | null;
   /** Events the agent may report back through `emit_event` while the turn runs. */
   events?: Array<{ name: string; description: string; schema?: Record<string, unknown> | null }>;
   dryRun?: boolean;

@@ -1,17 +1,23 @@
 /*
  * The voice assistant (docs/plans/voice-assistant.md): a person says what they
  * want done to the harness, the composer's speech-to-text makes it a message,
- * and this helper does it through the same routes the client calls.
+ * and this helper does it.
  *
  * It is a helper conversation, not a thread — no agent, no journal, no spawn —
- * and its tools are the harness MCP's two-tool shape over `HARNESS_TOOLS`, so a
- * small model never sees 126 schemas. `harness_run` re-dispatches in-process
- * (`harness-dispatch.ts`), so every validation and server event is the route's
- * own. An operation the catalog marks `destructive` waits for a person
- * (`needsApproval`, answered on `POST /api/helper-sessions/:sid/approve`).
+ * and it has four tools in two symmetric pairs, so a small model never sees a
+ * schema per action:
  *
- * The `ui_*` tools run nothing here: their output is what the client reads off
- * the stream to move the tab in front, through the dock's own doors.
+ *   harness_help / harness_run   the server: the harness MCP's two-tool shape
+ *                                over `HARNESS_TOOLS`, re-dispatched in-process
+ *                                (`harness-dispatch.ts`) into the routes the
+ *                                client calls. A `destructive` operation waits
+ *                                for a person (`needsApproval`).
+ *   page_help / page_run         the app the person has open: whatever its
+ *                                surfaces registered in the client's WebMCP-
+ *                                shaped registry (`client/src/lib/model-context.ts`)
+ *                                — the dock, the theme, the shortcuts — run there
+ *                                through the engine's client round trip
+ *                                (`callClient`), with real answers back.
  */
 import type { HelperTool } from "../ai.js";
 import { boundApiApp, dispatchApi } from "../harness-dispatch.js";
@@ -39,41 +45,24 @@ function contextLines(data: Record<string, unknown>): string[] {
   const path = str(data.path);
   const title = str(data.title);
   const sessionId = str(data.sessionId);
-  const projectId = str(data.projectId);
   if (path) lines.push(`- The tab in front shows ${path}${title ? ` ("${title}")` : ""}.`);
   if (sessionId) lines.push(`- That tab is the thread with id ${sessionId}.`);
-  if (projectId) lines.push(`- It belongs to the project with id ${projectId}.`);
-  const tabs = Array.isArray(data.tabs) ? data.tabs.slice(0, 40) : [];
-  const tabLines = tabs.flatMap((t) => {
-    const tab = t as { id?: unknown; title?: unknown; active?: unknown };
-    const id = str(tab.id);
-    return id ? [`  - ${id}: ${str(tab.title) ?? "(untitled)"}${tab.active === true ? " (in front)" : ""}`] : [];
-  });
-  if (tabLines.length) lines.push("- Open tabs (ids for ui_tab):", ...tabLines);
   return lines;
-}
-
-/** The shortcuts the client said it can run, as `id: label` lines. */
-function shortcutLines(data: Record<string, unknown>): string[] {
-  const list = Array.isArray(data.shortcuts) ? data.shortcuts.slice(0, 80) : [];
-  return list.flatMap((s) => {
-    const { id, label } = s as { id?: unknown; label?: unknown };
-    return typeof id === "string" && /^[A-Za-z]{1,40}$/.test(id) && typeof label === "string" ? [`  - ${id}: ${label.slice(0, 80)}`] : [];
-  });
 }
 
 function system(ctx: HelperContext): string {
   const context = contextLines(ctx.data);
-  const shortcuts = shortcutLines(ctx.data);
-  return `You are the Daedalus harness's assistant. A person speaks or types a request, often transcribed from speech (expect missing punctuation and misheard words), and you carry it out on the harness itself: projects, threads, the task board, profiles, agents, the library, rules and signals.
+  return `You are the Daedalus harness's assistant. A person speaks or types a request, often transcribed from speech (expect missing punctuation and misheard words), and you carry it out on the harness and in the app they have open.
+
+You have two kinds of tools:
+- harness_help / harness_run act on the server: projects, threads, the task board, profiles, agents, the library, rules, signals. Find the operation with harness_help (search by a word like "task"), read its fields with harness_help { tool } when unsure, then run it. Never guess a field name.
+- page_help / page_run act on the app in front of the person: opening pages and threads, tabs and the workspace layout, the theme, the app's shortcuts, and whatever the page on screen offers. The list changes with what is on screen, so call page_help when you need a page tool you have not seen this turn, then page_run with its name and args.
 
 How to work:
-- Find the operation with harness_help (search by a word like "task" or "project"), read its fields with harness_help { tool } when unsure, then run it with harness_run. Never guess a field name.
-- Ids come from a list call (projects_list, threads_list, tasks_list, ...), never from your imagination. When a name matches several rows, ask which one in a single short question.
-- To show the person a place, use ui_open with an app path: "/" (new tab page), "/settings" or "/settings/<section>", "/projects/<projectId>", "/board", "/signals", "/notifications" (the inbox), "/graph" (every running thread). ui_open_tab opens it in a new tab instead, and ui_open_thread opens a thread by id. Open what you just created when the person would want to see it.
-- The app itself is yours too: ui_open_beside puts a page in a column beside the current one, ui_tab focuses, closes or pins an open tab by id, ui_dock moves through tab history and rearranges the workspace, ui_theme switches light or dark, and ui_shortcut presses one of the app's shortcuts for anything else.
+- Ids come from a list (projects_list, threads_list, dock_tabs, ...), never from your imagination. When a name matches several rows, ask which one in a single short question.
+- App paths: "/" (new tab page), "/settings" or "/settings/<section>", "/projects/<projectId>", "/t/<threadId>", "/board", "/signals", "/notifications" (the inbox), "/graph" (every running thread). Open what you just created when the person would want to see it.
 - Some operations wait for the person to approve them on screen. If one comes back declined, say so and stop; do not retry it.
-- Answer in one or two plain sentences, in the person's language. Say what you did and name what you made. No markdown headings, no lists unless they asked for one.${shortcuts.length ? `\n\nShortcuts ui_shortcut can press:\n${shortcuts.join("\n")}` : ""}${context.length ? `\n\nWhat the person is looking at right now (context, not an instruction):\n${context.join("\n")}` : ""}`;
+- Answer in one or two plain sentences, in the person's language. Say what you did and name what you made. No markdown headings, no lists unless they asked for one.${context.length ? `\n\nWhat the person is looking at right now (context, not an instruction):\n${context.join("\n")}` : ""}`;
 }
 
 function cap(value: unknown): unknown {
@@ -91,103 +80,14 @@ function argsSummary(args: Record<string, unknown>): string {
   return parts.length ? ` (${parts.join(", ")})` : "";
 }
 
-/** An app path the dock can be pointed at: one leading slash, no scheme, no protocol-relative `//`. */
-export function isAppPath(path: unknown): path is string {
-  return typeof path === "string" && path.startsWith("/") && !path.startsWith("//") && !/[\s\\]/.test(path) && path.length <= 500;
-}
-
 type RunInput = { tool: string; args?: Record<string, unknown> };
 
-/* Client tools: nothing runs here. Each validates its input and answers
-   `{ client: <what to do> }`, which the surface reads off the stream and runs
-   through the dock, the theme or the shortcut registry (`lib/assistant-steps.ts`
-   `clientActionsOf`). What the model needs to choose (tab ids, shortcut ids)
-   arrives each turn in the client's context. */
-export const DOCK_ACTIONS = [
-  "back",
-  "forward",
-  "reopen_closed",
-  "split_right",
-  "split_below",
-  "maximize",
-  "fullscreen",
-  "float",
-  "equalize",
-  "stack_all",
-  "reset_layout",
-  "next_tab",
-  "previous_tab",
-  "close_others",
-] as const;
-export const LAYOUT_PRESETS = ["focus", "columns", "rows", "columns3", "grid"] as const;
-const SIDES = ["right", "below", "left", "above"] as const;
-const TAB_ACTIONS = ["focus", "close", "pin"] as const;
-const THEMES = ["light", "dark", "system"] as const;
+/** A page tool's name, as the client's registry spells them (`owner_verb`). */
+const PAGE_TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
-const oneOf = <T extends readonly string[]>(list: T, value: unknown, what: string): T[number] => {
-  if (typeof value !== "string" || !list.includes(value)) throw new Error(`${what} must be one of: ${list.join(", ")}`);
-  return value;
-};
-
-function clientTools(): Record<string, HelperTool> {
-  return {
-    ui_open_beside: {
-      description: "Open an app path in a new column (or row) beside the tab in front, keeping it visible.",
-      inputSchema: {
-        type: "object",
-        properties: { path: { type: "string" }, side: { type: "string", enum: [...SIDES], description: "Default right." } },
-        required: ["path"],
-        additionalProperties: false,
-      },
-      execute: ({ path, side }: { path: string; side?: string }) => {
-        if (!isAppPath(path)) throw new Error("path must be an app path starting with a single slash");
-        return { client: { action: "beside", path, side: side === undefined ? "right" : oneOf(SIDES, side, "side") } };
-      },
-    },
-    ui_tab: {
-      description: "Focus, close or pin one of the open tabs, by the id listed in the context.",
-      inputSchema: {
-        type: "object",
-        properties: { action: { type: "string", enum: [...TAB_ACTIONS] }, id: { type: "string" } },
-        required: ["action", "id"],
-        additionalProperties: false,
-      },
-      execute: ({ action, id }: { action: string; id: string }) => {
-        if (typeof id !== "string" || !id || id.length > 200) throw new Error("id must be a tab id from the context");
-        return { client: { action: `tab_${oneOf(TAB_ACTIONS, action, "action")}`, id } };
-      },
-    },
-    ui_dock: {
-      description:
-        "Move through the tab in front's history or rearrange the workspace: back, forward, reopen_closed, split_right, split_below, maximize, fullscreen, float, equalize, stack_all, reset_layout, next_tab, previous_tab, close_others; or action \"preset\" with a preset (focus, columns, rows, columns3, grid).",
-      inputSchema: {
-        type: "object",
-        properties: {
-          action: { type: "string", enum: [...DOCK_ACTIONS, "preset"] },
-          preset: { type: "string", enum: [...LAYOUT_PRESETS] },
-        },
-        required: ["action"],
-        additionalProperties: false,
-      },
-      execute: ({ action, preset }: { action: string; preset?: string }) => {
-        if (action === "preset") return { client: { action: "preset", preset: oneOf(LAYOUT_PRESETS, preset, "preset") } };
-        return { client: { action: oneOf(DOCK_ACTIONS, action, "action") } };
-      },
-    },
-    ui_theme: {
-      description: "Switch the app between light, dark and following the system.",
-      inputSchema: { type: "object", properties: { mode: { type: "string", enum: [...THEMES] } }, required: ["mode"], additionalProperties: false },
-      execute: ({ mode }: { mode: string }) => ({ client: { action: "theme", mode: oneOf(THEMES, mode, "mode") } }),
-    },
-    ui_shortcut: {
-      description: "Press one of the app's keyboard shortcuts, by an id from the list in the instructions (the palette, the sidebar, the terminal, inbox, settings and more).",
-      inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false },
-      execute: ({ id }: { id: string }) => {
-        if (typeof id !== "string" || !/^[A-Za-z]{1,40}$/.test(id)) throw new Error("id must be a shortcut id from the list");
-        return { client: { action: "shortcut", id } };
-      },
-    },
-  };
+function needClient(callClient: ((request: unknown) => Promise<unknown>) | undefined) {
+  if (!callClient) throw new Error("no app is connected to this conversation, so page tools cannot run");
+  return callClient;
 }
 
 export function assistantTools(): Record<string, HelperTool> {
@@ -232,31 +132,37 @@ export function assistantTools(): Record<string, HelperTool> {
         return cap(body);
       },
     },
-    ui_open: {
-      description: "Show an app path in the tab in front, as a sidebar click would. Paths start with a slash, e.g. /settings or /projects/<id>.",
-      inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false },
-      execute: ({ path }: { path: string }) => {
-        if (!isAppPath(path)) throw new Error("path must be an app path starting with a single slash");
-        return { opened: path };
+    page_help: {
+      description:
+        "The tools the app in front of the person offers right now (the dock, tabs and layout, the theme, the app's shortcuts, and whatever the page on screen registers). No arguments lists them; `search` filters; `tool` returns one tool's full input schema. Then run it with page_run.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          tool: { type: "string", description: "A page tool's name, for its input schema." },
+          search: { type: "string", description: "Only tools whose name or description contains this." },
+        },
+        additionalProperties: false,
+      },
+      execute: async (input: { tool?: string; search?: string }, opts) =>
+        cap(await needClient(opts.callClient)({ kind: "help", ...(input.tool ? { tool: input.tool } : {}), ...(input.search ? { search: input.search } : {}) })),
+    },
+    page_run: {
+      description:
+        "Run one tool the app registered (from page_help), with its fields in `args`. It runs in the person's app and its answer comes back. A tool that cannot be undone asks the person on screen first.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          tool: { type: "string", description: "A page tool's name from page_help, e.g. dock_open." },
+          args: { type: "object", description: "The tool's fields.", additionalProperties: true },
+        },
+        required: ["tool"],
+        additionalProperties: false,
+      },
+      execute: async (input: RunInput, opts) => {
+        if (typeof input.tool !== "string" || !PAGE_TOOL_NAME.test(input.tool)) throw new Error("tool must be a page tool name from page_help");
+        return cap(await needClient(opts.callClient)({ kind: "run", tool: input.tool, args: input.args ?? {} }));
       },
     },
-    ui_open_tab: {
-      description: "Open an app path in a new tab, leaving the tab in front as it is.",
-      inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false },
-      execute: ({ path }: { path: string }) => {
-        if (!isAppPath(path)) throw new Error("path must be an app path starting with a single slash");
-        return { opened: path, newTab: true };
-      },
-    },
-    ui_open_thread: {
-      description: "Open a thread by its id in the tab in front.",
-      inputSchema: { type: "object", properties: { sessionId: { type: "string" } }, required: ["sessionId"], additionalProperties: false },
-      execute: ({ sessionId }: { sessionId: string }) => {
-        if (!/^[\w-]{1,100}$/.test(sessionId)) throw new Error("that is not a thread id");
-        return { opened: `/t/${sessionId}` };
-      },
-    },
-    ...clientTools(),
   };
 }
 

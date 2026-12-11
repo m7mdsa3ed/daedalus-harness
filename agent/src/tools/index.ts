@@ -4,7 +4,7 @@ import { clampToolOutput, inputOf } from "./context.js";
 import { checkPermission } from "../permissions.js";
 import type { McpCallExtras } from "../mcp.js";
 import { makeReadTool, makeWriteTool, makeEditTool, readMeta, writeMeta, editMeta } from "./fs-tools.js";
-import { makeBashTool, bashMeta } from "./bash.js";
+import { makeBackgroundJobTools, makeBashTool, bashKillMeta, bashMeta, bashOutputMeta } from "./bash.js";
 import { makeGlobTool, makeGrepTool, globMeta, grepMeta } from "./search.js";
 import { makeAskUserTool, askUserMeta } from "./ask-user.js";
 import { makePlanTool, planMeta } from "./plan.js";
@@ -62,6 +62,8 @@ export function buildTools(rt: ToolRuntime, opts: BuildToolsOptions = {}): Built
     write_file: writeMeta,
     edit_file: editMeta,
     bash: bashMeta,
+    bash_output: bashOutputMeta,
+    bash_kill: bashKillMeta,
     glob: globMeta,
     grep: grepMeta,
     ask_user: askUserMeta,
@@ -88,7 +90,13 @@ export function buildTools(rt: ToolRuntime, opts: BuildToolsOptions = {}): Built
   if (!planOnly) {
     tools.write_file = makeWriteTool(rt);
     tools.edit_file = makeEditTool(rt);
-    tools.bash = makeBashTool(rt);
+    /* A command that outlives its wait moves to the background (`background.ts`)
+       — except where the turn ending IS the answer: a subagent loop, and a
+       workflow step or an ask's child (`subagents: "off"`), whose caller reads
+       the turn's last words and would never see a notice that came after. */
+    const background = rt.env.backgroundShell && !opts.subagent && rt.env.subagents !== "off";
+    tools.bash = makeBashTool(rt, background);
+    if (background) Object.assign(tools, makeBackgroundJobTools(rt));
     for (const [name, t] of Object.entries(rt.session.mcp?.tools ?? {})) {
       tools[name] = withMcpGate(rt, name, t);
     }

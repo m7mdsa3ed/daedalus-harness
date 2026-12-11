@@ -206,6 +206,16 @@ export const SETTINGS_SECTIONS = [
       "The vocabulary a profile's models tag themselves with — a subagent is spawned on a role (\"small\", \"advisor\") rather than on a hardcoded model. Assign roles to models in the profile editor; a role's model is the first model carrying it.",
   },
   {
+    id: "thread-tags",
+    page: lazyPage(() => import("./thread-tags"), "ThreadTagsPage"),
+    sub: [{ path: ":entryId", page: lazyPage(() => import("./thread-tags"), "ThreadTagFormPage") }],
+    label: "Thread tags",
+    icon: Tag,
+    title: "Thread tags",
+    description:
+      "The flags a thread can carry — built-ins the server ships (Deleted, Hidden, Closed, Done, Signal, GitHub, Bugsnag) beside your own. Every tag has a title, what it means and an icon. Tag a thread from its row menu; filter the sidebar by a tag from its view menu; a signal's threads are tagged automatically.",
+  },
+  {
     id: "model-prompts",
     page: lazyPage(() => import("./model-prompts"), "ModelPromptsPage"),
     sub: [

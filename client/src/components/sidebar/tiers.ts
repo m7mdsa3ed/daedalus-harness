@@ -8,6 +8,9 @@ export interface TierInput {
   sessions: SessionMeta[]
   inSpace: (session: SessionMeta) => boolean
   filter: SidebarFilter
+  /** Only threads carrying this tag; `""` = any. Intersects every reading
+      but Trash's own group, which is the tags' derived set already. */
+  tag?: string
   /** Draw the threads hiding took out of the list, in place. Off, they are out
       of every reading — which is what hiding is — and this is the one switch
       that brings them back. */
@@ -30,6 +33,9 @@ export interface TierInput {
 export interface Tiers {
   live: SessionMeta[]
   trashed: SessionMeta[]
+  /** The closed threads, newest-closed first — the `closed` filter's list,
+      and the group under the open list the way Hidden is. */
+  closed: SessionMeta[]
   pinned: SessionMeta[]
   /** The threads `showHidden` put back among the rest, drawn in a group of
       their own so a list that stopped showing them can say how many there are
@@ -44,6 +50,7 @@ export function deriveTiers({
   sessions,
   inSpace,
   filter,
+  tag = "",
   showHidden = false,
   within = "any",
   sort = "recent",
@@ -61,13 +68,22 @@ export function deriveTiers({
   const trashed = scoped
     .filter((session) => !!session.deletedAt)
     .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0))
-  const live = (filter === "trash" ? trashed : scoped).filter((session) => {
+  const closedSet = scoped
+    .filter((session) => !!session.closedAt && !session.deletedAt)
+    .sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0))
+  const pool = filter === "trash" ? trashed : filter === "closed" ? closedSet : scoped
+  const live = pool.filter((session) => {
     if (filter === "trash") return !needle || matches(session, needle, projectNames)
     if (session.deletedAt) return false
     /* A hidden thread is out of every list unless the list was told to draw
        them — and then it is drawn in the group of its own below, never among
        the threads nobody hid. */
     if (session.hiddenAt && !showHidden) return false
+    /* Closed is a filter of its own, not a state inside the open list: a
+       closed thread is out of every other reading, the way a trashed one
+       is. The `tag` reading narrows on top of whichever pool is in front. */
+    if (filter !== "closed" && session.closedAt) return false
+    if (tag && !(session.tagIds ?? []).includes(tag) && !(tag === "closed" && session.closedAt)) return false
     if (needle && !matches(session, needle, projectNames)) return false
     if (within !== "any" && activityAt(session) < now - WITHIN_MS[within]) return false
     if (filter === "unread") return unread?.has(session.id) ?? false
@@ -91,6 +107,8 @@ export function deriveTiers({
   const filed =
     filter === "trash"
       ? [...live].sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0))
+      : filter === "closed"
+        ? [...live].sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0))
       : [...shown].sort(
           sort === "created"
             ? (a, b) => b.createdAt - a.createdAt
@@ -109,10 +127,20 @@ export function deriveTiers({
   /* The group under the list: what hiding took out of it, newest activity
      first. Drawn only when the list was asked for them, and never while Trash
      is the reading — a deleted thread is not a hidden one. */
-  const hidden = filter === "trash" || !showHidden ? [] : live.filter((session) => !!session.hiddenAt)
+  const hidden =
+    filter === "trash" || !showHidden ? [] : live.filter((session) => !!session.hiddenAt && !session.closedAt)
   hidden.sort((a, b) => activityAt(b) - activityAt(a))
 
-  return { live, trashed, pinned, hidden, filed }
+  /* Likewise closed: drawn under the open list so a finished thread is one
+     reopen away, never while Closed or Trash is the reading itself. Read
+     from `closedSet` (which `live` has already excluded them from), narrowed
+     by the same tag reading the list is under. */
+  const closedList =
+    filter === "trash" || filter === "closed"
+      ? []
+      : closedSet.filter((session) => !tag || (session.tagIds ?? []).includes(tag))
+
+  return { live, trashed, closed: closedList, pinned, hidden, filed }
 }
 
 /** Title, project, agent or model, every word of the query somewhere in them. */

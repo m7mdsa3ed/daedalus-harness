@@ -36,7 +36,7 @@
    `components/thread-sidebar.tsx` is the barrel the rest of the app imports
    from. */
 import * as React from "react"
-import { ChevronRight, EyeOff, Pin, RefreshCwIcon, Search, Server as ServerIcon, X } from "lucide-react"
+import { Archive, ChevronRight, EyeOff, Pin, RefreshCwIcon, Search, Server as ServerIcon, X } from "lucide-react"
 import { useNavigate } from "react-router"
 import { SidebarGroup, SidebarGroupLabel, useSidebar } from "@/components/ui/sidebar"
 import { SidebarEnvContext, type SidebarEnv } from "./env"
@@ -251,12 +251,13 @@ export function ThreadSidebar({ actions }: { actions: Actions }) {
     () => new Map(projects.map((project) => [project.id, project.logoUrl ?? ""])),
     [projects]
   )
-  const { trashed, pinned, filed, hidden } = React.useMemo(
+  const { trashed, closed, pinned, filed, hidden } = React.useMemo(
     () =>
       deriveTiers({
         sessions,
         inSpace,
         filter,
+        tag: options.sidebarTag,
         showHidden: options.sidebarShowHidden,
         within,
         sort,
@@ -266,7 +267,7 @@ export function ThreadSidebar({ actions }: { actions: Actions }) {
         query,
         projectNames,
       }),
-    [sessions, statuses, unread, pins, filter, within, sort, inSpace, query, projectNames, options.sidebarShowHidden]
+    [sessions, statuses, unread, pins, filter, options.sidebarTag, within, sort, inSpace, query, projectNames, options.sidebarShowHidden]
   )
 
   /* The Sessions label's numbers come from the unfiltered
@@ -705,6 +706,15 @@ export function ThreadSidebar({ actions }: { actions: Actions }) {
       {hidden.length > 0 && (
         <FoldableGroup groupKey="__hidden" label="Hidden" icon={<EyeOff />} count={hidden.length} defaultOpen={false}>
           <ThreadList sessions={hidden} />
+        </FoldableGroup>
+      )}
+
+      {/* Closed threads, likewise: out of the open list, one reopen away,
+          shut by default. The Closed filter above swaps the list for them;
+          this group leaves the reader where they were. */}
+      {closed.length > 0 && (
+        <FoldableGroup groupKey="__closed" label="Closed" icon={<Archive />} count={closed.length} defaultOpen={false}>
+          <ThreadList sessions={closed} />
         </FoldableGroup>
       )}
 

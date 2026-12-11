@@ -28,7 +28,7 @@ export type SignalTemplate = {
   askSecrets?: string[];
 };
 
-export type TemplateCategory = "code" | "agents" | "board" | "ops" | "inbox";
+export type TemplateCategory = "code" | "agents" | "board" | "ops" | "inbox" | "personal";
 
 /** The steps of a template in words, in order, for the gallery: each node's name and its `notes`. */
 export function templateSteps(t: SignalTemplate): Array<{ name: string; type: string; notes: string }> {
@@ -356,6 +356,272 @@ const DAILY_STANDUP: SignalTemplate = {
     edges: [
       { id: "e1", source: "summarise", sourcePort: "completed", target: "post" },
       { id: "e2", source: "summarise", sourcePort: "failed", target: "failed" },
+    ],
+  },
+};
+
+/**
+ * Weekly planner: one Sunday run plans the week, lays down internal jobs for
+ * every active day and every departure, then parks. Each due job wakes the
+ * same run for that day's briefing (or a departure recheck), after which it
+ * parks again; the timeout port ends the week. The run's thread is continued
+ * all week (`thread: "run"`), so the week's conversation stays together, and
+ * the Planner profile knowledge entry is the durable memory across weeks.
+ */
+const WEEKLY_PLANNER: SignalTemplate = {
+  slug: "weekly-planner",
+  name: "Weekly planner",
+  category: "personal",
+  description: "Plan the coming week on Sunday evening: one run reads your calendar, lays down a briefing job for each busy day and a departure check for each trip, then parks until each job is due.",
+  details: [
+    "**One run owns the week.** Sunday at 19:00 a run starts for subject `week:<Monday YYYY-MM-DD>` and reads the calendar for the week ahead. The agent classifies every event (doctor, match, movie, other) and returns structured jobs: one `day_briefing` per day that has events, one `departure_check` shortly before anything that needs travel or traffic. A script step feeds those jobs to `schedule.add` one at a time under stable keys (`day:YYYY-MM-DD`, `dep:<eventId>`), so replanning replaces a pending job instead of duplicating it. The run then parks on `wait.event` with `schedule: true`: when a job is due it wakes on the due port, runs that day's agent briefing (or the departure recheck) in the same thread, notifies you, and plans the next job from state. When no jobs remain, the timeout port ends the week. Parked runs and pending jobs live in Postgres and survive restarts.",
+    "",
+    "**Empty days are proposed, never booked.** The Sunday briefing lists genuinely empty days and suggests fits from your Planner profile; a job for an empty day is only planned when you confirm.",
+    "",
+    "**Set up**: create a dedicated personal project (its knowledge base holds the Planner profile entry this signal reads and rewrites), link a calendar MCP server, a maps MCP server, web search and knowledge to this signal, and set `timezone`, `briefingTime` and `departureLeadMinutes` in Settings. Publish, run it as a dry run for one week first, then activate. Change the cron on the trigger to your Sunday planning time; the subject is computed from the trigger time, so any evening works.",
+  ].join("\n"),
+  setup: [
+    "A dedicated personal project (the Planner profile knowledge entry lives in its knowledge base)",
+    "A calendar MCP server linked to this signal, with the calendar read tools the agent should use",
+    "A maps MCP server linked to this signal, whose directions tool accepts a departure time",
+    "Web search and the knowledge base linked to this signal (match and movie news, Planner profile)",
+  ],
+  settings: { timezone: "UTC", briefingTime: "07:00", departureLeadMinutes: 45 },
+  definition: {
+    schemaVersion: D,
+    settingsSchema: {
+      type: "object",
+      properties: {
+        timezone: { type: "string", minLength: 1, title: "Timezone", description: "IANA zone for the week subject, briefing times and job times, e.g. Africa/Cairo." },
+        briefingTime: { type: "string", minLength: 1, title: "Briefing time", description: "Local HH:MM each planned day's briefing is due." },
+        departureLeadMinutes: { type: "number", minimum: 5, maximum: 240, title: "Departure check lead (minutes)", description: "Minutes before departure that the traffic recheck fires." },
+      },
+      required: ["timezone", "briefingTime", "departureLeadMinutes"],
+    },
+    maxAgeDays: 14,
+    triggers: [
+      {
+        id: "sunday",
+        type: "schedule",
+        cron: "0 19 * * 0",
+        tz: "UTC",
+        catchup: "once",
+        subject: { type: "week", id: "=formatDate(addLocalDays(localDate($now, settings.timezone), 1 - localWeekday($now, settings.timezone) + 7), settings.timezone, 'YYYY-MM-DD')" },
+      },
+    ],
+    nodes: [
+      {
+        id: "plan",
+        type: "agent.run",
+        name: "Plan the week",
+        notes: "Sunday: reads the Planner profile and the week's calendar, classifies every event, and returns the week's jobs, starting with the overview notification. Empty days are only proposed.",
+        config: {
+          thread: "run",
+          title: "{{subject.id}}",
+          prompt: [
+            "You are my weekly planner. Plan the coming week (Monday to Sunday) in Context.",
+            "1. Read the Planner profile knowledge entry first (knowledge_search for \"Planner profile\"). It holds my areas, travel buffers, interests, and what never to suggest. Corrections I have made there outrank anything you infer.",
+            "2. Read the calendar for Monday-Sunday through the calendar tools linked to this signal. Classify every event: doctor/medical, match, movie, travel, work, other. Note each event's id, start, end, title and location.",
+            "3. For anything that needs travel (doctor, away match, cinema), ask the maps tool for the route with a departure time at the event's start minus the buffer the profile teaches, and note the live leave-by time.",
+            "4. Return jobs with stable keys: one day_briefing per day that has events (key day:YYYY-MM-DD, due that day at briefingTime in the timezone, title like \"Mon 13 Jul — Doctor day\"), and one departure_check per trip (key dep:<event id>, due departureLeadMinutes before the leave-by time, title like \"Leaving for the doctor\"). Days with no events get NO job: list at most three concrete suggestions for them in dayProposals, drawn from the profile, and take no action on them.",
+            "5. Learn only durable facts (a new place I go, a buffer that proved wrong, a team or genre I follow, a correction). If you learn one, rewrite the Planner profile entry: knowledge_delete the old entry, then knowledge_add the merged profile under the same title, and say what changed in profileChanges. One-off events of this week are never interests.",
+            "Answer with the schema only.",
+          ].join("\n"),
+          context: "={ weekStart: subject.id, weekEnd: addLocalDays(subject.id, 6), timezone: settings.timezone, briefingTime: settings.briefingTime, departureLeadMinutes: settings.departureLeadMinutes, now: now() }",
+          schema: {
+            type: "object",
+            properties: {
+              overview: { type: "string" },
+              jobs: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    action: { type: "string", enum: ["day_briefing", "departure_check"] },
+                    key: { type: "string" },
+                    at: { type: "string" },
+                    date: { type: "string" },
+                    title: { type: "string" },
+                    detail: { type: "string" },
+                  },
+                  required: ["action", "key", "at", "date", "title"],
+                },
+              },
+              dayProposals: { type: "array", items: { type: "string" } },
+              plannerProfile: { type: "string" },
+              profileChanges: { type: "array", items: { type: "string" } },
+            },
+            required: ["overview", "jobs"],
+          },
+          timeoutMinutes: 30,
+        },
+      },
+      {
+        id: "overview",
+        type: "notify",
+        name: "Week overview",
+        notes: "Posts the Sunday overview: what the week holds, when each briefing will land, and the proposals for empty days.",
+        config: { level: "info", push: true, title: "Week of {{subject.id}}", body: "{{nodes.plan.object.overview}}" },
+      },
+      {
+        id: "begin",
+        type: "script",
+        name: "Begin job loop",
+        notes: "Takes the planner's jobs sorted by due time and parks the loop cursor at the first one.",
+        config: {
+          source: [
+            "const jobs = ((last && last.object && last.object.jobs) || []).filter(function (j) { return j && j.at && j.key && j.action; }).slice().sort(function (a, b) { return Date.parse(a.at) - Date.parse(b.at); });",
+            "return { jobs: jobs, index: 0 };",
+          ].join("\n"),
+        },
+      },
+      {
+        id: "seed-loop",
+        type: "set",
+        name: "Seed the job loop",
+        notes: "Stores the sorted jobs and a cursor at 0 in run state, where the loop reads them on every pass, including after a restart.",
+        config: { ops: [{ path: "planLoop.jobs", value: "=nodes.begin.jobs" }, { path: "planLoop.index", value: 0 }] },
+      },
+      {
+        id: "due-job",
+        type: "script",
+        name: "Next job",
+        notes: "The next planned job, or null when the week's jobs are used up. Reads the cursor this loop keeps in state.",
+        config: {
+          source: [
+            "const loop = state.planLoop || {};",
+            "const jobs = Array.isArray(loop.jobs) ? loop.jobs : [];",
+            "return { job: loop.index < jobs.length ? jobs[loop.index] : null };",
+          ].join("\n"),
+        },
+      },
+      {
+        id: "has-job",
+        type: "if",
+        name: "Job left?",
+        notes: "No job left means the week is planned out: the run parks and the timeout port ends it.",
+        config: { condition: "last.job != null" },
+      },
+      {
+        id: "arm",
+        type: "schedule.add",
+        name: "Arm the job",
+        notes: "Plans the job under its stable key, so replanning the week replaces the pending job instead of firing it twice. Skips quietly when the time has already passed.",
+        config: {
+          action: "{{last.job.action}}",
+          at: "=last.job.at",
+          key: "{{last.job.key}}",
+          data: "={ action: last.job.action, key: last.job.key, date: last.job.date, title: last.job.title, detail: last.job.detail }",
+          policy: "={ tz: settings.timezone }",
+        },
+      },
+      {
+        id: "save-loop",
+        type: "set",
+        name: "Save the cursor",
+        notes: "Keeps the jobs list and the cursor in run state, so the loop survives restarts while parked.",
+        config: { ops: [{ path: "planLoop.index", op: "inc" }] },
+      },
+      {
+        id: "park",
+        type: "wait.event",
+        name: "Park until a job is due",
+        notes: "Parks the run; a due job wakes it on the due port. While jobs are pending it never takes the timeout port, so the week runs until the last job has fired and the next park finds nothing.",
+        config: { event: "week.replanned", schedule: true },
+      },
+      {
+        id: "which-due",
+        type: "switch",
+        name: "What is due?",
+        notes: "Routes the woken run by the due job's action: a morning briefing or a departure recheck. Anything else just re-parks.",
+        config: { value: "=coalesce(last.action, event.action)", cases: [{ port: "day_briefing", label: "Day briefing", equals: "day_briefing" }, { port: "departure_check", label: "Departure check", equals: "departure_check" }] },
+      },
+      {
+        id: "day-agent",
+        type: "agent.run",
+        name: "Brief the day",
+        notes: "That morning: re-reads today's calendar, checks routes and news for today's events only, and writes the day briefing. Refreshes the Planner profile only on a durable correction.",
+        config: {
+          thread: "run",
+          prompt: [
+            "It is the morning of the day in Context. Brief me on today only.",
+            "1. Re-read today's calendar events. For anything that needs travel, ask the maps tool again for the route departing now and give me the current leave-by time (fall back to the profile's buffer if traffic is unavailable).",
+            "2. For a match today, search for the latest news: kickoff time, venue, team news. For a movie, note showtime and runtime. Keep it to what changes what I do today.",
+            "3. If a durable fact changed (a buffer that was wrong, a place I now go, a correction from me), rewrite the Planner profile entry as instructed on Sunday: search, replace the one entry, keep exactly one.",
+            "Answer with the briefing only, short enough to read on a phone.",
+          ].join("\n"),
+          context: "={ date: coalesce(last.data.date, event.data.date), title: coalesce(last.data.title, event.data.title), detail: coalesce(last.data.detail, event.data.detail), today: localDate(now(), settings.timezone), timezone: settings.timezone }",
+          schema: { type: "object", properties: { briefing: { type: "string" }, plannerProfile: { type: "string" }, profileChanges: { type: "array", items: { type: "string" } } }, required: ["briefing"] },
+          timeoutMinutes: 20,
+        },
+      },
+      {
+        id: "day-notify",
+        type: "notify",
+        name: "Send the briefing",
+        notes: "Pushes the morning briefing to your devices.",
+        config: { level: "info", push: true, title: "{{nodes['which-due'].data.title}}", body: "{{last.object.briefing}}" },
+      },
+      {
+        id: "dep-agent",
+        type: "agent.run",
+        name: "Departure recheck",
+        notes: "45 minutes before leaving: one live traffic check for this trip only, and a leave-now time. Morning traffic for a later appointment is a guess; this is the number to act on.",
+        config: {
+          thread: "run",
+          prompt: [
+            "A departure is due soon (Context). Recheck the route with the maps tool departing now, with live traffic, and answer with: leave-by time, drive duration, and anything that changed since the morning briefing.",
+            "If the maps tool has no traffic, say so plainly and give the distance-based estimate plus the profile's buffer instead of inventing traffic.",
+            "Answer with the recheck only.",
+          ].join("\n"),
+          context: "={ title: coalesce(last.data.title, event.data.title), detail: coalesce(last.data.detail, event.data.detail), date: coalesce(last.data.date, event.data.date), timezone: settings.timezone }",
+          schema: { type: "object", properties: { recheck: { type: "string" } }, required: ["recheck"] },
+          timeoutMinutes: 10,
+        },
+      },
+      {
+        id: "dep-notify",
+        type: "notify",
+        name: "Send the recheck",
+        notes: "Pushes the leave-by recheck so it reaches you before you walk out.",
+        config: { level: "warn", push: true, title: "{{nodes['which-due'].data.title}}", body: "{{last.object.recheck}}" },
+      },
+      { id: "plan-failed", type: "notify", name: "Planning failed", notes: "The Sunday planning turn failed: tells you the week was not planned, with the error.", config: { level: "error", title: "Week of {{subject.id}} could not be planned", body: "{{last.error}}" } },
+      {
+        id: "week-end",
+        type: "notify",
+        name: "Week done",
+        notes: "The last job has fired and nothing is pending: says the week is done and what was learned, if anything.",
+        config: { level: "info", title: "Week of {{subject.id}} done", body: "{{nodes.plan.object.profileChanges ? join(nodes.plan.object.profileChanges, '; ') : 'Nothing new learned this week.'}}" },
+      },
+      { id: "done", type: "end", name: "Done", notes: "Ends the week's run. Next Sunday's trigger starts the next one.", config: {} },
+      { id: "plan-failed-end", type: "end", name: "Done (failed)", notes: "Ends the run after reporting that planning failed.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "plan", sourcePort: "completed", target: "overview" },
+      { id: "e2", source: "plan", sourcePort: "failed", target: "plan-failed" },
+      { id: "e3", source: "overview", target: "begin" },
+      { id: "e4", source: "begin", target: "seed-loop" },
+      { id: "e25", source: "seed-loop", target: "due-job" },
+      { id: "e5", source: "due-job", target: "has-job" },
+      { id: "e6", source: "has-job", sourcePort: "true", target: "arm" },
+      { id: "e7", source: "has-job", sourcePort: "false", target: "week-end" },
+      { id: "e8", source: "arm", target: "save-loop" },
+      { id: "e9", source: "arm", sourcePort: "rejected", target: "save-loop" },
+      { id: "e10", source: "save-loop", target: "park" },
+      { id: "e11", source: "park", sourcePort: "due", target: "which-due" },
+      { id: "e12", source: "park", sourcePort: "timeout", target: "week-end" },
+      { id: "e14", source: "which-due", sourcePort: "day_briefing", target: "day-agent" },
+      { id: "e15", source: "which-due", sourcePort: "departure_check", target: "dep-agent" },
+      { id: "e16", source: "which-due", sourcePort: "default", target: "due-job" },
+      { id: "e17", source: "day-agent", sourcePort: "completed", target: "day-notify" },
+      { id: "e18", source: "day-agent", sourcePort: "failed", target: "due-job" },
+      { id: "e19", source: "day-notify", target: "due-job" },
+      { id: "e20", source: "dep-agent", sourcePort: "completed", target: "dep-notify" },
+      { id: "e21", source: "dep-agent", sourcePort: "failed", target: "due-job" },
+      { id: "e22", source: "dep-notify", target: "due-job" },
+      { id: "e23", source: "week-end", target: "done" },
+      { id: "e24", source: "plan-failed", target: "plan-failed-end" },
     ],
   },
 };
@@ -1799,6 +2065,7 @@ const ALL_TEMPLATES: SignalTemplate[] = [
   DEPENDENCY_AUDIT,
   DOCS_DRIFT,
   DAILY_STANDUP,
+  WEEKLY_PLANNER,
   FAILED_TURN,
   PERMISSION_WATCHDOG,
   RESEARCH_BRIEF,

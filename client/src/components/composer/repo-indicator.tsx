@@ -55,6 +55,7 @@ export function RepoIndicator({ meta }: { meta: SessionMeta }) {
           <Button
             variant="ghost"
             size="icon-xs"
+            data-reading="changes"
             className={cn(READING_TRIGGER, "text-muted-foreground hover:text-foreground")}
             title={repos.length > 1 ? `${repos.length} repositories` : `On ${label}`}
             aria-label={`Branch — ${label}`}

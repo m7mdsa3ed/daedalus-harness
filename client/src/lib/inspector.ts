@@ -12,6 +12,7 @@
 import * as React from "react"
 
 import { createLocalStore } from "@/lib/local-store"
+import { inFlight } from "@/lib/morph"
 
 export type InspectorTab = "changes" | "agents" | "details" | "trace"
 
@@ -69,6 +70,23 @@ export const InspectorContext = React.createContext<((tab: InspectorTab) => void
 
 export function useOpenInspector(): ((tab: InspectorTab) => void) | null {
   return React.useContext(InspectorContext)
+}
+
+/** The composer reading a panel opens out of and folds back into (lib/morph.ts):
+    the trigger marked `data-reading` for this tab — the one whose popover is
+    open first, since two readings can open the same panel — and where the
+    panel is too narrow to draw the readings, the `⋯` that holds them. Only one
+    that is on screen: a reading folded away has no box to fly from. */
+export function readingMark(root: ParentNode | null | undefined, tab: InspectorTab): HTMLElement | null {
+  if (!root) return null
+  /* Never a ghost's copy of one: a reading taken off with its popover open is
+     copied with `data-popup-open` still on it, and would be picked first. */
+  const drawn = (el: HTMLElement) => el.getClientRects().length > 0 && !inFlight(el)
+  const marks = [...root.querySelectorAll<HTMLElement>(`[data-reading~="${tab}"]`)].filter(drawn)
+  const mark = marks.find((el) => el.hasAttribute("data-popup-open")) ?? marks[0]
+  if (mark) return mark
+  const more = root.querySelector<HTMLElement>("[data-reading-more]")
+  return more && drawn(more) ? more : null
 }
 
 /** Where a thread dock's transcript panel publishes its scroll-to-row, so a

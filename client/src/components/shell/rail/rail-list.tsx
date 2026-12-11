@@ -11,7 +11,7 @@
    what only makes sense across projects: the server switcher, the per-server
    split and the project sections. */
 import * as React from "react"
-import { ChevronRight, EyeOff, PanelsTopLeft, Pin, Plus } from "lucide-react"
+import { Archive, ChevronRight, EyeOff, PanelsTopLeft, Pin, Plus } from "lucide-react"
 import { useNavigate } from "react-router"
 import { ProjectIcon } from "@/components/entity-icon"
 import { PaletteButton } from "@/components/shell/brand"
@@ -170,12 +170,13 @@ function ProjectThreads({
     [project.id, project.logoUrl]
   )
 
-  const { trashed, pinned, filed, hidden } = React.useMemo(
+  const { trashed, closed, pinned, filed, hidden } = React.useMemo(
     () =>
       deriveTiers({
         sessions,
         inSpace: inProject,
         filter,
+        tag: options.sidebarTag,
         showHidden: options.sidebarShowHidden,
         within,
         sort,
@@ -184,7 +185,7 @@ function ProjectThreads({
         pins,
         projectNames,
       }),
-    [sessions, inProject, filter, options.sidebarShowHidden, within, sort, unread, statuses, pins, projectNames]
+    [sessions, inProject, filter, options.sidebarTag, options.sidebarShowHidden, within, sort, unread, statuses, pins, projectNames]
   )
 
   const needsYou = React.useMemo(
@@ -323,6 +324,12 @@ function ProjectThreads({
       {hidden.length > 0 && (
         <FoldableGroup groupKey="__hidden" label="Hidden" icon={<EyeOff />} count={hidden.length} defaultOpen={false}>
           <ThreadList sessions={hidden} showProject={false} />
+        </FoldableGroup>
+      )}
+
+      {closed.length > 0 && (
+        <FoldableGroup groupKey="__closed" label="Closed" icon={<Archive />} count={closed.length} defaultOpen={false}>
+          <ThreadList sessions={closed} showProject={false} />
         </FoldableGroup>
       )}
 

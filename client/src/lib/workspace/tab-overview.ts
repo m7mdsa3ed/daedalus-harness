@@ -2,7 +2,7 @@
    One store for the surface `workspace/tab-overview.tsx` draws, driven from two
    places: the strip's downward drag (`useTabSwipe`, dock-surface.tsx), which
    moves the progress with the finger so the overview grows out of the tab as
-   it is pulled, and the strip's tab-count button, which opens it outright.
+   it is pulled, and "All tabs" in the tab's own menu (`panel-tab.tsx`), which opens it outright.
 
    Two channels, because they move at different rates:
    - **The state** (`useTabOverview`) is what React draws: which group, where it
@@ -17,9 +17,11 @@
    instead of restarting a fixed curve; a tap runs the same spring from rest. */
 import * as React from "react"
 
-/** Where the overview grows from and shrinks back into: the strip, in
-    viewport px. */
-export type OverviewOrigin = { top: number; left: number; width: number; height: number }
+/** Where the overview grows from and shrinks back into, in viewport px: the
+    strip's tab (the one tab a phone's strip shows), or the strip where it has
+    none. `strip` is kept so the surface can find the tab itself — the tab in
+    front changes under an open overview, and the box folds back into the new one. */
+export type OverviewOrigin = { top: number; left: number; width: number; height: number; strip?: Element | null }
 
 export type OverviewPhase =
   /** A finger owns the progress. */
@@ -98,10 +100,16 @@ export function subscribeOverviewProgress(listener: (p: number) => void) {
   }
 }
 
-export function originOf(el: Element | null | undefined): OverviewOrigin | null {
-  if (!el) return null
-  const r = el.getBoundingClientRect()
-  return { top: r.top, left: r.left, width: r.width, height: r.height }
+/** The tab a strip shows as the one in front: the box the overview is. */
+export function activeTabOf(strip: Element | null | undefined): HTMLElement | null {
+  return strip?.querySelector<HTMLElement>(".dv-tab.dv-active-tab .dock-tab") ?? null
+}
+
+export function originOf(strip: Element | null | undefined): OverviewOrigin | null {
+  if (!strip) return null
+  const tab = activeTabOf(strip)?.getBoundingClientRect()
+  const r = tab && tab.width >= 1 && tab.height >= 1 ? tab : strip.getBoundingClientRect()
+  return { top: r.top, left: r.left, width: r.width, height: r.height, strip }
 }
 
 const clamp = (n: number) => Math.min(1, Math.max(0, n))

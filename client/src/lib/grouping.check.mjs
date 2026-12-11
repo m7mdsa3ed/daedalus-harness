@@ -5,7 +5,7 @@
 */
 import assert from "node:assert"
 
-import { buildRows, proseGapAfter, rowTailId, shareRows, streamingRowIds } from "./transcript-rows.ts"
+import { buildRows, rowTailId, shareRows, streamingRowIds, tailShape } from "./transcript-rows.ts"
 
 const tool = (id) => ({ kind: "tool", id, title: id, status: "completed", toolKind: "read", content: [] })
 const thought = (id) => ({ kind: "thought", id, text: "thinking" })
@@ -76,15 +76,19 @@ assert.equal(kinds(buildRows([tool("a"), tool("b")], true)), "run", "two calls f
   assert.deepEqual(out[0].items.map((item) => item.id), ["a", "b", "t1", "c", "d"])
 }
 
-// A leading thought opens the run; a trailing one is the live tail and stands
-// after it.
+// A leading thought opens the run, and a trailing one joins it the moment it
+// arrives: it is never drawn under the group first and inside it later.
 {
   const lead = buildRows([thought("t1"), tool("a"), tool("b")], true)
   assert.equal(kinds(lead), "run", `got ${kinds(lead)}`)
   assert.deepEqual(lead[0].items.map((item) => item.id), ["t1", "a", "b"])
   const tail = buildRows([tool("a"), tool("b"), thought("t1")], true)
-  assert.equal(kinds(tail), "run,thought", `got ${kinds(tail)}`)
-  assert.deepEqual(tail[0].items.map((item) => item.id), ["a", "b"])
+  assert.equal(kinds(tail), "run", `got ${kinds(tail)}`)
+  assert.deepEqual(tail[0].items.map((item) => item.id), ["a", "b", "t1"])
+  assert.equal(rowTailId(tail[0]), "t1", "the run ends on the thought, so it is the live row")
+  // The call after it changes nothing about where the thought stands.
+  const next = buildRows([tool("a"), tool("b"), thought("t1"), tool("c")], true)
+  assert.deepEqual(next[0].items.map((item) => item.id), ["a", "b", "t1", "c"])
 }
 
 // Held thoughts and notices keep arrival order when a call settles them.
@@ -110,14 +114,95 @@ assert.equal(kinds(buildRows([tool("a"), tool("b")], true)), "run", "two calls f
     false,
     true
   )
-  assert.equal(kinds(out), "run,thought", `got ${kinds(out)}`)
-  assert.deepEqual(out[0].items.map((item) => item.id), ["t1", "e1", "t2", "e2", "e3", "e4"])
+  assert.equal(kinds(out), "run", `got ${kinds(out)}`)
+  assert.deepEqual(out[0].items.map((item) => item.id), ["t1", "e1", "t2", "e2", "e3", "e4", "t3"])
 }
 
-// A thought before prose trails the run it followed, and prose starts a new one.
+// With notes off every prose ends the run, so the thought before it stands
+// outside, between the run and what it led to.
 {
   const out = buildRows([tool("a"), tool("b"), thought("t1"), prose("p1"), tool("c"), tool("d")], true)
   assert.equal(kinds(out), "run,thought,agent,run", `got ${kinds(out)}`)
+  assert.deepEqual(out[0].items.map((item) => item.id), ["a", "b"])
+}
+
+// The thought before the ANSWER stands outside its group; the thought before a
+// call (or before a note a call then claims) is inside. Which one prose is, is
+// known once the rows are settled; live, a note-sized tail is still undecided
+// and the thought waits in its group.
+{
+  const notes = (items, live = false) => buildRows(items, true, live, false, false, false, undefined, true)
+  const long = { kind: "agent", id: "long", text: "x".repeat(400) }
+  const ids = (row) => row.items.map((item) => item.id)
+
+  const settled = notes([tool("a"), tool("b"), thought("t1"), prose("final")])
+  assert.equal(kinds(settled), "run,thought,agent", `got ${kinds(settled)}`)
+  assert.deepEqual(ids(settled[0]), ["a", "b"])
+
+  const writing = notes([tool("a"), tool("b"), thought("t1"), prose("p1")], true)
+  assert.equal(kinds(writing), "run,agent", `a short live tail is undecided, got ${kinds(writing)}`)
+  assert.deepEqual(ids(writing[0]), ["a", "b", "t1"])
+
+  const grown = notes([tool("a"), tool("b"), thought("t1"), long], true)
+  assert.equal(kinds(grown), "run,thought,agent", `past a note's length it is the answer, got ${kinds(grown)}`)
+  assert.deepEqual([...streamingRowIds(grown, "long", true)], ["long"])
+
+  const claimed = notes([tool("a"), tool("b"), thought("t1"), prose("p1"), tool("c")], true)
+  assert.equal(kinds(claimed), "tool-group", `got ${kinds(claimed)}`)
+  assert.deepEqual(ids(claimed[0]), ["a", "b", "t1", "p1", "c"])
+
+  // Only the thoughts after the last call come out, and all of them.
+  const two = notes([tool("a"), thought("t0"), tool("b"), thought("t1"), thought("t2"), prose("final")])
+  assert.equal(kinds(two), "run,thought,thought,agent", `got ${kinds(two)}`)
+  assert.deepEqual(ids(two[0]), ["a", "t0", "b"])
+
+  // A note that waited for a call and met a user message was the answer.
+  const user = { kind: "user", id: "u", text: "asked" }
+  const cut = notes([tool("a"), tool("b"), thought("t1"), prose("p1"), user], true)
+  assert.equal(kinds(cut), "run,thought,agent,user", `got ${kinds(cut)}`)
+
+  // Anything else ending the stretch leaves the thought where it was.
+  const plan = { kind: "plan", id: "pl", entries: [] }
+  assert.deepEqual(ids(notes([tool("a"), tool("b"), thought("t1"), plan])[0]), ["a", "b", "t1"])
+}
+
+// "Notes inside groups": prose between two calls rides in their group, at the
+// stretch's own level - between the same-kind runs, never inside one.
+{
+  const notes = (items) => buildRows(items, true, false, false, false, false, undefined, true)
+  const out = notes([tool("a"), tool("b"), prose("p1"), tool("c"), tool("d")])
+  assert.equal(kinds(out), "tool-group", `got ${kinds(out)}`)
+  assert.deepEqual(out[0].items.map((item) => item.id), ["a", "b", "p1", "c", "d"])
+  assert.deepEqual(out[0].children.map((child) => child.kind), ["run", "agent", "run"])
+  assert.equal(out[0].id, "a", "the group keeps the id it had before the note joined it")
+
+  // Prose nothing follows is the answer: it waits outside, and a thought
+  // behind it waits with it so arrival order holds.
+  assert.equal(kinds(notes([tool("a"), tool("b"), prose("final")])), "run,agent")
+  assert.equal(kinds(notes([tool("a"), tool("b"), prose("p1"), thought("t1")])), "run,agent,thought")
+  const settled = notes([tool("a"), tool("b"), prose("p1"), thought("t1"), tool("c")])
+  assert.equal(kinds(settled), "tool-group", `got ${kinds(settled)}`)
+  assert.deepEqual(settled[0].items.map((item) => item.id), ["a", "b", "p1", "t1", "c"])
+
+  // Prose before a stretch's first call is a break, and so is a user message.
+  assert.equal(kinds(notes([prose("plan"), tool("a"), tool("b")])), "agent,run")
+  assert.equal(kinds(notes([thought("t1"), prose("plan"), tool("a"), tool("b")])), "thought,agent,run")
+  const user = { kind: "user", id: "u", text: "asked" }
+  assert.equal(kinds(notes([tool("a"), tool("b"), prose("p1"), user, tool("c"), tool("d")])), "run,agent,user,run")
+
+  // One call either side of a note is two calls of one stretch.
+  const pair = notes([tool("a"), prose("p1"), tool("b")])
+  assert.equal(kinds(pair), "tool-group", `got ${kinds(pair)}`)
+  assert.deepEqual(pair[0].children.map((child) => child.kind), ["tool", "agent", "tool"])
+
+  // A short note standing after a group does not close it; a long answer does.
+  const waiting = notes([tool("a"), tool("b"), prose("p1")])
+  assert.deepEqual([...streamingRowIds(waiting, "p1", true)].sort(), ["a", "p1"])
+  assert.deepEqual([...streamingRowIds(waiting, "p1")], ["p1"], "off, prose is only itself")
+  const answer = notes([tool("a"), tool("b"), { kind: "agent", id: "long", text: "x".repeat(400) }])
+  assert.deepEqual([...streamingRowIds(answer, "long", true)], ["long"])
+  const thinking = notes([tool("a"), tool("b"), prose("p1"), thought("t1")])
+  assert.deepEqual([...streamingRowIds(thinking, "t1", true)].sort(), ["a", "t1"], "the note is on screen, not being written")
 }
 
 // One call with the thinking around it is rows, not a fold: a group needs a
@@ -196,43 +281,24 @@ assert.equal(kinds(buildRows([tool("a"), tool("b")], true)), "run", "two calls f
   assert.strictEqual(shared[2].items[0], c, "beside the old one")
 }
 
-// The wait before a reply is measured from where the step above stopped being
-// written. A trailing thought is the live tail, not part of the fold, so it
-// stands between the run and the prose — and the thinking it reports is not the
-// wait after it, which is why the walk stops at the thought and not at the call
-// above (counting from the call said the same seconds twice, under a label that
-// sat *below* the thinking).
+// One call and the thought after it are rows, in the order they arrived.
 {
-  const timed = (id, startedAt, endedAt) => ({ ...tool(id), startedAt, endedAt })
-  const thinking = (id, at, endedAt) => ({ ...thought(id), at, endedAt })
-  const said = (id, at) => ({ ...prose(id), at })
-  const out = buildRows([timed("a", 0, 1000), thinking("t", 1000), said("p", 5000)], true)
-  assert.equal(kinds(out), "tool,thought,agent", `the tail thought stays put, got ${kinds(out)}`)
-  assert.equal(proseGapAfter(out, 2), 4000, "the wait runs from the thought's arrival")
-  const measured = buildRows([timed("a", 0, 1000), thinking("t", 1000, 4000), said("p", 5000)], true)
-  assert.equal(proseGapAfter(measured, 2), 1000, "the thinking is not counted twice")
-  // A thought with no honest arrival is a break, like a message from the person.
-  assert.equal(proseGapAfter(buildRows([timed("a", 0, 1000), thinking("t", undefined), said("p", 5000)], true), 2), undefined)
-
-  // Anything a person sent in between is a break, not a wait to measure across.
-  const spoken = buildRows([timed("a", 0, 1000), { kind: "user", id: "u", text: "hi", at: 3000 }, said("p", 5000)], true)
-  assert.equal(proseGapAfter(spoken, 2), undefined, "a message between them ends it")
-
-  // And nothing above a reply means nothing to subtract from.
-  assert.equal(proseGapAfter(buildRows([said("p", 5000)], true), 0), undefined)
+  const out = buildRows([tool("a"), thought("t"), prose("p")], true)
+  assert.equal(kinds(out), "tool,thought,agent", `got ${kinds(out)}`)
 }
 
-// What an open turn is still writing: the newest row, and the group under a
-// thought standing at the tail. The trailing thought is outside the fold it
-// explains, so reading "is this the tail" off `rowTailId` alone left the group
-// folding shut the moment the model started thinking and opening again when the
-// call after it landed.
+// What an open turn is still writing: the newest row - a run whose last item is
+// the thought being written - and the group under a thought that is standing
+// outside one (held behind a setting change).
 {
   const calls = buildRows([tool("a"), tool("b")], true)
   assert.deepEqual([...streamingRowIds(calls, "b")], ["a"], `a live run is live, got ${kinds(calls)}`)
 
   const thinking = buildRows([tool("a"), tool("b"), thought("t1")], true)
-  assert.deepEqual([...streamingRowIds(thinking, "t1")].sort(), ["a", "t1"], `the fold under a trailing thought stays live`)
+  assert.deepEqual([...streamingRowIds(thinking, "t1")], ["a"], `the run holding the live thought is the live row`)
+  const behind = buildRows([tool("a"), tool("b"), notice("n1"), thought("t1")], true)
+  assert.deepEqual([...streamingRowIds(behind, "n1")], [], "the notice is not the tail")
+  assert.deepEqual([...streamingRowIds(behind, "t1")], ["t1"], "a setting change between them is a break")
 
   // A leading thought with no run under it is only itself — there is no fold to
   // keep open, and a group of one call is a step, not a group.
@@ -243,6 +309,7 @@ assert.equal(kinds(buildRows([tool("a"), tool("b")], true)), "run", "two calls f
   // started thinking again: only a group is read through a trailing thought.
   const after = buildRows([tool("a"), tool("b"), thought("t1"), prose("p1"), thought("t2")], true)
   assert.deepEqual([...streamingRowIds(after, "t2")], ["t2"], `got ${kinds(after)}`)
+  assert.deepEqual([...streamingRowIds(after, "t2", true)].sort(), ["a", "t2"], "with notes on, a short note keeps its group open")
 
   // A row that is not the tail at all is never live — including a trailing
   // thought whose id is not what the rows actually end in.
@@ -258,8 +325,8 @@ assert.equal(kinds(buildRows([tool("a"), tool("b")], true)), "run", "two calls f
   const fold = buildRows([tool("a"), tool("b"), tool("c"), thought("t1")], true, true, false, false, true)
   assert.equal(kinds(fold), "work-fold")
   const inner = fold[0].rows
-  assert.equal(kinds(inner), "run,thought")
-  assert.deepEqual([...streamingRowIds(inner, "t1")].sort(), ["a", "t1"])
+  assert.equal(kinds(inner), "run")
+  assert.deepEqual([...streamingRowIds(inner, "t1")], ["a"])
   assert.deepEqual([...streamingRowIds(fold, "t1")], [fold[0].id])
 }
 
@@ -287,6 +354,19 @@ assert.equal(kinds(buildRows([tool("a"), tool("b")], true)), "run", "two calls f
     true, false, false, false, true
   )
   assert.equal(kinds(err), "user,work-fold,agent,error,work-fold", `got ${kinds(err)}`)
+}
+
+// The tail's shape changes when its structure does - an item arriving, a row
+// joining a group, a call settling - and never for a token.
+{
+  const a = tool("a"), b = tool("b"), p = prose("p1")
+  const before = tailShape(buildRows([a, b, p], true, false, false, false, false, undefined, true))
+  const token = tailShape(buildRows([a, b, { ...p, text: "said something more" }], true, false, false, false, false, undefined, true))
+  assert.equal(token, before, "a token is not a change of shape")
+  const joined = tailShape(buildRows([a, b, p, tool("c")], true, false, false, false, false, undefined, true))
+  assert.notEqual(joined, before, "a note joining its group is")
+  const settled = tailShape(buildRows([a, { ...b, status: "failed" }, p], true, false, false, false, false, undefined, true))
+  assert.notEqual(settled, before, "and so is a call settling")
 }
 
 console.log("grouping.check: ok")

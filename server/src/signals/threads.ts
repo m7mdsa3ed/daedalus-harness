@@ -22,12 +22,13 @@
  */
 import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
 import type { AutonomyPolicy } from "../autonomy.js";
-import { db, signalThreads, signals as signalsTable } from "../db/index.js";
+import { db, signalInstances, signalThreads, signals as signalsTable } from "../db/index.js";
 import { readLinks, SIGNAL_LINKS } from "../db/links.js";
 import { getProfile } from "../profiles.js";
 import { getProject, type Project } from "../projects.js";
 import type { ThreadEvent } from "../protocol.js";
 import { firePrompt } from "./fire-payload.js";
+import { SIGNAL_TAG, sourceTagForSubject } from "../thread-tags.js";
 import type { Session, SessionManager } from "../sessions.js";
 import { extractJsonOutput, validateOutput } from "../workflows/graph.js";
 import { THREADS_RESOURCE, type AgentTurnCompleted, type CapabilityCaller, type StartAgentTurnInput, type StartAgentTurnResult, type ThreadCapability } from "./capabilities.js";
@@ -115,6 +116,22 @@ export class SignalThreads implements ThreadCapability {
 
     const session = await this.threadFor(input, row, policy);
     if ("skipped" in session) return session;
+    /* Tags: `signal` and the run subject's source (github, bugsnag, …) on
+       every thread a signal touches, plus the step's own. A `run`/`session`
+       thread is continued, so the tags are applied now and remembered on
+       the `signal_threads` row below; a `new` thread gets them at birth in
+       `threadFor`. */
+    const [instance] = await db
+      .select({ subjectType: signalInstances.subjectType })
+      .from(signalInstances)
+      .where(eq(signalInstances.id, input.instanceId))
+      .limit(1);
+    const tags = [
+      ...new Set([SIGNAL_TAG, sourceTagForSubject(instance?.subjectType ?? ""), ...(input.tags ?? [])].filter((t): t is string => !!t)),
+    ];
+    if (input.thread !== "new") {
+      for (const tag of tags) await this.manager.addTag(session.id, tag).catch(() => {});
+    }
     await session.bridge!.ready;
 
     const parts = [input.prompt.trim()];
@@ -140,10 +157,10 @@ export class SignalThreads implements ThreadCapability {
     this.live.set(turnId, { instanceId: input.instanceId, nodeId: input.nodeId, sessionId: session.id });
     await db
       .insert(signalThreads)
-      .values({ instanceId: input.instanceId, nodeId: input.nodeId, sessionId: session.id, turnId, mode: input.thread, startedAt: Date.now() })
+      .values({ instanceId: input.instanceId, nodeId: input.nodeId, sessionId: session.id, turnId, mode: input.thread, tagIds: tags, startedAt: Date.now() })
       .onConflictDoUpdate({
         target: [signalThreads.instanceId, signalThreads.nodeId, signalThreads.sessionId],
-        set: { turnId, startedAt: Date.now(), settledAt: null },
+        set: { turnId, tagIds: tags, startedAt: Date.now(), settledAt: null },
       });
     void this.follow(turnId, session, input, acc, unlisten, dryRun, signalId);
     return { turnId, sessionId: session.id };
@@ -222,9 +239,21 @@ export class SignalThreads implements ThreadCapability {
 
     const links = (await readLinks(SIGNAL_LINKS, [row.id])).get(row.id);
     const title = input.title ? `${row.name} · ${input.title}` : row.name;
+    /* Birth tags for a made thread: `signal`, this run's source tag, and
+       the step's own — the same set `startTurn` applies to a continued
+       thread, which is continued precisely because it was tagged at birth. */
+    const [instance] = await db
+      .select({ subjectType: signalInstances.subjectType })
+      .from(signalInstances)
+      .where(eq(signalInstances.id, input.instanceId))
+      .limit(1);
+    const tagIds = [
+      ...new Set([SIGNAL_TAG, sourceTagForSubject(instance?.subjectType ?? ""), ...(input.tags ?? [])].filter((t): t is string => !!t)),
+    ];
     return await this.manager.create(pair.profile, pair.agentId, project, pair.model, pair.effort, undefined, pair.configChoices, links, {
       title: title.slice(0, 200),
       autonomy: policy,
+      tagIds,
       ...(spawn?.modeId ? { modeId: spawn.modeId } : {}),
       ...(spawn?.personaId ? { personaId: spawn.personaId } : {}),
       ...(spawn?.worktree ? { worktree: true } : {}),

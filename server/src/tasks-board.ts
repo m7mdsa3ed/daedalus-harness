@@ -35,6 +35,7 @@ import {
   getSprint,
   getStatus,
 } from "./boards.js";
+import { tagTaskThreadsDone } from "./thread-tags.js";
 
 export const TASK_PRIORITIES = ["lowest", "low", "medium", "high", "urgent"] as const;
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
@@ -352,6 +353,20 @@ const TRACKED: (keyof Task)[] = [
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
+/** A task that just entered a done column tags the threads started on it
+    `done` (`thread-tags.ts`). Entering is the trigger: a task already done
+    that merely moves between done columns does not re-tag, and leaving
+    done never untags — the tag says the work finished once. */
+async function withDoneTag(task: Task, fromStatusId: string): Promise<Task> {
+  if (task.statusId === fromStatusId) return task;
+  const before = await getStatus(fromStatusId);
+  const after = await getStatus(task.statusId);
+  if (before?.category !== "done" && after?.category === "done") {
+    await tagTaskThreadsDone(task.id).catch(() => {});
+  }
+  return task;
+}
+
 export async function updateTask(id: string, input: UpdateTaskInput, actor?: string): Promise<Task | null> {
   const existing = await getTask(id);
   if (!existing) return null;
@@ -437,7 +452,7 @@ export async function updateTask(id: string, input: UpdateTaskInput, actor?: str
   });
   const updated = (await getTask(id)) ?? null;
   if (updated && updated.statusId !== existing.statusId) sayBoard({ kind: "moved", task: updated, fromStatusId: existing.statusId });
-  return updated;
+  return updated ? await withDoneTag(updated, existing.statusId) : updated;
 }
 
 /** The same patch on many tasks, one transaction, one activity row each. */
@@ -507,6 +522,7 @@ export async function deleteTask(id: string): Promise<boolean> {
 export async function applyReorder(entries: ReorderEntry[], board = DEFAULT_BOARD_ID): Promise<Task[]> {
   for (const entry of entries) await assertStatusOnBoard(entry.boardId ?? board, entry.statusId);
   const now = Date.now();
+  const completed: string[] = [];
   await transaction(async () => {
     for (const entry of entries) {
       const current = await getTask(entry.id);
@@ -525,8 +541,10 @@ export async function applyReorder(entries: ReorderEntry[], board = DEFAULT_BOAR
         })
         .where(eq(tasksTable.id, entry.id));
       if (statusChanged) await record(entry.id, now, "statusId", current.statusId, entry.statusId);
+      if (statusChanged && target?.category === "done") completed.push(entry.id);
     }
   });
+  for (const taskId of completed) await tagTaskThreadsDone(taskId).catch(() => {});
   return await listTasks();
 }
 

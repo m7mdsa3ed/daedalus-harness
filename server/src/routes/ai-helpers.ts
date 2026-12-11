@@ -8,6 +8,7 @@
  *   GET  /api/helper-sessions/:sid/stream       resume the running (or just-finished) turn; 204 when none
  *   POST /api/helper-sessions/:sid/cancel       stop the running turn
  *   POST /api/helper-sessions/:sid/approve      answer a call waiting for a person ({ toolCallId, approve })
+ *   POST /api/helper-sessions/:sid/tool-result  the app's answer to a client call ({ toolCallId, result } or { toolCallId, error })
  *   DELETE /api/helper-sessions/:sid            forget a conversation
  *
  * Template calls (a commit draft, a version note) are not routes of their own
@@ -20,7 +21,7 @@ import { z } from "zod";
 import type { UIMessage } from "../ai.js";
 import { openHelperSession, sendHelperMessage } from "../helpers/call.js";
 import { getHelper, listHelpers } from "../helpers/registry.js";
-import { answerApproval, cancelRun, requireSession, resumable } from "../helpers/runs.js";
+import { answerApproval, cancelRun, requireSession, respondClientCall, resumable } from "../helpers/runs.js";
 import { deleteHelperSession, listHelperSessions, loadHelperMessages } from "../helpers/store.js";
 import { HttpError } from "../http-error.js";
 import { db, signals as signalsTable } from "../db/index.js";
@@ -108,6 +109,29 @@ export function aiHelperRoutes(app: Hono): void {
     if (!answerApproval(session.id, parsed.data.toolCallId, parsed.data.approve)) {
       throw new HttpError("nothing is waiting on that call", 404);
     }
+    return c.json({ ok: true });
+  });
+
+  /* What a client tool returned, or why it could not. Capped like a message:
+     it goes into the model's context. */
+  const ResultSchema = z.union([
+    z.object({ toolCallId: z.string().min(1), result: z.unknown() }),
+    z.object({ toolCallId: z.string().min(1), error: z.string().max(4_000) }),
+  ]);
+  app.post("/api/helper-sessions/:sid/tool-result", async (c) => {
+    const session = await requireSession(c.req.param("sid"));
+    const raw = await c.req.text();
+    if (raw.length > MAX_MESSAGE_CHARS) throw new HttpError("tool result is too large", 413);
+    let body: unknown = null;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      /* answered as a 400 below */
+    }
+    const parsed = ResultSchema.safeParse(body);
+    if (!parsed.success) throw new HttpError("toolCallId and a result or an error are required", 400);
+    const answer = "error" in parsed.data ? { ok: false as const, error: parsed.data.error } : { ok: true as const, result: parsed.data.result };
+    if (!respondClientCall(session.id, parsed.data.toolCallId, answer)) throw new HttpError("nothing is waiting on that call", 404);
     return c.json({ ok: true });
   });
 

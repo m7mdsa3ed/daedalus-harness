@@ -6,7 +6,6 @@ import * as React from "react"
 import { MicIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import type { AssistantDock } from "./assistant-surface"
 import { useIsMobile } from "@/hooks/use-device"
 import { useShortcut } from "@/hooks/use-hotkey"
 import { getAssistantState, openAssistant, releaseAssistantHold, useAssistantState } from "@/lib/assistant"
@@ -18,7 +17,7 @@ import { useFeature } from "@/lib/queries/surfaces"
 
 const Surface = React.lazy(() => import("./assistant-surface"))
 
-export function AssistantHost({ dock }: { dock: AssistantDock }) {
+export function AssistantHost() {
   const enabled = useFeature("assistant")
   const state = useAssistantState()
   const phone = useIsMobile()
@@ -70,7 +69,7 @@ export function AssistantHost({ dock }: { dock: AssistantDock }) {
       )}
       {mounted && (
         <React.Suspense fallback={null}>
-          <Surface dock={dock} />
+          <Surface />
         </React.Suspense>
       )}
     </>

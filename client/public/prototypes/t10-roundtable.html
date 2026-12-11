@@ -1,0 +1,320 @@
+<!doctype html>
+<!-- T10 - Roundtable. The thread is a group conversation: the agent, its workers and the run each speak for themselves. -->
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/logo.svg" type="image/svg+xml" />
+<title>T10 Roundtable</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="./transcript.css" />
+<link rel="stylesheet" href="./stage.css" />
+<link rel="stylesheet" href="./thread.css" />
+<link rel="stylesheet" href="./kit-rows.css" />
+<link rel="stylesheet" href="./kit-composer.css" />
+<link rel="stylesheet" href="./kit-chrome.css" />
+<style>
+  /* Everyone who works in the thread is a participant with a mark of their own.
+     While a participant is live its avatar sits in the room (the bar over the
+     composer) and its message in the transcript holds an empty seat; when it is
+     done the avatar travels down into that seat. Exactly one of the two is ever
+     drawn. */
+  .rt-av, .rt-seat {
+    display: grid; place-items: center; width: 22px; height: 22px; flex: 0 0 auto; border-radius: 50%;
+    font-size: 10.5px; font-weight: 700; line-height: 1;
+  }
+  .rt-av svg, .rt-seat svg { width: 12px; height: 12px; }
+  .rt-av { color: var(--hue); background: color-mix(in oklab, var(--hue) 24%, var(--card)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--hue) 40%, transparent); }
+  .rt-av[data-hue="main"] { color: #fff; background: linear-gradient(140deg, var(--violet), var(--blue)); box-shadow: none; }
+  .rt-seat { color: color-mix(in oklab, var(--hue) 55%, var(--muted-foreground)); background: var(--card); border: 1.5px dashed color-mix(in oklab, var(--hue) 45%, var(--border)); opacity: 0.85; }
+  [data-hue="main"] { --hue: var(--violet); }
+  [data-hue="w0"] { --hue: oklch(0.68 0.12 195); }
+  [data-hue="w1"] { --hue: var(--violet); }
+  [data-hue="run"] { --hue: oklch(0.68 0.17 345); }
+
+  /* Who is speaking: a mark, a name, what they are. */
+  .rt-spk { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; padding: 6px 0 2px; font-size: 12.5px; text-align: left; }
+  .rt-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .rt-role { flex: 0 0 auto; font-size: 11px; color: var(--muted-foreground); }
+  .rt-sum { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted-foreground); }
+  .rt-click { cursor: pointer; border-radius: 8px; }
+  button.rt-spk { width: 100%; }
+
+  /* The main agent speaks in the column itself, under its name. */
+  .rt-in { min-width: 0; padding-left: 30px; background: var(--card); }
+  .rt-in .a-msg { padding: 4px 0 6px; }
+  .rt-say { min-width: 0; background: var(--card); }
+
+  /* Its own tool steps: one quiet line of marks between what it says. */
+  .rt-quiet {
+    display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; min-height: 28px; margin: 2px 0;
+    padding: 2px 8px 2px 4px; border-radius: 8px; background: var(--card); font-size: 11.5px; color: var(--muted-foreground); text-align: left; cursor: pointer;
+  }
+  .rt-quiet:hover { background: color-mix(in oklab, var(--foreground) 5%, var(--card)); color: var(--foreground); }
+  .rt-quiet > svg { width: 12px; height: 12px; flex: 0 0 auto; }
+  .rt-quiet .th-chips { flex-wrap: wrap; flex: 0 1 auto; min-width: 0; }
+  .rt-quiet[aria-expanded="true"] > svg:last-child { transform: rotate(90deg); }
+  .rt-steps { display: grid; gap: 2px; min-width: 0; margin: 2px 0 4px; padding: 2px 6px 6px; border-radius: 10px; background: var(--surface); }
+  .rt-steps .rt-quiet { background: var(--surface); }
+  .rt-step { display: grid; gap: 6px; min-width: 0; padding: 0 4px; border-radius: 7px; background: var(--surface); }
+  .rt-step > * { min-width: 0; }
+  .rt-step .rt-click:hover { background: var(--hover); }
+  /* The step in hand is a card that shrinks into its mark when it is over. */
+  .rt-live {
+    display: grid; gap: 8px; min-width: 0; margin: 4px 0; padding: 7px 10px; border-radius: 12px;
+    background: var(--surface); border: 1px solid color-mix(in oklab, var(--s) 36%, var(--border));
+  }
+  .rt-live > * { min-width: 0; }
+  .rt-plan { display: grid; gap: 4px; min-width: 0; margin: 2px 0; border-radius: 10px; background: var(--card); }
+  .rt-plan[data-open="true"] { padding: 0 8px 8px 0; background: var(--surface); }
+  .rt-plan[data-open="true"] .rt-quiet { background: var(--surface); }
+  .rt-plan .th-plan { padding-left: 8px; }
+
+  /* Another participant's message: a card of its own, that grows while it is
+     live and shrinks to its report when it is done. */
+  .rt-msg {
+    display: grid; gap: 4px; min-width: 0; margin: 6px 0; padding: 2px 12px 10px; border-radius: 14px;
+    background: var(--surface); border: 1px solid color-mix(in oklab, var(--s) 28%, var(--border));
+  }
+  .rt-msg > * { min-width: 0; }
+  .rt-body { display: grid; gap: 6px; min-width: 0; padding-left: 30px; }
+  .rt-body > * { min-width: 0; }
+  .rt-more { justify-self: start; min-height: 28px; padding: 0 8px; margin-left: -8px; border-radius: 7px; font-size: 11.5px; color: var(--muted-foreground); }
+  .rt-more:hover { background: var(--hover); color: var(--foreground); }
+  .rt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+
+  /* The run speaks once per phase; its steps are chips in that message. */
+  .rt-run { display: grid; min-width: 0; margin: 6px 0; }
+  .rt-run > .rt-msg { margin: 0 0 4px; }
+  .rt-runhead { padding-bottom: 2px; }
+  .rt-runhead[data-open="true"] { padding-bottom: 10px; }
+  .rt-phase { margin-left: 30px; padding: 7px 10px 9px; border-radius: 4px 14px 14px 14px; }
+  .rt-ph-h { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 12px; }
+  .rt-ph-h b { font-weight: 600; }
+  .rt-ph-h .ax-dim { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+  .rt-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+  .rt-chip {
+    display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; min-height: 28px; padding: 0 10px 0 6px;
+    border-radius: 999px; font-size: 11.5px; background: var(--surface-2); cursor: pointer;
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--s) 34%, transparent);
+  }
+  .rt-chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rt-chip[data-s="pending"] { color: var(--muted-foreground); box-shadow: inset 0 0 0 1px var(--border); }
+  .rt-chip[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--foreground); }
+  .rt-now { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 11.5px; color: var(--muted-foreground); }
+  .rt-now .ax-now { flex: 1 1 0; }
+
+  /* The room: who is here right now, and how each of them is doing. */
+  .rt-room {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; margin-bottom: 8px; padding: 6px;
+    border-radius: 16px; background: var(--surface); border: 1px solid var(--border-60); box-shadow: 0 8px 26px rgba(0, 0, 0, 0.16);
+  }
+  .rt-room-l { flex: 0 0 auto; padding: 0 4px 0 6px; font-size: 10px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted-foreground); }
+  .rt-here {
+    display: flex; align-items: center; gap: 7px; flex: 0 1 auto; min-width: 0; max-width: 100%; min-height: 30px;
+    padding: 0 10px 0 4px; border-radius: 999px; background: var(--surface-2); font-size: 12px;
+  }
+  .rt-here > * { min-width: 0; }
+  .rt-here .rt-name { font-size: 12px; }
+  .rt-here .ax-now { flex: 0 1 220px; color: var(--muted-foreground); }
+  .rt-here .rt-av { box-shadow: 0 0 0 2px var(--surface-2), 0 0 0 3.5px var(--s); }
+  .rt-here .rt-av[data-s="running"] { animation: rt-ring 1.6s ease-in-out infinite; }
+  .rt-here.run { flex: 1 1 100%; flex-wrap: wrap; padding: 4px 4px 4px 4px; border-radius: 13px; }
+  .rt-here.run > .rt-spk { flex: 1 1 200px; width: auto; padding: 0; min-height: 28px; }
+  .rt-here.run .rt-sum { flex: 1 1 0; }
+  .rt-here-body { flex: 1 1 100%; display: grid; gap: 6px; min-width: 0; padding: 2px 6px 6px 33px; }
+  .rt-here-body > * { min-width: 0; }
+  .rt-icon { display: inline-grid; place-items: center; width: 28px; height: 28px; flex: 0 0 auto; border-radius: 8px; color: var(--muted-foreground); }
+  .rt-icon:hover { background: var(--hover); color: var(--foreground); }
+  .rt-icon svg { width: 13px; height: 13px; }
+  @keyframes rt-ring { 50% { box-shadow: 0 0 0 2px var(--surface-2), 0 0 0 5px color-mix(in oklab, var(--s) 35%, transparent); } }
+  body[data-paused] .rt-here .rt-av { animation-play-state: paused; }
+  @media (prefers-reduced-motion: reduce) { .rt-here .rt-av { animation: none !important; } }
+
+  @container panel (max-width: 700px) {
+    .rt-in { padding-left: 10px; }
+    .rt-body { padding-left: 0; }
+    .rt-phase { margin-left: 10px; }
+    .rt-room-l, .rt-here .ax-ask { display: none; }
+    .rt-here .ax-now { flex-basis: 120px; }
+    .rt-here.run > .rt-spk .rt-sum, .rt-runhead .ax-segs { display: none; }
+    .rt-here-body { padding-left: 6px; }
+  }
+</style>
+</head>
+<body>
+<div class="app"><aside class="sidebar" data-sidebar></aside><main class="main"><div data-tabs></div><div class="panel"><div class="tv"><div class="tv-scroll"><div class="col" data-flow></div></div><div data-dock></div></div></div></main></div>
+<script src="./shared-transcript.js"></script><script src="./shared-stage.js"></script><script src="./shared-thread.js"></script><script src="./kit-rows.js"></script><script src="./kit-composer.js"></script><script src="./kit-chrome.js"></script>
+<script>
+  TH.page("Journal compaction")
+  const I = TH.I
+  const tone = (run) => (run.status === "completed" ? "done" : run.status)
+  const over = (e) => e.state !== "running" && e.state !== "awaiting"
+
+  /* -- The participants -- */
+  const MAIN = { key: "main", hue: "main", glyph: "D", label: "Daedalus" }
+  const RUN = { key: "run", hue: "run", glyph: I.flow }
+  const workerOf = (a, s) => ({ key: a.id, hue: "w" + s.agents.indexOf(a), glyph: a.ask ? a.ask.agent[0] : a.title[0] })
+  /* The avatar carries its participant's name, so drawing it here and not there
+     is the participant moving. A seat is where it sits while it is elsewhere. */
+  const avatar = (p, h, st) => `<span class="rt-av" data-hue="${p.hue}"${st ? ` data-s="${st}"` : ""} style="${h.vt("rt-av-" + p.key, "morph lift")}">${p.glyph}</span>`
+  const seat = (p, title) => `<span class="rt-seat" data-hue="${p.hue}" title="${title || "In the room"}">${p.glyph}</span>`
+
+  /* -- The main agent -- */
+  const mainSpeaker = (t, h, named) => `
+    <div class="rt-spk">${named ? avatar(MAIN, h) : seat(MAIN, t.live ? "In the room" : "Daedalus")}<span class="rt-name">${MAIN.label}</span>${t.live ? '<span class="rt-role">in the room</span>' : ""}</div>`
+
+  const work = (blk, h) => {
+    const done = blk.events.filter(over)
+    const live = blk.events.filter((e) => !over(e))
+    const key = "rt-w-" + blk.id
+    const on = h.ui(key, "") === "1"
+    const sel = h.ui("rt-ev", "")
+    const line = !done.length ? ""
+      : on ? `
+        <div class="rt-steps" style="${h.vt(key, "morph")}">
+          <button class="rt-quiet" data-ui="${key}=" aria-expanded="true">${I.list}<span class="rt-sum">${done.length} steps: ${h.esc(h.summary(done))}</span>${I.chev}</button>
+          ${done.map((e) => `
+          <div class="rt-step" style="${h.vt("ev-" + e.id, "morph")}">
+            <div${h.hasBody(e) ? ` class="rt-click" data-ui="rt-ev=${sel === e.id ? "" : e.id}"` : ""}>${h.step(e)}</div>
+            ${sel === e.id && h.hasBody(e) ? h.body(e) : ""}
+          </div>`).join("")}
+        </div>`
+      : `<button class="rt-quiet" data-ui="${key}=1" aria-expanded="false" title="Show the steps" style="${h.vt(key, "morph")}">${h.chips(done)}<span class="rt-sum">${h.esc(h.summary(done))}</span>${I.chev}</button>`
+    return `<div class="rt-in">${line}${live.map((e) => `
+      <div class="rt-live" data-s="${e.state}" style="${h.vt("ev-" + e.id, "morph")}">${h.step(e)}${h.hasBody(e) ? h.body(e) : ""}</div>`).join("")}</div>`
+  }
+
+  const say = (ev, h) => `<div class="rt-in rt-say" style="${h.vt("rt-p-" + ev.id, "morph")}">${h.prose(ev)}</div>`
+
+  const plan = (t, h) => {
+    const on = h.ui("rt-plan", "") === "1"
+    const active = t.plan.find((td) => td.active)
+    return `<div class="rt-in"><div class="rt-plan" data-open="${on}" style="${h.vt("rt-plan-" + t.id, "morph")}">
+      <button class="rt-quiet" data-ui="rt-plan=${on ? "" : "1"}" aria-expanded="${on}">${I.list}<span>Plan ${h.planCount(t)}</span>${!on && active ? `<span class="rt-sum">${h.esc(active.text)}</span>` : ""}${I.chev}</button>
+      ${on ? h.plan(t) : ""}
+    </div></div>`
+  }
+
+  /* -- A worker: out, saying what it is doing; back, with its report -- */
+  const workerMsg = (a, s, h) => {
+    const p = workerOf(a, s)
+    const live = a.state === "running"
+    const open = h.ui("rt-open", "") === a.id
+    return `
+      <div class="rt-msg" data-s="${a.state}" style="${h.vt("rt-msg-" + a.id, "morph")}">
+        <div class="rt-spk">${live ? seat(p) : avatar(p, h)}<span class="rt-name">${h.esc(a.title)}</span>${a.ask ? h.ask(a) : `<span class="rt-role">subagent</span>`}<span class="rt-sum">${live ? "out, working" : "reported back"}</span><span class="ax-clock">${a.clock}</span></div>
+        <div class="rt-body">
+          ${live
+            ? `<p class="ax-text ax-dim">${h.md(h.firstSentence(a.brief))}</p>${h.acts(a.acts, true)}`
+            : `<p class="ax-text">${h.md(a.report)}</p>
+               <button class="rt-more" data-ui="rt-open=${open ? "" : a.id}" aria-expanded="${open}">${open ? "Hide what it did" : `${a.acts.length} steps &middot; ${a.kind} &middot; ${a.tokens} tokens`}</button>
+               ${open ? h.acts(a.acts, false) : ""}`}
+        </div>
+      </div>`
+  }
+
+  /* -- The run: a header, then one message per phase that has begun -- */
+  const runControls = (s, h) => `
+    <button class="rt-icon" data-act="pause" title="${s.paused ? "Resume the run" : "Pause the run"}" aria-label="${s.paused ? "Resume" : "Pause"}">${s.paused ? I.play : I.pause}</button>
+    <button class="rt-icon" title="Stop the run" aria-label="Stop">${I.stop}</button>`
+
+  const phaseMsg = (p, h) => {
+    const sel = h.ui("rt-step", "")
+    const pick = p.steps.find((x) => x.id === sel)
+    const says = p.state === "awaiting" ? "waiting on you" : p.state === "done" ? `${p.steps.length} of ${p.steps.length} done` : h.WORD[p.state].toLowerCase()
+    return `
+      <div class="rt-msg rt-phase" data-s="${p.state}" style="${h.vt("rt-ph-" + p.id, "morph")}">
+        <div class="rt-ph-h">${h.mark(p.state)}<b>${p.name}</b><span class="ax-dim">${says}</span><span class="ax-clock">${p.done}/${p.steps.length}</span></div>
+        <div class="rt-chips">${p.steps.map((x) => `<button class="rt-chip" data-s="${x.state}" data-ui="rt-step=${sel === x.id ? "" : x.id}" aria-pressed="${sel === x.id}" title="${h.esc(x.name)}: ${h.WORD[x.state]}" style="${h.vt("rt-step-" + x.id, "morph")}">${h.mark(x.state)}<span>${h.esc(x.name)}</span></button>`).join("")}</div>
+        ${p.steps.filter((x) => x.now && x !== pick).map((x) => `<div class="rt-now"><span class="ax-now${x.state === "running" ? " shimmer" : ""}">${h.esc(x.now)}</span><span class="ax-clock">${x.clock}</span></div>`).join("")}
+        ${pick ? `<div class="rt-now">${h.badge(pick.state)}<span class="ax-now">${h.esc(pick.now || (pick.state === "pending" ? "Not started" : pick.name))}</span><span class="ax-clock">${pick.clock}</span></div>` : ""}
+        ${p.gate ? h.gate(p.gate) : ""}
+      </div>`
+  }
+
+  const runGroup = (s, h) => {
+    const run = s.run
+    if (!run) return ""
+    const st = tone(run)
+    const on = h.ui("rt-run", "") === "1"
+    return `
+      <div class="rt-run">
+        <div class="rt-msg rt-runhead" data-s="${st}" data-open="${on}" style="${h.vt("rt-run", "morph")}">
+          <button class="rt-spk rt-click" data-ui="rt-run=${on ? "" : "1"}" aria-expanded="${on}">${run.settled ? avatar(RUN, h) : seat(RUN)}<span class="rt-name">${run.name}</span><span class="rt-role">workflow</span>${h.badge(st, run.word)}<span class="rt-sum">${h.esc(run.headline)}</span>${h.segs(run)}<span class="ax-clock">${run.done}/${run.total}</span></button>
+          ${on ? `<div class="rt-body">${h.budgets(run)}<div class="rt-row"><span class="rt-sum">${run.settled ? "Settled" : s.background ? "Working past the turn that launched it" : "Launched by this turn"} &middot; ${run.clock}</span>${run.settled ? "" : runControls(s, h)}<button class="ax-btn">${I.open}Open run</button></div></div>` : ""}
+        </div>
+        ${run.phases.filter((p) => p.state !== "pending").map((p) => phaseMsg(p, h)).join("")}
+      </div>`
+  }
+
+  /* -- A turn: the ask, then whoever answers it, each under their own name -- */
+  const turn = (t, s, h) => {
+    const items = []
+    t.blocks.forEach((b) => {
+      if (b.type === "work") items.push(["main", work(b, h)])
+      else if (b.type === "prose") items.push(["main", say(b.ev, h)])
+      else if (b.type === "steer") items.push(["user", h.steer(b.ev)])
+      else if (b.type === "workers") s.agents.forEach((a) => items.push(["other", workerMsg(a, s, h)]))
+      else items.push(["other", runGroup(s, h)])
+    })
+    if (t.plan) items.push(["main", plan(t, h)])
+    if (t.live) items.push(["main", s.tail ? h.tail(s) : h.working(t)])
+    /* The main agent's name goes over each run of what it says; its avatar
+       lands on the last one once nothing is live, and is in the room otherwise. */
+    const html = []
+    const spk = []
+    let prev = "user"
+    items.forEach(([who, x]) => {
+      if (who === "main" && prev !== "main") { spk.push(html.length); html.push("") }
+      html.push(x)
+      prev = who
+    })
+    const home = t.latest && !s.turnActive
+    spk.forEach((at, i) => (html[at] = mainSpeaker(t, h, home && i === spk.length - 1)))
+    const foot = t.foot ? `<div class="rt-in" style="${h.vt("rt-foot-" + t.id, "morph")}">${h.foot(t)}${t.sugg ? h.sugg(t) : ""}</div>` : ""
+    return h.bubble(t) + html.join("") + foot
+  }
+
+  /* -- The room, over the composer -- */
+  const room = (s, h) => {
+    const seats = []
+    const t = s.live
+    if (s.turnActive && t) {
+      const st = s.tail ? (s.tail.kind === "turn failed" ? "failed" : s.tail.kind) : t.cur && t.cur.state === "awaiting" ? "awaiting" : "running"
+      const now = s.tail ? (s.tail.kind === "retrying" ? "Retrying, attempt 2 of 3" : s.tail.kind === "held" ? "Held at the last step" : "The turn failed") : t.now
+      seats.push(`<div class="rt-here" data-s="${st}" style="${h.vt("rt-here-main", "morph")}">${avatar(MAIN, h, st)}<span class="rt-name">${MAIN.label}</span><span class="ax-now${st === "running" ? " shimmer" : ""}">${h.esc(now)}</span></div>`)
+    }
+    s.agents.filter((a) => a.state === "running").forEach((a) => seats.push(`
+      <div class="rt-here" data-s="running" title="${h.esc(a.title)}" style="${h.vt("rt-here-" + a.id, "morph")}">${avatar(workerOf(a, s), h, "running")}<span class="rt-name">${h.esc(a.title)}</span>${h.ask(a)}<span class="ax-now shimmer">${h.esc(a.now)}</span></div>`))
+    const run = s.run && !s.run.settled ? s.run : null
+    if (run) {
+      const st = tone(run)
+      const on = h.ui("rt-who", "") === "run"
+      seats.push(`
+        <div class="rt-here run" data-s="${st}" style="${h.vt("rt-here-run", "morph")}">
+          <button class="rt-spk rt-click" data-ui="rt-who=${on ? "" : "run"}" aria-expanded="${on}">${avatar(RUN, h, st)}<span class="rt-name">${run.name}</span>${h.segs(run)}<span class="rt-sum">${h.esc(run.headline)}</span><span class="ax-clock">${run.done}/${run.total}</span></button>
+          ${runControls(s, h)}
+          ${on || run.gate ? `<div class="rt-here-body">
+            ${run.gate ? h.gate(run.gate) : ""}
+            ${on ? `${run.live.map((x) => `<div class="rt-now">${h.mark(x.state)}<span class="rt-name">${h.esc(x.name)}</span><span class="ax-now${x.state === "running" ? " shimmer" : ""}">${h.esc(x.now)}</span><span class="ax-clock">${x.clock}</span></div>`).join("")}
+              ${h.budgets(run)}
+              <div class="rt-row"><span class="rt-sum">${s.background ? "Working past the turn that launched it" : "Launched by this turn"} &middot; ${run.clock}</span><button class="ax-btn">${I.open}Open run</button></div>` : ""}
+          </div>` : ""}
+        </div>`)
+    }
+    if (!seats.length) return ""
+    return `<div class="rt-room" style="${h.vt("rt-room", "morph")}"><span class="rt-room-l">In the room</span>${seats.join("")}</div>`
+  }
+
+  TH.mount({
+    title: "T10 Roundtable",
+    caption: "the thread is a group conversation: the agent, each worker and the run speak as themselves; while live a participant sits in the room over the composer, done, its avatar travels down onto its message",
+    /* A panel rises out of the composer, over the room: one column stays the conversation. */
+    panels: "sheet",
+    flow: (s, h) => s.turns.map((t, i) => turn(t, s, h) + (i === 0 ? h.notice(s.notice) : "")).join("") + h.notices(s),
+    above: (s, h) => room(s, h),
+  })
+</script>
+</body>
+</html>

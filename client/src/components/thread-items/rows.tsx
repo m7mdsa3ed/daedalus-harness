@@ -16,17 +16,14 @@
    that owns what they use (the row views here, `tool-parts.tsx` for the
    kind chips and `Prose`, `thread-cards.tsx` for `SourcesStrip`). */
 import * as React from "react"
-import { AnimatePresence, m, useReducedMotion } from "motion/react"
+import { AnimatePresence, animate, m, useReducedMotion } from "motion/react"
 import {
   ArrowUpRightIcon,
   BotIcon,
   SquareCodeIcon,
   BrainIcon,
-  ListTodoIcon,
   PlayIcon,
-  SparklesIcon,
   SquareIcon,
-  WrenchIcon,
 } from "lucide-react"
 import { ChevronRightIcon, CopyIcon, GitBranch as GitBranchIcon, History as HistoryIcon, Layers as LayersIcon } from "lucide-react"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
@@ -48,14 +45,12 @@ import {
   DetailSection,
   KIND_CHIPS,
   KIND_COLORS,
-  KIND_ICONS,
   SmartBlock,
-  mcpTint,
   THOUGHT_MAX_H,
   Timestamp,
 } from "@/components/tool-parts"
 import { ReportBlock } from "@/components/tool-views/report"
-import { HarnessPreview, harnessMark as harnessMarkOf } from "@/components/tool-views/harness"
+import { HarnessPreview } from "@/components/tool-views/harness"
 import { useFollowStream } from "@/hooks/use-follow-stream"
 import {
   AskAgentChip,
@@ -68,11 +63,11 @@ import {
   toolHasDetail,
   toolOpensByDefault,
   McpServerChip,
-  useMcpMark,
 } from "@/components/tool-views"
 import {
   copyText,
   DISCLOSE_EXIT,
+  foldTiming,
   ElapsedFigure,
   finishedOpening,
   formatElapsed,
@@ -81,11 +76,13 @@ import {
   StepMeta,
   StepRow,
   useElapsed,
+  useStepOpen,
   yieldToTextSelection,
 } from "@/components/step-row"
 import { dominantTextDir } from "@/lib/text-direction"
 import {
   collectTools,
+  currentActivity,
   stepNameOf,
   stepUsage,
   SubagentBatchRun,
@@ -109,7 +106,6 @@ import {
 } from "@/components/thread-cards"
 import {
   pluralNoun,
-  RunAvatarStack,
   RunSummary,
   summarise,
 } from "@/components/thread-items/summaries"
@@ -123,8 +119,10 @@ import {
   railPlain,
   useRailSlots,
 } from "@/components/thread-items/rail"
-import { BatchLanes, ScriptRibbon, groupTreatment } from "@/components/thread-items/group-style"
+import { BatchLanes } from "@/components/thread-items/group-style"
 import { UserMessageText, UserMessageFold } from "@/components/thread-items/user-message"
+import { leavePlace, pulse, takeoff, takePlace, useCapsuleMorph, useMarkMorph, useMorphLanding } from "@/lib/morph"
+import { GroupMark, RunChips, useToolMark, type ChipStep } from "@/components/thread-items/run-chips"
 import {
   childToolTitle,
   extractSubagent,
@@ -132,30 +130,39 @@ import {
   harnessSummary,
   parseTaskNotification,
   toolHeading,
-  toolKindOf,
   toolViewOf,
   workflowAgentItems,
   workflowAgentResult,
 } from "@/lib/tools"
 import { buildRows, rowTailId, streamingRowIds } from "@/lib/transcript-rows"
-import type { Row, RunItem, SubagentGroup, ToolGroup, WorkFold } from "@/lib/transcript-rows"
+import type { Row, RunItem, SubagentGroup, ToolGroup, WorkflowGroup, WorkFold } from "@/lib/transcript-rows"
 import { StepTokens, TokenSummary, useStepCallEntry, useStepTokens } from "@/components/token-usage"
 import { Logo } from "@/components/ui/logo"
 import { cn, stagger } from "@/lib/utils"
 import { toolVariantOf, useLayoutOptionsContext } from "@/lib/layout-options"
 import { useSessionMeta, type SubagentItem, type TextItem, type ThreadItem, type ToolItem } from "@/lib/store"
-import type { StepLead, SubagentCall } from "@/lib/tools"
+import type { SubagentCall } from "@/lib/tools"
 import { threadPath } from "@/lib/router"
 import { Link } from "react-router"
 import { BranchGutter, gutterWidth } from "@/components/thread-items/branch-gutter"
 import { layoutRun } from "@/lib/tool-graph"
-import { batchSpanOf, burstMs, gapMinMs, layoutBatches, type BatchSpan, type StepBatch } from "@/lib/tool-batches"
+import { batchSpanOf, burstMs, layoutBatches, type BatchSpan, type StepBatch } from "@/lib/tool-batches"
 import { useRowState } from "@/lib/row-open"
 import { useToolCardRenderer } from "@/lib/tool-cards"
 
 /* One empty set for every fold that is not the tail, so its memoised children
    do not see a new identity per render. */
 const EMPTY_ROWS: ReadonlySet<string> = new Set()
+/* A rail's opening, and the same two timings as its fold into the header's
+   marks is told them (lib/morph.ts), so the width moves on the height's clock. */
+const RAIL_OPEN = { duration: 0.4, ease: [0.16, 1, 0.3, 1] as const }
+const RAIL_FOLD = { open: foldTiming(RAIL_OPEN), close: foldTiming(DISCLOSE_EXIT) }
+/* A group's header, as the face of its capsule (index.css, "A group is a
+   capsule"): the pill's own line when the group is folded, the card's first
+   line when it is open. The ground is the capsule's, so the hover is a wash
+   over it rather than a second surface. */
+const CAP_HEAD =
+  "group/fold relative flex min-h-8 min-w-0 items-center gap-2 rounded-[inherit] px-2.5 py-1 text-start outline-none transition-colors duration-150 hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/50"
 
 export const ToolRun = React.memo(function ToolRun({
   items,
@@ -190,6 +197,11 @@ export const ToolRun = React.memo(function ToolRun({
      is what a call is for. */
   const tools = items.filter((item): item is ToolItem => item.kind === "tool")
   const failed = tools.filter((item) => item.status === "failed").length
+  /* What the agent said between the calls ("Notes inside groups"). The counting
+     line counts calls, so a folded group says how many notes it is holding:
+     words folded behind a line that never mentions them are words nobody
+     knows to open it for. */
+  const notes = items.filter((item) => item.kind === "agent").length
   const active =
     tools.some((item) => item.status === "in_progress" || item.status === "pending") ||
     (script !== undefined && (script.status === "in_progress" || script.status === "pending"))
@@ -261,6 +273,18 @@ export const ToolRun = React.memo(function ToolRun({
      blink out in every gap between two calls — the flicker `tail` exists for. */
   const showing = open ? displayItems : live ? displayItems.slice(-PEEK) : []
   const hidden = live && !open ? displayLength - showing.length : 0
+  const headRef = React.useRef<HTMLButtonElement>(null)
+  /* The group is a capsule: a pill while it shows nothing but its line, a card
+     across the column once it holds rows — or always, for a batch or a script,
+     whose strip of lanes is part of its closed face. */
+  const capRef = React.useRef<HTMLDivElement>(null)
+  const wide = showing.length > 0
+  useCapsuleMorph(capRef, wide, RAIL_FOLD, !!reduceMotion)
+  /* Folded, the header wears a chip per step; opened, each chip flies to its
+     row and is that row's mark (lib/morph.ts, "A group's chips are its
+     steps"), and one mark stands where they stood for the rail to drop from. */
+  const chipSteps = React.useMemo(() => chipStepsOf(displayItems, view.thoughtStep), [displayItems, view.thoughtStep])
+  useMarkMorph(capRef, !wide, RAIL_FOLD, !!reduceMotion)
 
   /* Keep the identities already on screen, not just their count: regrouping a
      live tail can change its wrapper without making old tools new. When a live
@@ -307,15 +331,6 @@ export const ToolRun = React.memo(function ToolRun({
     [branch, showing]
   )
   const gutter = graph ? gutterWidth(Math.max(0, ...graph.map((row) => row.lane)), branchVariant) : 0
-  /* The waits between one batch of calls and the next — the runtime's step id
-     where it sends one, the steps' own timing where it does not, so it holds
-     in every layout and every runtime (`lib/tool-batches.ts`). The batch
-     itself is drawn only as a group (`parallel`, `groupToolRuns`): off, its
-     calls are plain rows. */
-  const batches = React.useMemo(
-    () => layoutBatches(showing.map(batchSpanOfRow), { burstMs: burstMs(view.batchBurst), gapMinMs: gapMinMs(view.gapMin) }),
-    [showing, view.batchBurst, view.gapMin]
-  )
   /* A parallel group's reading is taken over ALL of it, never over the part on
      screen: a peeked group shows its last three, so the group reads its batch
      off its own members, and `layoutBatches` puts the span and the running
@@ -324,7 +339,7 @@ export const ToolRun = React.memo(function ToolRun({
   const batchOf = React.useMemo(
     () =>
       parallel
-        ? layoutBatches(displayItems.map(batchSpanOfRow), { burstMs: burstMs(view.batchBurst), gapMinMs: null })
+        ? layoutBatches(displayItems.map(batchSpanOfRow), { burstMs: burstMs(view.batchBurst) })
         : null,
     [parallel, displayItems, view.batchBurst]
   )
@@ -336,7 +351,6 @@ export const ToolRun = React.memo(function ToolRun({
   /* How this group is bracketed, and whether it is alive — said by the
      frame's colour on one weight, never by a heavier box. A plain run has no
      frame, so the treatment is only read for a batch. */
-  const treatment = React.useMemo(() => groupTreatment(active, nested), [active, nested])
   /* The lanes' clock: a call still out grows its bar each second; settled,
      the strip is drawn from the calls' own stamps and does not tick. */
   const framed = parallel === true || script !== undefined
@@ -352,20 +366,37 @@ export const ToolRun = React.memo(function ToolRun({
         other step. The chrome
         lives in `group-style.tsx`, so this row asks for a treatment rather
         than spelling it. */}
-    <div dir={dir} className={cn(framed && treatment.frame)}>
+    <div
+      ref={capRef}
+      dir={dir}
+      data-wide={wide ? "" : undefined}
+      data-live={active ? "" : undefined}
+      data-nested={nested ? "" : undefined}
+      className="run-cap"
+    >
+      {/* The capsule's box: one empty element under the group, so the pill can
+          grow into the card without anything inside being laid out again. */}
+      <span aria-hidden data-cap-ground="" />
       <button
+        ref={headRef}
         type="button"
         onClick={() => setOpen((value) => !value)}
-        className="group/fold -mx-1 flex w-[calc(100%+0.5rem)] min-w-0 items-center gap-2 rounded-xl px-1 py-0.5 text-start transition-colors duration-150 hover:bg-muted"
+        data-cap-head=""
+        className={CAP_HEAD}
       >
         {/* The header starts on its marks — the stack is this row's mark column,
             and the rail leaves from under it — and what opens the run rides the
             row's end instead. See below. */}
-        <RunAvatarStack items={script && tools.length === 0 ? [script] : items} single={nested} />
+        {wide ? (
+          <GroupMark icon={script ? SquareCodeIcon : parallel ? LayersIcon : ChevronRightIcon} live={active} />
+        ) : (
+          <RunChips steps={chipSteps} max={nested ? 4 : undefined} />
+        )}
         {/* English UI words, isolated: in an RTL run "2 files" would otherwise
             reorder into "files 2". */}
         <span
           dir="auto"
+          data-cap-title=""
           className={cn(
             "min-w-0 flex-1 truncate text-sm leading-6 text-muted-foreground",
             dir === "rtl" ? "text-right" : "text-left",
@@ -425,6 +456,11 @@ export const ToolRun = React.memo(function ToolRun({
                does not read as finished. */
             parallel && batchSpan !== null ? <span title="From the first call of this batch starting to its last one ending">{batchSpan}</span> : null,
             parallel && batchRunning !== undefined ? <span>{batchRunning} of {batchEnd?.size ?? tools.length} running</span> : null,
+            notes > 0 ? (
+              <span title="What the agent wrote between these calls">
+                {notes} {notes === 1 ? "note" : "notes"}
+              </span>
+            ) : null,
             failed > 0 ? <span className="text-destructive">{failed} failed</span> : null,
           ]}
         />
@@ -445,7 +481,7 @@ export const ToolRun = React.memo(function ToolRun({
       {/* The group's shape under its header, folded or open: a batch's calls as
           lanes on its own clock, so the overlap is drawn rather than said; a
           script's as a ribbon in the order the code made them. */}
-      {!branch && (script ? <ScriptRibbon tools={tools} /> : parallel && <BatchLanes tools={tools} now={laneNow} />)}
+      <div data-cap-body="">
       <AnimatePresence initial={false}>
         {showing.length > 0 && (
           /* One rail for both states, so expanding a peeking run grows the list
@@ -456,12 +492,15 @@ export const ToolRun = React.memo(function ToolRun({
             initial={reduceMotion ? false : { height: 0 }}
             animate={{ height: "auto" }}
             exit={{ height: 0, transition: reduceMotion ? { duration: 0 } : DISCLOSE_EXIT }}
-            transition={{ duration: reduceMotion ? 0 : 0.28, ease: [0.22, 1, 0.36, 1] }}
+            transition={reduceMotion ? { duration: 0 } : RAIL_OPEN}
             onAnimationStart={() => {
-              if (railRef.current) railRef.current.style.overflow = "hidden"
+              /* Clipped below and at the sides, open above: a row's mark flies in
+                 from the header's chips, which stand over this box's top edge
+                 (lib/morph.ts, useMarkMorph), and `overflow: hidden` would cut it. */
+              if (railRef.current) Object.assign(railRef.current.style, { overflow: "visible", clipPath: "inset(-56px -8px 0px -8px)" })
             }}
             onAnimationComplete={(definition) => {
-              if (finishedOpening(definition) && railRef.current) railRef.current.style.overflow = "visible"
+              if (finishedOpening(definition) && railRef.current) railRef.current.style.clipPath = ""
             }}
             /* `-mx-2 px-2`: a nested row's hover ground bleeds 4px past its
                box on both sides, so the clip carries that room rather than
@@ -470,6 +509,10 @@ export const ToolRun = React.memo(function ToolRun({
                this and its row sits flush to the clip's bottom. */
             className="-mx-2 overflow-hidden px-2"
           >
+            {/* A batch's lanes are its timing, read with the calls: inside the
+                clip, so they open and fold with the rows. A script's ribbon is
+                gone — the header's chips are the same sequence, a mark a call. */}
+            {!branch && parallel && <BatchLanes tools={tools} now={laneNow} />}
             {/* The rail's spacing lives inside the clip, so it collapses with it.
                 A batch keeps the rail and its indent; its wash is the frame's. */}
             <div className={branch ? "space-y-0.5 pt-0.5" : RUN_RAIL_CLASS}>
@@ -507,7 +550,14 @@ export const ToolRun = React.memo(function ToolRun({
                 )}
                 {/* The entrance rides an inner box: the rail is this wrapper's
                     pseudos, and a row sliding in must not take the line with it. */}
-                <div className={cn("relative isolate", !branch && !already.has(item.id) && "harness-item-in")}>
+                <div
+                  /* Where the regroup travel finds this row (lib/morph.ts): a
+                     thought or a note that stood under the group a shape ago
+                     is carried here rather than cut here. A nested fold is not
+                     one item, so it is not a place. */
+                  data-place={item.kind === "run" || item.kind === "tool-group" || item.kind === "script" ? undefined : item.id}
+                  className={cn("relative isolate", !branch && !already.has(item.id) && "harness-item-in")}
+                >
                   {/* Nested rows retain their own same-view fold; direct items use
                       the ordinary step renderer and preserve a live thought tail. */}
                   {item.kind === "run" || item.kind === "tool-group" || item.kind === "script" ? (
@@ -522,13 +572,13 @@ export const ToolRun = React.memo(function ToolRun({
                     />
                   )}
                 </div>
-                {batches[index].gapMs !== undefined && <StepGap ms={batches[index].gapMs} lead={batches[index].gapLead} />}
               </div>
             ))}
             </div>
           </m.div>
         )}
       </AnimatePresence>
+      </div>
     </div>
     {cards.map((entry) => (
       <div key={entry.id} className="pt-1.5 pb-1">
@@ -625,6 +675,21 @@ RowView.displayName = "RowView"
 /** The tools a fold's own level holds — inside its runs and tool groups, but
     never inside a subagent or a workflow, which say what they did themselves.
     What the fold's counting line is summed from. */
+/** The steps a folded group draws a chip for, in order: its calls, the
+    thoughts between them where a thought is drawn as a step (it has a mark to
+    fly to), and the calls of whatever is nested in it. A setting change is a
+    rule in the list, not a step. */
+function chipStepsOf(children: ReadonlyArray<Row>, thoughts: boolean): ChipStep[] {
+  const out: ChipStep[] = []
+  for (const row of children) {
+    if (row.kind === "tool") out.push(row)
+    else if (row.kind === "thought") {
+      if (thoughts) out.push({ kind: "thought", id: row.id })
+    } else out.push(...surfaceTools([row]))
+  }
+  return out
+}
+
 function surfaceTools(rows: Row[]): ToolItem[] {
   const out: ToolItem[] = []
   for (const row of rows) {
@@ -669,28 +734,37 @@ const WorkFoldRow = React.memo(function WorkFoldRow({
      sit a level down — the run a trailing thought belongs to is inside this
      fold, so the question is asked against these rows (`streamingRowIds`). */
   const liveChildren = React.useMemo(
-    () => (streaming ? streamingRowIds(rows, rowTailId(rows[rows.length - 1])) : EMPTY_ROWS),
-    [rows, streaming]
+    () => (streaming ? streamingRowIds(rows, rowTailId(rows[rows.length - 1]), view.groupNotes) : EMPTY_ROWS),
+    [rows, streaming, view.groupNotes]
   )
   const tools = surfaceTools(rows)
   const failed = tools.filter((tool) => tool.status === "failed").length
   const summary = summarise(tools)
 
   const railSlot = useRailSlots(rows.map((row) => row.id), open)
+  const headRef = React.useRef<HTMLButtonElement>(null)
+  const capRef = React.useRef<HTMLDivElement>(null)
+  useCapsuleMorph(capRef, open, RAIL_FOLD, !!reduceMotion)
+  const chipSteps = React.useMemo(() => chipStepsOf(rows, view.thoughtStep), [rows, view.thoughtStep])
+  useMarkMorph(capRef, !open, RAIL_FOLD, !!reduceMotion)
   return (
-    <div>
+    <div ref={capRef} data-wide={open ? "" : undefined} className="run-cap">
+      <span aria-hidden data-cap-ground="" />
       <button
+        ref={headRef}
         type="button"
         onClick={() => setOpen((value) => !value)}
-        className="group/fold -mx-1 flex w-[calc(100%+0.5rem)] min-w-0 items-center gap-2 rounded-xl px-1 py-0.5 text-start transition-colors duration-150 hover:bg-muted"
+        data-cap-head=""
+        className={CAP_HEAD}
       >
         {/* The fold starts on its marks, like a run's header; the disclosure is
             at the row's end. */}
-        <RunAvatarStack items={tools} />
+        {open ? <GroupMark icon={ChevronRightIcon} live={streaming} /> : <RunChips steps={chipSteps} />}
         {/* English UI words, isolated: in an RTL fold "2 files" would otherwise
             reorder into "files 2". */}
         <span
           dir="auto"
+          data-cap-title=""
           className={cn(
             "min-w-0 flex-1 truncate text-sm leading-6 text-left text-muted-foreground",
             streaming && "harness-shimmer"
@@ -713,6 +787,7 @@ const WorkFoldRow = React.memo(function WorkFoldRow({
           />
         </span>
       </button>
+      <div data-cap-body="">
       <AnimatePresence initial={false}>
         {open && (
           <m.div
@@ -721,12 +796,15 @@ const WorkFoldRow = React.memo(function WorkFoldRow({
             initial={reduceMotion ? false : { height: 0 }}
             animate={{ height: "auto" }}
             exit={{ height: 0, transition: reduceMotion ? { duration: 0 } : DISCLOSE_EXIT }}
-            transition={{ duration: reduceMotion ? 0 : 0.28, ease: [0.22, 1, 0.36, 1] }}
+            transition={reduceMotion ? { duration: 0 } : RAIL_OPEN}
             onAnimationStart={() => {
-              if (railRef.current) railRef.current.style.overflow = "hidden"
+              /* Clipped below and at the sides, open above: a row's mark flies in
+                 from the header's chips, which stand over this box's top edge
+                 (lib/morph.ts, useMarkMorph), and `overflow: hidden` would cut it. */
+              if (railRef.current) Object.assign(railRef.current.style, { overflow: "visible", clipPath: "inset(-56px -8px 0px -8px)" })
             }}
             onAnimationComplete={(definition) => {
-              if (finishedOpening(definition) && railRef.current) railRef.current.style.overflow = "visible"
+              if (finishedOpening(definition) && railRef.current) railRef.current.style.clipPath = ""
             }}
             /* `-mx-2 px-2`: a nested row's hover ground bleeds 4px past its
                box on both sides, so the clip carries that room rather than
@@ -750,20 +828,40 @@ const WorkFoldRow = React.memo(function WorkFoldRow({
           </m.div>
         )}
       </AnimatePresence>
+      </div>
     </div>
   )
 })
 WorkFoldRow.displayName = "WorkFoldRow"
 
 /**
- * A subagent: the step that launched it, with everything it did underneath.
+ * The runs working past the turn that launched them, on the composer (the
+ * prototypes' `above` slot). The thread view says which runs those may be;
+ * each draws itself only while it is live (`RunRow`), so this is nothing at
+ * all — no height, no node — until one is. As wide as the composer's card.
+ */
+export function RunDock({ runs, showTimestamps }: { runs: WorkflowGroup[]; showTimestamps?: boolean }) {
+  return (
+    <div data-run-dock="" className="pointer-events-none px-4">
+      <div className="mx-auto flex w-full max-w-[var(--harness-composer-width)] flex-col">
+        {runs.map((group) => (
+          <WorkflowRun key={group.id} group={group} showTimestamps={showTimestamps} stepRow={SubagentStep} where="dock" />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * A subagent: the step that launched it, with everything it did underneath,
+ * drawn as a capsule — a pill folded, a card open.
  *
  * Brief, then the rail of steps and prose, then the report — the order the
- * work happened in. Open while it runs (a worker's rail is the one live thing
- * on screen; folded, the transcript would go quiet exactly where the agent
- * is busiest) and left as it is when it finishes: StepRow reads its default
- * once, so a rail you were watching does not snap shut under you. The rail
- * peeks its last few steps while live, like a run does.
+ * work happened in. The rail peeks its last few steps while live, like a run
+ * does (a worker's rail is the one live thing on screen; dark, the transcript
+ * would go quiet exactly where the agent is busiest), and what the reader
+ * opened stays open when it finishes: the default is latched, not re-read, so
+ * a rail you were watching does not snap shut under you.
  *
  * `head` is a Task tool call (Claude Code, OpenCode, Codex's legacy rows) or
  * the session the agent announced (the ACP subagent RFD). The RFD's brief is
@@ -847,6 +945,42 @@ export const SubagentStep = React.memo(function SubagentStep({
   /* Stoppable when the spawn said so and it is still at work. A workflow step
      is the run's to stop, from its card. */
   const stoppable = session?.state === "running" && session.capabilities.cancel === true && !session.workflow
+  const failed = status === "failed"
+
+  /* ── A worker is a capsule (index.css, "A workflow run, and a worker, are
+     capsules too") ── a pill saying who it is and what it is on, and the same
+     box grown into a card holding what it was asked, what it did and what it
+     said back. Opening is the reader's and "Expand tool output"'s (the rule
+     every step keeps, `useStepOpen`); the peek is its own option and never a
+     reason to open it, but it is a reason to be a card: the latest few steps of
+     a folded worker hang from its mark on the same rail a peeking run has. */
+  const systemReducedMotion = useReducedMotion()
+  const reduceMotion = view.calmMotion || !!systemReducedMotion
+  const [wantsOpen, setOpen] = useStepOpen(group.id, view.showToolDetails, view.showToolDetails)
+  const open = hasBody && wantsOpen
+  const peeking = !open && peek && (!!session?.transcript || children.length > 0 || active)
+  const wide = open || peeking
+  const capRef = React.useRef<HTMLDivElement>(null)
+  const bodyRef = React.useRef<HTMLDivElement>(null)
+  const markRef = React.useRef<HTMLSpanElement>(null)
+  const toggleRef = React.useRef<HTMLButtonElement>(null)
+  useCapsuleMorph(capRef, wide, RAIL_FOLD, reduceMotion)
+  /* The same worker, regrouped (a lone one joining a batch): it is not
+     arriving, so its entrances are taken back (lib/morph.ts). */
+  React.useLayoutEffect(() => {
+    if (variant === "body") return
+    const el = capRef.current
+    takePlace(group.id, el)
+    return () => leavePlace(group.id, el)
+  }, [group.id, variant])
+  /* At work, then not: the mark takes the result with one beat. */
+  const wasActive = React.useRef(active)
+  React.useEffect(() => {
+    if (wasActive.current && !active && !reduceMotion) pulse(markRef.current)
+    wasActive.current = active
+  }, [active, reduceMotion])
+  const ticking = useElapsed(head.startedAt ?? 0, active && head.startedAt !== undefined && variant !== "body")
+  const runDir = React.useContext(StepDirContext)
 
   if (variant === "body")
     return hasBody ? (
@@ -855,72 +989,181 @@ export const SubagentStep = React.memo(function SubagentStep({
       <p className="text-sm text-muted-foreground">This step left nothing to show.</p>
     )
 
+  /* Only a tool head has an ending to hand: the call that launched the worker
+     settles when the worker does. A session head's end is the state update
+     that closed it, which is not stamped on the item. */
+  const settledMs =
+    !active && head.kind === "tool" && head.startedAt !== undefined && head.endedAt !== undefined && head.endedAt >= head.startedAt
+      ? head.endedAt - head.startedAt
+      : null
+  /* A live clock waits two seconds before it ticks; a settled worker always
+     says how long it took (the step row's own rule). */
+  const clock =
+    ticking !== null ? (ticking >= 2000 ? <ElapsedFigure ms={ticking} /> : null) : settledMs !== null ? <ElapsedFigure ms={settledMs} /> : null
+  /* Folded and at work, the line is what it is on this second; otherwise who it
+     is and what it has done. */
+  const line = (active && !open ? currentActivity(group) : undefined) ?? caption
+  const d = runDir ?? dominantTextDir(target)
+  /* The whole line opens it, as a group's does; the button inside is the
+     control a keyboard and a screen reader get. The readings and the Stop are
+     controls of their own, so a click that belongs to one of them — or to a
+     popover it opened, which React bubbles through here — is left alone. */
+  const onHeadClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (!hasBody || !(event.target instanceof Element) || !event.currentTarget.contains(event.target)) return
+    const control = event.target.closest("button, a, [role='button']")
+    if (control && control !== toggleRef.current) return
+    setOpen((value) => !value)
+  }
+  const chevron = cn(
+    "size-3.5 text-muted-foreground transition-transform duration-200",
+    d === "rtl" && "-scale-x-100",
+    open && (d === "rtl" ? "-rotate-90" : "rotate-90")
+  )
+
   return (
-    <StepRow
-      icon={BotIcon}
-      iconAccent={asked ? "text-primary" : KIND_COLORS.other}
-      iconChip={asked ? "bg-primary/10" : KIND_CHIPS.other}
-      status={status}
-      label={label}
-      target={target}
-      caption={caption}
-      firstRow={ask ? <AskAgentChip ask={ask} /> : undefined}
-      control={stoppable ? <SubagentStop childId={session.sessionId} /> : undefined}
-      mono={false}
-      stackMeta
-      startedAt={head.startedAt}
-      /* Only a tool head has an ending to hand: the call that launched the
-         worker settles when the worker does. A session head's end is the state
-         update that closed it, which is not stamped on the item. */
-      endedAt={head.kind === "tool" ? head.endedAt : undefined}
-      metric={[
-        tokens ? <TokenSummary usage={tokens} label="This step" /> : null,
-        showTimestamps ? <Timestamp at={head.at} compact /> : null,
-      ]}
-      detail={
-        hasBody ? (
-          <SubagentBody
-            group={group}
-            stepThread={stepThread}
-            showTimestamps={showTimestamps}
-          />
-        ) : undefined
-      }
-      /* The latest few steps of a folded worker, on the same rail and with the
-         same "N earlier steps" head a peeking tool run has — which opens the
-         row, as it opens a run. Open, the body carries the whole rail, so the
-         peek steps aside rather than drawing its tail twice. Flush, because the
-         rail brings its own indent and hangs off the mark, not the title. */
-      belowFlush
-      below={(open, setOpen) => {
-        if (open || !peek) return undefined
-        if (session?.transcript)
-          return (
-            <NativeStepTranscript
-              transcript={session.transcript}
-              active={active}
-              showTimestamps={showTimestamps}
-              limit={PEEK}
-              onEarlier={() => setOpen(true)}
-            />
-          )
-        if (children.length === 0 && !active) return undefined
-        return (
-          <SubagentTranscript
-            rows={children}
-            active={active}
-            showTimestamps={showTimestamps}
-            limit={PEEK}
-            onEarlier={() => setOpen(true)}
-          />
-        )
-      }}
-      /* Opening is the reader's and "Expand tool output"'s; the peek above is
-         its own option and never a reason to open the row. */
-      defaultOpen={view.showToolDetails}
-      openSetting={view.showToolDetails}
-      persistKey={group.id}
-    />
+    <div
+      ref={capRef}
+      dir={d}
+      data-worker=""
+      data-wide={wide ? "" : undefined}
+      data-live={active ? "" : undefined}
+      data-tone={failed ? "failed" : undefined}
+      className="run-cap"
+    >
+      <span aria-hidden data-cap-ground="" />
+      {/* One line where there is room for one. On a narrow panel the readings
+          wrap under the name rather than squeezing it to nothing. */}
+      <div
+        data-cap-head=""
+        onClick={onHeadClick}
+        className={cn(
+          "group/fold relative flex min-h-8 min-w-0 flex-wrap items-center gap-x-2 rounded-[inherit] px-2.5 py-1 transition-colors duration-150 @panel-sm:flex-nowrap",
+          hasBody && "cursor-pointer hover:bg-foreground/[0.04]"
+        )}
+      >
+        <button
+          ref={toggleRef}
+          type="button"
+          data-cap-title=""
+          disabled={!hasBody}
+          aria-expanded={hasBody ? open : undefined}
+          className="flex max-w-full min-w-0 shrink items-center gap-2 rounded-md text-start outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          {/* The tile every step and chip wears, named for the worker: a run's
+              segment and a group's chip fly to it (lib/morph.ts). An ask wears
+              the app's accent rather than a tool kind's. */}
+          <span
+            ref={markRef}
+            data-step-mark={group.id}
+            className={cn(
+              "harness-mark-in grid size-5 shrink-0 place-items-center rounded-[6px]",
+              failed
+                ? "bg-destructive/10 text-destructive"
+                : asked
+                  ? "bg-primary/10 text-primary"
+                  : cn(KIND_CHIPS.other, KIND_COLORS.other)
+            )}
+          >
+            <BotIcon aria-hidden className="size-3" />
+          </span>
+          <span
+            className={cn(
+              "min-w-0 truncate text-sm leading-6 font-medium",
+              failed ? "text-destructive" : "text-foreground/90",
+              active && "harness-shimmer"
+            )}
+          >
+            {target}
+          </span>
+          {hasBody && <ChevronRightIcon aria-hidden className={cn(chevron, "shrink-0 @panel-sm:hidden")} />}
+        </button>
+        {ask && <AskAgentChip ask={ask} />}
+        {/* Always here, so the line's end keeps its place in the capsule's
+            morph: a pill's short line folded, the card's spare room open. */}
+        <span
+          dir={line ? dominantTextDir(line) : undefined}
+          className={cn(
+            "min-w-0 truncate text-xs leading-6 text-muted-foreground",
+            wide ? "flex-1" : line ? "hidden max-w-56 @panel-sm:block" : "hidden",
+            active && !open && "harness-shimmer"
+          )}
+        >
+          <span className={wide ? "hidden @panel-sm:inline" : undefined}>{line}</span>
+        </span>
+        <StepMeta
+          parts={[
+            clock,
+            tokens ? <TokenSummary usage={tokens} label="This step" /> : null,
+            showTimestamps ? <Timestamp at={head.at} compact /> : null,
+            failed ? <span className="text-destructive">failed</span> : label,
+          ]}
+        />
+        {stoppable ? <SubagentStop childId={session.sessionId} /> : null}
+        {hasBody && (
+          <span className="hidden h-6 w-4 shrink-0 items-center justify-center @panel-sm:flex">
+            <ChevronRightIcon aria-hidden className={chevron} />
+          </span>
+        )}
+      </div>
+      <div data-cap-body="">
+        {/* The latest few steps of a folded worker, with the same "N earlier
+            steps" head a peeking tool run has — which opens the capsule, as it
+            opens a run. Open, the body carries the whole rail, so the peek
+            steps aside rather than drawing its tail twice. */}
+        {peeking && (
+          <div className="harness-fade-in min-w-0 pb-0.5 empty:hidden">
+            {session?.transcript ? (
+              <NativeStepTranscript
+                transcript={session.transcript}
+                active={active}
+                showTimestamps={showTimestamps}
+                limit={PEEK}
+                onEarlier={() => setOpen(true)}
+              />
+            ) : (
+              <SubagentTranscript
+                rows={children}
+                active={active}
+                showTimestamps={showTimestamps}
+                limit={PEEK}
+                onEarlier={() => setOpen(true)}
+              />
+            )}
+          </div>
+        )}
+        <AnimatePresence initial={false}>
+          {open && (
+            <m.div
+              key="worker-body"
+              ref={bodyRef}
+              initial={reduceMotion ? false : { opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{
+                opacity: 0,
+                height: 0,
+                transition: reduceMotion
+                  ? { duration: 0 }
+                  : { ...DISCLOSE_EXIT, opacity: { duration: DISCLOSE_EXIT.duration, ease: "easeIn" } },
+              }}
+              transition={reduceMotion ? { duration: 0 } : RAIL_OPEN}
+              onAnimationStart={() => {
+                if (bodyRef.current) bodyRef.current.style.overflow = "hidden"
+              }}
+              onAnimationComplete={(definition) => {
+                if (finishedOpening(definition) && bodyRef.current) bodyRef.current.style.overflow = "visible"
+              }}
+              className="overflow-hidden"
+            >
+              <div className="min-w-0 space-y-2 pt-1 pb-1.5">
+                {/* The line a narrow panel had no room for in the head. */}
+                {caption && <p className="text-xs leading-5 text-muted-foreground @panel-sm:hidden">{caption}</p>}
+                <SubagentBody group={group} stepThread={stepThread} showTimestamps={showTimestamps} />
+              </div>
+            </m.div>
+          )}
+        </AnimatePresence>
+      </div>
+    </div>
   )
 })
 SubagentStep.displayName = "SubagentStep"
@@ -1148,6 +1391,44 @@ function NativeStepTranscript({
   )
 }
 
+/* ── A long rail mounts in pieces ──
+   A worker's rail can be a whole session — 275 steps and 7,500 nodes was 1.7s
+   of React mounting before its capsule's first frame. So a full rail mounts
+   the first `RAIL_FIRST` rows with the open (more than a screen of them, so
+   nothing visible is missing) and fills in the rest after the open has played
+   (`RAIL_FILL_AFTER_MS`, the disclosure's own length), `RAIL_STEP` rows a
+   frame, each a transition React can set aside for input. The rows filled in
+   are history, not news: they wear `data-revived`, which turns their
+   entrances and rail draw off (index.css), as a row woken from dormancy does.
+   A row that arrives live later is not one of them and enters as before. */
+const RAIL_FIRST = 24
+const RAIL_STEP = 24
+const RAIL_FILL_AFTER_MS = 420
+
+/** How many of `total` rows a full rail has mounted so far, and from which
+    index the rows were filled in after the open. */
+function useRailFill(total: number, enabled: boolean): { shown: number; filledFrom: number; filledTo: number } {
+  /* Read once, at mount: the rows there were when the rail opened. */
+  const [opened] = React.useState(() => ({ from: enabled ? Math.min(total, RAIL_FIRST) : total, to: total }))
+  const [shown, setShown] = React.useState(opened.from)
+  const filled = shown >= opened.to
+  React.useEffect(() => {
+    if (filled) return
+    let frame = 0
+    const step = () =>
+      React.startTransition(() => setShown((n) => Math.min(opened.to, n + RAIL_STEP)))
+    const timer = window.setTimeout(() => {
+      frame = requestAnimationFrame(step)
+    }, shown === opened.from ? RAIL_FILL_AFTER_MS : 0)
+    return () => {
+      window.clearTimeout(timer)
+      cancelAnimationFrame(frame)
+    }
+  }, [filled, shown, opened])
+  /* Once whole, every row is drawn — the live ones arriving after too. */
+  return { shown: filled ? total : shown, filledFrom: opened.from, filledTo: opened.to }
+}
+
 /** A subagent's rows, on a rail: all of them, or — given a `limit` — the
     newest few under an "N earlier steps" head that `onEarlier` answers. */
 function SubagentTranscript({
@@ -1164,16 +1445,19 @@ function SubagentTranscript({
   onEarlier?: () => void
 }) {
   const view = useLayoutOptionsContext()
-  const rows = limit ? all.slice(-limit) : all
-  const hidden = all.length - rows.length
+  const fill = useRailFill(all.length, !limit)
+  const rows = limit ? all.slice(-limit) : fill.shown < all.length ? all.slice(0, fill.shown) : all
+  const hidden = limit ? all.length - rows.length : 0
+  /* Still filling in: the working line waits for the rail's real foot. */
+  const filling = !limit && fill.shown < all.length
   /* What this worker is still writing — the same reading the thread's own
      transcript makes, asked of the rail: a trailing thought stands outside the
      fold it explains, so "the last row" alone left its run folding shut every
      time the child started thinking. */
   const liveRows = React.useMemo(
     // A running child with no steps yet mounts with no rows (the working line's slot).
-    () => (active && rows.length ? streamingRowIds(rows, rowTailId(rows[rows.length - 1])) : EMPTY_ROWS),
-    [rows, active]
+    () => (active && rows.length ? streamingRowIds(rows, rowTailId(rows[rows.length - 1]), view.groupNotes) : EMPTY_ROWS),
+    [rows, active, view.groupNotes]
   )
   const railSlot = useRailSlots([...rows.map((row) => row.id), ...(active ? ["working"] : [])], true, hidden > 0)
   return (
@@ -1184,7 +1468,12 @@ function SubagentTranscript({
         </div>
       )}
       {rows.map((row, i) => (
-        <div key={row.id} style={railSlot(row.id)} className={cn(RAIL_ELBOW, railPlain(row.kind, row.kind === "thought" && view.thoughtStep), (i < rows.length - 1 || active) && RAIL_TAIL)}>
+        <div
+          key={row.id}
+          style={railSlot(row.id)}
+          data-revived={!limit && i >= fill.filledFrom && i < fill.filledTo ? "" : undefined}
+          className={cn(RAIL_ELBOW, railPlain(row.kind, row.kind === "thought" && view.thoughtStep), (i < rows.length - 1 || active || filling) && RAIL_TAIL)}
+        >
           {/* The entrance on an inner box, so the rail does not slide with it. */}
           <div className="harness-item-in">
             <RowView
@@ -1199,7 +1488,7 @@ function SubagentTranscript({
           indicator under the composer says the *turn* is running, which is
           true whether or not this worker is — and between two of its steps,
           or before its first, its rail would otherwise just stop. */}
-      {active && (
+      {active && !filling && (
         <div
           aria-label="Subagent working"
           style={railSlot("working")}
@@ -1324,7 +1613,7 @@ export const ThreadItemView = React.memo(function ThreadItemView({
               the full width; its shape is the stock bubble's. */}
           <Message align="end" className="flex-col items-end gap-1 py-2 data-[align=end]:flex-col">
             <MessageContent>
-              <Bubble variant="tinted" align="end" className="max-w-full">
+              <SentBubble text={item.text} optimistic={!!item.local && !item.turnId}>
                 <BubbleContent
                   dir={dominantTextDir(item.text)}
                   className="[&_.chip]:bg-background [&_.chip]:ring-1 [&_.chip]:ring-foreground/10 [&_.chip:hover]:bg-background"
@@ -1338,7 +1627,7 @@ export const ThreadItemView = React.memo(function ThreadItemView({
                     {item.text && <UserMessageText text={item.text} />}
                   </UserMessageFold>
                 </BubbleContent>
-              </Bubble>
+              </SentBubble>
             </MessageContent>
             {showTimestamps && <Timestamp at={item.at} className="pr-1" />}
           </Message>
@@ -1712,13 +2001,28 @@ function ThoughtBlock({
   const target = open ? opened : folded
   const glide = toggled && !reduceMotion
 
+  /* Written to the clip before paint, never handed to motion as an instant
+     animation: motion applies a `duration: 0` value on its next frame, after
+     that frame has already resolved an enclosing fold's `height: "auto"`. A run
+     opening onto a thought then measured the thought's whole reading, slid to
+     that height, and snapped back to the folded three lines when it finished. */
+  const clipRef = React.useRef<HTMLDivElement>(null)
+  const glideRef = React.useRef<ReturnType<typeof animate> | null>(null)
+  React.useLayoutEffect(() => {
+    const clip = clipRef.current
+    if (!clip || target === null) return
+    glideRef.current?.stop()
+    glideRef.current = null
+    if (glide) glideRef.current = animate(clip, { height: target }, { duration: 0.26, ease: [0.22, 1, 0.36, 1] })
+    else clip.style.height = `${target}px`
+  }, [target, glide])
+  React.useEffect(() => () => glideRef.current?.stop(), [])
+
   return (
     <div className="thought-surface">
       <ThoughtLabel label={label} />
-      <m.div
-        initial={false}
-        animate={{ height: target ?? "auto" }}
-        transition={glide ? { duration: 0.26, ease: [0.22, 1, 0.36, 1] } : { duration: 0 }}
+      <div
+        ref={clipRef}
         /* `thought-fold` fades the third line the way the old clamp did; the
            clip is what cuts it, so the prose itself is never clamped and the
            same nodes serve both states. */
@@ -1731,7 +2035,7 @@ function ThoughtBlock({
           scrollerRef={scrollerRef}
           proseRef={proseRef}
         />
-      </m.div>
+      </div>
     </div>
   )
 }
@@ -1742,56 +2046,15 @@ function ThoughtBlock({
     calls together, so the wait after it is still drawn; anything else has none. */
 function batchSpanOfRow(item: ToolGroup["children"][number]): BatchSpan {
   if (item.kind === "tool") return batchSpanOf(item)
-  /* Reasoning riding between two steps of a run: it belongs to no batch, but it
-     is when the batch above stopped being written, so the wait drawn under it
-     leaves the thinking out — the thought's own title line already says it. */
   if (item.kind === "thought") return { end: item.endedAt ?? item.at, quiet: true }
   if (item.kind === "script") return batchSpanOf(item.head)
   if (item.kind !== "run" && item.kind !== "tool-group") return {}
   const spans = item.items.map(batchSpanOfRow)
   const start = Math.min(...spans.map((span) => span.start ?? Infinity))
   if (!Number.isFinite(start)) return {}
-  /* Its span is its calls together; reasoning it ends in — which has a start no
-     call has — is only when it stopped being written. */
   const timed = spans.filter((span) => span.start !== undefined || span.quiet)
   const end = timed.some((span) => span.end === undefined) ? undefined : Math.max(...timed.map((span) => span.end ?? 0))
-  /* The group's request is its earliest call's, which is the one that says it. */
-  return { start, end, lead: spans.find((span) => span.start === start)?.lead }
-}
-
-/** The wait between one batch of calls settling and the next starting: the
-    agent's own time (the model answering, mostly), since a reader's approval is
-    already taken out of a call's length. Drawn like a config-change notice — a
-    centered label between two hairlines — but never a row of its own, so it
-    cannot take a mark or a rail elbow. */
-export function StepGap({ ms, lead }: { ms: number; lead?: StepLead }) {
-  return (
-    <div title={gapTitle(ms, lead)} className="flex items-center gap-2 py-1 text-xs text-muted-foreground">
-      <span aria-hidden className="h-px min-w-0 flex-1 bg-border" />
-      <span className="shrink-0 tabular-nums">Time between steps · {formatElapsed(ms)}</span>
-      <span aria-hidden className="h-px min-w-0 flex-1 bg-border" />
-    </div>
-  )
-}
-
-/** The gap's tooltip: what it is, and — when the runtime metered the request
-    that ended it — what the wait was made of. The remainder is the tools
-    settling and the harness's own work, said only when it is worth a line. */
-function gapTitle(ms: number, lead?: StepLead): string {
-  const head = "Time between this step finishing and the next one starting"
-  if (!lead) return head
-  const parts: [string, number | undefined][] = [
-    ["Held (paused)", lead.heldMs],
-    ["Compacting the history", lead.compactMs],
-    ["Backing off a failed request", lead.retryMs],
-    ["Model to first output", lead.ttftMs],
-    ["Model writing before the call", lead.writeMs],
-  ]
-  const named = parts.reduce((sum, [, part]) => sum + (part ?? 0), 0)
-  const other = ms - named
-  if (other >= 100) parts.push(["Other (tools settling, harness)", other])
-  const lines = parts.filter(([, part]) => part !== undefined && part >= 50).map(([label, part]) => `${label}  ${formatElapsed(part!)}`)
-  return lines.length > 0 ? `${head}\n${lines.join("\n")}` : head
+  return { start, end }
 }
 
 const ToolStep = React.memo(function ToolStep({
@@ -1802,30 +2065,13 @@ const ToolStep = React.memo(function ToolStep({
   showTimestamp?: boolean;
 }) {
   const active = item.status === "in_progress" || item.status === "pending"
-  const kind = toolKindOf(item)
   const toolView = toolViewOf(item)
-  const webSearch = toolView === "websearch"
-  const isTodoTool = toolView === "todos"
-  /* The harness server's own two tools get their own mark, like a checklist —
-     and a skill load gets a sparkle, so it reads as handing the agent a
-     capability rather than as another generic call. */
   const isHarnessTool = toolView === "harness"
-  const isSkillTool = toolView === "skill"
-  const harnessMark = isHarnessTool ? harnessMarkOf(item) : null
-  /* An MCP call wears its server's own mark, when the library knows that
-     server — the one fact a row has that its ACP kind's glyph cannot say. The
-     harness server keeps the mark of its own *act* (plus, pencil, bin), which
-     is the same rule one level down: the row says what happened. */
-  const mcpMark = useMcpMark(item)
-  const KindIcon = harnessMark
-    ? harnessMark.Icon
-    : mcpMark
-      ? mcpMark
-      : isTodoTool
-        ? ListTodoIcon
-        : isSkillTool
-          ? SparklesIcon
-          : KIND_ICONS[kind] ?? WrenchIcon
+  /* The mark is chosen once, for this row and for the chip that stands for it
+     in a folded group's header (`useToolMark`, run-chips.tsx): an MCP call
+     wears its server's own, the harness's tools the mark of their act, a
+     checklist and a skill their own, everything else its kind's. */
+  const mark = useToolMark(item)
   const view = useLayoutOptionsContext()
   /* Both of these are `tool-views`' to answer, not this row's: whether an
      expansion would hold anything, and whether it should start open, both
@@ -1851,35 +2097,13 @@ const ToolStep = React.memo(function ToolStep({
      it. `heading.title` still holds the pair for every surface with no chip slot
      — the approval card, the inspector, the composer's activity line. */
   const integration = heading.integration
-  /* The integration's own colour behind its mark, so a column of MCP rows is
-     told apart by hue as well as by logo — derived from the server's name
-     (`mcpTint`), never assigned, so a server nobody has met yet still gets one. */
-  const integrationTint = integration ? mcpTint(integration.server) : null
 
   return (
     <StepRow
       status={item.status}
-      icon={KindIcon}
-      iconAccent={
-        harnessMark
-          ? harnessMark.accent
-          : isTodoTool
-            ? "text-primary"
-            : isSkillTool
-              ? "text-step-tool"
-              : KIND_COLORS[webSearch ? "search" : kind] ?? KIND_COLORS.other
-      }
-      iconChip={
-        harnessMark
-          ? harnessMark.chip
-          : integrationTint
-            ? integrationTint.wash
-            : isTodoTool
-              ? "bg-primary/12"
-              : isSkillTool
-                ? "bg-step-tool/12"
-                : KIND_CHIPS[webSearch ? "search" : kind] ?? KIND_CHIPS.other
-      }
+      icon={mark.Icon}
+      iconAccent={mark.accent}
+      iconChip={mark.chip}
       toolLayout={view.toolLayout}
       toolVariant={view.toolVariant}
       target={integration ? integration.tool : heading.title}
@@ -1925,3 +2149,33 @@ const ToolStep = React.memo(function ToolStep({
   )
 })
 ToolStep.displayName = "ToolStep"
+
+/* The user's bubble, as the place a message lands (lib/morph.ts): the words
+   taken off the composer, or the queued row that was holding them, fly to this
+   box when it mounts. A component only so the landing is asked once, at mount —
+   a replay or a row waking from dormancy finds no flight and draws as before.
+
+   It is also where they leave from when the send is taken back: an optimistic
+   bubble (this device's, not yet a turn's) is dropped when nothing reached the
+   agent, so it takes off as it unmounts and whoever holds the words next lands
+   it — the composer (a send that failed) or the queued row (a server that was
+   busy). A bubble a turn has claimed never takes off: its unmount is a row
+   scrolling out or a thread closing. */
+function SentBubble({ text, optimistic, children }: { text: string; optimistic: boolean; children: React.ReactNode }) {
+  const ref = useMorphLanding<HTMLDivElement>("msg", text)
+  const droppable = React.useRef(optimistic)
+  droppable.current = optimistic
+  React.useLayoutEffect(() => {
+    const el = ref.current
+    return () => {
+      if (droppable.current) takeoff("msg", el, text)
+    }
+    // Unmount only: the bubble's words do not change under it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  return (
+    <Bubble ref={ref} variant="tinted" align="end" className="max-w-full">
+      {children}
+    </Bubble>
+  )
+}

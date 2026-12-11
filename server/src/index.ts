@@ -15,6 +15,7 @@ import { backfillPeakSchedules } from "./peak-schedules.js";
 import { retitleBuiltinMcp } from "./library.js";
 import { seedModelPrompts, writeModelPromptsLibrary } from "./model-prompts.js";
 import { seedDefaultModelRoles } from "./model-roles.js";
+import { seedDefaultThreadTags } from "./thread-tags.js";
 import { seedAgents } from "./registry.js";
 import { seedPersonas } from "./persona-seeds.js";
 import { ensureDefaultBoard } from "./boards.js";
@@ -122,6 +123,10 @@ await migrateLegacyConfig();
 /* The model-role vocabulary: the three defaults, seeded only into an install
    that has none. See model-roles.ts. */
 await seedDefaultModelRoles();
+/* The thread-tag vocabulary: builtins seeded per id (upsert), so an install
+   that already holds custom tags still gains `deleted`/`closed`/… See
+   thread-tags.ts. */
+await seedDefaultThreadTags();
 /* The tasks board's first board and its four columns, seeded only into an
    install that has none. This is also the boards migration: the seeded column
    ids are the exact strings pre-boards tasks hold in `tasks.status`, so those

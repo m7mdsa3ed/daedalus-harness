@@ -1,11 +1,14 @@
 /* ── The phone's tab overview ──
-   What the strip's tab-count button and its downward drag open on a phone, in
+   What the strip's downward drag (and "All tabs" in the tab's menu) opens on a phone, in
    place of the bottom-sheet dialog that used to: a full-screen list of the
    group's tabs, drawn as the sidebar draws threads (its ground, its rows,
    its status colours) so the two lists read as one. It is not a sheet that rises from the bottom
-   edge while the finger is at the top — it **grows out of the strip** the
-   finger is pulling, a clip that widens from the tab's own pill to the whole
-   screen with the rows rising into it, and it follows the finger the whole
+   edge while the finger is at the top — it **is the tab** the finger is
+   pulling, morphed (lib/morph.ts): the box grows from the tab's own pill to the
+   whole screen, and the pill itself travels to its row in the list — one ghost
+   carrying a copy of the tab that fades out and a copy of the row that fades
+   in, while the real tab and the real row wait unseen at either end. The other
+   rows rise in around it. It follows the finger the whole
    way, then a spring carries it on from the finger's own speed (`lib/workspace/tab-overview.ts` is the state; `useTabSwipe` in
    dock-surface.tsx feeds it). Let go short of the line and it folds back into
    the tab; past it, or flicked, it opens. Picking a row, Done, Escape, or a
@@ -30,8 +33,10 @@ import { activityAt, isListed, relativeAge } from "@/lib/settings"
 import { usePanelPinned } from "@/lib/workspace/panel-pins"
 import { usePanelStatus } from "@/lib/workspace/panel-status"
 import { PANEL_SPECS, isPanelKind } from "@/lib/workspace/panels"
+import { copyOf, radiusOf, snapshotOf } from "@/lib/morph"
 import {
   OVERVIEW_DRAG_PX,
+  activeTabOf,
   closeTabOverview,
   dragTabOverview,
   releaseTabOverview,
@@ -111,9 +116,63 @@ export function TabOverview({
      frame (the whole list, every row's hooks) is what made it stutter. Nothing
      here has a CSS transition, so the spring is the only clock. */
   const origin = overview.origin
+  /* Bumped when the tab in front changes under the open overview (a pick): the
+     ghost is rebuilt between the new tab and its row, so folding away after a
+     pick carries the picked row up into the strip. */
+  const [epoch, setEpoch] = React.useState(0)
   React.useLayoutEffect(() => {
     if (!mine) return
-    const o = origin ?? fallbackOrigin()
+    /* The tab as it stands now: the strip's one tab is whichever is in front. */
+    const pill = activeTabOf(origin?.strip)
+    const live = pill?.getBoundingClientRect()
+    const o = live && live.width >= 1 && live.height >= 1 ? live : (origin ?? fallbackOrigin())
+
+    /* ── The tab becomes its row ──
+       The morph proper, as `fly` draws one (lib/morph.ts) but on the overview's
+       own progress instead of a clock, because a finger can hold it half way:
+       one ghost from the pill's box to the row's, the tab's copy gone by half
+       way and the row's whole a little later. The real tab waits unseen under
+       an animation (nothing to undo, and React's `style` is never written
+       over) and the real row takes over when the ghost stands on it. */
+    const surface = surfaceRef.current
+    const row =
+      listRef.current?.querySelector<HTMLElement>('[aria-current="true"]')?.closest<HTMLElement>("li") ?? null
+    let ghost: HTMLElement | null = null
+    let leaving: HTMLElement | null = null
+    let arriving: HTMLElement | null = null
+    let hold: Animation | null = null
+    let fromRadius = 0
+    let toRadius = 0
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    if (surface && pill && live && live.width >= 1 && row && !still && typeof pill.animate === "function") {
+      row.scrollIntoView({ block: "nearest" })
+      const tabCopy = snapshotOf(pill)
+      const rowCopy = copyOf(row)
+      if (tabCopy && rowCopy) {
+        const paneOf = (node: HTMLElement, width: number, height: number) => {
+          const box = document.createElement("div")
+          box.className = "morph-pane"
+          box.style.width = `${width}px`
+          box.style.height = `${height}px`
+          box.style.transformOrigin = "0 0"
+          box.append(node)
+          return box
+        }
+        ghost = document.createElement("div")
+        ghost.className = "morph-ghost"
+        ghost.inert = true
+        ghost.setAttribute("aria-hidden", "true")
+        leaving = paneOf(tabCopy, live.width, live.height)
+        arriving = paneOf(rowCopy, row.offsetWidth, row.offsetHeight)
+        ghost.append(leaving, arriving)
+        surface.append(ghost)
+        fromRadius = Math.min(radiusOf(pill), live.height / 2)
+        toRadius = radiusOf(row)
+        hold = pill.animate([{ opacity: 0 }, { opacity: 0 }], { duration: 1000, fill: "both" })
+        hold.pause()
+      }
+    }
+
     const apply = (p: number) => {
       const surface = surfaceRef.current
       if (!surface) return
@@ -153,6 +212,12 @@ export function TabOverview({
           const step = Math.min(i, 10)
           const own = clamp01((p - 0.3 - step * 0.035) / 0.45)
           const el = rows[i] as HTMLElement
+          /* The ghost's row does not rise in: it is the tab, arriving. */
+          if (ghost && el === row) {
+            el.style.opacity = p >= 1 ? "1" : "0"
+            el.style.transform = "none"
+            continue
+          }
           el.style.opacity = String(own)
           el.style.transform = `translateY(${(1 - own) * (10 + step * 4)}px)`
         }
@@ -162,10 +227,35 @@ export function TabOverview({
         footerRef.current.style.opacity = String(late)
         footerRef.current.style.transform = `translateY(${20 * (1 - late)}px)`
       }
+      if (ghost && row && leaving && arriving) {
+        if (p >= 1) ghost.style.visibility = "hidden"
+        else {
+          /* Read after the writes above, every frame: the row rides the
+             contents' own scale and offset, so where it is depends on `p`. */
+          const at = row.getBoundingClientRect()
+          const width = Math.max(1, lerp(o.width, at.width, p))
+          const height = Math.max(1, lerp(o.height, at.height, p))
+          ghost.style.visibility = "visible"
+          ghost.style.transform = `translate3d(${lerp(o.left, at.left, p)}px, ${lerp(o.top, at.top, p)}px, 0)`
+          ghost.style.width = `${width}px`
+          ghost.style.height = `${height}px`
+          ghost.style.borderRadius = `${Math.min(lerp(fromRadius, toRadius, p), Math.min(width, height) / 2)}px`
+          /* Lifted off the page mid-flight, flat at both ends. */
+          ghost.style.setProperty("--morph-lift", String(Math.sin(Math.PI * p)))
+          leaving.style.opacity = String(Math.max(0, 1 - p / 0.5))
+          arriving.style.opacity = String(Math.min(1, p / 0.7))
+          arriving.style.transform = `scale(${at.width / Math.max(1, row.offsetWidth)})`
+        }
+      }
     }
-    return subscribeOverviewProgress(apply)
+    const unsubscribe = subscribeOverviewProgress(apply)
+    return () => {
+      unsubscribe()
+      ghost?.remove()
+      hold?.cancel()
+    }
     /* Re-subscribing on a list change writes the new rows' styles at once. */
-  }, [mine, origin, panels.length, recent.length, onNew])
+  }, [mine, origin, panels.length, recent.length, onNew, epoch])
 
   /* Open and at rest: take focus so Escape and a screen reader land inside. */
   const settledOpen = mine && settled
@@ -214,6 +304,10 @@ export function TabOverview({
   const pick = (panel: IDockviewPanel) => {
     panel.api.setActive()
     closeTabOverview()
+    /* A frame on, when the strip shows the picked tab: the fold is re-aimed
+       from the picked row to it. The ghost's tab copy is unseen this early in
+       a fold, so the swap is not either. */
+    requestAnimationFrame(() => setEpoch((n) => n + 1))
   }
 
   return createPortal(

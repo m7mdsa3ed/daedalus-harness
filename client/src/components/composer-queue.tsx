@@ -40,6 +40,7 @@ import { cn } from "@/lib/utils"
 import { useLayoutOptionsContext } from "@/lib/layout-options"
 import { useNow } from "@/components/composer/agents-indicator"
 import { dominantTextDir } from "@/lib/text-direction"
+import { land, takeoff } from "@/lib/morph"
 
 export function ComposerQueue({
   sessionId,
@@ -267,10 +268,38 @@ function QueuedMessageRow({
     setBusy("edit")
     void actions
       .queueRemove(sessionId, item.id)
-      .then(() => onEdit(item.text))
+      .then(() => {
+        /* Still drawn when the answer beats the `queue` event: taken off here,
+           so the words fly back to the box either way. */
+        takeoff("msg", node.current, item.text)
+        onEdit(item.text)
+      })
       .catch(() => {})
       .finally(() => setBusy(false))
   }
+
+  /* ── The row's part in the thread's morphs (lib/morph.ts) ──
+     It is where words sent into a running turn land, and where they leave
+     from: when the queue drains (or Send now, or a steer is taken) the row
+     goes and a user bubble with the same words mounts, so the row is taken off
+     as it unmounts and the bubble lands it. A row that is simply removed takes
+     off too and nothing lands it. */
+  const node = React.useRef<HTMLLIElement | null>(null)
+  const setRef = React.useCallback(
+    (el: HTMLLIElement | null) => {
+      node.current = el
+      setNodeRef(el)
+    },
+    [setNodeRef]
+  )
+  React.useLayoutEffect(() => {
+    const el = node.current
+    const words = item.text
+    land("msg", el, words)
+    return () => takeoff("msg", el, words)
+    // Mount and unmount only: the row's words do not change under it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const { steerRingGradient } = useLayoutOptionsContext()
   /* The undo window, counted down: the row is still the reader's until then. */
@@ -279,7 +308,7 @@ function QueuedMessageRow({
   const steering = item.steer || steerIn !== null
   return (
     <li
-      ref={setNodeRef}
+      ref={setRef}
       style={{ transform: CSS.Transform.toString(transform), transition }}
       aria-busy={busy || undefined}
       data-open={open ? "" : undefined}

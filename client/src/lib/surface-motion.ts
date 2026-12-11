@@ -11,6 +11,22 @@
    colour, size or shape — so it is `cn`'d beside a surface's own look. All of
    them stand still for a reader who prefers reduced motion. */
 
+/* The one emphasized curve, in the three spellings the app writes it in: a CSS
+   declaration (`--ease-emphasized`, the `ease-surface` utility), the CSS time
+   function a WAAPI animation takes (`lib/morph.ts`), and the cubic-bezier
+   tuple motion's `ease` takes. Named once so a morph and an island moving on
+   the same beat cannot drift apart. */
+export const EMPHASIZED_CSS = "cubic-bezier(0.16, 1, 0.3, 1)"
+export const EMPHASIZED_EASE = [0.16, 1, 0.3, 1] as const
+/** The standard (non-emphasized) ease-out the assistant's small swaps use. */
+export const STANDARD_EASE = [0.2, 0, 0, 1] as const
+
+/** The spring a box sizes itself on: the assistant island growing between its
+    pill, its card and its open body, and anything else that must land exactly
+    (one percent of overshoot, on the same beat as a card's flight). Motion's
+    `layout` reads it; reduced motion is the caller's `duration: 0`. */
+export const SURFACE_SPRING = { type: "spring", stiffness: 380, damping: 38, mass: 0.9 } as const
+
 /** An anchored popup (menu, select, combobox, tooltip, hover card): fades,
     scales from its anchor and drifts in from the side it opened on. Needs the
     positioner's `data-side` and `--transform-origin`, which every Base UI

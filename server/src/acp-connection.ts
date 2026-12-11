@@ -1,15 +1,18 @@
 import { recordAgentCapabilities } from "./agent-capabilities.js";
 import * as acp from "./acp.js";
 import {
+  BACKGROUND_SHELL_NOTIFICATION,
   CLIENT_CAPABILITIES,
   PAUSED_NOTIFICATION,
   RETRY_NOTIFICATION,
   SESSION_UPDATE_EXT_METHOD,
   agentStream,
   isSessionNotFound,
+  parseBackgroundShellParams,
   parsePausedParams,
   parseRetryParams,
   parseSessionNotification,
+  type BackgroundShellParams,
   type PausedParams,
   type RetryParams,
   type SessionNotification,
@@ -65,6 +68,7 @@ export interface ConnectionRoute {
   onElicitationComplete(elicitationId: string): void;
   onAgentPaused(params: PausedParams): void;
   onAgentRetry(params: RetryParams): void;
+  onAgentBackgroundShell(params: BackgroundShellParams): void;
   /** The session this route holds, as an adopt needs it (`SavedSession`). Read
       when the row is written, so the row never disagrees with the bridges;
       null before the session exists. A sink holds none. */
@@ -81,6 +85,7 @@ export const SINK: ConnectionRoute = {
   onElicitationComplete: () => {},
   onAgentPaused: () => {},
   onAgentRetry: () => {},
+  onAgentBackgroundShell: () => {},
 };
 
 /** How long advancing offsets/counters wait before one write. */
@@ -213,6 +218,9 @@ export class AcpConnection {
       )
       .onNotification(RETRY_NOTIFICATION, parseRetryParams, (ctx) =>
         this.route(ctx.params.sessionId)?.onAgentRetry(ctx.params),
+      )
+      .onNotification(BACKGROUND_SHELL_NOTIFICATION, parseBackgroundShellParams, (ctx) =>
+        this.route(ctx.params.sessionId)?.onAgentBackgroundShell(ctx.params),
       )
       .connect(agentStream(proc, this.ledger ?? undefined));
     if (adopted) {

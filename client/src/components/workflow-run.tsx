@@ -18,6 +18,7 @@ import {
   LoaderCircleIcon,
   PauseIcon,
   PlayIcon,
+  ArrowDownIcon,
   RotateCwIcon,
   ScrollTextIcon,
   ShieldQuestionIcon,
@@ -28,9 +29,11 @@ import {
 /* The workflow/subagent *run* surfaces — a run in the transcript, and the
    list of its steps underneath it.
 
-   **A run is a card, and its steps are rows.** The card is the run's own
-   object — name, state, readings, a segmented progress strip and, opened, a
-   board of its phases — because a run is the one thing in a
+   **A run is a capsule, and its steps are rows.** The capsule is the run's own
+   object (the T1 prototype's `.cap-run`, index.css "A workflow run, and a
+   worker, are capsules too") — one line folded: name, state, its shape as a
+   segment per step, readings; opened, a board of its phases, each segment
+   flying to the tile it is — because a run is the one thing in a
    transcript with a *shape* (phases, parallel steps, how far along), and one
    quiet line could only state that as a fraction. Its steps are still the
    transcript's own subagent rows, injected as `stepRow`, so reading a step
@@ -46,10 +49,11 @@ import {
    both files read (`collectTools`, `useStepThread`, `subagentHasBody`,
    `stepUsage`, `stepNameOf`) are declared *here* and imported by thread-items,
    because the one-way edge already points this way. */
-import { formatElapsed, StepMeta, useElapsed } from "@/components/step-row"
+import { AnimatePresence, m, useReducedMotion } from "motion/react"
+import { DISCLOSE_EXIT, finishedOpening, foldTiming, formatElapsed, StepMeta, useElapsed } from "@/components/step-row"
+import { land, pulse, takeoff, useMarkMorph } from "@/lib/morph"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import { TokenSummary } from "@/components/token-usage"
 import { extractSubagent, readableStep, toolHeading, toolOutputText } from "@/lib/tools"
 import type { Row, SubagentBatch, SubagentGroup, WorkflowGroup } from "@/lib/transcript-rows"
@@ -175,7 +179,7 @@ function stepTokensLabel(group: SubagentGroup | null, showTokens: boolean): stri
     the newest call at all. A step's own summary counts are the right answer
     for one that has finished and the wrong one while it works — "reading 2
     files" is what it did a minute ago. */
-function currentActivity(group: SubagentGroup): string | undefined {
+export function currentActivity(group: SubagentGroup): string | undefined {
   /* A step whose runtime previews its activity rather than streaming its calls
      (a native workflow's agent) has no rows to read — it says so directly. */
   if (group.head.kind === "subagent" && group.head.activity) return group.head.activity
@@ -343,7 +347,7 @@ const namedStep = (info: { title?: string; step: string } | undefined) => ({
   slug: info?.step,
 })
 
-function phasesOf(group: Pick<WorkflowGroup, "steps" | "plan">): PhaseView[] {
+export function phasesOf(group: Pick<WorkflowGroup, "steps" | "plan">): PhaseView[] {
   const infoOf = (step: SubagentGroup) => (step.head.kind === "subagent" ? step.head.workflow : undefined)
   const byName = new Map<string, SubagentGroup>()
   for (const step of group.steps) {
@@ -410,7 +414,11 @@ function StepCard({
   extra,
   selected,
   onPick,
+  markKey,
 }: {
+  /** The step's name on the run's closed face: the segment that stands for it
+      there flies to this tile when the run opens (`stepMarkKey`). */
+  markKey?: string
   name: string
   group: SubagentGroup | null
   /** What the run's journal says this step is on, beyond what its thread does. */
@@ -439,24 +447,21 @@ function StepCard({
     <>
       <span className="flex min-w-0 items-center gap-2">
         <StateMark state={state} />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">{label}</span>
-        {meta && <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{meta}</span>}
+        <span title={label} className="min-w-0 flex-1 truncate text-sm font-medium">{label}</span>
       </span>
-      {detail && (
-        <span
-          className={cn(
-            "block truncate ps-5 text-xs text-muted-foreground",
-            state === "running" && "harness-shimmer"
-          )}
-        >
-          {detail}
+      {/* The figures share the quiet line, not the name's: in a phase's column
+          a tile is nine rem wide, and a clock beside the name left it a word. */}
+      {(detail || meta) && (
+        <span className="flex min-w-0 items-baseline gap-2 ps-5 text-xs text-muted-foreground">
+          <span className={cn("min-w-0 flex-1 truncate", state === "running" && "harness-shimmer")}>{detail}</span>
+          {meta && <span className="shrink-0 tabular-nums">{meta}</span>}
         </span>
       )}
     </>
   )
   if (!group)
     return (
-      <div className="rounded-xl border border-dashed p-2 text-muted-foreground">
+      <div data-step-mark={markKey} className="rounded-xl border border-dashed p-2 text-muted-foreground">
         <span className="sr-only">pending: </span>
         {body}
       </div>
@@ -465,6 +470,7 @@ function StepCard({
     <button
       type="button"
       aria-pressed={selected}
+      data-step-mark={markKey}
       onClick={() => onPick(group.id)}
       className={cn(
         "relative block w-full min-w-0 overflow-hidden rounded-xl border bg-card p-2 text-start transition-colors outline-none hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50",
@@ -547,6 +553,11 @@ interface ViewProps {
 
 const stateOfStep = (step: { group: SubagentGroup | null; extra?: ExtraStepState }): StepState =>
   step.extra ?? (step.group ? stepStateOf(step.group) : "pending")
+/** One name for a step wherever the run draws it — a segment on its closed
+    face, a tile on its board, a row in its list (whose mark carries the group's
+    id already) — so the mark flight can pair them (lib/morph.ts). A step the
+    runner has not spawned has no id yet and is named by its place in the plan. */
+const stepMarkKey = (step: PhaseView["steps"][number], p: number, i: number) => step.group?.id ?? `plan:${p}:${i}`
 const phaseLabel = (phase: PhaseView, p: number) => (phase.name ? readableStep(phase.name) : `Phase ${p + 1}`)
 
 /** A step's span on the clock: its start, and its last activity (now, while it
@@ -558,11 +569,12 @@ function spanOf(group: SubagentGroup | null, now: number | null): [number, numbe
   return [start, Math.max(start, end)]
 }
 
-/** Board: a column per phase, steps as cards; one phase wraps as a grid. */
+/** Board: a column per phase, steps as tiles; one phase wraps as a grid. */
 function BoardView({ phases, staged, picked, pick }: ViewProps) {
-  const card = (step: PhaseView["steps"][number], key: React.Key) => (
+  const card = (step: PhaseView["steps"][number], p: number, i: number) => (
     <StepCard
-      key={key}
+      key={stepMarkKey(step, p, i)}
+      markKey={stepMarkKey(step, p, i)}
       name={step.name}
       group={step.group}
       extra={step.extra}
@@ -573,19 +585,21 @@ function BoardView({ phases, staged, picked, pick }: ViewProps) {
   if (!staged)
     return (
       <div className="grid grid-cols-1 gap-2 @panel-sm:grid-cols-2 @panel-md:grid-cols-3">
-        {phases[0].steps.map((step, i) => card(step, step.group?.id ?? i))}
+        {phases[0].steps.map((step, i) => card(step, 0, i))}
       </div>
     )
-  /* A wide definition scrolls sideways rather than squeezing every column to a word. */
+  /* Columns that wrap rather than a strip that scrolls sideways: a scroller
+     clips, and a tile flies in from the run's closed face above it. A wide
+     definition gets a second row of phases instead of columns a word wide. */
   return (
-    <div className="-mx-3 flex snap-x gap-2 overflow-x-auto px-3 pb-1 scrollbar-none">
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] items-start gap-2">
       {phases.map((phase, p) => {
         const own = phase.steps.map(stateOfStep)
         return (
           <section
             key={phase.name ?? p}
             aria-label={phaseLabel(phase, p)}
-            className="flex w-44 min-w-44 flex-1 shrink-0 snap-start flex-col gap-1 rounded-2xl bg-muted p-1"
+            className="flex min-w-0 flex-col gap-1 rounded-xl bg-foreground/[0.04] p-1.5"
           >
             <header className="flex h-5 items-center gap-2 px-1">
               <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", SEGMENT[phaseState(own)])} />
@@ -597,7 +611,7 @@ function BoardView({ phases, staged, picked, pick }: ViewProps) {
               </span>
               <PhaseHold phase={phase} />
             </header>
-            {phase.steps.map((step, i) => card(step, step.group?.id ?? `${p}:${i}`))}
+            {phase.steps.map((step, i) => card(step, p, i))}
           </section>
         )
       })}
@@ -909,7 +923,8 @@ function ExtraPill({ state, className }: { state: ExtraStepState; className?: st
   )
 }
 
-/** The run's head: its mark, name, state badge and the line under it. */
+/** The run's closed face, which is also the first line of its card: its mark,
+    name and state, its shape while it is folded, and what it is on. */
 function RunHead({
   open,
   onToggle,
@@ -920,6 +935,7 @@ function RunHead({
   active,
   paused,
   tint,
+  segs,
 }: {
   open: boolean
   onToggle: () => void
@@ -931,52 +947,46 @@ function RunHead({
   paused: boolean
   /** The journal's word for what the run is parked on, tinting the mark. */
   tint?: ExtraStepState | null
+  /** The run's shape, a segment a step — drawn only while the run is folded:
+      opened, the segments are the tiles of the board under this line. */
+  segs?: React.ReactNode
 }) {
-  const inner = (
-    <>
-      <span
-        aria-hidden
-        className={cn(
-          "flex size-7 shrink-0 items-center justify-center rounded-lg",
-          tint ? EXTRA_BADGE[tint] : "bg-muted text-muted-foreground"
-        )}
-      >
-        <Icon className="size-3.5 group-hover/run:hidden" />
-        <ChevronRightIcon
-          className={cn("hidden size-3.5 transition-transform group-hover/run:block", open && "rotate-90")}
-        />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-sm font-medium leading-7">{name}</span>
-          <Badge variant="secondary" className={badge[1]}>
-            {active && !paused && (
-              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current motion-safe:animate-pulse" />
-            )}
-            {badge[0]}
-          </Badge>
-        </span>
-        {caption && (
-          <span
-            className={cn(
-              "-mt-1 block truncate text-sm leading-5 text-muted-foreground",
-              active && !paused && "harness-shimmer"
-            )}
-          >
-            {caption}
-          </span>
-        )}
-      </span>
-    </>
-  )
+  const live = active && !paused
   return (
     <button
       type="button"
       aria-expanded={open}
       onClick={onToggle}
-      className="group/run flex min-w-0 flex-1 items-start gap-2 text-start"
+      className="group/run flex min-h-7 min-w-0 flex-1 items-center gap-2 rounded-lg text-start outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
     >
-      {inner}
+      {/* The tile every step and chip wears (step-row.tsx, run-chips.tsx). */}
+      <span
+        aria-hidden
+        className={cn(
+          "grid size-5 shrink-0 place-items-center rounded-[6px]",
+          tint ? EXTRA_BADGE[tint] : live ? "bg-primary/12 text-primary" : "bg-foreground/[0.06] text-muted-foreground"
+        )}
+      >
+        <Icon className="size-3" />
+      </span>
+      <span className="min-w-0 shrink truncate text-sm font-medium leading-6">{name}</span>
+      <Badge variant="secondary" className={cn("shrink-0", badge[1])}>
+        {live && <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current motion-safe:animate-pulse" />}
+        {badge[0]}
+      </Badge>
+      {segs}
+      {/* Where the line has room for a sentence; on a narrow panel the name,
+          the state and the shape are the line. */}
+      {caption && (
+        <span
+          className={cn(
+            "hidden min-w-0 flex-1 truncate text-sm leading-6 text-muted-foreground @panel-sm:block",
+            live && "harness-shimmer"
+          )}
+        >
+          {caption}
+        </span>
+      )}
     </button>
   )
 }
@@ -1127,24 +1137,26 @@ export function RunLayout({
   )
 }
 
-/** The shape strip: one segment per step in outline order, phases separated
-    by a wider gap, so a run's shape and how far along it is read at a glance. */
-export function RunStrip({ phases, className }: { phases: PhaseView[]; className?: string }) {
+/** The run's shape: one segment per step in outline order, phases parted by a
+    wider gap (the prototypes' `.ax-segs`), so a folded run says how it is built
+    and how far along it is. Each segment is named for its step, which is what
+    lets it fly to that step's tile when the run opens. */
+function RunSegs({ phases }: { phases: PhaseView[] }) {
   if (!phases.some((phase) => phase.steps.length > 0)) return null
   return (
-    <div className={cn("flex gap-1", className)} aria-hidden>
-      {phases.map((phase, p) => (
-        <div key={phase.name ?? p} className="flex flex-1 gap-0.5" style={{ flexGrow: phase.steps.length }}>
-          {phase.steps.map((step, i) => (
-            <span
-              key={step.group?.id ?? i}
-              title={step.name || (step.group ? stepNameOf(step.group) : "")}
-              className={cn("h-1 flex-1 rounded-full transition-colors", SEGMENT[stateOfStep(step)])}
-            />
-          ))}
-        </div>
-      ))}
-    </div>
+    <span className="run-segs" aria-hidden>
+      {phases.map((phase, p) =>
+        phase.steps.map((step, i) => (
+          <span
+            key={stepMarkKey(step, p, i)}
+            data-mark-chip={stepMarkKey(step, p, i)}
+            data-phase-start={p > 0 && i === 0 ? "" : undefined}
+            title={step.name || (step.group ? stepNameOf(step.group) : "")}
+            className={cn("run-seg transition-colors", SEGMENT[stateOfStep(step)])}
+          />
+        ))
+      )}
+    </span>
   )
 }
 
@@ -1223,6 +1235,11 @@ function settledBy(
     (no events socket, or it is down — `useWorkflowRun` stands the poll down
     otherwise): briskly while open, lazily while folded (the badge and the hold
     toggle still have to be right), never once settled. */
+/* The run's body opening, and the same two timings as the segments' flight to
+   their tiles is told them (lib/morph.ts), so both move on one clock. */
+const RUN_OPEN = { duration: 0.4, ease: [0.16, 1, 0.3, 1] as const }
+const RUN_FOLD = { open: foldTiming(RUN_OPEN), close: foldTiming(DISCLOSE_EXIT) }
+
 const POLL_OPEN_MS = 2_000
 const POLL_FOLDED_MS = 10_000
 
@@ -1257,7 +1274,14 @@ function RunRow({
   paused: transcriptPaused = false,
   hold: transcriptHold,
   runRef,
+  dockKey,
+  where: place,
 }: {
+  /** The run's name for the dock (`RunDockContext`) and for its flight there. */
+  dockKey?: string
+  /** `dock`: this is the run drawn on the composer, past the turn that
+      launched it — the same capsule, bottom-anchored and folded until asked. */
+  where?: "dock"
   name: string
   steps: SubagentGroup[]
   plan?: WorkflowGroup["plan"]
@@ -1279,7 +1303,9 @@ function RunRow({
 }) {
   const view = useLayoutOptionsContext()
   const basePhases = phasesOf({ steps: runSteps, plan })
-  const [runView, setRunView] = React.useState<RunView>("browse")
+  /* The board is what the run's closed face opens into: its segments are the
+     board's tiles. The other layouts are a pick away, as before. */
+  const [runView, setRunView] = React.useState<RunView>("board")
   const [tab, setTab] = React.useState<RunTab>("steps")
   const transcriptActive = runSteps.some((step) => step.active)
   const declaredTotal = Math.max(
@@ -1292,7 +1318,7 @@ function RunRow({
   /* Remembered across the row going dormant (`lib/row-open`), keyed by the
      run's first step: a revived card that opened itself while it ran must not
      come back closed because it is no longer running. */
-  const [open, setOpen] = useRowState(
+  const [rowOpen, setRowOpen] = useRowState(
     runSteps[0] && `wf:${runSteps[0].id}`,
     transcriptActive || view.showToolDetails,
     view.showToolDetails
@@ -1301,8 +1327,14 @@ function RunRow({
   React.useEffect(() => {
     if (firstSetting.current === view.showToolDetails) return
     firstSetting.current = view.showToolDetails
-    setOpen(view.showToolDetails)
+    setRowOpen(view.showToolDetails)
   }, [view.showToolDetails])
+  /* On the composer the run is a line until it is asked for: it stands over
+     the transcript's foot, and its place there is to be in reach, not read. */
+  const [dockOpen, setDockOpen] = React.useState(false)
+  const docked = place === "dock"
+  const open = docked ? dockOpen : rowOpen
+  const setOpen = docked ? setDockOpen : setRowOpen
 
   /* The run's own view: what the transcript cannot carry — gates, state,
      artifacts, logs, budgets, and the steps' journal-only states. It *adds to*
@@ -1452,43 +1484,203 @@ function RunRow({
     </>
   )
 
-  return (
-    <Card
-      size="sm"
-      className={cn(
-        "my-2 gap-0 py-0",
-        (tint === "awaiting_approval" || tint === "retrying") && "ring-warning/40",
-        (tint === "sleeping" || tint === "waiting_signal") && "ring-primary/30"
-      )}
-    >
-      <div className="flex min-w-0 flex-col gap-2 p-3">
-        <div className="flex min-w-0 items-start gap-2">
-          <RunHead
-            open={open}
-            onToggle={() => setOpen((v) => !v)}
-            icon={Icon}
-            name={name}
-            badge={badge}
-            caption={caption}
-            active={active}
-            paused={paused}
-            tint={tint}
-          />
-          {hold && (
-            <span className="flex h-7 shrink-0 items-center">
-              <WorkflowHold {...hold} />
-            </span>
-          )}
-        </div>
-        {/* The readings under the title, aligned with it (the mark is 28px and
-            the gap 8px). Beside the title they took its whole line on a phone:
-            the name collapsed to nothing and the badge landed on the count. */}
-        <div className="flex min-h-5 min-w-0 items-center ps-9">{meta}</div>
-        <RunStrip phases={phases} />
-      </div>
+  const systemReducedMotion = useReducedMotion()
+  const reduceMotion = view.calmMotion || !!systemReducedMotion
+  const capRef = React.useRef<HTMLDivElement>(null)
+  const bodyRef = React.useRef<HTMLDivElement>(null)
 
-      {open && <div className="flex min-w-0 flex-col gap-3 border-t p-3">{steps}</div>}
-    </Card>
+  /* ── One capsule, in the transcript or on the composer — never both ──
+     (the prototypes' `runCapsule`). A run that is still going once the turn
+     that launched it is over leaves its row for the composer, where it stays in
+     reach while the thread is read, and comes back when it settles. The thread
+     view says which runs are past their turn (`RunDockContext`) and mounts the
+     docked instance; both instances read the same run, so they agree about when
+     it is live, and whichever stops drawing hands its box to the other as a
+     flight (lib/morph.ts): taken off in the render that drops it, where the DOM
+     still shows it, and landed by the one that mounted. */
+  const dockIds = React.useContext(RunDockContext)
+  const away = !docked && !!runRef && !!dockKey && active && !!dockIds?.has(dockKey)
+  const drawn = docked ? active : !away
+  const flight = runRef && dockKey ? (`run-${dockKey}` as const) : null
+  const wasDrawn = React.useRef(drawn)
+  if (wasDrawn.current !== drawn) {
+    wasDrawn.current = drawn
+    if (!drawn && flight && !reduceMotion) takeoff(flight, capRef.current)
+  }
+  React.useLayoutEffect(() => {
+    if (!drawn || !flight) return
+    land(flight, capRef.current)
+    /* The docked run can also leave by unmounting — the thread saying nothing
+       is in the background any more — which no render of its own precedes. */
+    if (!docked) return
+    const el = capRef.current
+    return () => {
+      if (el?.isConnected) takeoff(flight, el)
+    }
+  }, [drawn, flight, docked])
+  /* Opened, each segment of the closed face flies to the tile of the step it
+     stands for and grows into it; folded, the tiles fly back up into the line. */
+  useMarkMorph(capRef, !open, RUN_FOLD, reduceMotion, { scale: true, max: 40 })
+  /* The frame says the state: parked on a person or a retry, waiting on a
+     clock or a signal, or settled with a failure in it. */
+  const tone = paused
+    ? undefined
+    : tint === "awaiting_approval" || tint === "retrying"
+      ? "warn"
+      : tint
+        ? "wait"
+        : !active && (failedCount > 0 || rest?.status === "failed")
+          ? "failed"
+          : undefined
+  const toggle = () => setOpen((v) => !v)
+
+  if (docked && !drawn) return null
+  if (away) return <RunAnchor name={name} dockKey={dockKey!} />
+
+  const capsule = (
+    <div
+      ref={capRef}
+      data-run=""
+      data-wide=""
+      data-where={place}
+      data-still={docked && reduceMotion ? "" : undefined}
+      data-run-docked={docked ? dockKey : undefined}
+      data-open={open ? "" : undefined}
+      data-live={active && !paused && !tone ? "" : undefined}
+      data-tone={tone}
+      className={cn("run-cap", !docked && "my-2")}
+    >
+      <span aria-hidden data-cap-ground="" />
+      {/* One line where there is room for one: the head, the hold, the
+          readings, the chevron. Below `@panel-sm` the readings wrap under the
+          name, aligned with it (the mark is 20px and the gap 8px) — beside the
+          title they took its whole line on a phone. */}
+      <div
+        data-cap-head=""
+        className={cn(
+          "flex min-w-0 items-center gap-x-2 px-2.5",
+          /* Docked, it is one line whatever the width: the slot it stands in
+             is a line tall, and the readings step aside on a narrow panel. */
+          docked ? "py-1" : "flex-wrap gap-y-0.5 py-1.5 @panel-sm:flex-nowrap"
+        )}
+      >
+        <RunHead
+          open={open}
+          onToggle={toggle}
+          icon={Icon}
+          name={name}
+          badge={badge}
+          caption={caption}
+          active={active}
+          paused={paused}
+          tint={tint}
+          segs={open ? null : <RunSegs phases={phases} />}
+        />
+        {hold && (
+          <span className="flex h-7 shrink-0 items-center">
+            <WorkflowHold {...hold} />
+          </span>
+        )}
+        {/* The head's button is the control; this is its affordance, and a
+            second pointer target at the line's end — the first line's on a
+            narrow panel, where the readings wrap under it. */}
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-hidden
+          onClick={toggle}
+          className="grid h-6 w-4 shrink-0 place-items-center text-muted-foreground/70 hover:text-foreground @panel-sm:order-last"
+        >
+          <ChevronRightIcon className={cn("size-3.5 transition-transform duration-300", open && "rotate-90")} />
+        </button>
+        <div
+          className={cn(
+            "min-h-5 min-w-0 items-center",
+            docked
+              ? "hidden shrink-0 @panel-sm:flex"
+              : "flex basis-full ps-7 @panel-sm:shrink-0 @panel-sm:basis-auto @panel-sm:ps-0"
+          )}
+        >
+          {meta}
+        </div>
+      </div>
+      <div data-cap-body="">
+        <AnimatePresence initial={false}>
+          {open && (
+            <m.div
+              key="run-body"
+              ref={bodyRef}
+              initial={reduceMotion ? false : { height: 0 }}
+              animate={{ height: "auto" }}
+              exit={{ height: 0, transition: reduceMotion ? { duration: 0 } : DISCLOSE_EXIT }}
+              transition={reduceMotion ? { duration: 0 } : RUN_OPEN}
+              /* The body clips while it grows, and a tile on its way in from
+                 the head starts above it: the clip is opened upward for the
+                 flight and dropped once it has landed. */
+              onAnimationStart={() => {
+                if (bodyRef.current)
+                  Object.assign(bodyRef.current.style, {
+                    overflow: "visible",
+                    clipPath: "inset(-48px -12px 0px -12px)",
+                  })
+              }}
+              onAnimationComplete={(definition) => {
+                if (!finishedOpening(definition) || !bodyRef.current) return
+                bodyRef.current.style.clipPath = ""
+                /* Docked, the board is capped to the room over the composer
+                   and scrolls inside it — once the tiles have landed, because
+                   a scroller clips what flies in over its top edge. */
+                if (docked) bodyRef.current.style.overflow = "hidden auto"
+              }}
+              className={cn("overflow-hidden", docked && "max-h-[min(60dvh,30rem)] overscroll-contain")}
+            >
+              <div className="flex min-w-0 flex-col gap-3 border-t pt-3 pb-1.5">{steps}</div>
+            </m.div>
+          )}
+        </AnimatePresence>
+      </div>
+    </div>
+  )
+  /* The docked capsule's slot is a line tall and the capsule is anchored to
+     its foot, so opening it grows upward over the transcript and the height
+     the composer reserves (`--composer-dock-h`) never moves with it. The last
+     slot tucks onto the composer's own top padding. An open one stands over
+     its neighbours by its own `z-index` (index.css). */
+  return docked ? (
+    <div className="pointer-events-auto relative h-9 last:-mb-1">{capsule}</div>
+  ) : (
+    capsule
+  )
+}
+
+/** Which runs are past the turn that launched them while the thread still has
+    work in the background — the thread view's reading (`thread-view.tsx`), by
+    `WorkflowGroup` id. A run in it that is still live is drawn on the composer
+    and leaves this line in its row. Absent (a helper transcript, the
+    inspector), every run stays where it is. */
+export const RunDockContext = React.createContext<ReadonlySet<string> | null>(null)
+
+/** Where a docked run was: one line saying where it went, which takes the
+    reader's focus there. */
+function RunAnchor({ name, dockKey }: { name: string; dockKey: string }) {
+  const find = (event: React.MouseEvent<HTMLButtonElement>) => {
+    const dock = event.currentTarget
+      .closest("[data-morph-scope]")
+      ?.querySelector<HTMLElement>(`[data-run-docked="${CSS.escape(dockKey)}"]`)
+    dock?.querySelector<HTMLElement>("button[aria-expanded]")?.focus()
+    pulse(dock)
+  }
+  return (
+    <button
+      type="button"
+      onClick={find}
+      className="my-2 flex w-full min-w-0 items-center gap-2 rounded-[10px] border border-dashed px-2.5 py-1.5 text-start text-xs leading-5 text-muted-foreground outline-none transition-colors hover:bg-foreground/[0.03] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+    >
+      <ArrowDownIcon aria-hidden className="size-3.5 shrink-0" />
+      <span className="min-w-0 truncate">
+        <span className="font-medium text-foreground">{name}</span> is on the composer while it works past this turn
+      </span>
+    </button>
   )
 }
 
@@ -1497,10 +1689,13 @@ export const WorkflowRun = React.memo(function WorkflowRun({
   group,
   showTimestamps,
   stepRow,
+  where,
 }: {
   group: WorkflowGroup
   showTimestamps?: boolean
   stepRow: StepRowComponent
+  /** Drawn on the composer rather than in its row (`RunRow`). */
+  where?: "dock"
 }) {
   const hold = holdOf(group)
   /* Paused is read off the steps even once the toggle is gone, for the badge. */
@@ -1523,6 +1718,8 @@ export const WorkflowRun = React.memo(function WorkflowRun({
       paused={paused}
       hold={hold}
       runRef={runRef}
+      dockKey={group.id}
+      where={where}
     />
   )
 })

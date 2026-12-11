@@ -296,7 +296,9 @@ function BrowserSurface({
       const { width, height } = sizeRef.current
       if (width < 1 || height < 1) return
       if (!force && agentOwnsRef.current) return
-      send({ type: "viewport", width: Math.round(width), height: Math.round(height), dpr: window.devicePixelRatio || 1 })
+      // `force` is Reset: the size is taken even when it is the one already on
+      // the tab, which is how an agent's size is given back.
+      send({ type: "viewport", width: Math.round(width), height: Math.round(height), dpr: window.devicePixelRatio || 1, force })
     },
     [send]
   )

@@ -1,0 +1,236 @@
+<!doctype html>
+<!-- T4 — Island. Everything live is one surface over the composer; the transcript keeps the conversation and receipts. -->
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/logo.svg" type="image/svg+xml" />
+<title>T4 — Island</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="./transcript.css" />
+<link rel="stylesheet" href="./stage.css" />
+<link rel="stylesheet" href="./thread.css" />
+<link rel="stylesheet" href="./kit-rows.css" />
+<link rel="stylesheet" href="./kit-composer.css" />
+<link rel="stylesheet" href="./kit-chrome.css" />
+<style>
+  /* The transcript is the conversation. Work leaves a receipt, one line, where
+     it happened; what is live is drawn once, on the island. */
+  .rcpts { display: grid; gap: 1px; margin: 4px 0 6px; }
+  .rc { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 26px; font-size: 12px; color: var(--muted-foreground); }
+  .rc[data-ui] { cursor: pointer; border-radius: 6px; margin: 0 -6px; padding: 0 6px; }
+  .rc[data-ui]:hover { background: var(--hover); }
+  .rc .kind { flex: 0 0 62px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+  .rc .t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--foreground); font-weight: 500; }
+  .rc .tail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rc-body { display: grid; gap: 8px; margin: 2px 0 8px 70px; padding: 9px 11px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border-60); }
+  .rc-body.tight { gap: 2px; padding: 5px 8px; }
+  .rc-ev { display: grid; gap: 6px; min-width: 0; padding: 1px 4px; border-radius: 7px; background: var(--surface); }
+  .rc-ev > *, .isl-pad > *, .it-body > * { min-width: 0; }
+  .rc-ev .click { cursor: pointer; }
+  /* Settled, the island lands here: the run's receipt is where it comes to rest. */
+  .rc-run { display: grid; gap: 8px; margin: 6px 0 8px; padding: 9px 11px; border-radius: 12px; background: var(--surface); border: 1px solid color-mix(in oklab, var(--s) 34%, var(--border)); }
+  .rc-run .top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .rc-run .name { font-size: 13px; font-weight: 600; }
+  .rc-run .tail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted-foreground); }
+
+  /* The island: always dark, in either theme, so it reads as one object over
+     the page and not as another card in it. */
+  .isl-wrap { display: flex; justify-content: center; margin-bottom: 8px; }
+  .isl {
+    --foreground: oklch(0.985 0 0); --muted-foreground: oklch(0.74 0 0); --border: oklch(1 0 0 / 15%); --border-60: oklch(1 0 0 / 11%);
+    --hover: oklch(1 0 0 / 9%); --primary: oklch(0.94 0 0); --primary-foreground: oklch(0.17 0 0); --muted: oklch(0.3 0 0);
+    --surface-2: oklch(0.27 0 0); --card: oklch(0.17 0 0); --s-done: oklch(0.8 0 0); --s-pending: oklch(0.5 0 0);
+    --step-think: oklch(0.746 0.16 232.661); --step-command: oklch(0.705 0.015 286.067); --step-tool: oklch(0.702 0.183 293.541);
+    display: grid; min-width: 0; max-width: 100%; overflow: hidden; color: var(--foreground); background: oklch(0.17 0 0);
+    border-radius: 19px; box-shadow: 0 0 0 1px oklch(1 0 0 / 13%), 0 12px 36px rgba(0, 0, 0, 0.42);
+  }
+  .isl[data-mode="card"] { width: min(100%, 560px); border-radius: 18px; }
+  .isl[data-mode="alert"] { width: min(100%, 500px); box-shadow: 0 0 0 1px color-mix(in oklab, var(--amber) 55%, transparent), 0 12px 36px rgba(0, 0, 0, 0.42); }
+  .isl[data-mode="open"] { width: 100%; border-radius: 18px; }
+  .isl-head { display: flex; align-items: center; gap: 8px; min-width: 0; height: 38px; padding: 0 12px 0 10px; cursor: pointer; }
+  .isl-head:hover { background: var(--hover); }
+  .isl-marks { display: flex; align-items: center; gap: 3px; flex: 0 0 auto; }
+  .isl-marks .ax-mark { width: 20px; height: 20px; border-radius: 50%; background: oklch(0.27 0 0); }
+  .isl-marks .orb, .it-head .orb { display: block; width: 14px; height: 14px; border-radius: 5px; background: linear-gradient(140deg, var(--violet), var(--blue)); }
+  .isl-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; }
+  .isl-sub { flex: 0 1 240px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted-foreground); }
+  .isl[data-mode="open"] .isl-sub, .isl[data-mode="card"] .isl-sub { flex: 1 1 0; }
+  .isl-head .chev { color: var(--muted-foreground); transform: rotate(-90deg); transition: transform 200ms var(--ease); }
+  .isl[data-mode="open"] .isl-head .chev { transform: rotate(90deg); }
+  .isl-pad { display: grid; padding: 0 12px 11px; }
+  .isl .th-perm .q, .isl .ax-gate .q { color: color-mix(in oklab, var(--amber) 80%, white); }
+  .isl .th-thought { color: oklch(0.86 0 0); }
+  .isl-body { display: grid; gap: 2px; padding: 0 8px 10px; }
+  .it { display: grid; border-radius: 11px; overflow: hidden; }
+  .it[data-sel="true"] { background: oklch(0.225 0 0); }
+  .it-head { display: flex; align-items: center; gap: 8px; min-width: 0; height: 32px; padding: 0 9px; cursor: pointer; border-radius: 9px; }
+  .it:not([data-sel="true"]) .it-head:hover { background: var(--hover); }
+  .it-head .t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; }
+  .it-head .tail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted-foreground); }
+  .it-body { display: grid; gap: 9px; padding: 2px 10px 10px; }
+  .it-foot { display: flex; align-items: center; gap: 6px; }
+
+  /* The run's track: a stop per phase, the one in hand opened into its steps. */
+  .trk { display: flex; align-items: stretch; gap: 5px; min-width: 0; }
+  .stop { display: grid; align-content: start; gap: 5px; min-width: 0; flex: 0 0 auto; padding: 6px 8px; border-radius: 9px; cursor: pointer; background: oklch(0.27 0 0); border: 1px solid color-mix(in oklab, var(--s) 34%, transparent); }
+  .stop[data-on="true"] { flex: 1 1 0; cursor: default; }
+  .stop-h { display: flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-foreground); white-space: nowrap; }
+  .stop-h i { width: 6px; height: 6px; border-radius: 50%; background: var(--s); }
+  .stop .ax-segs .ax-seg { width: 10px; }
+  .sr { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 1px 7px; min-width: 0; padding: 4px 7px; border-radius: 7px; background: oklch(0.2 0 0); }
+  .sr .n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; }
+  .sr .ax-now { grid-column: 2 / -1; color: var(--muted-foreground); }
+  .sr .ax-gate { grid-column: 1 / -1; margin-top: 3px; }
+  @container panel (max-width: 700px) { .isl-sub { display: none; } .stop:not([data-on="true"]) .stop-h span { display: none; } .rc-body { margin-left: 0; } }
+</style>
+</head>
+<body>
+<div class="app"><aside class="sidebar" data-sidebar></aside><main class="main"><div data-tabs></div><div class="panel"><div class="tv"><div class="tv-scroll"><div class="col" data-flow></div></div><div data-dock></div></div></div></main></div>
+<script src="./shared-transcript.js"></script><script src="./shared-stage.js"></script><script src="./shared-thread.js"></script><script src="./kit-rows.js"></script><script src="./kit-composer.js"></script><script src="./kit-chrome.js"></script>
+<script>
+  TH.page("Journal compaction")
+  const tone = (run) => (run.status === "completed" ? "done" : run.status)
+  const over = (e) => e.state !== "running" && e.state !== "awaiting"
+  /* A worker still out lives on the island, and so does its mark; back, the
+     mark flies home to the receipt. One name, drawn in one place at a time. */
+  const markOf = (id, st, h) => `<span style="display:grid;${h.vt("im-" + id)}">${h.mark(st)}</span>`
+
+  /* ── Receipts: what the transcript keeps ── */
+  const workReceipt = (blk, h) => {
+    const done = blk.events.filter(over)
+    if (!done.length) return ""
+    const open = h.ui("w-" + blk.id, "") === "1"
+    const sel = h.ui("ev", "")
+    return `
+      <div class="rcpts">
+        <div class="rc" data-ui="w-${blk.id}=${open ? "" : "1"}"><span class="kind">Work</span>${open ? "" : h.chips(done)}<span class="tail">${open ? done.length + " steps" : h.summary(done)}</span></div>
+        ${open ? `<div class="rc-body tight">${done.map((e) => `
+          <div class="rc-ev" style="${h.vt("ev-" + e.id, "morph")}">
+            <div ${h.hasBody(e) ? `class="click" data-ui="ev=${sel === e.id ? "" : e.id}"` : ""}>${h.step(e)}</div>
+            ${sel === e.id && h.hasBody(e) ? h.body(e) : ""}
+          </div>`).join("")}</div>` : ""}
+      </div>`
+  }
+
+  const workerReceipts = (s, h) => {
+    const open = h.ui("open", "")
+    return `<div class="rcpts">${s.agents.map((a) => {
+      const live = a.state === "running"
+      const on = !live && open === a.id
+      return `
+        <div class="rc" ${live ? "" : `data-ui="open=${on ? "" : a.id}"`}>
+          <span class="kind">${a.ask ? "Ask" : "Subagent"}</span>
+          ${live ? "" : markOf(a.id, a.state, h)}<span class="t">${a.title}</span>${h.ask(a)}
+          <span class="tail">${live ? "out, on the island" : a.clock + " · " + a.tokens + " tokens"}</span>
+        </div>
+        ${on ? `<div class="rc-body"><div><span class="ax-lab">Report</span><p class="ax-text">${h.md(a.report)}</p></div><div><span class="ax-lab">Did</span>${h.acts(a.acts, false)}</div></div>` : ""}`
+    }).join("")}</div>`
+  }
+
+  /* Settled, the island itself becomes the run's receipt in the transcript. */
+  const runReceipt = (s, h) => {
+    const run = s.run
+    if (!run.settled) return `<div class="rcpts"><div class="rc"><span class="kind">Workflow</span><span class="t">${run.name}</span><span class="tail">launched, on the island</span></div></div>`
+    return `
+      <div class="rc-run" data-s="${tone(run)}" style="${h.vt("island", "morph lift")}">
+        <div class="top">${markOf("run", tone(run), h)}<span class="name">${run.name}</span>${h.badge(tone(run), run.word)}${h.segs(run, true)}<span class="tail">${h.esc(run.headline)}</span><button class="ax-btn">${TH.I.open}Open run</button></div>
+        ${h.budgets(run)}
+      </div>`
+  }
+
+  /* ── The island ── */
+  const runBody = (s, h) => {
+    const run = s.run
+    const picked = h.ui("phase", run.current.id)
+    return `
+      <div class="trk">${run.phases.map((p) => {
+        const on = p.id === picked
+        return `
+          <div class="stop" data-on="${on}" data-s="${p.state}" ${on ? "" : `data-ui="phase=${p.id}"`}>
+            <div class="stop-h"><i></i><span>${p.name}</span></div>
+            ${on ? p.steps.map((x) => `
+              <div class="sr" data-s="${x.state}" style="${h.vt("step-" + x.id, "morph")}">
+                ${h.mark(x.state)}<span class="n">${x.name}</span><span class="ax-clock">${x.clock}</span>
+                ${x.now ? `<span class="ax-now${x.state === "running" ? " shimmer" : ""}">${h.esc(x.now)}</span>` : ""}
+                ${x.gate ? h.gate(x.gate) : ""}
+              </div>`).join("")
+            : `<span class="ax-segs">${p.steps.map((x) => `<i class="ax-seg" data-s="${x.state}" style="${h.vt("step-" + x.id, "morph")}"></i>`).join("")}</span>`}
+          </div>`
+      }).join("")}</div>
+      ${h.budgets(run)}
+      <div class="it-foot"><span class="ax-dim" style="font-size:11px">${s.background ? "Working past the turn that launched it" : "Launched by this turn"}</span><span class="spacer"></span><button class="ax-btn quiet" data-act="pause">${s.paused ? TH.I.play + "Resume" : TH.I.pause + "Pause"}</button><button class="ax-btn quiet">${TH.I.stop}Stop</button><button class="ax-btn">${TH.I.open}Open run</button></div>`
+  }
+
+  const island = (s, h) => {
+    const t = s.tail ? null : s.live
+    const run = s.run && !s.run.settled ? s.run : null
+    const out = s.agents.filter((a) => a.state === "running")
+    if (!t && !run && !out.length) return ""
+    const cur = t ? t.cur : null
+    /* It sizes itself to what it has to say: a pill while things are working,
+       a card when the step in hand has something to show, an alert when a
+       person is wanted, the whole panel when asked. */
+    const needs = (cur && cur.state === "awaiting") || (run && run.gate)
+    const mode = h.ui("isl", needs ? "alert" : cur && h.hasBody(cur) ? "card" : "pill")
+    /* The turn's own mark is the step in hand: done, it flies to its receipt. */
+    const turnMark = cur ? h.kind(cur, true) : `<span class="orb" style="${h.vt("im-turn")}"></span>`
+    const things = (t ? [{ id: "turn", t }] : []).concat(out.map((a) => ({ id: a.id, s: a.state, a })), run ? [{ id: "run", s: tone(run), run }] : [])
+    const lead = run ? "run" : out.length ? "workers" : "turn"
+    const title = lead === "run" ? run.name : lead === "workers" ? (out.length === 1 ? out[0].title : `${out.length} workers out`) : cur ? h.label(cur) : t.now
+    const sub = lead === "run" ? run.headline : lead === "workers" ? out.map((a) => a.now).join(" · ") : cur && cur.state === "awaiting" ? "" : t.plan ? `Plan ${h.planCount(t)}` : ""
+    const sel = h.ui("sel", things[things.length - 1].id)
+    const open = mode === "open"
+    const head = `
+      <div class="isl-head" data-ui="isl=${open ? "pill" : "open"}" role="button" aria-expanded="${open}">
+        ${open ? "" : `<span class="isl-marks">${things.map((x) => (x.id === "turn" ? turnMark : markOf(x.id, x.s, h))).join("")}</span>`}
+        <span class="isl-title${!open && lead === "turn" && mode === "pill" ? " shimmer" : ""}">${open ? `${things.length} live${needs ? ", 1 needs you" : ""}` : h.esc(title)}</span>
+        ${open || !run ? "" : h.badge(tone(run), run.word)}
+        ${open || !run ? "" : h.segs(run, true)}
+        <span class="isl-sub${mode === "pill" && lead !== "turn" && !s.paused ? " shimmer" : ""}">${open ? "Everything this thread has going" : mode === "alert" ? "" : h.esc(sub)}</span>
+        <span class="ax-clock">${lead === "run" ? run.clock : t ? t.clock : ""}</span>${TH.I.chev}
+      </div>`
+    const body =
+      mode === "alert" ? `<div class="isl-pad">${cur && cur.state === "awaiting" ? h.perm(cur) : h.gate(run.gate)}</div>`
+      : mode === "card" && cur && h.hasBody(cur) ? `<div class="isl-pad">${h.body(cur)}</div>`
+      : !open ? ""
+      : `<div class="isl-body">${things.map((x) => {
+          const on = x.id === sel
+          const a = x.a
+          const label = x.t ? (cur ? h.label(cur) : x.t.now) : a ? a.title : x.run.name
+          const tail = x.t ? (x.t.plan ? `Plan ${h.planCount(x.t)}` : "This turn") : a ? a.now : x.run.headline
+          return `
+            <div class="it" data-sel="${on}" data-s="${x.s || "running"}">
+              <div class="it-head" data-ui="sel=${x.id}">
+                ${x.t ? turnMark : markOf(x.id, x.s, h)}<span class="t">${h.esc(label)}</span>${a ? h.ask(a) : x.run ? h.badge(x.s, x.run.word) : ""}
+                <span class="tail${on ? "" : " shimmer"}">${h.esc(tail)}</span>
+                <span class="ax-clock">${x.t ? x.t.clock : a ? a.clock : x.run.done + "/" + x.run.total + " · " + x.run.clock}</span>
+              </div>
+              ${!on ? "" : `<div class="it-body">${
+                x.t ? `${cur && h.hasBody(cur) ? h.body(cur) : ""}${x.t.plan ? h.plan(x.t) : `<p class="ax-text ax-dim">Nothing to show yet.</p>`}`
+                : a ? `<p class="ax-text ax-dim">${h.md(a.brief)}</p>${h.acts(a.acts, true)}<div class="it-foot"><span class="spacer"></span><button class="ax-btn quiet">${TH.I.stop}Stop</button><button class="ax-btn">${TH.I.open}Open thread</button></div>`
+                : runBody(s, h)}</div>`}
+            </div>`
+        }).join("")}</div>`
+    /* A later turn's island is a new object: the one that carried the run has
+       already landed in the transcript as its receipt. */
+    const name = t && s.run && s.run.settled ? "island-" + t.id : "island"
+    return `<div class="isl-wrap"><div class="isl" data-mode="${mode}" style="${h.vt(name, "morph lift")}">${head}${body}</div></div>`
+  }
+
+  TH.mount({
+    title: "T4 Island",
+    caption: "one live surface over the composer: a pill while things work, a card for a thought, a diff or a command's output, an alert when it needs you; done, each mark flies home to its receipt",
+    keep: ["open"],
+    /* A panel is the island, grown out of the composer. */
+    panels: "sheet",
+    flow: (s, h) => h.thread(s, {
+      work: (blk) => workReceipt(blk, h),
+      workers: () => workerReceipts(s, h),
+      run: () => runReceipt(s, h),
+    }),
+    above: island,
+  })
+</script>
+</body>
+</html>

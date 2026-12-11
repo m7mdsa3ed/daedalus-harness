@@ -368,7 +368,7 @@ export function createCore(deps: CoreDeps) {
     }
     const rows = stampSessions(
       server.id,
-      dedupeById([...page.sessions, ...page.trashed, ...page.pinned, ...(page.hidden ?? []), ...(page.children ?? [])])
+      dedupeById([...page.sessions, ...page.trashed, ...page.pinned, ...(page.hidden ?? []), ...(page.closed ?? []), ...(page.children ?? [])])
     )
     dispatch({
       type: "batch",

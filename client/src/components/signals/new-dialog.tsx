@@ -10,6 +10,7 @@ import {
   BookOpenIcon,
   BotIcon,
   BugIcon,
+  CalendarDaysIcon,
   ClockIcon,
   FileIcon,
   FlaskConicalIcon,
@@ -51,6 +52,7 @@ const ICONS: Record<string, LucideIcon> = {
   "bug-triage": BugIcon,
   "inbox-reply": InboxIcon,
   "daily-standup": ClockIcon,
+  "weekly-planner": CalendarDaysIcon,
   "test-on-push": FlaskConicalIcon,
   "release-notes": ScrollTextIcon,
   "dependency-audit": PackageIcon,
@@ -72,6 +74,7 @@ const CATEGORIES: Array<{ id: SignalTemplateCategory | "all"; label: string }> =
   { id: "board", label: "Board" },
   { id: "ops", label: "Ops" },
   { id: "inbox", label: "Inbox" },
+  { id: "personal", label: "Personal" },
 ]
 
 const TRIGGER_LABEL: Record<string, string> = { manual: "Started by hand", webhook: "Webhook", event: "On an event", schedule: "On a schedule", poll: "Polls a source" }

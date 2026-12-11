@@ -1,0 +1,294 @@
+<!doctype html>
+<!-- T11 - Mosaic. A turn's work is a bento grid under its ask; size is attention. -->
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/logo.svg" type="image/svg+xml" />
+<title>T11 Mosaic</title>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="./transcript.css" />
+<link rel="stylesheet" href="./stage.css" />
+<link rel="stylesheet" href="./thread.css" />
+<link rel="stylesheet" href="./kit-rows.css" />
+<link rel="stylesheet" href="./kit-composer.css" />
+<link rel="stylesheet" href="./kit-chrome.css" />
+<style>
+  /* A turn's work is a mosaic under its ask: one tile per thing (each step, the
+     plan, each worker, the run). The tile in hand is large and shows what it
+     holds; live tiles that are not in hand are wide; settled tiles are small,
+     a mark and a word. The grid packs densely, so a tile changing size makes
+     the rest re-pack around it, and every tile is named, so they glide. */
+  .mz-wrap { display: grid; gap: 6px; min-width: 0; margin: 4px 0 10px; }
+  .mz-grid {
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-rows: minmax(44px, auto);
+    grid-auto-flow: row dense; gap: 6px; min-width: 0;
+  }
+  .mz-tile {
+    position: relative; display: flex; align-items: center; gap: 7px; min-width: 0; padding: 0 10px; overflow: hidden;
+    border-radius: 12px; background: var(--surface);
+    border: 1px solid color-mix(in oklab, var(--s) 26%, var(--border));
+  }
+  .mz-tile > * { min-width: 0; }
+  .mz-tile[data-ui] { cursor: pointer; }
+  .mz-tile[data-ui]:hover { background: var(--surface-2); }
+  .mz-tile:focus-visible, .mz-m:focus-visible { outline: 2px solid var(--foreground); outline-offset: 1px; }
+  .mz-S { grid-column: span 1; }
+  .mz-M { grid-column: span 2; }
+  .mz-L {
+    grid-column: span 4; grid-row: span var(--rows, 2);
+    flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 8px; padding: 8px 12px 12px;
+    border-color: color-mix(in oklab, var(--s) 50%, var(--border));
+  }
+  .mz-L:only-child { grid-column: 1 / -1; grid-row: auto; }
+  /* The tile in hand leads the grid; everything else packs around it. */
+  .mz-hand { order: -1; }
+  .mz-L[data-s="running"], .mz-L[data-s="awaiting"], .mz-L[data-s="retrying"],
+  .mz-dock[data-s="running"], .mz-dock[data-s="awaiting"] { animation: mz-glow 2.4s ease-in-out infinite; }
+  @keyframes mz-glow { 50% { box-shadow: 0 0 0 3px color-mix(in oklab, var(--s) 18%, transparent); } }
+  body[data-paused] .mz-L, body[data-paused] .mz-dock { animation-play-state: paused; }
+
+  .mz-lbl { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted-foreground); }
+  .mz-M .mz-lbl { color: var(--foreground); font-weight: 500; flex: 0 1 auto; }
+  .mz-now { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px ui-monospace, Menlo, monospace; color: var(--muted-foreground); }
+  .mz-M > .th-step { flex: 1 1 auto; }
+  .mz-ic { display: grid; place-items: center; width: 18px; height: 18px; flex: 0 0 auto; color: var(--muted-foreground); }
+  .mz-ic svg { width: 13px; height: 13px; }
+  .mz-cnt { flex: 0 0 auto; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+  .mz-anchor { border: 1px dashed var(--border); color: var(--muted-foreground); }
+  .mz-anchor svg { width: 13px; height: 13px; flex: 0 0 auto; }
+
+  /* Inside a large tile, and the docked run. */
+  .mz-head { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; }
+  .mz-head > * { min-width: 0; }
+  .mz-head > .th-step { flex: 1 1 auto; }
+  .mz-name { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; }
+  .mz-hl { flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted-foreground); }
+  .mz-body { display: grid; gap: 8px; min-width: 0; }
+  .mz-foot { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11px; color: var(--muted-foreground); }
+  .mz-foot > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mz-wrap .ax-btn, .mz-dock .ax-btn { min-height: 28px; }
+  .mz-live { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 22px; font-size: 12px; }
+  .mz-live .t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* The run, grown: its phases, a step tile each. A segment of the run's
+     shape and the step it stands for carry one name. */
+  .mz-board { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; min-width: 0; }
+  .mz-L:only-child .mz-board, .mz-dock .mz-board { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .mz-phase { display: grid; align-content: start; gap: 4px; min-width: 0; padding: 6px; border-radius: 10px; background: var(--card); }
+  .mz-ph { display: flex; align-items: center; gap: 6px; padding: 0 2px 2px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-foreground); }
+  .mz-ph span { margin-left: auto; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+  .mz-step {
+    display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 2px 6px; min-width: 0; min-height: 28px;
+    padding: 4px 7px; border-radius: 8px; background: var(--surface-2);
+    border: 1px solid color-mix(in oklab, var(--s) 30%, transparent);
+  }
+  .mz-step .n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; }
+  .mz-step .ax-now { grid-column: 2 / -1; color: var(--muted-foreground); }
+  .mz-step[data-s="pending"] { border-style: dashed; border-color: var(--border); color: var(--muted-foreground); }
+
+  /* Settled, the whole mosaic is one strip of marks above the answer. */
+  .mz-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; margin: 2px 0 8px; }
+  .mz-m {
+    display: grid; place-items: center; width: 28px; height: 28px; flex: 0 0 auto; border-radius: 8px; cursor: pointer;
+    background: var(--surface); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--s) 30%, var(--border));
+  }
+  .mz-m:hover { background: var(--surface-2); }
+  .mz-m[data-kind="run"] { display: inline-flex; gap: 6px; width: auto; padding: 0 8px; }
+  .mz-m.mz-anchor { cursor: default; box-shadow: none; }
+  .mz-m .mz-ic { width: 16px; height: 16px; }
+  .mz-sum { flex: 1 1 140px; min-width: 0; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted-foreground); }
+  .mz-bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .mz-bar .mz-sum { margin-left: 0; }
+
+  /* The turn ended and the run did not: its tile docks on the composer. */
+  .mz-dock {
+    display: grid; gap: 8px; min-width: 0; margin: 0 0 8px; padding: 8px 12px; border-radius: 14px;
+    background: var(--surface); border: 1px solid color-mix(in oklab, var(--s) 45%, var(--border));
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16);
+  }
+  .mz-dock > * { min-width: 0; }
+
+  @container panel (max-width: 700px) {
+    .mz-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .mz-L, .mz-M { grid-column: 1 / -1; }
+    .mz-L { grid-row: auto; }
+    .mz-L:only-child .mz-board, .mz-dock .mz-board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .mz-hl, .mz-dock .ax-badge { display: none; }
+    .mz-head { flex-wrap: wrap; }
+  }
+  @container panel (max-width: 460px) {
+    .mz-board, .mz-L:only-child .mz-board, .mz-dock .mz-board { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (prefers-reduced-motion: reduce) { .mz-L, .mz-dock { animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="app"><aside class="sidebar" data-sidebar></aside><main class="main"><div data-tabs></div><div class="panel"><div class="tv"><div class="tv-scroll"><div class="col" data-flow></div></div><div data-dock></div></div></div></main></div>
+<script src="./shared-transcript.js"></script><script src="./shared-stage.js"></script><script src="./shared-thread.js"></script><script src="./kit-rows.js"></script><script src="./kit-composer.js"></script><script src="./kit-chrome.js"></script>
+<script>
+  TH.page("Journal compaction")
+  const I = TH.I
+  const tone = (st) => (st === "completed" ? "done" : st)
+  const isLive = (st) => st === "running" || st === "awaiting" || st === "retrying"
+
+  /* -- The tiles of a turn: one per thing, named once -- */
+  const tilesOf = (t, s, h) => {
+    const out = []
+    t.blocks.forEach((b) => {
+      if (b.type === "work") b.events.forEach((e) => out.push({ id: e.id, kind: "step", ev: e, name: "ev-" + e.id, st: e.state, rich: h.hasBody(e), live: isLive(e.state) }))
+      else if (b.type === "workers") s.agents.forEach((a) => out.push({ id: "w-" + a.id, kind: "worker", a, name: "mz-w-" + a.id, st: a.state, rich: true, live: a.state === "running" }))
+      else if (b.type === "run" && s.run) out.push({ id: "run", kind: "run", run: s.run, name: "mz-run", st: tone(s.run.status), rich: true, live: !s.run.settled, docked: s.background })
+    })
+    if (t.plan) {
+      const active = t.plan.find((td) => td.active)
+      const at = out.findIndex((x) => x.kind !== "step")
+      out.splice(at < 0 ? out.length : at, 0, { id: "plan", kind: "plan", name: "mz-plan-" + t.id, st: t.live && active ? "running" : "done", rich: true, live: !!(t.live && active), active })
+    }
+    return out
+  }
+
+  /* What a live turn has in hand when the reader has not picked anything. */
+  const handOf = (t, tiles) => {
+    if (!t.live) return ""
+    if (t.cur) return t.cur.id
+    const run = tiles.find((x) => x.kind === "run" && x.live && !x.docked)
+    if (run) return run.id
+    const w = tiles.find((x) => x.kind === "worker" && x.live)
+    return w ? w.id : ""
+  }
+
+  const fullLabel = (x, t, h) =>
+    x.kind === "step" ? h.label(x.ev) : x.kind === "worker" ? x.a.title : x.kind === "run" ? `${x.run.name}, ${x.run.done}/${x.run.total} steps` : `Plan ${h.planCount(t)}`
+  const shortLabel = (x, t, h) =>
+    x.kind === "step" ? (x.ev.t === "thought" ? h.label(x.ev) : x.ev.target) : x.kind === "worker" ? x.a.title : x.kind === "run" ? x.run.name : `Plan ${h.planCount(t)}`
+  const glyph = (x, h) =>
+    x.kind === "step" ? h.kind(x.ev) : x.kind === "plan" ? `<span class="mz-ic">${I.list}</span>` : h.mark(x.st)
+  const pause = (s, run) =>
+    run.settled ? "" : `<button class="ax-btn quiet" data-act="pause">${s.paused ? I.play + "Resume" : I.pause + "Pause"}</button>`
+
+  /* -- The run, grown -- */
+  const board = (run, h) => `
+    <div class="mz-board">${run.phases.map((p) => `
+      <div class="mz-phase" data-s="${p.state}">
+        <div class="mz-ph">${p.name}<span>${p.done}/${p.steps.length}</span></div>
+        ${p.steps.map((x) => `<div class="mz-step" data-s="${x.state}" style="${h.vt("step-" + x.id, "morph")}">${h.mark(x.state)}<span class="n">${h.esc(x.name)}</span><span class="ax-clock">${x.clock}</span>${x.now ? `<span class="ax-now${x.state === "running" ? " shimmer" : ""}">${h.esc(x.now)}</span>` : ""}</div>`).join("")}
+      </div>`).join("")}
+    </div>`
+  const runHead = (run, h, extra) =>
+    `<div class="mz-head">${h.mark(tone(run.status))}<b class="mz-name">${run.name}</b>${h.badge(tone(run.status), run.word)}<span class="mz-hl">${h.esc(run.headline)}</span><span class="ax-clock">${run.done}/${run.total}, ${run.clock}</span>${extra || ""}</div>`
+
+  /* -- One tile, at the size the turn's attention gives it -- */
+  const tile = (x, size, ctx, h) => {
+    const { t, s, key, shrink, rows } = ctx
+    if (x.docked) return `<div class="mz-tile mz-S mz-anchor" title="${x.run.name} is docked on the composer">${I.down}<span class="mz-lbl">On the composer</span></div>`
+    const hand = x.id === ctx.focus ? " mz-hand" : ""
+    const name = h.vt(x.name, x.kind === "run" ? "morph lift" : "morph")
+    const pick = `data-ui="${key}=${x.id}" role="button" tabindex="0"`
+    if (size === "S") return `<div class="mz-tile mz-S" data-s="${x.st}" ${pick} title="${h.esc(fullLabel(x, t, h))}" style="${name}">${glyph(x, h)}<span class="mz-lbl">${h.esc(shortLabel(x, t, h))}</span></div>`
+    if (size === "M") {
+      const grow = x.rich && !hand ? pick : ""
+      const inner =
+        x.kind === "step" ? h.step(x.ev)
+        : x.kind === "worker" ? `${h.mark(x.st)}<span class="mz-lbl">${h.esc(x.a.title)}</span>${x.a.now ? `<span class="mz-now shimmer">${h.esc(x.a.now)}</span>` : h.ask(x.a)}`
+        : x.kind === "run" ? `${h.mark(x.st)}${h.segs(x.run, true)}<span class="mz-now">${h.esc(x.run.headline)}</span>`
+        : `${glyph(x, h)}<span class="mz-lbl">Plan ${h.planCount(t)}</span>${x.active ? `<span class="mz-now">${h.esc(x.active.text)}</span>` : ""}`
+      return `<div class="mz-tile mz-M${hand}" data-s="${x.st}" ${grow} title="${h.esc(fullLabel(x, t, h))}" style="${name}">${inner}</div>`
+    }
+    const back = shrink && x.id !== ctx.hand ? `<button class="ax-btn quiet" data-ui="${key}=" title="Back to what the turn has in hand">Shrink</button>` : ""
+    let inner = ""
+    if (x.kind === "step") inner = `<div class="mz-head">${h.step(x.ev)}${back}</div>${h.hasBody(x.ev) ? `<div class="mz-body">${h.body(x.ev)}</div>` : ""}`
+    else if (x.kind === "worker") {
+      const a = x.a
+      const live = a.state === "running"
+      inner = `
+        <div class="mz-head">${h.mark(a.state)}<b class="mz-name">${h.esc(a.title)}</b>${h.ask(a)}<span class="mz-hl"></span><span class="ax-clock">${a.clock}</span>${back}</div>
+        <p class="ax-text ax-dim">${h.md(a.brief)}</p>
+        <div><span class="ax-lab">${live ? "Doing" : "Did"}</span>${h.acts(a.acts, live)}</div>
+        ${live ? "" : `<div><span class="ax-lab">Report</span><p class="ax-text">${h.md(a.report)}</p></div>`}
+        <div class="mz-foot"><span>${h.esc(a.kind)}, ${a.tokens} tokens</span><span class="spacer"></span><button class="ax-btn">${I.open}Open thread</button></div>`
+    } else if (x.kind === "run") {
+      const run = x.run
+      inner = `
+        ${runHead(run, h, back)}
+        ${run.gate ? h.gate(run.gate) : ""}
+        ${board(run, h)}
+        ${h.budgets(run)}
+        <div class="mz-foot"><span>${run.settled ? "Run settled" : "Launched by this turn"}</span><span class="spacer"></span>${pause(s, run)}<button class="ax-btn">${I.open}Open run</button></div>`
+    } else inner = `<div class="mz-head">${glyph(x, h)}<b class="mz-name">Plan ${h.planCount(t)}</b><span class="mz-hl"></span>${back}</div>${h.plan(t)}`
+    return `<div class="mz-tile mz-L${hand}" data-s="${x.st}" style="${name}--rows:${rows};">${inner}</div>`
+  }
+
+  const summary = (t, tiles, s, h) => {
+    const w = tiles.filter((x) => x.kind === "worker").length
+    return [h.summary(t.work), w && `${w} workers`, tiles.some((x) => x.kind === "run") && s.run.name].filter(Boolean).join(", ")
+  }
+
+  /* -- Settled: the mosaic collapsed into its marks, each still its tile -- */
+  const strip = (t, tiles, s, h) => {
+    const key = "mz-" + t.id
+    const marks = tiles.map((x) =>
+      x.docked
+        ? `<span class="mz-m mz-anchor" title="${x.run.name} is docked on the composer">${I.down}</span>`
+        : `<button class="mz-m" data-kind="${x.kind}" data-s="${x.st}" data-ui="${key}=${x.id}" title="${h.esc(fullLabel(x, t, h))}" aria-label="Open ${h.esc(fullLabel(x, t, h))}" style="${h.vt(x.name, x.kind === "run" ? "morph lift" : "morph")}">${x.kind === "run" ? h.mark(x.st) + h.segs(x.run, true) : glyph(x, h)}</button>`
+    ).join("")
+    return `<div class="mz-strip">${marks}<span class="mz-sum">${h.esc(summary(t, tiles, s, h))}</span>${t.foot ? `<span class="ax-clock">${t.foot.dur}</span>` : ""}</div>`
+  }
+
+  const mosaic = (t, s, h) => {
+    const tiles = tilesOf(t, s, h)
+    if (!tiles.length) return ""
+    const key = "mz-" + t.id
+    const pick = h.ui(key, "")
+    const chosen = tiles.some((x) => x.id === pick && !x.docked) ? pick : ""
+    if (!t.live && !chosen) return strip(t, tiles, s, h)
+    const hand = handOf(t, tiles)
+    const focus = chosen || hand
+    const sizeOf = (x) => (x.id === focus ? (x.rich ? "L" : "M") : x.live && !x.docked ? "M" : "S")
+    /* The large tile spans as many rows as the tiles beside it need. */
+    const beside = tiles.filter((x) => x.id !== focus).reduce((n, x) => n + (sizeOf(x) === "M" ? 2 : 1), 0)
+    const ctx = { t, s, key, focus, hand, shrink: !!chosen, rows: Math.max(2, Math.min(4, Math.ceil(beside / 2))) }
+    return `
+      <div class="mz-wrap">
+        ${t.live ? "" : `<div class="mz-bar"><span class="mz-sum">${h.esc(summary(t, tiles, s, h))}</span><button class="ax-btn quiet" data-ui="${key}=">Fold into marks</button></div>`}
+        <div class="mz-grid">${tiles.map((x) => tile(x, sizeOf(x), ctx, h)).join("")}</div>
+      </div>`
+  }
+
+  /* -- A turn: the ask, its mosaic, then the talk as plain text -- */
+  const turn = (t, s, h) => {
+    const talk = t.blocks.filter((b) => b.type === "prose" || b.type === "steer")
+    const folded = !t.latest && !t.live && h.ui("mz-all-" + t.id, "") !== "1"
+    const shown = folded ? talk.filter((b) => b.type === "prose").slice(-1) : talk
+    return `
+      ${h.bubble(t)}
+      ${mosaic(t, s, h)}
+      ${shown.map((b) => (b.type === "steer" ? h.steer(b.ev) : h.row("p-" + b.ev.id, h.prose(b.ev)))).join("")}
+      ${folded && talk.length > shown.length ? `<div><button class="ax-btn quiet" style="min-height:28px" data-ui="mz-all-${t.id}=1">${I.chev}Show the whole turn</button></div>` : ""}
+      ${t.live ? (s.tail ? h.tail(s) : h.working(t)) : ""}
+      ${t.foot ? h.row("foot-" + t.id, h.foot(t) + (t.sugg ? h.sugg(t) : "")) : ""}`
+  }
+
+  /* -- The run, detached from its finished turn and docked on the composer -- */
+  const dock = (s, h) => {
+    const run = s.run
+    const open = h.ui("mz-dock", "") === "1"
+    return `
+      <div class="mz-dock" data-s="${tone(run.status)}" style="${h.vt("mz-run", "morph lift")}">
+        ${runHead(run, h, `${open ? "" : h.segs(run, true)}${pause(s, run)}<button class="ax-btn quiet" data-ui="mz-dock=${open ? "" : "1"}" aria-expanded="${open}">${open ? "Less" : "Phases"}</button>`)}
+        ${run.gate ? h.gate(run.gate) : ""}
+        ${open ? board(run, h) + h.budgets(run)
+          : run.gate ? "" : run.live.map((x) => `<div class="mz-live">${h.mark(x.state)}<span class="t">${h.esc(x.name)}</span><span class="mz-now${x.state === "running" ? " shimmer" : ""}">${h.esc(x.now)}</span><span class="ax-clock">${x.clock}</span></div>`).join("")}
+      </div>`
+  }
+
+  TH.mount({
+    title: "T11 Mosaic",
+    caption: "a turn's work is a bento grid under its ask, one tile per thing; size is attention, so the tile in hand is large and settled ones are marks; settled, the mosaic collapses into a strip; a run outliving its turn docks on the composer",
+    panels: "sheet",
+    flow: (s, h) => s.turns.map((t, i) => turn(t, s, h) + (i === 0 ? h.notice(s.notice) : "")).join("") + h.notices(s),
+    above: (s, h) => (s.background ? dock(s, h) : ""),
+  })
+</script>
+</body>
+</html>

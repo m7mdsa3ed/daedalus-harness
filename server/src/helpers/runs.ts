@@ -11,7 +11,7 @@
  * end still reads the whole thing, then it is dropped.
  */
 import { generateId } from "ai";
-import { streamHelperTurn, type ApprovalRequest, type UIMessage, type UIMessageChunk } from "../ai.js";
+import { streamHelperTurn, type ApprovalRequest, type ClientCallRequest, type ClientCallResult, type UIMessage, type UIMessageChunk } from "../ai.js";
 import { HttpError } from "../http-error.js";
 import { appendHelperMessage, clearActiveRun, getHelperSession, loadHelperMessages, setActiveRun, type HelperSessionRow } from "./store.js";
 import type { HelperContext, HelperDef, HelperTarget } from "./types.js";
@@ -20,6 +20,8 @@ const KEEP_FINISHED_MS = 60_000;
 /* How long a call waits for a person before it is declined. Under the engine's
    per-step timeout (`ai.ts` STEP_TIMEOUT_MS), which the wait counts against. */
 const APPROVAL_WAIT_MS = 90_000;
+/* The app answers a client tool in milliseconds; this is for a tab gone away. */
+const CLIENT_WAIT_MS = 30_000;
 const MAX_BUFFERED_CHUNKS = 20_000;
 
 export type RunStatus = "running" | "completed" | "failed" | "cancelled";
@@ -35,8 +37,9 @@ class HelperRun {
   readonly done: Promise<HelperRunResult>;
   private settle!: (r: HelperRunResult) => void;
   readonly sessionId: string;
-  /** Calls waiting for a person, by tool call id. */
-  private readonly approvals = new Map<string, (approved: boolean) => void>();
+  /** Calls waiting on the client — a person's approval (`approve:<id>`) or the
+      app's answer to a client-side tool (`client:<id>`) — by key. */
+  private readonly waits = new Map<string, (value: unknown) => void>();
 
   constructor(sessionId: string) {
     this.sessionId = sessionId;
@@ -70,27 +73,64 @@ class HelperRun {
         transient: true,
       } as UIMessageChunk);
     part("pending");
-    return new Promise<boolean>((resolve) => {
-      const done = (approved: boolean) => {
-        if (!this.approvals.delete(request.toolCallId)) return;
+    return this.wait(`approve:${request.toolCallId}`, APPROVAL_WAIT_MS, false, (approved) => part(approved ? "approved" : "denied"));
+  }
+
+  /**
+   * Ask the app to run a client-side tool (`HelperTool.execute`'s `callClient`):
+   * the request goes out as a transient `data-client-call` part and the turn
+   * waits for `POST …/tool-result`. No answer in time, or a cancelled turn, is
+   * an error the model reads — the call never silently succeeds.
+   */
+  callClient(request: ClientCallRequest): Promise<ClientCallResult> {
+    const part = (state: "pending" | "done") =>
+      this.push({
+        type: "data-client-call",
+        id: request.toolCallId,
+        data: { toolCallId: request.toolCallId, toolName: request.toolName, request: request.request, state },
+        transient: true,
+      } as UIMessageChunk);
+    part("pending");
+    return this.wait<ClientCallResult>(
+      `client:${request.toolCallId}`,
+      CLIENT_WAIT_MS,
+      { ok: false, error: "the app did not answer (closed, or no longer listening)" },
+      () => part("done"),
+    );
+  }
+
+  /** Park until `settle(key, value)`, the timeout, or a cancelled turn (both answer `fallback`). */
+  private wait<T>(key: string, ms: number, fallback: T, settled: (value: T) => void): Promise<T> {
+    return new Promise<T>((resolve) => {
+      const done = (value: unknown) => {
+        if (!this.waits.delete(key)) return;
         clearTimeout(timer);
         this.abort.signal.removeEventListener("abort", onAbort);
-        part(approved ? "approved" : "denied");
-        resolve(approved);
+        settled(value as T);
+        resolve(value as T);
       };
-      const onAbort = () => done(false);
-      const timer = setTimeout(() => done(false), APPROVAL_WAIT_MS);
-      this.approvals.set(request.toolCallId, done);
+      const onAbort = () => done(fallback);
+      const timer = setTimeout(() => done(fallback), ms);
+      this.waits.set(key, done);
       this.abort.signal.addEventListener("abort", onAbort, { once: true });
     });
   }
 
+  private release(key: string, value: unknown): boolean {
+    const done = this.waits.get(key);
+    if (!done) return false;
+    done(value);
+    return true;
+  }
+
   /** A person's answer. False when nothing waits on that call (answered, timed out, gone). */
   answer(toolCallId: string, approved: boolean): boolean {
-    const done = this.approvals.get(toolCallId);
-    if (!done) return false;
-    done(approved);
-    return true;
+    return this.release(`approve:${toolCallId}`, approved);
+  }
+
+  /** The app's answer to a client call. False when nothing waits on it. */
+  respond(toolCallId: string, result: ClientCallResult): boolean {
+    return this.release(`client:${toolCallId}`, result);
   }
 
   /** Every chunk so far, then live ones until the turn ends. */
@@ -128,6 +168,11 @@ export function resumable(sessionId: string): HelperRun | undefined {
 /** Answer a call waiting for approval on the session's running turn. */
 export function answerApproval(sessionId: string, toolCallId: string, approved: boolean): boolean {
   return runFor(sessionId)?.answer(toolCallId, approved) ?? false;
+}
+
+/** Answer a client call waiting on the session's running turn. */
+export function respondClientCall(sessionId: string, toolCallId: string, result: ClientCallResult): boolean {
+  return runFor(sessionId)?.respond(toolCallId, result) ?? false;
 }
 
 export function cancelRun(sessionId: string): boolean {
@@ -191,6 +236,7 @@ async function execute(run: HelperRun, def: HelperDef<never>, target: HelperTarg
         label: def.label,
         messageId: generateId(),
         approve: (request) => run.ask(request),
+        callClient: (request) => run.callClient(request),
       },
       (chunk) => run.push(chunk),
     );

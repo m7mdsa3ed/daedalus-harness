@@ -319,7 +319,7 @@ export const TRIGGERS_SCHEMA: JsonSchema = {
           id: triggerId,
           type: tag("schedule", "Trigger kind: a cron or a fixed interval"),
           cron: { title: "Cron", type: "string", description: "minute hour day month weekday, e.g. 0 19 * * 1-5 (19:00 on weekdays). Overrides everyMinutes.", examples: ["0 9 * * 1-5", "*/30 * * * *", "0 0 * * 0"], "x-fixed": true },
-          tz: { title: "Timezone", type: "string", description: "Timezone of the cron expression, e.g. Africa/Cairo", examples: ["UTC", "Africa/Cairo", "Europe/London"], "x-fixed": true },
+          tz: { title: "Timezone", type: "string", description: "Timezone of the cron expression, e.g. Africa/Cairo, or =settings.tz to read it from settings. Empty uses the server default.", examples: ["UTC", "Africa/Cairo", "Europe/London", "=settings.tz"] },
           catchup: { title: "Catch up", type: "string", enum: ["once", "none"], description: "Cron only: a scheduled minute missed while the server was off. once: run the latest if it is within 7 days; none: skip it. Empty: run it however old.", "x-fixed": true },
           jitterMinutes: {
             title: "Random delay",
@@ -338,7 +338,7 @@ export const TRIGGERS_SCHEMA: JsonSchema = {
               start: { title: "Start", type: "string", description: "HH:MM", examples: ["09:00"] },
               end: { title: "End", type: "string", description: "HH:MM (exclusive)", examples: ["18:00"] },
               days: { title: "Days", type: "array", items: { type: "integer" }, default: [1, 2, 3, 4, 5, 6, 7], description: "ISO weekdays, 1 = Monday ... 7 = Sunday (default: all)", examples: [[1, 2, 3, 4, 5]] },
-              tz: { title: "Timezone", type: "string", description: "IANA timezone, e.g. Africa/Cairo", examples: ["Africa/Cairo"] },
+              tz: { title: "Timezone", type: "string", description: "IANA timezone, e.g. Africa/Cairo, or =settings.tz", examples: ["Africa/Cairo", "=settings.tz"] },
             },
             required: ["start", "end", "tz"],
           },

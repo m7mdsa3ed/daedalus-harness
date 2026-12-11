@@ -3,7 +3,6 @@ import { hostname, platform } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import * as acp from "./acp.js";
 import {
-  stepCountIs,
   streamText,
   type FilePart,
   type LanguageModelUsage,
@@ -28,6 +27,7 @@ import {
   type RetryNotification,
   type Release,
 } from "./hold.js";
+import { flushIdleNotices } from "./background.js";
 import type { Session } from "./session.js";
 import { buildTools, delegationTool, HARNESS_AGENT_TOOL, metaFor, type ToolMeta, type ToolRuntime } from "./tools/index.js";
 import { deferMcpTools, SEARCH_TOOL } from "./tools/tool-search.js";
@@ -52,8 +52,6 @@ export interface TurnDeps {
   clientCaps: () => acp.ClientCapabilities | null;
 }
 
-/* The step cap is the profile's (`DAEDALUS_AGENT_MAX_STEPS`, default 100,
-   `0` meaning no cap) and is read off `env.maxSteps` per turn. */
 /* A summary that is itself near the window buys nothing, and a turn that
    re-crosses the threshold after every step would otherwise compact forever —
    each cycle burning a whole step to ask the same summarizer. */
@@ -289,9 +287,6 @@ export async function handlePrompt(
        boundary to request the same answer again. */
     let midTurnCompactions = 0;
     let compactionDead = false;
-    /* A profile may lift the step cap (`DAEDALUS_AGENT_MAX_STEPS`, `0` meaning
-       none): read once here, and every boundary below asks the same figure. */
-    const maxSteps = deps.env.maxSteps;
 
     for (;;) {
       const msgsBefore = session.messages.length;
@@ -323,12 +318,6 @@ export async function handlePrompt(
          automatic path — the caps exist to stop the threshold retrying itself
          forever, and neither reason applies to a button someone pressed. */
       let compactManual = false;
-      /* How many model steps this attempt took, read off the messages the turn
-         kept (one assistant message per step). Checked at the late-steer
-         boundary below against the same cap the stream is stopped at,
-         so a thought that arrives at the ceiling waits for the next turn
-         instead of driving a step past the cap. */
-      let stepsTaken = 0;
 
       /* Read whatever steering has arrived, and answer with the messages it
          contributed, having already recorded and persisted them. Called at a
@@ -340,7 +329,13 @@ export async function handlePrompt(
          this attempt's rollback — they are already on disk, so a failed attempt
          must put them back rather than truncate them away. */
       const drainSteers = (): ModelMessage[] => {
-        const words = session.steerQueue.flatMap((s) => s.messages);
+        /* A background job that ended (`background.ts`) joins the turn the same
+           way, as a user-role `<task-notification>`: news for the model, which
+           the client draws as a card. Unlike a steer nobody drew it yet, so it
+           is sent live as well as journaled. */
+        const notices = session.backgroundNotices.splice(0).map((text): ModelMessage => ({ role: "user", content: text }));
+        const steers = session.steerQueue.flatMap((s) => s.messages);
+        const words = [...steers, ...notices];
         session.steerQueue = [];
         /* Media an MCP tool returned rides the same door, first — it belongs
            to the tool results just before it — but is not the user's words, so
@@ -351,8 +346,15 @@ export async function handlePrompt(
         session.messages.push(...injected);
         steered.push(...injected);
         deps.store.appendMessages(session.id, injected);
-        for (const m of words) {
+        for (const m of steers) {
           emit.record({
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: contentText(m) },
+            messageId: randomUUID(),
+          });
+        }
+        for (const m of notices) {
+          void emit.update({
             sessionUpdate: "user_message_chunk",
             content: { type: "text", text: contentText(m) },
             messageId: randomUUID(),
@@ -403,7 +405,6 @@ export async function handlePrompt(
           abortSignal: abort.signal,
           maxRetries: 0,
           stopWhen: [
-            ...(maxSteps > 0 ? [stepCountIs(maxSteps)] : []),
             /* The step boundary is the only place a mid-turn compaction can
                happen, so asking for one is what ends the attempt there. */
             () => compactMidTurn,
@@ -487,7 +488,6 @@ export async function handlePrompt(
         let generated: ModelMessage[] = [];
         try {
           generated = oneResultPerCall(await result.responseMessages);
-          stepsTaken = generated.filter((m) => m.role === "assistant").length;
           if (generated.length === 0 && !outcome.aborted && outcome.error === undefined) {
             process.stderr.write("warning: turn produced no response messages to keep\n");
           }
@@ -511,7 +511,7 @@ export async function handlePrompt(
            reasons they have always been — a run must not fail on them. */
         const finishFailure =
           outcome.error === undefined && session.holdOnError
-            ? failedFinish(outcome.finishReason, maxSteps > 0 && stepsTaken >= maxSteps ? maxSteps : false)
+            ? failedFinish(outcome.finishReason)
             : undefined;
         if (outcome.error !== undefined || finishFailure) {
           failure = outcome.error ?? finishFailure;
@@ -550,20 +550,15 @@ export async function handlePrompt(
 
           let stopReason: acp.StopReason = outcome.aborted
             ? "cancelled"
-            : outcome.finishReason === "tool-calls" && maxSteps > 0 && stepsTaken >= maxSteps
-              ? "max_turn_requests"
-              : mapFinishReason(outcome.finishReason);
+            : mapFinishReason(outcome.finishReason);
 
           /* A steer can land after `prepareStep` has run for the last time —
              the model had already streamed its answer, so no step boundary is
              left to read it. Ending here would leave the words in the history
              for a turn that never comes: the user watched their steer join a
              turn that never acted on it. So the same drain runs once more, and
-             a steer that arrived is read in one more step of *this* turn. The
-             one bound is the step cap: at the last step the loop has nowhere
-             left to send it, and the `finally` below keeps it as context for
-             the next turn rather than dropping it. */
-          const late = abort.signal.aborted || (maxSteps > 0 && stepsTaken >= maxSteps) ? [] : drainSteers();
+             a steer that arrived is read in one more step of *this* turn. */
+          const late = abort.signal.aborted ? [] : drainSteers();
           if (late.length > 0) {
             attempt = 0;
             continue;
@@ -573,7 +568,7 @@ export async function handlePrompt(
              it was finished with this run but not with the goal (no
              update_goal), so it is handed a short continuation and goes again
              — unless the user paused or cleared it, the turn did not end
-             cleanly (a cancel, a cap, a refusal), something is holding the
+             cleanly (a cancel, a refusal), something is holding the
              loop (a hold is the user's to release, never this loop's), or the
              cap is spent. A cap of 0 never continues. Every run's spend lands
              on the goal first. */
@@ -719,6 +714,10 @@ export async function handlePrompt(
       session.messages.push(...leftover);
       deps.store.appendMessages(session.id, leftover);
     }
+    /* A background job that ended after the turn's last step boundary is not
+       folded in like a steer: nothing would act on it. It goes to the client to
+       be prompted with, as one ending between turns does. */
+    if (session.backgroundNotices.length) void flushIdleNotices(session, ctx);
   }
 }
 
@@ -1372,7 +1371,7 @@ async function runSubagent(
         tools,
         abortSignal: session.abort?.signal,
         maxRetries: 0,
-        stopWhen: deps.env.maxSteps > 0 ? stepCountIs(deps.env.maxSteps) : () => false,
+        stopWhen: () => false,
         reasoning: session.effort ?? undefined,
         maxOutputTokens: deps.env.maxOutputTokens ?? undefined,
         repairToolCall: makeRepairToolCall({ readFiles: session.readFiles }),
@@ -1661,7 +1660,12 @@ ${
 ${
   has("bash")
     ? `- Prefer the specialized tool over a shell equivalent: read_file over cat/head/tail, edit_file over sed/awk, write_file over a heredoc or echo redirection, glob and grep over find and grep. Reserve bash for what genuinely needs a shell.
-- Explain a non-trivial bash command as you run it — what it does and why — especially one that changes the user's system.`
+- Explain a non-trivial bash command as you run it — what it does and why — especially one that changes the user's system.${
+        has("bash_output")
+          ? `
+- A bash command still running when its wait runs out moves to the background, and its end arrives on its own as a <task-notification>: do not poll it with bash_output or sleep for it — do other work, or end your turn if there is none. Pass a bigger \`timeout_ms\` when you need the answer in this call, and \`run_in_background\` for a server or a watcher.`
+          : ""
+      }`
     : `- Read with read_file and search with glob and grep. There is no shell this turn, so anything you would have reached for a command line to learn has to come from those three.`
 }
 ${
@@ -2015,12 +2019,10 @@ function firstLine(text: string): string | null {
  * they are ACP stop reasons, and honest ones — but they are both "this model
  * would not finish this", which is a thing a reader can fix by moving off it.
  */
-function failedFinish(reason: string, stepCapped: false | number = false): Error | undefined {
+function failedFinish(reason: string): Error | undefined {
   switch (reason) {
     case "tool-calls":
-      /* The loop was cut by the step cap while the model still wanted tools:
-         unfinished work, which used to end as a clean `end_turn`. */
-      return stepCapped !== false ? new Error(`the turn hit the ${stepCapped}-step limit before the work was done`) : undefined;
+      return undefined;
     case "error":
       return new Error("the model provider ended the step with an error");
     case "content-filter":

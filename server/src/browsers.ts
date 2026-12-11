@@ -75,6 +75,9 @@ const TABS_WRITE_DEBOUNCE_MS = 500;
 const TABS_BROADCAST_DEBOUNCE_MS = 50;
 /** Used until a viewer says how big it is. */
 const DEFAULT_VIEWPORT = { width: 1280, height: 800, dpr: 1 };
+/** What a driving agent's page is sized at until it emulates one of its own:
+    16:9, the shape a screenshot, a recording and a review all want. */
+export const AGENT_VIEWPORT = { width: 1280, height: 720, dpr: 1 };
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -1188,7 +1191,7 @@ const CommandSchema = z.union([
   z.object({ type: z.literal("navigate"), tabId: tabIdField, action: z.enum(["back", "forward", "reload", "stop"]) }),
   z.object({ type: z.literal("tab"), action: z.literal("new"), url: z.string().min(1).max(32_768).optional() }),
   z.object({ type: z.literal("tab"), action: z.enum(["close", "select"]), tabId: tabIdField }),
-  z.object({ type: z.literal("viewport"), width: finite, height: finite, dpr: finite }),
+  z.object({ type: z.literal("viewport"), width: finite, height: finite, dpr: finite, force: z.boolean().optional() }),
   z.object({
     type: z.literal("mouse"),
     tabId: tabIdField,
@@ -1290,16 +1293,21 @@ async function run(host: BrowserHost, viewer: Viewer, command: ParsedCommand): P
       return;
     case "viewport": {
       const size = clampViewport(command);
+      /* `resized` is this panel changing its own size. The first size a viewer
+         ever declares is a panel opening (or reconnecting), not a person
+         resizing: it takes a tab nobody has sized, and leaves one an agent
+         claimed alone. */
       const resized =
-        !viewer.viewport ||
-        viewer.viewport.width !== size.width ||
-        viewer.viewport.height !== size.height ||
-        viewer.viewport.dpr !== size.dpr;
+        !!command.force ||
+        (!!viewer.viewport &&
+          (viewer.viewport.width !== size.width ||
+            viewer.viewport.height !== size.height ||
+            viewer.viewport.dpr !== size.dpr));
       viewer.viewport = size;
       const tab = viewer.front ? host.tabs.get(viewer.front) : undefined;
       if (!tab) return;
-      // A resize is a person taking the size back; a repeat is just "this
-      // panel had input", which does not override an agent.
+      // A resize, or Reset, is a person taking the size back; a repeat, and a
+      // panel that has only just opened, do not override an agent.
       if (resized || tab.viewport?.owner.kind !== "agent") scheduleViewport(host, tab, viewer, 0, resized);
       return;
     }
@@ -1440,6 +1448,23 @@ async function applyViewport(host: BrowserHost, tab: BrowserTabState, next: TabV
   const message = viewportMessage(tab);
   if (message) broadcast(host, message);
   updateCast(host, tab);
+}
+
+/** An agent's size for a tab: what it emulates, or the 16:9 default when the
+    first thing it does in the tab names none. Owned by `sessionId` until a
+    person resizes a panel or presses Reset, which takes it back (`resized` on
+    the `viewport` command), so a panel's own size never does. */
+export async function setAgentViewport(
+  projectId: string,
+  tabId: BrowserTabId,
+  sessionId: string,
+  size?: { width: number; height: number; dpr: number },
+): Promise<void> {
+  const host = hosts.get(projectId);
+  const tab = host?.tabs.get(tabId);
+  // A desktop app's browser holds no tab here: its view is the panel's own.
+  if (!host || !tab || tab.closed) return;
+  await applyViewport(host, tab, { ...clampViewport(size ?? AGENT_VIEWPORT), owner: { kind: "agent", sessionId } });
 }
 
 // ---------------------------------------------------------------------------
