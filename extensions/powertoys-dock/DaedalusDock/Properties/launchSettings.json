@@ -1,0 +1,11 @@
+{
+  "profiles": {
+    "DaedalusDock (Package)": {
+      "commandName": "MsixPackage",
+      "doNotLaunchApp": true
+    },
+    "DaedalusDock (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}

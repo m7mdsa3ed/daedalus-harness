@@ -301,6 +301,28 @@ export interface ThreadGoal {
   updatedAt?: number;
 }
 
+/**
+ * A shell command the agent moved to the background, while it runs — one row of
+ * the `shells` event and of `caught_up.shells`. The Daedalus agent's own
+ * (`_daedalus/session/background_shell`, agent/src/background.ts), which
+ * re-says the list as a job prints, so `tail` is the job's progress: its newest
+ * few lines, escape codes stripped. `startedAt` is epoch ms. A job's *end* is
+ * not one of these: it is the agent's journaled `<task-notification>`.
+ */
+export interface BackgroundShell {
+  /** `shell-<n>`, what the model's `bash_output`/`bash_kill` name it by. */
+  id: string;
+  command: string;
+  /** The model's own words for it, when it gave some. */
+  description?: string;
+  startedAt: number;
+  /** Absent while it has printed nothing. */
+  tail?: string;
+  /** The `bash` tool call that started it — the transcript row a reader is
+      taken to from the status line. Absent from an agent that predates it. */
+  toolCallId?: string;
+}
+
 export interface WireError {
   code: number;
   message: string;
@@ -1038,6 +1060,12 @@ export type ThreadCommand =
       `compaction_update` / `compaction_summary_chunk` updates every peer
       already receives and replays — so this has only its `reply`. */
   | { id: number; cmd: "compact" }
+  /** End the retry backoff the turn is waiting out now, ahead of its clock.
+      Only an agent whose `session_config` said `canRetryNow`
+      (`_daedalus/session/retry_now`). Nothing is journaled and nothing is
+      cancelled: the next attempt starts at once and the retry notice clears
+      itself as it always does. Answered `{woken}`. */
+  | { id: number; cmd: "retry_now" }
   /** Drive the session's goal. Only an action the runtime listed in
       `session_config.goalActions`. `set` and `resume` start work, so they
       go through the harness's own prompt door (a `/goal …` message — queued
@@ -1215,6 +1243,10 @@ export type ThreadEvent =
           busy forever. Said after the replay, so the server's word is last.
           Absent means nothing is running. */
       background?: true;
+      /** The shell commands running in the background, as the `shells` event
+          carries them — live-only state, like `background` beside it. Absent
+          means none (or a runtime that does not list them). */
+      shells?: BackgroundShell[];
       /** The session's goal, in the shape the `goal` event carries it — the
           newest snapshot the runtime reported (`Session.goal`), said after the
           replay for the same reason `context` is: a resume's delta may hold
@@ -1313,6 +1345,12 @@ export type ThreadEvent =
           send, and most send it without ever taking an instruction. Same
           carrier and same rules as `canPause`. */
       canCompact?: boolean;
+      /** Whether the runtime takes a "retry now" request —
+          advertised at the handshake as `agentCapabilities._meta["daedalus/retry-now"]`.
+          Same carrier and same rules as `canPause`: absolute, optional, and a
+          statement of what this session can be asked to do. Absent means the
+          status line draws no shortcut button. */
+      canRetryNow?: boolean;
       /** Whether this session's process can be forked — ACP's own
           `session/fork`, advertised as `agentCapabilities.sessionCapabilities.fork`.
           Same carrier and same rules as `canPause`: absolute, optional, a
@@ -1385,6 +1423,13 @@ export type ThreadEvent =
       turn is. Background work is neither an error nor a hold; it is why a
       thread with nothing in flight is not idle. */
   | { ev: "background"; active: boolean }
+  /** The shell commands the agent has running in the background, absolute,
+      with each one's newest output (`BackgroundShell`). Said when a job starts
+      or ends and as a running one prints, and `[]` when the process closes —
+      the jobs die with it. Live-only like `background`, which still owns the
+      busy reading: this is what that work *is*, so a thread running a test
+      suite is not described as running a workflow. To every peer. */
+  | { ev: "shells"; shells: BackgroundShell[] }
   /** The session's goal changed, or was cleared (`goal: null`). Absolute and
       live-only like `background`: the snapshot rides a journaled
       `session_info_update` as well, but the newest is the row's

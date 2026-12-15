@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
+import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { buildAgentApp } from "../src/app.js";
 import {
   connectPair,
@@ -13,6 +15,21 @@ import {
   textScript,
   toolCallScript,
 } from "./helpers/scripted.js";
+
+/** The prompts this session's turns handed the model, so a test can say what
+    the model would read next — which is the whole question about a notice. */
+function recordingModel(scripts: LanguageModelV4StreamPart[][], seen: string[]) {
+  const queue = [...scripts];
+  return () =>
+    new MockLanguageModelV4({
+      doStream: async (params) => {
+        seen.push(JSON.stringify(params.prompt));
+        const script = queue.shift();
+        if (!script) throw new Error("scripted model ran out of scripts");
+        return { stream: convertArrayToReadableStream(script) };
+      },
+    });
+}
 
 function freshCwd(): string {
   return mkdtempSync(join(tmpdir(), "daedalus-agent-cwd-"));
@@ -266,15 +283,21 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
   testEnv({ backgroundAfterMs: 200, backgroundMinMs: 100, ...overrides });
 
 // Between turns, under the harness: the call answers at the wait, the job
-// ends later, and its notice goes to the client to prompt with.
+// ends later, and its end is *said* — journaled and live — never a turn.
 {
   const cwd = freshCwd();
+  const seen: string[] = [];
   const agent = buildAgentApp({
     env: bgEnv({ subagents: "harness" }),
-    makeModel: scriptedModel([
-      toolCallScript("bash", { command: "echo early-marker; sleep 0.6; echo late-marker" }),
-      textScript("Started. "),
-    ]),
+    makeModel: recordingModel(
+      [
+        toolCallScript("bash", { command: "echo early-marker; sleep 0.6; echo late-marker" }),
+        textScript("Started. "),
+        /* The person's next message, which is the turn the notice waits for. */
+        textScript("Noted. "),
+      ],
+      seen,
+    ),
   });
   const { app: client, harness } = makeClient();
   await connectPair(agent, client, async (ctx) => {
@@ -293,19 +316,78 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
     assert.ok(result.includes("early-marker"), "what it printed so far is returned");
     assert.ok(result.includes("moved to the background as job shell-1"), result);
     assert.equal(harness.background[0]?.running, 1, "the job counts as background work");
+    const listed = harness.background[0]?.jobs ?? [];
+    assert.equal(listed.length, 1, "and is listed, so a reader can see what runs");
+    assert.equal(listed[0]?.id, "shell-1");
+    assert.equal(listed[0]?.command, "echo early-marker; sleep 0.6; echo late-marker");
+    assert.equal(listed[0]?.tail, "early-marker", "what it printed so far is its progress");
+    assert.equal(listed[0]?.toolCallId, "call-1", "and the call that started it, so a reader can be taken there");
 
-    await waitFor(() => harness.background.some((b) => b.notice));
-    const notice = harness.background.find((b) => b.notice)!;
-    assert.equal(notice.sessionId, sessionId);
-    assert.equal(notice.running, 0);
-    const text = String(notice.notice);
+    /* The end is a journaled, live `user_message_chunk` — the same card mid-turn
+       draws — and the count going to zero is the one thing the notification
+       carries. A notice is never a prompt: no second turn opens for it. */
+    await waitFor(() =>
+      harness.updatesOf("user_message_chunk").some((u) => JSON.stringify(u.update).includes("late-marker")),
+    );
+    const notice = harness.updatesOf("user_message_chunk").find((u) => JSON.stringify(u.update).includes("late-marker"))!;
+    const text = String((notice.update as { content?: { text?: string } }).content?.text ?? "");
     assert.ok(text.startsWith("<task-notification>"), text);
     assert.ok(text.includes("<status>completed</status>"));
     const output = /<result>([\s\S]*)<\/result>/.exec(text)?.[1] ?? "";
     assert.ok(output.includes("late-marker"), "the unread output rides the notice");
     assert.ok(!output.includes("early-marker"), "output the call already returned is not said twice");
+    assert.equal(harness.background.at(-1)?.running, 0, "the count says nothing is left running");
+    assert.deepEqual(harness.background.at(-1)?.jobs, [], "and the list says no job is left");
+
+    /* And it is history, not a turn: the thread is idle, and the notice rides
+       the next message the person sends — which is what "wait for the next
+       turn" has to mean. */
+    assert.equal(seen.length, 2, "the job ending opened no turn of its own");
+    await ctx.request("session/prompt", { sessionId, prompt: promptOf("now what?") });
+    assert.equal(seen.length, 3, "the person's message opened one");
+    assert.ok(seen[2]!.includes("late-marker"), "the notice is in the history the next turn reads");
+    assert.ok(seen[2]!.includes("now what?"));
   });
   console.log("tools: background shell idle notice ok");
+}
+
+// The wait running out is its own question: the person is asked whether THIS
+// command keeps running, and a no stops it — a one-time answer, so it neither
+// inherits nor writes a standing `bash` rule.
+{
+  const cwd = freshCwd();
+  const agent = buildAgentApp({
+    env: bgEnv({ subagents: "harness" }),
+    makeModel: scriptedModel([
+      toolCallScript("bash", { command: "echo half-done-marker; sleep 30" }),
+      textScript("Stopped it. "),
+    ]),
+  });
+  const { app: client, harness } = makeClient();
+  await connectPair(agent, client, async (ctx) => {
+    await initialize(ctx);
+    const { sessionId } = await ctx.request("session/new", { cwd, mcpServers: [] });
+    /* The command may run; keeping it past its wait is answered no. */
+    harness.queuePermission("allow", "reject");
+    await ctx.request("session/prompt", { sessionId, prompt: promptOf("run it") });
+
+    assert.equal(harness.permissionRequests.length, 2, "a command that outlives its wait asks twice");
+    const keep = harness.permissionRequests[1]!;
+    assert.match(String(keep.toolCall.title), /^Keep running\? /, String(keep.toolCall.title));
+    assert.deepEqual(
+      keep.options.map((o) => o.kind),
+      ["allow_once", "reject_once"],
+      "no standing answer is offered about one command",
+    );
+    assert.equal((keep.toolCall.rawInput as { background?: boolean }).background, true);
+    const result = completedText(harness, "call-1");
+    assert.ok(result.includes("half-done-marker"), result);
+    assert.ok(result.includes("stopped: not kept running."), result);
+    assert.ok(!result.includes("task-notification"), "a stopped command is not a job");
+    assert.ok(!harness.background.some((b) => b.running > 0), "nothing was left running");
+    assert.ok(!harness.updatesOf("user_message_chunk").length, "and no notice was written for it");
+  });
+  console.log("tools: background shell asks before keeping a command alive ok");
 }
 
 // Mid-turn: a job that ends while the turn still runs joins it at the next
@@ -357,10 +439,49 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
     assert.ok(completedText(harness, "call-1").includes("started in the background as job shell-1"));
     assert.ok(completedText(harness, "call-2").includes("[shell-1 stopped]"), completedText(harness, "call-2"));
     await sleep(100);
-    assert.ok(!harness.background.some((b) => b.notice), "a kill the model asked for sends no notice");
+    assert.equal(harness.updatesOf("user_message_chunk").length, 0, "a kill the model asked for says nothing");
     assert.equal(harness.background.at(-1)?.running, 0);
   });
   console.log("tools: background shell kill ok");
+}
+
+// A running job's newest output is said again as it prints — on a throttle, not
+// per chunk, with escape codes stripped and a carriage-return rewrite read as
+// the line it ended on — so the harness can show how far it has got.
+{
+  const cwd = freshCwd();
+  const agent = buildAgentApp({
+    env: bgEnv({ subagents: "harness" }),
+    makeModel: scriptedModel([
+      toolCallScript("bash", {
+        command: "printf 'step 1\\rstep 2\\n\\033[32mok\\033[0m\\n'; sleep 0.3; echo tick; sleep 30",
+        description: "Run the suite",
+        run_in_background: true,
+      }),
+      textScript("Started. "),
+      toolCallScript("bash_kill", { job_id: "shell-1" }, { id: "call-2" }),
+      textScript("Stopped. "),
+    ]),
+  });
+  const { app: client, harness } = makeClient();
+  await connectPair(agent, client, async (ctx) => {
+    await initialize(ctx);
+    const { sessionId } = await ctx.request("session/new", { cwd, mcpServers: [] });
+    await ctx.request("session/set_mode", { sessionId, modeId: "bypassPermissions" });
+    await ctx.request("session/prompt", { sessionId, prompt: promptOf("start the suite") });
+    const started = harness.background[0]?.jobs[0];
+    assert.equal(started?.id, "shell-1");
+    assert.equal(started?.description, "Run the suite");
+    assert.equal(typeof started?.startedAt, "number");
+    const ticked = () => harness.background.find((b) => b.jobs[0]?.tail?.includes("tick"));
+    await waitFor(() => !!ticked(), 5_000);
+    assert.equal(ticked()!.jobs[0]?.tail, "step 2\nok\ntick", "the tail reads as a terminal would show it");
+    assert.ok(harness.background.length <= 3, `output is re-said on a throttle (${harness.background.length} notifications)`);
+    await ctx.request("session/prompt", { sessionId, prompt: promptOf("stop it") });
+    await sleep(100);
+    assert.deepEqual(harness.background.at(-1)?.jobs, [], "a stopped job leaves the list");
+  });
+  console.log("tools: background shell progress ok");
 }
 
 // A workflow step or an ask's child never backgrounds: its turn ending is the

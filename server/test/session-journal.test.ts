@@ -363,7 +363,7 @@ await test("a compacted turn replays exactly as the read-merged one did", async 
   const end = await mixedTurn(s, 1);
   const before = await replayed(s.id);
   const result = await journal.compactTurn(s.id, "t1", end);
-  assert.deepEqual(result, { runs: 2, removed: 5 }, "two runs of 3 and 4 rows, one survivor each");
+  assert.deepEqual(result, { runs: 2, removed: 5, stripped: 0 }, "two runs of 3 and 4 rows, one survivor each");
   const after = await replayed(s.id);
   assert.deepEqual(asData(after), asData(before), "same events, same seqs, same text and ends");
   assert.ok(after.every((e) => !("compactedFrom" in e)), "the journal's own field never reaches the wire");
@@ -376,7 +376,7 @@ await test("compaction is idempotent and leaves other turns alone", async () => 
   const end = await mixedTurn(s, 1);
   await journal.compactTurn(s.id, "t1", end);
   const rows = (await journal.eventsFrom(s.id, 0)).map((e) => e.seq);
-  assert.deepEqual(await journal.compactTurn(s.id, "t1", end), { runs: 0, removed: 0 }, "nothing left to merge");
+  assert.deepEqual(await journal.compactTurn(s.id, "t1", end), { runs: 0, removed: 0, stripped: 0 }, "nothing left to merge");
   assert.deepEqual((await journal.eventsFrom(s.id, 0)).map((e) => e.seq), rows);
   assert.equal(rows.filter((seq) => seq < 12).length, 12, "turn 0 still has every row");
 });
@@ -386,8 +386,8 @@ await test("a stale schedule compacts nothing", async () => {
      compaction running, so the seq now names a different conversation. */
   const s = await owner();
   const end = await mixedTurn(s, 0);
-  assert.deepEqual(await journal.compactTurn(s.id, "other", end), { runs: 0, removed: 0 }, "another turn's id");
-  assert.deepEqual(await journal.compactTurn(s.id, "t0", end - 1), { runs: 0, removed: 0 }, "a row that is not a turn_ended");
+  assert.deepEqual(await journal.compactTurn(s.id, "other", end), { runs: 0, removed: 0, stripped: 0 }, "another turn's id");
+  assert.deepEqual(await journal.compactTurn(s.id, "t0", end - 1), { runs: 0, removed: 0, stripped: 0 }, "a row that is not a turn_ended");
   assert.equal((await journal.eventsFrom(s.id, 0)).length, 12);
 });
 
@@ -399,7 +399,7 @@ await test("a run past the size cap compacts into the same pieces the read cuts"
   const ended = journal.append(s, { ev: "turn_ended", turnId: "t0", stopReason: "end_turn" } as unknown as ThreadEvent);
   const before = await replayed(s.id);
   assert.equal(before.length, 4, "turn_started, two pieces, turn_ended");
-  assert.deepEqual(await journal.compactTurn(s.id, "t0", (ended as { seq: number }).seq), { runs: 2, removed: 1 });
+  assert.deepEqual(await journal.compactTurn(s.id, "t0", (ended as { seq: number }).seq), { runs: 2, removed: 1, stripped: 0 });
   assert.deepEqual(asData(await replayed(s.id)), asData(before));
 });
 
@@ -438,7 +438,7 @@ await test("a compaction does not run under a reader, and waits out none", async
   assert.equal(await journal.compactTurn(s.id, "t0", end), "busy");
   release();
   release(); // idempotent
-  assert.deepEqual(await journal.compactTurn(s.id, "t0", end), { runs: 2, removed: 5 });
+  assert.deepEqual(await journal.compactTurn(s.id, "t0", end), { runs: 2, removed: 5, stripped: 0 });
 });
 
 await test("an unfinished replay holds compaction off until it is returned", async () => {
@@ -496,6 +496,118 @@ await test("prune drops a log whose newest event predates the cutoff, never a li
   assert.ok(!dropped.includes(empty.id), "a thread with no log is not stale");
   assert.equal((await journal.eventsFrom(stale.id, 0)).length, 0, "and its rows are gone");
   assert.equal((await journal.eventsFrom(live.id, 0)).length, 1);
+});
+
+/* ---- superseded tool-call bodies: a closed turn keeps only what the fold reads ---- */
+
+/** A `tool_call_update` for one call; `content` is the large body, `status` the
+    small part the fold keeps per row. */
+const toolUpdate = (
+  id: string,
+  content: string | null,
+  status = "in_progress",
+  extra: Record<string, unknown> = {},
+): ThreadEvent =>
+  ({
+    ev: "update",
+    update: {
+      sessionUpdate: "tool_call_update",
+      toolCallId: id,
+      status,
+      ...(content === null
+        ? {}
+        : { content: [{ type: "diff", path: "a.txt", oldText: "", newText: content }] }),
+      ...extra,
+    },
+  }) as unknown as ThreadEvent;
+
+/** The update object of the row at `seq`, as the client's fold sees it. */
+async function updateAt(sessionId: string, seq: number): Promise<{ update: Record<string, unknown> }> {
+  const rows = await journal.eventsFrom(sessionId, seq, 1);
+  return rows[0] as unknown as { update: Record<string, unknown> };
+}
+
+await test("compaction strips a tool_call_update body the next update for the call superseded", async () => {
+  const s = await owner();
+  journal.append(s, { ev: "turn_started", turnId: "t0" } as unknown as ThreadEvent);
+  journal.append(s, toolUpdate("call-1", "first draft", "in_progress", { title: "Write a.txt" }) as ThreadEvent);
+  journal.append(s, toolUpdate("call-1", "second draft", "in_progress") as ThreadEvent);
+  journal.append(s, toolUpdate("call-1", null, "completed") as ThreadEvent);
+  const ended = journal.append(s, { ev: "turn_ended", turnId: "t0", stopReason: "end_turn" } as unknown as ThreadEvent);
+  const result = await journal.compactTurn(s.id, "t0", (ended as { seq: number }).seq);
+  assert.deepEqual(result, { runs: 0, removed: 0, stripped: 1 }, "one superseded body, no chunk runs");
+  // The earlier body is gone; the latest body, and every status/title, stays.
+  const first = await updateAt(s.id, 1);
+  assert.equal(first.update.content, undefined, "the superseded content was dropped");
+  assert.equal(first.update.status, "in_progress", "its status stays");
+  assert.equal(first.update.title, "Write a.txt", "and its title");
+  const second = await updateAt(s.id, 2);
+  assert.ok(Array.isArray(second.update.content), "the latest body before a content-less completion stays");
+  assert.equal((second.update.content as { newText: string }[])[0].newText, "second draft");
+  const last = await updateAt(s.id, 3);
+  assert.equal(last.update.status, "completed");
+  assert.equal(last.update.content, undefined, "the completion carried none and gains none");
+  // Idempotent: a second compaction finds nothing left to strip.
+  assert.deepEqual(await journal.compactTurn(s.id, "t0", (ended as { seq: number }).seq), { runs: 0, removed: 0, stripped: 0 });
+});
+
+await test("a superseded body is stripped only when a LATER update of the same call carries content", async () => {
+  const s = await owner();
+  journal.append(s, { ev: "turn_started", turnId: "t0" } as unknown as ThreadEvent);
+  journal.append(s, toolUpdate("call-1", "only draft", "in_progress") as ThreadEvent);
+  // A later row for another call, and a content-less completion for this one.
+  journal.append(s, toolUpdate("call-2", "other", "in_progress") as ThreadEvent);
+  journal.append(s, toolUpdate("call-1", null, "completed") as ThreadEvent);
+  const ended = journal.append(s, { ev: "turn_ended", turnId: "t0", stopReason: "end_turn" } as unknown as ThreadEvent);
+  assert.deepEqual(await journal.compactTurn(s.id, "t0", (ended as { seq: number }).seq), { runs: 0, removed: 0, stripped: 0 });
+  assert.ok(Array.isArray((await updateAt(s.id, 1)).update.content), "the only body a call ever sent is kept");
+});
+
+await test("a body is stripped only inside its own closed turn", async () => {
+  const s = await owner();
+  journal.append(s, { ev: "turn_started", turnId: "t0" } as unknown as ThreadEvent);
+  journal.append(s, toolUpdate("call-1", "early draft", "in_progress") as ThreadEvent);
+  journal.append(s, { ev: "turn_ended", turnId: "t0", stopReason: "end_turn" } as unknown as ThreadEvent);
+  journal.append(s, { ev: "turn_started", turnId: "t1" } as unknown as ThreadEvent);
+  journal.append(s, toolUpdate("call-1", "later body", "in_progress") as ThreadEvent);
+  const end1 = journal.append(s, { ev: "turn_ended", turnId: "t1", stopReason: "end_turn" } as unknown as ThreadEvent);
+  await journal.compactTurn(s.id, "t1", (end1 as { seq: number }).seq);
+  assert.ok(Array.isArray((await updateAt(s.id, 1)).update.content), "a later turn's update does not strip an earlier turn's body");
+});
+
+await test("compaction sweeps the gap after the previous turn's end", async () => {
+  /* A workflow step mirrors its child's updates onto the parent's log between
+     turns (no turn boundaries). A floor at this turn's start never reached
+     them; the previous turn's end does. */
+  const s = await owner();
+  journal.append(s, { ev: "turn_started", turnId: "t0" } as unknown as ThreadEvent);
+  journal.append(s, update("first answer"));
+  journal.append(s, { ev: "turn_ended", turnId: "t0", stopReason: "end_turn" } as unknown as ThreadEvent);
+  // Mirrored step chunks in the gap, carrying a child session id.
+  const mirrored = (text: string) =>
+    ({ ev: "update", sessionId: "child-1", update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } } }) as unknown as ThreadEvent;
+  for (let i = 0; i < 5; i += 1) journal.append(s, mirrored(`step thought ${i}`));
+  journal.append(s, { ev: "turn_started", turnId: "t1" } as unknown as ThreadEvent);
+  journal.append(s, update("second answer"));
+  const ended = journal.append(s, { ev: "turn_ended", turnId: "t1", stopReason: "end_turn" } as unknown as ThreadEvent);
+  const before = await replayed(s.id);
+  const result = await journal.compactTurn(s.id, "t1", (ended as { seq: number }).seq);
+  assert.notEqual(result, "busy");
+  if (result === "busy") return;
+  assert.equal(result.runs, 1, "the five mirrored chunks merge as one run");
+  assert.equal(result.removed, 4, "the gap's run rows collapse to one");
+  assert.deepEqual(asData(await replayed(s.id)), asData(before), "and the replay is unchanged");
+  assert.equal((await journal.eventsFrom(s.id, 0)).filter((e) => (e as { sessionId?: string }).sessionId === "child-1").length, 1);
+});
+
+await test("the flush writes a batch in one statement and indexes its prose with it", async () => {
+  const s = await owner();
+  for (const piece of ["one", "two", "three"]) journal.append(s, update(piece));
+  journal.append(s, solid("tool"));
+  await journal.flush();
+  const rows = await ftsRows(s.id);
+  assert.deepEqual(rows.map((r) => r.text), ["one", "two", "three"], "every chunk's prose indexed, none dropped by batching");
+  assert.equal((await journal.eventsFrom(s.id, 0)).length, 4);
 });
 
 console.log(`\n${passed} passed${failures.length ? `, ${failures.length} failed: ${failures.join(", ")}` : ""}`);

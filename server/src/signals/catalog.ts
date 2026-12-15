@@ -10,13 +10,29 @@ import { listEvents } from "./events.js";
 import { getNodeType } from "./nodes/registry.js";
 import { readDefinition, type SignalDefinition } from "./types.js";
 
-/** Drafts of the signals a definition runs as subflows, so a simulation runs them too. */
+/** The signal slugs a definition's steps run (subflow, for each, parallel). */
+export function signalsUsedBy(definition: SignalDefinition): string[] {
+  return [...new Set(definition.nodes.flatMap((n) => getNodeType(n.type)?.signalsUsed?.(n.config ?? {}) ?? []))];
+}
+
+/**
+ * Drafts of the signals a definition runs as subflows, and of the ones those
+ * run in turn, so a simulation runs the whole tree. Each slug once, however
+ * many steps name it.
+ */
 export async function subflowDrafts(definition: SignalDefinition) {
-  const slugs = new Set(definition.nodes.flatMap((n) => getNodeType(n.type)?.signalsUsed?.(n.config ?? {}) ?? []));
   const out: Array<{ slug: string; definition: SignalDefinition; settings: Record<string, unknown> }> = [];
-  for (const slug of slugs) {
+  const seen = new Set<string>();
+  const queue = signalsUsedBy(definition);
+  while (queue.length > 0) {
+    const slug = queue.shift()!;
+    if (seen.has(slug)) continue;
+    seen.add(slug);
     const [sub] = await db.select().from(signalsTable).where(eq(signalsTable.slug, slug)).limit(1);
-    if (sub) out.push({ slug, definition: readDefinition(sub.draft), settings: sub.settings });
+    if (!sub) continue;
+    const draft = readDefinition(sub.draft);
+    out.push({ slug, definition: draft, settings: sub.settings });
+    queue.push(...signalsUsedBy(draft));
   }
   return out;
 }

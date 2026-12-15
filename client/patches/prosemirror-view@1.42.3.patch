@@ -1,0 +1,52 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..f007fa26c2112ac84450277c66032b5992f2ddbb 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -1005,8 +1005,14 @@ var ViewDesc = function () {
+       if (!(force || brKludge && safari) && isEquivalentPosition(anchorDOM.node, anchorDOM.offset, selRange.anchorNode, selRange.anchorOffset) && isEquivalentPosition(headDOM.node, headDOM.offset, selRange.focusNode, selRange.focusOffset)) return;
+       var domSelExtended = false;
+       if ((domSel.extend || anchor == head) && !(brKludge && gecko)) {
+-        domSel.collapse(anchorDOM.node, anchorDOM.offset);
++        // daedalus: clamp the offset to the node's real length and never let
++        // Selection.collapse throw (an IndexSizeError here took the whole
++        // selection update down with it); the range fallback below still runs.
++        var collapseNode = anchorDOM.node, collapseOffset = anchorDOM.offset;
++        if (collapseNode.nodeType == 3 && typeof collapseOffset == "number" && collapseOffset > collapseNode.nodeValue.length) collapseOffset = collapseNode.nodeValue.length;
++        else if (collapseNode.nodeType == 1 && typeof collapseOffset == "number" && collapseOffset > collapseNode.childNodes.length) collapseOffset = collapseNode.childNodes.length;
+         try {
++          domSel.collapse(collapseNode, collapseOffset);
+           if (anchor != head) domSel.extend(headDOM.node, headDOM.offset);
+           domSelExtended = true;
+         } catch (_) {}
+diff --git a/dist/index.js b/dist/index.js
+index 012237dd813a21d86d6d527263b49c5af0a0e2f0..7cb41d8ff8102ffa5ead49d89d843537ca76704e 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1079,7 +1079,26 @@ class ViewDesc {
+         // browsers support it yet.
+         let domSelExtended = false;
+         if ((domSel.extend || anchor == head) && !(brKludge && gecko)) {
+-            domSel.collapse(anchorDOM.node, anchorDOM.offset);
++            // daedalus: the DOM node can be one character shorter than the
++            // view thinks it is (a text node rewritten outside ProseMirror, or
++            // a stale desc after a browser-side edit), and Selection.collapse
++            // throws IndexSizeError for an offset past the node's length —
++            // which took the whole selection update down with it. Clamp to what
++            // the node actually holds; the fallback range path below still runs
++            // if this cannot be placed.
++            let collapseNode = anchorDOM.node, collapseOffset = anchorDOM.offset;
++            if (collapseNode.nodeType == 3 && typeof collapseOffset == "number" && collapseOffset > collapseNode.nodeValue.length)
++                collapseOffset = collapseNode.nodeValue.length;
++            else if (collapseNode.nodeType == 1 && typeof collapseOffset == "number" && collapseOffset > collapseNode.childNodes.length)
++                collapseOffset = collapseNode.childNodes.length;
++            try {
++                domSel.collapse(collapseNode, collapseOffset);
++            }
++            catch (_) {
++                // An offset the DOM still refuses (a detached node, a hidden
++                // editor): leave the selection alone rather than throwing, and
++                // let the range fallback below place it.
++            }
+             try {
+                 if (anchor != head)
+                     domSel.extend(headDOM.node, headDOM.offset);

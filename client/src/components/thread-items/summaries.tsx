@@ -84,8 +84,8 @@ function callKeyOf(item: ToolItem): string {
 
 /** What the run actually did: "reading 10 files, running 28 shell commands", in the
     order the groups first appeared. */
-export function summarise(items: ToolItem[]): { verb: string; noun: string; count: number }[] {
-  const groups = new Map<string, { verb: string; noun: string; count: number }>()
+export function summarise(items: ToolItem[]): { verb: string; noun: string; count: number; kind: string }[] {
+  const groups = new Map<string, { verb: string; noun: string; count: number; kind: string }>()
   for (const item of items) {
     /* An MCP call is counted by the integration that took it — "Clickup 4
        calls · Bugsnag 6 calls" — because that is the fact a reader of a mixed
@@ -101,11 +101,14 @@ export function summarise(items: ToolItem[]): { verb: string; noun: string; coun
     const group =
       groups.get(key) ??
       (mcp
-        ? { verb: mcpServerLabel(mcp.server), noun: "call", count: 0 }
+        ? { verb: mcpServerLabel(mcp.server), noun: "call", count: 0, kind: "other" }
         : {
             verb: KIND_VERBS[key] ?? KIND_VERBS.other,
             noun: KIND_NOUNS[key] ?? KIND_NOUNS.other,
             count: 0,
+            /* The web's two acts take the colours their rows' glyphs do
+               (`useToolMark`): a search is `search`, a page read is `fetch`. */
+            kind: key === "websearch" ? "search" : key === "webfetch" ? "fetch" : key,
           })
     group.count += 1
     groups.set(key, group)
@@ -237,11 +240,13 @@ export function RunAvatarStack({ items, single }: { items: RunItem[]; single?: b
 export function RunSummary({ summary }: { summary: ReturnType<typeof summarise> }) {
   return (
     <>
-      {summary.map(({ verb, noun, count }, i) => (
+      {summary.map(({ verb, noun, count, kind }, i) => (
         <React.Fragment key={`${verb}:${noun}`}>
           {i > 0 && <span className="text-muted-foreground">{" · "}</span>}
           {verb.charAt(0).toUpperCase() + verb.slice(1)}{" "}
-          <span className="text-foreground">{count}</span> {pluralNoun(noun, count)}
+          {/* The count in its kind's colour, the colour its rows' glyphs and
+              the ribbon wear, so the sentence is a legend for the list. */}
+          <span className={cn("font-semibold tabular-nums", KIND_COLORS[kind] ?? "text-foreground")}>{count}</span> {pluralNoun(noun, count)}
         </React.Fragment>
       ))}
     </>

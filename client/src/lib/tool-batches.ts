@@ -1,7 +1,7 @@
 /**
  * Which calls of a run were one request's parallel batch.
  *
- * Pure, like `tool-graph.ts`. Two sources of evidence, in this order:
+ * Pure. Two sources of evidence, in this order:
  *
  * 1. **The runtime's own word** — a step id (`_meta.daedalus.stepId`, one per
  *    model request, read through `lib/tools`). Two neighbouring calls with ids
@@ -15,9 +15,16 @@
  * Steps with neither (notices, a replayed `session/load`) never join, so a
  * transcript without evidence marks nothing rather than guessing.
  */
-import type { StepSpan } from "@/lib/tool-graph"
 import type { ToolItem } from "@/lib/store"
 import { stepIdOf } from "@/lib/tools"
+
+/** When one step ran. */
+export interface StepSpan {
+  /** Epoch ms; absent for anything that is not a timed call. */
+  start?: number
+  /** Absent while the call still runs. */
+  end?: number
+}
 
 /** How close together calls must be announced to count as one response — only
     read for a call with no step id. A choice of presets, not a free number:

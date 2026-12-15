@@ -8,7 +8,37 @@
    that fights every custom theme. Keep the geometry in sync with
    public/logo.svg (favicon/PWA) and the boot splash in index.html — the splash
    draws these same three paths in order. */
+import * as React from "react"
+
 import { cn } from "@/lib/utils"
+
+/** How often an idle mark glints, and how long one glint plays (index.css,
+    `harness-logo-idle-ring` plus the inner ring's delay). */
+const GLINT_EVERY_MS = 14_000
+const GLINT_MS = 2_200
+
+/** True for one glint every `GLINT_EVERY_MS` while `on`. A timer and not an
+    infinite CSS loop: a stroke animation runs on the main thread, and a loop
+    that sat still for 12s of every 14 still ran the page's rendering pipeline
+    on every one of those frames. A hidden page skips its glint. */
+function useGlint(on: boolean): boolean {
+  const [glint, setGlint] = React.useState(false)
+  React.useEffect(() => {
+    if (!on) return
+    let end = 0
+    const every = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return
+      setGlint(true)
+      end = window.setTimeout(() => setGlint(false), GLINT_MS)
+    }, GLINT_EVERY_MS)
+    return () => {
+      window.clearInterval(every)
+      window.clearTimeout(end)
+      setGlint(false)
+    }
+  }, [on])
+  return glint
+}
 
 /** `working` traces the rings on a loop; `idle` retraces them once every few
     seconds — `.harness-logo-working` / `.harness-logo-idle` in index.css.
@@ -24,6 +54,7 @@ export function Logo({
   ...props
 }: React.ComponentProps<"svg"> & { working?: boolean; idle?: boolean; progress?: number; title?: string }) {
   const drawing = progress !== undefined && !working
+  const glint = useGlint(idle && !working && !drawing)
   const pathLength = working || idle || drawing ? 1 : undefined
   const drawn = drawing ? Math.min(1, Math.max(0, progress)) : 1
   const ring = drawing ? { strokeDasharray: `${drawn} 1` } : undefined
@@ -38,6 +69,7 @@ export function Logo({
       // Decoration by default; a working mark is a live status and says so.
       aria-hidden={title ? undefined : true}
       role={title ? "status" : undefined}
+      data-glint={glint || undefined}
       className={cn(
         "size-7",
         working ? "harness-logo-working" : idle && !drawing && "harness-logo-idle",

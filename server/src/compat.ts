@@ -184,6 +184,14 @@ export const FEATURES = [
       one), plus `signalSimulations` in a backup bundle. Without it the Simulate panel
       has no scenario picker. */
   "signalSimulations",
+  /** A scenario scripts each step and its own start: `setup` on a saved scenario
+      (`startAt`, `subject`, `state`, `entry`, `startEvent`, `maxDays`, `events`),
+      `state` on `POST /api/signals/:id/simulate`, `visits` (a step's input, or a
+      port and output it leaves with instead of running) and answers for waiting
+      steps in `script.nodes`, `input`/`scripted` on each simulated step, and
+      `POST …/simulations/:simId/run`. Templates list `scenarios` and `requires`.
+      Without it the Simulate panel keeps its JSON overrides box. */
+  "signalStepScripts",
   /** The voice assistant (docs/plans/voice-assistant.md): the `assistant`
       helper on `/api/helpers/assistant/sessions`, its lane on
       `GET/PUT/DELETE /api/assistant-model`, and the approval door every
@@ -200,6 +208,10 @@ export const FEATURES = [
       it a client keeps drawing `deletedAt`/`hiddenAt` directly and has no
       tag surface at all. */
   "threadTags",
+  /** The `shells` thread event and `caught_up.shells`: the shell commands
+      the agent left running in the background, each with its newest output
+      (`BackgroundShell`). Without it a client only knows `background`. */
+  "backgroundShells",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

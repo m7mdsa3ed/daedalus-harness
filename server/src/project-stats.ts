@@ -75,17 +75,6 @@ export interface ProjectStats {
   workflows: { total: number; running: number; failed: number };
 }
 
-/** Every session row of the project, trashed and steps included: the ids the
-    journal, queue and schedule tables are keyed by. */
-async function sessionIdsOf(projectId: string): Promise<string[]> {
-  return await (await db
-    .select({ id: sessionsTable.id })
-    .from(sessionsTable)
-    .where(eq(sessionsTable.projectId, projectId)))
-    
-    .map((row) => row.id);
-}
-
 const countOf = (rows: { n: number }[]): number => rows[0]?.n ?? 0;
 
 /**

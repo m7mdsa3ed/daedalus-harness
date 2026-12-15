@@ -102,12 +102,22 @@ await test("a comment lands on the task, and a bad body is a 400", async () => {
 });
 
 await test("the library forwards create, list and delete", async () => {
-  const created = await call("/skills", json("POST", { name: "Harness test skill", path: "/tmp/skill" }));
-  assert.equal(created.status, 201);
-  const row = (await created.json()) as { id: string };
-  const list = (await (await call("/skills")).json()) as { id: string }[];
-  assert.ok(list.some((s) => s.id === row.id));
-  assert.equal((await call(`/skills/${row.id}`, json("DELETE"))).status, 200);
+  /** Both shapes a skill can be, because the schema is a union on `source`:
+      a bare `{name, path}` is exactly what a bundle written before it sends,
+      and must be refused rather than written as the wrong kind. */
+  for (const payload of [
+    { source: "external", name: "Harness test skill", path: "/tmp/skill" },
+    { source: "managed", name: "Harness authored skill", description: "authored", content: "body", files: [] },
+  ]) {
+    const created = await call("/skills", json("POST", payload));
+    assert.equal(created.status, 201);
+    const row = (await created.json()) as { id: string; source: string };
+    assert.equal(row.source, payload.source);
+    const list = (await (await call("/skills")).json()) as { id: string }[];
+    assert.ok(list.some((s) => s.id === row.id));
+    assert.equal((await call(`/skills/${row.id}`, json("DELETE"))).status, 200);
+  }
+  assert.equal((await call("/skills", json("POST", { name: "no source", path: "/tmp/x" }))).status, 400);
 });
 
 await test("a profile is created and its credential never leaves the server", async () => {

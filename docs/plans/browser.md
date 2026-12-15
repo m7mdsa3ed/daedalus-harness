@@ -136,7 +136,15 @@ Not on the thread socket, for the reason terminals are not: a frame stream is no
   `viewport {width, height, dpr, force?}` (debounced), `mouse`, `wheel`, `key`, `text` (IME
   commit and paste), `dialog {accept, promptText}`. Coordinates arrive in CSS pixels; the client
   does the mapping from frame metadata.
-- **Viewport follows the panel** that last had input. **A driving agent sizes the tab first,
+- **Viewport follows the panel** that last had input, **as the reader's page fit** (`fitPage`,
+  `client/src/lib/workspace/browser-input.ts`; the pick is device-local, `browserPrefs`). Three
+  fits, offered by the toolbar's `PageFitMenu`: `ratio` (the default) is the 16:9 fit of the panel,
+  so a sash that leaves it 1600x600 declares 1067x600 and the canvas letterboxes the bars rather
+  than re-laying the page out to the split's shape; `fill` declares the panel's own box and reflows
+  the page to it; `free` declares nothing at all, so the page keeps the size it has and the canvas
+  scales it in. The desktop browser lays its native view at the same box over the same bars
+  (`electron/browser-host.cjs`), and offers only `ratio` and `fill` because that view *is* the
+  page — `NATIVE_FITS`, with a stored `free` falling back through `fitIn`. **A driving agent sizes the tab first,
   at 16:9** (`AGENT_VIEWPORT`, 1280x720): the relay claims any tab an agent acts in on its
   first mapped frame (`setAgentViewport`), or at the size that frame emulated when it is
   `Emulation.setDeviceMetricsOverride`, which the relay records as it arrives. The tab is the

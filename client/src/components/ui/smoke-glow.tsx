@@ -1,8 +1,8 @@
 /* ── A wait drawn as smoke on an edge ──
    The composer while a turn runs and every queued or steering row waiting on
-   it wear the same light: a few blurred puffs drifting along the top edge,
+   it wear the same light: a few soft puffs breathing along the top edge,
    half outside the box and half in (`.smoke-glow`, index.css). The puffs'
-   clocks are seeded here, once per mount, at random — a wait that looked the
+   places and clocks are seeded here, once per mount, at random — a wait that looked the
    same every time read as a progress bar, which it is not. Decorative: the
    words around it say what is happening. The parent must be positioned and
    must not clip its top edge. */
@@ -27,16 +27,17 @@ export function SmokeGlow({
   className?: string
 }) {
   const [seeds] = React.useState(() =>
-    Array.from({ length: puffs }, () => {
-      const drift = rand(10, 18)
+    Array.from({ length: puffs }, (_, index) => {
+      const breathe = rand(3.5, 6.5)
       return {
-        drift,
-        breathe: rand(4, 7),
-        // A negative delay starts the puff part-way along its path, so a
-        // fresh mount is already in motion rather than lined up at the start.
-        delay: -rand(0, drift * 2),
+        // Spread along the band, each jittered off its even share, so the
+        // haze fills the edge without the puffs standing in a row.
+        x: ((index + 0.5) / puffs) * 100 + rand(-12, 12),
+        breathe,
+        // A negative delay starts the puff part-way through a breath, so a
+        // fresh mount is already alive rather than every puff fading in at once.
+        delay: -rand(0, breathe * 2),
         width: rand(30, 55),
-        blur: rand(6, 11),
       }
     })
   )
@@ -48,11 +49,10 @@ export function SmokeGlow({
           style={
             {
               "--smoke-c": colors[index % colors.length],
-              "--smoke-drift": `${seed.drift}s`,
+              "--smoke-x": `${seed.x}%`,
               "--smoke-breathe": `${seed.breathe}s`,
               "--smoke-delay": `${seed.delay}s`,
               "--smoke-w": `${seed.width}%`,
-              "--smoke-blur": `${seed.blur}px`,
             } as React.CSSProperties
           }
         />

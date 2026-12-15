@@ -1,6 +1,7 @@
 import type * as acp from "@daedalus/acp"
 import type {
   AttachmentRef,
+  BackgroundShell,
   CancelReply,
   CompactReply,
   GoalAction,
@@ -134,6 +135,8 @@ export interface ThreadCallbacks {
     canPause: boolean | undefined,
     /** Whether the runtime takes a compaction request. Absent means unchanged. */
     canCompact: boolean | undefined,
+    /** Whether the runtime takes a "retry now" request. Absent means unchanged. */
+    canRetryNow: boolean | undefined,
     /** Which door the process's model calls come through. Absent means unchanged. */
     callsVia: CallsVia | undefined,
     /** Which `_session/goal` actions the runtime takes. Unlike the fields
@@ -294,7 +297,10 @@ export interface ThreadCallbacks {
     goalActions?: GoalAction[],
     /** When `staged` steers itself into the running turn, as
         `staged_config.steerAt`. Null: it does not. */
-    stagedSteerAt?: number | null
+    stagedSteerAt?: number | null,
+    /** The shell commands the agent has running in the background, as the
+        `shells` event says them. Empty: none, or a server that predates it. */
+    shells?: BackgroundShell[]
   ) => void
   /** The turn is held at a step boundary, or released. Absolute, live-only,
       to every peer — the one that asked included. Carries *why*: `"user"` is
@@ -310,6 +316,10 @@ export interface ThreadCallbacks {
       Absolute and live-only like `onPaused`, and the reading that keeps a
       thread from looking done between a workflow's launch and its end. */
   onBackground: (active: boolean) => void
+  /** Which shell commands the agent has running in the background, each with
+      its newest output. Absolute and live-only like `onBackground`, which
+      still says whether the thread is busy; this says what with. */
+  onShells: (shells: BackgroundShell[]) => void
   /** The session's goal changed, or was cleared (`null`). Absolute and
       live-only like `onBackground`; `caught_up` hands over the current one. */
   onGoal: (goal: ThreadGoal | null) => void
@@ -593,7 +603,8 @@ export class ThreadSocket {
           event.background === true,
           event.goal ?? null,
           event.goalActions ?? [],
-          event.stagedSteerAt ?? null
+          event.stagedSteerAt ?? null,
+          event.shells ?? []
         )
         return
       case "paused": {
@@ -606,6 +617,9 @@ export class ThreadSocket {
         return
       case "background":
         this.callbacks.onBackground(event.active)
+        return
+      case "shells":
+        this.callbacks.onShells(event.shells)
         return
       case "goal":
         this.callbacks.onGoal(event.goal)
@@ -735,6 +749,7 @@ export class ThreadSocket {
           event.promptCapabilities,
           event.canPause,
           event.canCompact,
+          event.canRetryNow,
           event.callsVia,
           event.goalActions
         )
@@ -835,6 +850,13 @@ export class ThreadSocket {
       to keep. */
   async compact(): Promise<CompactReply> {
     return (await this.request((id) => ({ id, cmd: "compact" }))) as CompactReply
+  }
+
+  /** End the retry backoff now, ahead of its clock — only on a runtime whose
+      `session_config` said `canRetryNow`. Nothing is dispatched: the retry
+      state clears when the next attempt starts, as it does on its own. */
+  async retryNow(): Promise<{ woken: boolean }> {
+    return (await this.request((id) => ({ id, cmd: "retry_now" }))) as { woken: boolean }
   }
 
   /** Drive the session's goal — only an action `session_config.goalActions`

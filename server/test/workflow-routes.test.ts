@@ -371,9 +371,24 @@ test("a one-step workflow keeps its whole view; only an ask or a subagent is ans
   }
 });
 
+test("an unfinished run says the harness, not the model, writes its <task-notification>", async () => {
+  /* A model handed a running run with an empty result wrote the notification
+     itself, invented results and all, and ended its turn on it. */
+  for (const status of ["running", "paused"]) {
+    const { content, notes } = await answerOf({ id: "r", status, steps: [], result: null, usage: { tokens: 0, costUsd: 0, agents: 0 }, kind: "workflow" });
+    assert.equal((JSON.parse(content) as { status: string }).status, status, "the run itself is still the first block");
+    assert.equal(notes.length, 1, `${status}: one note`);
+    assert.match(notes[0]!, /Never write a <task-notification> yourself/);
+  }
+  for (const status of ["completed", "failed", "cancelled"]) {
+    const { notes } = await answerOf({ id: "r", status, steps: [], result: null, kind: "workflow" });
+    assert.equal(notes.length, 0, `${status}: a finished run carries no note`);
+  }
+});
+
 /** Call the server's `agent_status` against a loopback answering a fixed run, and
     hand back the text the model would read. */
-async function answerOf(run: unknown): Promise<{ content: string }> {
+async function answerOf(run: unknown): Promise<{ content: string; notes: string[] }> {
   const http = createServer((req: IncomingMessage, res) => {
     req.resume();
     req.on("end", () => {
@@ -392,7 +407,9 @@ async function answerOf(run: unknown): Promise<{ content: string }> {
   const client = new Client({ name: "test", version: "1" });
   await client.connect(transport);
   try {
-    return { content: text(await client.callTool({ name: "agent_status", arguments: { id: "r" } })) };
+    const result = await client.callTool({ name: "agent_status", arguments: { id: "r" } });
+    const blocks = ((result as { content?: { text: string }[] }).content ?? []).map((b) => b.text);
+    return { content: text(result), notes: blocks.slice(1) };
   } finally {
     await client.close().catch(() => {});
     http.close();

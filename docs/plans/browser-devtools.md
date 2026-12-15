@@ -140,7 +140,11 @@ chrome-devtools-mcp ──ws──▶ /cdp/<key>/<sid> ──▶ host socket ─
   `new_page`), and from `setWindowOpenHandler` (a page's `window.open` and target=_blank), which
   opens a tab instead of a window.
 - **Placement**: the panel's renderer reports its content rect (`ResizeObserver` plus dock layout
-  changes, batched per frame) over IPC as `browser:bounds {viewId, rect, visible}`. Main
+  changes, batched per frame) over IPC as `browser:bounds {viewId, rect, visible}`. The rect is the
+  page's box for the reader's fit (`fitPage`; `ratio` fits it to 16:9 and centres it, `fill` is the
+  whole panel, and `free` is not offered — the view is the page), the same box the streamed panel
+  declares as its viewport, so the two browsers of a project place the page alike and the panel's
+  own ground is the bars — a still is laid in that box too. Main
   `setBounds` the front tab's view and removes the others from the window's `contentView`. Hidden
   panel, collapsed dock or a different route in the tab: `visible: false` → removed, not destroyed.
 - **One live view per tab.** A `WebContents` can be shown in one place at a time. A second panel on

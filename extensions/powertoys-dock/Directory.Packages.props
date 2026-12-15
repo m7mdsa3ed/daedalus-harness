@@ -1,0 +1,19 @@
+<Project>
+  <!-- Versions live here and nowhere else (Central Package Management), and they
+       are the extension template's own pins from microsoft/PowerToys:
+       src/modules/cmdpal/ExtensionTemplate/TemplateCmdPalExtension.
+       Both CommandPalette packages are the same package - the C# toolkit is a
+       DLL inside Microsoft.CommandPalette.Extensions, there is no
+       ...Extensions.Toolkit id on nuget.org.
+       Dock support (GetDockBands) requires >= 0.9.260303001. -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="Microsoft.CommandPalette.Extensions" Version="0.12.260812002" />
+    <PackageVersion Include="Microsoft.Windows.CsWinRT" Version="2.3.1" />
+    <PackageVersion Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.9169" />
+    <PackageVersion Include="Microsoft.Windows.SDK.BuildTools.MSIX" Version="1.7.251221100" />
+    <PackageVersion Include="Shmuelie.WinRTServer" Version="2.1.1" />
+  </ItemGroup>
+</Project>

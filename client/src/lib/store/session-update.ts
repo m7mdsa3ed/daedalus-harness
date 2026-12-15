@@ -84,17 +84,24 @@ function appendText(
     /* The run's end moves with every chunk that joins it, so the item ends up
        holding the last one: a run the replay split at its size cap arrives as
        two merged events, and the second's end is the run's own. */
-    return [
-      ...items.slice(0, i),
-      { ...item, text: item.text + text, endedAt: endedAt ?? item.endedAt },
-      ...items.slice(i + 1),
-    ]
+    const grown = { ...item, text: item.text + text, endedAt: endedAt ?? item.endedAt }
+    /* Inside a batch the array is the batch's own, so the chunk amends it in
+       place — a replay of a 10,000-chunk thought is one copy, not 10,000. */
+    if (batchItems?.has(items)) {
+      items[i] = grown
+      return items
+    }
+    const next = items.slice()
+    next[i] = grown
+    toolIndex.set(next, toolIndexOf(items))
+    batchItems?.add(next)
+    return next
   }
   /* A thought's clock starts where the step before it ended, never later than
      its own first chunk (`TextItem.startedAt`). */
   const floor = kind === "thought" && at !== undefined ? stepFloor(items, parentId) : undefined
   const startedAt = floor !== undefined && floor <= at! ? floor : undefined
-  return [...items, { kind, id: mintItemId(kind), text, at, endedAt, parentId, ...(startedAt !== undefined ? { startedAt } : {}) }]
+  return appendItem(items, { kind, id: mintItemId(kind), text, at, endedAt, parentId, ...(startedAt !== undefined ? { startedAt } : {}) })
 }
 
 /* Agents write a synthetic user turn when a prompt is cancelled, so the model
@@ -140,6 +147,147 @@ function mergeMeta(
     if (isPlainObject(a) && isPlainObject(b)) merged[key] = mergeMeta(a, b)
   }
   return merged
+}
+
+/* ── Where a tool row is ──
+   A call is announced by one `tool_call` and then updated a dozen times, so
+   the fold looks up one id per update — and on a long thread that lookup was a
+   scan of every item, twice (once to find it, once to rebuild the array via
+   `map`). 16,193 call updates over 6,545 items spent 14.1s there, which was
+   most of what opening the thread cost.
+
+   Positions are cached beside the arrays they describe, keyed by the array
+   itself: the fold is pure and returns a new array on every update, so the
+   cache follows the chain rather than being invalidated by it. Every array in
+   one lineage shares one map, extended in place as it meets longer arrays —
+   copying it per append was itself 4.5s of the open, since a thread of 4,000
+   calls copies 4,000 keys 4,000 times.
+
+   First match wins, which is what `find` did: a journal holding one id twice
+   is still read from its first row. And a lookup only ever answers with a
+   position inside the array asked about — an older array sharing a map that a
+   later append has grown finds nothing it does not hold, which is the one way
+   sharing a growing map could go wrong. */
+type ToolIndex = { map: Map<string, number>; built: number }
+
+const toolIndex = new WeakMap<readonly ThreadItem[], ToolIndex>()
+
+/* ── Arrays a batch owns ──
+   A replay folds thousands of events through one `batch` action, and every
+   event that appends or amends an item copied the whole array first
+   (`[...items, item]`): 30,000 events over a 5,000-item transcript is 150
+   million element copies, and it was a 1.2s blocking task on opening this
+   install's largest thread.
+
+   Inside a batch, though, the intermediate states are thrown away as they are
+   produced — nothing but the batch's own next step ever reads them. So the
+   first update of a batch copies as usual and the rest mutate that copy in
+   place. Rails in `reducer`'s `batch` case (`beginBatch`): the set lives for
+   exactly one reduce, and nesting restores the outer one.
+
+   An array is never in the set unless a batch made it, so a committed
+   transcript can still never be mutated by an update — the immutability the
+   whole store is built on holds outside a batch, which is every live event. */
+let batchItems: WeakSet<ThreadItem[]> | null = null
+
+/** Open a batch: from here, arrays it builds may be amended in place.
+    Returns the close, which restores whatever batch was open before. */
+export function beginBatch(): () => void {
+  const was = batchItems
+  batchItems = new WeakSet()
+  return () => {
+    batchItems = was
+  }
+}
+
+/**
+ * Register `next` as the result of a batch step over `prev`: the batch owns
+ * it (so later steps may amend it in place) and it inherits `prev`'s index
+ * (so the next lookups do not rebuild it from zero).
+ *
+ * This is what makes every update type participate, not only the two that
+ * route through `appendItem`/`replaceItem`. A `plan` arriving as `[...items,
+ * plan]`, an `items.map(...)` that rewrites one row — each built a fresh array
+ * that carried neither, and the next `tool_call_update` then adopted it, found
+ * no entry, and re-indexed the whole transcript: measured at 6,048 full
+ * rebuilds (18 million loop iterations, 51% of the fold) on one replay even
+ * after the appends themselves went in place.
+ *
+ * A path that rewrote the array wholesale (a `filter`, a reordered list) has
+ * no index to inherit, so `prev`'s is dropped rather than shared: sharing one
+ * whose positions no longer match would point a lookup at the wrong row.
+ */
+function adopt(prev: ThreadItem[], next: ThreadItem[]): ThreadItem[] {
+  if (!batchItems || next === prev) return next
+  batchItems.add(next)
+  /* Only an index whose positions still match can be handed on: a `map` or a
+     `slice` keeps every row where it stood, an append leaves the prefix alone,
+     and a `filter` that dropped a row moves the ones after it. */
+  const prior = toolIndex.get(prev)
+  if (prior && next.length >= prev.length) toolIndex.set(next, prior)
+  return next
+}
+
+function toolIndexOf(items: ThreadItem[]): ToolIndex {
+  let entry = toolIndex.get(items)
+  if (!entry) {
+    entry = { map: new Map(), built: 0 }
+    toolIndex.set(items, entry)
+  }
+  /* Extended up to this array's own length. Anything already in the map is a
+     row of a shorter ancestor, standing where it stood. */
+  for (let i = entry.built; i < items.length; i++) {
+    const item = items[i]
+    if (item.kind === "tool" && !entry.map.has(item.id)) entry.map.set(item.id, i)
+  }
+  if (entry.built < items.length) entry.built = items.length
+  return entry
+}
+
+/** Where the row for `id` stands, or -1. */
+function findTool(items: ThreadItem[], id: string): number {
+  const at = toolIndexOf(items).map.get(id)
+  return at !== undefined && at < items.length ? at : -1
+}
+
+/** `items` with `at` replaced. Positions do not move, so the new array shares
+    its parent's index rather than copying it. Inside a batch, an array the
+    batch itself made is amended where it stands (`beginBatch`). */
+function replaceItem(items: ThreadItem[], at: number, item: ThreadItem): ThreadItem[] {
+  if (batchItems?.has(items)) {
+    items[at] = item
+    return items
+  }
+  const next = items.slice()
+  next[at] = item
+  toolIndex.set(next, toolIndexOf(items))
+  /* A batch made this array, so its own later steps may amend it in place. */
+  batchItems?.add(next)
+  return next
+}
+
+/** One item appended. Sharing the index is safe because an append moves no
+    existing row: the new length is met and indexed the next time this array is
+    asked about a tool. Inside a batch the array it extends is pushed to where
+    it stands, for the reason `replaceItem` gives. */
+function appendItem(items: ThreadItem[], item: ThreadItem): ThreadItem[] {
+  if (batchItems?.has(items)) {
+    /* Pushed where it stands, and the array's own index is walked to the new
+       length here: an index left at the old length would be rebuilt from
+       scratch (`toolIndexOf`) by the very next lookup, once per appended item
+       — the cost this path exists to remove, merely moved one call along. */
+    const entry = toolIndex.get(items)
+    if (entry && entry.built === items.length) {
+      if (item.kind === "tool" && !entry.map.has(item.id)) entry.map.set(item.id, items.length)
+      entry.built++
+    }
+    items.push(item)
+    return items
+  }
+  const next = [...items, item]
+  toolIndex.set(next, toolIndexOf(items))
+  batchItems?.add(next)
+  return next
 }
 
 /* The AIR block on an update (`VENDOR_META.air`). */
@@ -215,7 +363,7 @@ function pushHistoryImage(
   return [...items, { kind: "user", id: mintItemId("user"), text: "", at, attachments: [ref] }]
 }
 
-export function applySessionUpdate(
+function applyUpdate(
   items: ThreadItem[],
   update: SessionUpdate,
   allowUserChunks = false,
@@ -349,7 +497,8 @@ export function applySessionUpdate(
         // only update it ever sends.
         endedAt: allowUserChunks || !isSettledStatus(update.status) ? undefined : now,
       }
-      const existing = items.find((i): i is ToolItem => i.kind === "tool" && i.id === item.id)
+      const found = findTool(items, item.id)
+      const existing = found < 0 ? undefined : (items[found] as ToolItem)
       /* A re-announced call is replaced wholesale, bar what it may have learned
          since: who it belongs to, and when it settled — a call that has reached
          a terminal status has not un-reached it. Claude Code's attribution is
@@ -374,40 +523,42 @@ export function applySessionUpdate(
       /* Held with the clock it adjusts: a restatement does not forget a wait. */
       item.waitingSince = existing?.waitingSince
       item.waitedMs = existing?.waitedMs
-      if (existing) {
-        return items.map((i) => (i.kind === "tool" && i.id === item.id ? item : i))
-      }
-      return [...items, item]
+      if (existing) return replaceItem(items, found, item)
+      return appendItem(items, item)
     }
-    case "tool_call_update":
-      return items.map((i) => {
-        if (i.kind !== "tool" || i.id !== update.toolCallId) return i
-        const meta = mergeMeta(i.meta, metaOf(update))
-        const status = update.status ?? i.status
-        return {
-          ...i,
-          title: update.title ?? i.title,
-          status,
-          /* Where the call stopped, for the row to say how long it took once
-             nothing is ticking any more. First one wins — a runtime that
-             restates a terminal update has not moved the ending — and a
-             `session/load` replay is left without one, its stamps being the
-             reload's rather than the call's (`at` above makes the same call). */
-          endedAt: i.endedAt ?? (allowUserChunks || !isSettledStatus(status) ? undefined : now),
-          toolKind: update.kind ?? i.toolKind,
-          rawInput: update.rawInput ?? i.rawInput,
-          rawOutput: update.rawOutput ?? i.rawOutput,
-          content: update.content ?? i.content,
-          locations: update.locations ?? i.locations,
-          meta,
-          terminal: applyTerminalMeta(i.terminal, metaOf(update)),
-          // From the MERGED meta: a later update that repeats `toolName`
-          // without the parent must not lose an attribution already learned —
-          // and the meta's tool parent outranks the session owner here for the
-          // same reason it does in `owner` above.
-          parentId: ownerOf(parentToolIdOf(meta)) ?? i.parentId,
-        }
+    case "tool_call_update": {
+      const at = findTool(items, update.toolCallId)
+      /* An update for a call the journal never announced: nothing on screen
+         to amend, and inventing a headless row would draw a step with no
+         title. Dropped, which is what the `map`'s no-op was. */
+      if (at < 0) return items
+      const i = items[at] as ToolItem
+      const meta = mergeMeta(i.meta, metaOf(update))
+      const status = update.status ?? i.status
+      return replaceItem(items, at, {
+        ...i,
+        title: update.title ?? i.title,
+        status,
+        /* Where the call stopped, for the row to say how long it took once
+           nothing is ticking any more. First one wins — a runtime that
+           restates a terminal update has not moved the ending — and a
+           `session/load` replay is left without one, its stamps being the
+           reload's rather than the call's (`at` above makes the same call). */
+        endedAt: i.endedAt ?? (allowUserChunks || !isSettledStatus(status) ? undefined : now),
+        toolKind: update.kind ?? i.toolKind,
+        rawInput: update.rawInput ?? i.rawInput,
+        rawOutput: update.rawOutput ?? i.rawOutput,
+        content: update.content ?? i.content,
+        locations: update.locations ?? i.locations,
+        meta,
+        terminal: applyTerminalMeta(i.terminal, metaOf(update)),
+        // From the MERGED meta: a later update that repeats `toolName`
+        // without the parent must not lose an attribution already learned —
+        // and the meta's tool parent outranks the session owner here for the
+        // same reason it does in `owner` above.
+        parentId: ownerOf(parentToolIdOf(meta)) ?? i.parentId,
       })
+    }
     case "plan": {
       // The legacy channel: one plan per session, replaced wholesale each
       // time — per owner: a subagent's plan is its own, keyed apart so it can
@@ -748,6 +899,27 @@ export function applySessionUpdate(
     default:
       return items
   }
+}
+
+/**
+ * One update folded into the transcript, with the batch's own bookkeeping done
+ * (`adopt`): the array it returns is the batch's to amend from here on and
+ * inherits the index of the array it came from, whichever branch built it.
+ */
+export function applySessionUpdate(
+  items: ThreadItem[],
+  update: SessionUpdate,
+  allowUserChunks = false,
+  sessionId?: string,
+  stamp?: number,
+  historyText?: string,
+  historyAttachments?: TextItem["attachments"],
+  endStamp?: number
+): ThreadItem[] {
+  return adopt(
+    items,
+    applyUpdate(items, update, allowUserChunks, sessionId, stamp, historyText, historyAttachments, endStamp)
+  )
 }
 
 /**

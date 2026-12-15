@@ -1,29 +1,28 @@
 /* ── Follow the stream ──
    Stick the transcript to its newest content while an agent is writing.
 
-   The scroller primitive already has an `autoScroll` of its own and it is still
-   handed the option — it is what keeps the scroll-to-bottom button hidden while
-   following — but it cannot be the whole answer, for two reasons that between
-   them are the whole "half broken" report:
+   The scroller primitive has an `autoScroll` of its own, and it is deliberately
+   **not** handed to it where this hook owns the pin. Its follow state is a
+   *mode* that its own scroll handler sets back to `following-bottom` on any
+   scroll that is not at the bottom — undoing the `free-scrolling` its wheel
+   handler had just set — and its content observer then calls `scrollToEnd` on
+   every streamed token. Two pins over one viewport was the "keeps scrolling
+   down while I scroll up" glitch; this hook is the only one now. The primitive
+   still measures the viewport for its fades and its `scrollToMessage`, neither
+   of which needs `autoScroll`.
 
-   1. Its follow state is a *mode* that only ever re-engages when the viewport is
-      already at the very bottom. So flipping the switch back on while scrolled up
-      does nothing at all: there is no code path from "free scrolling" back to
-      "following" that a prop change can take.
-   2. Every wheel, touch and arrow-key event drops that mode, whether or not the
-      viewport actually moved — a nudge of the wheel at the bottom of the page is
-      indistinguishable from scrolling away. Mid-turn that is terminal: content
-      keeps growing under a parked scrollTop, so the viewport is no longer at the
-      bottom, and "at the bottom" was the only way back in.
+   So the pin is ours. Two rules, and each has a twist that cost a bug:
 
-   So the pin is ours. Two rules, and they are the whole design:
-
-   • **Only a gesture unpins.** A scroll event is trusted to mean "the user left"
-     only when it lands within `INTENT_MS` of a wheel/touch/pointer/nav-key on the
-     viewport. Everything else that moves scrollTop — our own correction, the
-     browser's scroll anchoring when a row above resolves its height, a layout
-     settling — is ignored. Reading the raw scroll event was what made this
-     unreliable in the first place.
+   • **Only a gesture unpins, and an upward one always does.** A scroll event is
+     trusted to mean "the user left" only when it lands within `INTENT_MS` of a
+     wheel/touch/pointer/nav-key on the viewport. Everything else that moves
+     scrollTop — our own correction, the browser's scroll anchoring when a row
+     above resolves its height, a layout settling — is ignored. And an upward
+     gesture unpins even while the viewport is still inside `EDGE_PX` of the
+     tail: a turn's content grows every frame, so the reader's first wheel tick
+     at the bottom lands inside the edge, and checking the edge first re-pinned
+     them on every event — the growth then pulled them back down each frame,
+     which is the "keeps scrolling down" glitch (`lib/follow-pin.ts`).
    • **Reaching the bottom always re-pins**, gesture or not, so scrolling back
      down by any means resumes following with nothing else to press.
 
@@ -31,6 +30,8 @@
    MutationObserver: a streamed token, an image resolving and a pane opening all
    change the same one number, and the observer that reports it is the cheap one. */
 import * as React from "react"
+
+import { nextPinned } from "@/lib/follow-pin"
 
 /** Distance from the end that still counts as "at the bottom". Generous on
  *  purpose: sub-pixel layout and a settling row must not read as leaving. */
@@ -76,6 +77,8 @@ export function useFollowStream(enabled: boolean): FollowStream {
      renders, and a stale closure would follow a thread the user has left. */
   const pinnedRef = React.useRef(true)
   const intentAtRef = React.useRef(0)
+  const lastTopRef = React.useRef(0)
+  const draggingRef = React.useRef(false)
 
   const pin = React.useCallback((next: boolean) => {
     if (pinnedRef.current === next) return
@@ -103,24 +106,46 @@ export function useFollowStream(enabled: boolean): FollowStream {
        to count — but a press *inside* the transcript is someone opening a tool
        step, and the reflow that follows must not read as leaving. The vertical
        scrollbar is the strip past `clientWidth` (the viewport reserves a stable
-       gutter), which separates the two exactly. */
+       gutter), which separates the two exactly. A drag can outlast INTENT_MS and
+       the thumb is captured by the window, so the drag's own move events are
+       listened to until it lifts. */
+    const passive = { passive: true } as const
+    const onDrag = () => intent()
+    const onPointerUp = () => {
+      draggingRef.current = false
+      window.removeEventListener("pointermove", onDrag)
+      window.removeEventListener("pointerup", onPointerUp)
+    }
     const onPointerDown = (event: PointerEvent) => {
       const x = event.clientX - viewport.getBoundingClientRect().left
-      if (x >= viewport.clientWidth) intent()
+      if (x >= viewport.clientWidth && !draggingRef.current) {
+        draggingRef.current = true
+        intent()
+        window.addEventListener("pointermove", onDrag, passive)
+        window.addEventListener("pointerup", onPointerUp, passive)
+      }
     }
     const onScroll = () => {
-      const bottom =
-        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= EDGE_PX
-      if (bottom) pin(true)
-      else if (Date.now() - intentAtRef.current < INTENT_MS) pin(false)
+      const top = viewport.scrollTop
+      const movedUp = top < lastTopRef.current - 0.5
+      lastTopRef.current = top
+      const verdict = {
+        atBottom: viewport.scrollHeight - top - viewport.clientHeight <= EDGE_PX,
+        movedUp,
+        gesturing: Date.now() - intentAtRef.current < INTENT_MS,
+      }
+      pin(nextPinned(pinnedRef.current, verdict))
     }
-    const passive = { passive: true } as const
+    lastTopRef.current = viewport.scrollTop
     viewport.addEventListener("wheel", intent, passive)
     viewport.addEventListener("touchmove", intent, passive)
     viewport.addEventListener("pointerdown", onPointerDown, passive)
     viewport.addEventListener("keydown", onKeyDown)
     viewport.addEventListener("scroll", onScroll, passive)
     return () => {
+      draggingRef.current = false
+      window.removeEventListener("pointermove", onDrag)
+      window.removeEventListener("pointerup", onPointerUp)
       viewport.removeEventListener("wheel", intent)
       viewport.removeEventListener("touchmove", intent)
       viewport.removeEventListener("pointerdown", onPointerDown)

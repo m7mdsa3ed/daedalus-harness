@@ -636,7 +636,7 @@ function IslandRows({
   const { options } = transcript
   const follow = useFollowStream(true)
   return (
-    <MessageScrollerProvider autoScroll>
+    <MessageScrollerProvider>
       <MessageScroller className={cn("relative min-h-0", tall ? "h-[min(68vh,720px)]" : "max-h-[min(42vh,420px)]")}>
         <MessageScrollerViewport ref={follow.viewportRef} className={tall ? undefined : "max-h-[min(42vh,420px)]"}>
           <LayoutOptionsContext.Provider value={options}>

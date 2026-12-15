@@ -56,6 +56,9 @@ export const TurnFooter = React.memo(function TurnFooter({
   )
   if (!sources && !usage && durationMs === undefined && !suggestions?.length) return null
 
+  /* Every line here starts on the transcript's own edge: the readings' button
+     cancels its own hover padding (`FIGURE`'s `-mx-1 px-1`), so a wrapper that
+     pulled it in again put the figures 4px left of the stamp above them. */
   return (
     <div className="min-w-0">
       {sources && (
@@ -64,7 +67,7 @@ export const TurnFooter = React.memo(function TurnFooter({
         </div>
       )}
       {usage && (
-        <div className="harness-item-in -ml-1" style={stagger(2)}>
+        <div className="harness-item-in" style={stagger(2)}>
           <TokenSummary
             usage={usage}
             label="This turn"
@@ -76,7 +79,7 @@ export const TurnFooter = React.memo(function TurnFooter({
         </div>
       )}
       {!usage && durationMs !== undefined && (
-        <div className="harness-item-in -ml-1" style={stagger(2)}>
+        <div className="harness-item-in" style={stagger(2)}>
           <TurnTime durationMs={durationMs} />
         </div>
       )}

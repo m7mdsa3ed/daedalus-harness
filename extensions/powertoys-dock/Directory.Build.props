@@ -1,0 +1,8 @@
+<Project>
+  <!-- From the extension template: the platform is set once here so every
+       command line does not have to say -p:Platform. -->
+  <PropertyGroup>
+    <Platforms>x64;ARM64</Platforms>
+    <PlatformTarget>$(Platform)</PlatformTarget>
+  </PropertyGroup>
+</Project>

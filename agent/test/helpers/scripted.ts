@@ -147,12 +147,16 @@ export interface Harness {
   /** `_daedalus/session/retry` — a failed attempt the runtime is retrying on
       its own, `attempt: null` being the take-back. */
   retries: RetryNotification[];
-  /** `_daedalus/session/background_shell` — the running count of backgrounded
-      shell jobs, and a notice for one that ended between turns. */
+  /** `_daedalus/session/background_shell` — the backgrounded shell jobs still
+      running, as a count and as the jobs with their newest output. */
   background: BackgroundNotification[];
   permissionRequests: acp.RequestPermissionRequest[];
   elicitations: acp.CreateElicitationRequest[];
   answerPermission: (optionId: string) => void;
+  /** Answers for the next requests, in order, before `answerPermission`'s
+      standing one applies again — for a call that asks twice (a command, then
+      whether it may keep running). */
+  queuePermission: (...optionIds: string[]) => void;
   answerElicitation: (response: acp.CreateElicitationResponse) => void;
   updatesOf: (kind: string) => UpdateParams[];
 }
@@ -184,13 +188,18 @@ export function makeClient(options: ClientOptions = {}): { app: acp.ClientApp; h
     permissionRequests: [],
     elicitations: [],
     answerPermission: () => {},
+  queuePermission: () => {},
     answerElicitation: () => {},
     updatesOf: (kind) => harness.updates.filter((u) => (u.update as { sessionUpdate: string }).sessionUpdate === kind),
   };
   let nextPermission = "allow";
+  const queuedPermissions: string[] = [];
   let nextElicitation: acp.CreateElicitationResponse = { action: "decline" };
   harness.answerPermission = (optionId) => {
     nextPermission = optionId;
+  };
+  harness.queuePermission = (...optionIds) => {
+    queuedPermissions.push(...optionIds);
   };
   harness.answerElicitation = (response) => {
     nextElicitation = response;
@@ -237,7 +246,8 @@ export function makeClient(options: ClientOptions = {}): { app: acp.ClientApp; h
     )
     .onRequest("session/request_permission", ({ params }) => {
       harness.permissionRequests.push(params);
-      return { outcome: { outcome: "selected", optionId: nextPermission } } as acp.RequestPermissionResponse;
+      const optionId = queuedPermissions.shift() ?? nextPermission;
+      return { outcome: { outcome: "selected", optionId } } as acp.RequestPermissionResponse;
     })
     .onRequest("elicitation/create", ({ params }) => {
       harness.elicitations.push(params);

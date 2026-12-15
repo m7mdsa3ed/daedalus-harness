@@ -23,9 +23,6 @@ export interface BridgeHostOwner {
   persist(session: Session): Promise<void>;
   events: SessionEvents;
   sayHarness(event: HarnessThreadEvent): void;
-  /** Prompt the thread with words nobody typed (a background job's notice):
-      queued behind a running turn, reviving the process if it has none. */
-  promptNotice(session: Session, text: string): void;
 }
 
 /** What the bridge calls back into. One per session, reused across respawns —
@@ -54,7 +51,6 @@ export function makeBridgeHost(session: Session, owner: BridgeHostOwner): Bridge
       owner.persist(session);
       owner.emit(session, { ev: "session_title", title: next });
     },
-    onBackgroundNotice: (text) => owner.promptNotice(session, text),
     /* The model's half of the attachment decision (delivery.ts). Read per
        prompt rather than captured at spawn, and that is the point: the model
        and the profile both change on a running agent now, so a queued message

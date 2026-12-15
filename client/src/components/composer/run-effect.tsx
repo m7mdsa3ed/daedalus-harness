@@ -1,7 +1,7 @@
 /* ── What a running turn wears ──
    The reader's pick (View options > Composer > While a turn runs), and where
    it is drawn (RunScope: the composer card, a layer at the bottom of the
-   screen, or both). Smoke is the original drifting haze (SmokeGlow); the
+   screen, or both). Smoke is the original breathing haze (SmokeGlow); the
    rest are drawn by CSS keyed on data-run-effect (index.css, "Composer run
    effects" and "Screen run effects"). Every one is decorative — the
    transcript, the Stop key and the status line say the same thing in words —

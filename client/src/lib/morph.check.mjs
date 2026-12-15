@@ -2,7 +2,7 @@
 // and the rule that says two strings are one message. The flights themselves
 // are a browser's to check. Run: pnpm test:morph
 import assert from "node:assert/strict"
-import { foldFrame, referencedVars, sameWords, springAt, titleSettles } from "./morph.ts"
+import { arrivalClass, arrivesIn, foldFrame, referencedVars, sameWords, springAt, titleSettles } from "./morph.ts"
 
 // The spring starts at rest, ends exactly on its target, and never stalls.
 assert.equal(springAt(0), 0)
@@ -74,5 +74,18 @@ assert.ok(!titleSettles({ active: false, title: "a" }, { active: false, title: "
 assert.ok(!titleSettles({ active: false, title: "a" }, { active: true, title: "b" }))
 // A node is a new object every render, so it is never a reason to remount.
 assert.ok(!titleSettles({ active: true, title: {} }, { active: false, title: {} }))
+
+// Which rows arrive as steps: the work rows, and nothing the reader wrote or
+// the agent said as an answer.
+assert.ok(arrivesIn("tool") && arrivesIn("thought") && arrivesIn("run") && arrivesIn("tool-group") && arrivesIn("script"))
+assert.ok(!arrivesIn("agent"), "an answer grows as it streams, not as it lands")
+assert.ok(!arrivesIn("user"), "a user message lands through its own morph")
+assert.ok(!arrivesIn("notice") && !arrivesIn("error"))
+
+// The entrance a row wears: none when it is not news, one class when it just
+// rises, two when it arrives as a step with the newest-row wash.
+assert.equal(arrivalClass(false, true), undefined, "a replay plays nothing")
+assert.equal(arrivalClass(true, false), "harness-item-in")
+assert.equal(arrivalClass(true, true), "harness-item-in harness-row-arrive")
 
 console.log("morph: ok")

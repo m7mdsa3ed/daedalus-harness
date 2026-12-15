@@ -3,13 +3,14 @@ import { tool } from "ai";
 import { z } from "zod";
 import type { ToolMeta, ToolRuntime } from "./context.js";
 import { inputOf } from "./context.js";
-import { checkPermission } from "../permissions.js";
+import { checkPermission, ONE_TIME_OPTIONS, PermissionRejected } from "../permissions.js";
 import {
   appendOutput,
   finishJob,
   killJob,
   moveToBackground,
   newJob,
+  noteProgress,
   outcome,
   readNewOutput,
   type ShellJob,
@@ -105,8 +106,13 @@ export function makeBashTool(rt: ToolRuntime, background: boolean) {
     }),
     execute: async ({ command, description, timeout_ms, run_in_background }, options) => {
       const wait = run_in_background ? 0 : Math.min(max, Math.max(min, timeout_ms ?? after));
-      /* The wait is in what the person approves: when this command stops
-         holding the turn is part of what they are agreeing to. */
+      /* A command that will run on after its wait is two decisions, not one:
+         that it may run at all — which a person can answer yes to for the rest
+         of the session — and that THIS one, printed so far, is to be kept
+         running instead of being given the answer the turn is waiting for.
+         The second is asked when the wait is actually gone, because that is
+         the moment it stops being hypothetical; `run_in_background` is that
+         moment already. The wait itself still rides this first approval. */
       await checkPermission(rt.ctx, rt.session, "execute", {
         toolCallId: options.toolCallId,
         toolName: "bash",
@@ -190,7 +196,7 @@ function runCommand(
     });
     /* Fed from the first byte, so a command that moves to the background
        keeps everything it printed in front of the model too. */
-    const job = newJob(child, command, description);
+    const job = newJob(child, command, description, toolCallId);
     /* The call has answered — the command closed or failed to start, or it
        moved to the background (`backgrounded`) and the job owns it from here. */
     let answered = false;
@@ -231,7 +237,9 @@ function runCommand(
     const onChunk = (chunk: Buffer) => {
       const text = chunk.toString("utf8");
       appendOutput(job, text);
-      // The call's row is settled once it backgrounds; the job keeps the rest.
+      /* The call's row is settled once it backgrounds; the job keeps the rest,
+         and its newest lines are the progress the harness draws. */
+      if (backgrounded) return noteProgress(rt.session, rt.ctx);
       if (answered) return;
       if (output.length < OUTPUT_LIMIT) {
         output += text;
@@ -258,17 +266,49 @@ function runCommand(
     const onAbort = () => killTree();
     abortSignal?.addEventListener("abort", onAbort, { once: true });
 
-    /* The wait ran out on a backgrounding call. The turn stops waiting — and
+    /* The wait ran out on a backgrounding call, and keeping the command alive
+       is the person's to say. Asked here, so the question carries what the
+       command has done so far — the evidence for keeping it — and answered per
+       command: a yes is not a standing rule about `bash`.
+
+       Stopped, the call answers exactly as one killed at a timeout always did,
+       which is what makes "no" cost nothing. Kept, the turn stops waiting — and
        stops owning the process: a cancel of the turn no longer kills it, the
        session's close does. What the model has been handed counts as read. */
-    const toBackground = () => {
+    const toBackground = async () => {
       if (answered) return;
       answered = true;
-      backgrounded = true;
       cleanup();
+      const said = output + (truncated ? "\n[output truncated]" : "");
+      const ranFor = limit.ms === 0 ? "" : `still running after ${Math.round(limit.ms / 1000)}s`;
+      const head = `${said ? `${said}\n` : ""}[${ranFor ? `${ranFor} — ` : ""}`;
+      try {
+        await checkPermission(
+          rt.ctx,
+          rt.session,
+          "execute",
+          {
+            toolCallId,
+            toolName: "bash",
+            title: `${ranFor ? "Keep running?" : "Start in the background?"} ${bashMeta.title({ command, description })}`,
+            kind: "execute",
+            /* No `description`: the card's heading prefers it over the title,
+               and the heading here is the question. What the command is, the
+               first approval already said. */
+            rawInput: { command, timeout_ms: limit.ms, background: true },
+          },
+          { options: ONE_TIME_OPTIONS },
+        );
+      } catch (error) {
+        killTree();
+        backgrounded = false;
+        if (!(error instanceof PermissionRejected)) throw error;
+        resolvePromise(`${head}stopped: not kept running.]`);
+        return;
+      }
+      backgrounded = true;
       moveToBackground(rt.session, rt.ctx, job);
       job.readTo = job.written;
-      const said = output + (truncated ? "\n[output truncated]" : "");
       const how =
         limit.ms === 0
           ? `started in the background as job ${job.id}.`
@@ -279,22 +319,22 @@ function runCommand(
     };
 
     const limitTimer = setTimeout(() => {
-      if (limit.kind === "background") return toBackground();
+      if (limit.kind === "background") return void toBackground();
       timedOut = true;
       killTree();
     }, limit.ms);
     limitTimer.unref();
-    if (limit.kind === "background" && limit.ms === 0) toBackground();
+    if (limit.kind === "background" && limit.ms === 0) void toBackground();
 
     child.on("error", (err) => {
-      if (backgrounded) return finishJob(rt.session, rt.ctx, job, null, null, err.message);
+      if (backgrounded) return finishJob(rt.session, rt.ctx, job, rt.emit, null, null, err.message);
       if (answered) return;
       answered = true; // a close that follows says nothing more
       cleanup();
       resolvePromise(`Failed to start command: ${err.message}`);
     });
     child.on("close", (code, signal) => {
-      if (backgrounded) return finishJob(rt.session, rt.ctx, job, code, signal);
+      if (backgrounded) return finishJob(rt.session, rt.ctx, job, rt.emit, code, signal);
       if (answered) return;
       answered = true;
       cleanup();

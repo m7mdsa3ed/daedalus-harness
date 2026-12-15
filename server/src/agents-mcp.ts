@@ -33,7 +33,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { BudgetsSchema, LIMITS } from "./workflows/graph.js";
 import { SCRIPT_RULES, STEP_RULES, WHICH_SHAPE } from "./workflows/manual.js";
-import { AGENTS_SERVER_NAME } from "./workflows/types.js";
+import { AGENTS_SERVER_NAME, isTerminal, type RunStatus } from "./workflows/types.js";
 
 const url = process.env.AGENTS_URL;
 if (!url) {
@@ -147,7 +147,20 @@ const answer = (raw: unknown) => {
     one && run.steps?.length === 1
       ? { id: run.id, status: run.status, threadId: run.steps[0]?.sessionId ?? null, error: run.error ?? run.steps[0]?.error ?? null, output: run.steps[0]?.output ?? null }
       : run;
-  return json(shaped);
+  if (!run.status || isTerminal(run.status as RunStatus)) return json(shaped);
+  /* A run handed back unfinished is the one answer a model completes itself: given
+     a run object with an empty result and the promise of a <task-notification>,
+     it has written the notification -- results and all -- into its own message
+     and ended the turn on it. The note says whose that message is. */
+  return {
+    content: [
+      ...json(shaped).content,
+      {
+        type: "text" as const,
+        text: `This run is ${run.status}; nothing it found is in this answer. When it ends, the harness delivers its <task-notification> to you as a new message. Never write a <task-notification> yourself or describe results you have not received: say the run is going, then do other work or end your turn.`,
+      },
+    ],
+  };
 };
 const failed = (error: unknown) => ({
   content: [{ type: "text" as const, text: `agents error: ${error instanceof Error ? error.message : String(error)}` }],
@@ -433,7 +446,7 @@ AFTERWARDS: \`agent_message\` picks a stopped, failed or finished run back up on
          fields, so the tool stays loadable on a provider that dislikes unions. */
       if (shapes[0] === "steps" || shapes[0] === "phases" || shapes[0] === "script" || shapes[0] === "name") {
         if (shapes[0] === "name") {
-          return json(
+          return answer(
             await call(`/scripts?wait=${startWait(input.waitSec)}`, {
               method: "POST",
               body: JSON.stringify({ name: input.name, args: input.args, ...flowOf(input) }),
@@ -441,7 +454,7 @@ AFTERWARDS: \`agent_message\` picks a stopped, failed or finished run back up on
           );
         }
         if (shapes[0] === "script") {
-          return json(
+          return answer(
             await call(`/scripts?wait=${startWait(input.waitSec)}`, {
               method: "POST",
               body: JSON.stringify({ script: input.script, args: input.args, ...flowOf(input) }),
@@ -476,7 +489,7 @@ AFTERWARDS: \`agent_message\` picks a stopped, failed or finished run back up on
           ...(input.onRestart ? { onRestart: input.onRestart } : {}),
           ...(input.totalTimeoutSec !== undefined ? { totalTimeoutSec: input.totalTimeoutSec } : {}),
         };
-        return json(
+        return answer(
           await call(`/runs?wait=${startWait(input.waitSec)}`, {
             method: "POST",
             body: JSON.stringify({ definition, ...(input.args !== undefined ? { inputs: input.args } : {}) }),

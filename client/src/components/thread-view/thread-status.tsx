@@ -6,32 +6,41 @@
    Approvals, the held-on-failure card and the queue stay their own rows. */
 import * as React from "react"
 import {
+  ActivityIcon,
   ArrowUpIcon,
+  ChevronDownIcon,
   CircleHelpIcon,
+  NetworkIcon,
   PaperclipIcon,
   PauseIcon,
   PlayIcon,
   PowerOffIcon,
   RotateCwIcon,
   SettingsIcon,
+  SquareTerminalIcon,
+  TargetIcon,
   Trash2Icon,
   TriangleAlertIcon,
   WifiOffIcon,
   WorkflowIcon,
   XCircleIcon,
+  type LucideIcon,
 } from "lucide-react"
 import { useNavigate } from "react-router"
 import { PhaseLine } from "@/components/composer-status"
 import { useNow } from "@/components/composer/agents-indicator"
 import { formatElapsed } from "@/components/step-row"
-import { ActionPill } from "@/components/thread-cards"
-import { Disclosure } from "@/components/tool-parts"
+import { useTranscriptJump } from "@/components/thread-view/dormant"
+import { TimeSummary } from "@/components/thread-view/time-summary"
+import { useGrowGlide } from "@/lib/morph"
+import { ActionPill, DetailsToggle, STATUS_ACTIONS, STATUS_BODY } from "@/components/thread-cards"
+import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { CopyButton } from "@/components/ui/copy-button"
 import { Progress } from "@/components/ui/progress"
 import type { Actions } from "@/lib/actions"
 import { useLayoutOptionsContext } from "@/lib/layout-options"
-import type { StatusActionKind, ThreadStatus as Status } from "@/lib/thread/status"
+import type { BackgroundWork, StatusActionKind, ThreadStatus as Status } from "@/lib/thread/status"
 import { formatDuration } from "@/lib/tokens"
 
 /** A wait this long gets its extra sentence, and one this long gets a clock and a way out. */
@@ -39,6 +48,28 @@ const SLOW_MS = 6_000
 const CLOCK_MS = 10_000
 /** Replays smaller than this fold imperceptibly; a bar for them is noise. */
 const LONG_REPLAY_EVENTS = 400
+/** How many readings the head shows before the log itself is the only place to
+    read them: a tick per rung this line has been through, newest last. */
+const TICKS = 5
+
+/** Where the thread stands, in the head's last column: one word for the family
+    this rung belongs to, never the sentence again. A screen reader reads it
+    first (`PhaseLine`'s label says the same), and it is dropped on a narrow
+    panel (`harness-status-standing`, index.css) where the sentence carries it. */
+const STANDING: Partial<Record<Status["kind"], string>> = {
+  reconnecting: "Connecting",
+  parked: "Offline",
+  failed: "Offline",
+  trashed: "Trashed",
+  archived: "Stopped",
+  held: "Held",
+  retrying: "Retrying",
+  sending: "Sending",
+  working: "Working",
+  waiting: "Waiting",
+  "turn-failed": "Failed",
+  background: "Running",
+}
 
 const LABEL: Partial<Record<Status["kind"], string>> = {
   reconnecting: "Connection status",
@@ -53,8 +84,19 @@ const LABEL: Partial<Record<Status["kind"], string>> = {
   waiting: "Agent working",
   "turn-failed": "Turn failed",
   /* Not "Agent working": the turn is over, and that label is what Stop and the
-     composer read from. This one is the run the agent left going. */
-  background: "Workflow running",
+     composer read from. This one is the work the agent left going — which is
+     not always a workflow (`BACKGROUND_MARK` says what it is). */
+  background: "Background work running",
+}
+
+/** A `background` line's mark, by what the work is: the glyph each of those
+    already wears elsewhere (the agents count's network, a run's workflow). */
+const BACKGROUND_MARK: Record<BackgroundWork, LucideIcon> = {
+  commands: SquareTerminalIcon,
+  workflow: WorkflowIcon,
+  agents: NetworkIcon,
+  goal: TargetIcon,
+  unknown: ActivityIcon,
 }
 
 /* The mark at the head of the line: what the reading *is*, before the sentence
@@ -89,8 +131,10 @@ function statusMark(status: Status): React.ReactNode {
       return <PowerOffIcon aria-hidden className="size-4 text-muted-foreground" />
     case "held":
       return <PauseIcon aria-hidden className="size-4 text-muted-foreground" />
-    case "background":
-      return <WorkflowIcon aria-hidden className="size-4 text-primary" />
+    case "background": {
+      const Mark = BACKGROUND_MARK[status.work ?? "unknown"]
+      return <Mark aria-hidden className="size-4 text-primary" />
+    }
     case "sending":
       return <ArrowUpIcon aria-hidden className="size-4 text-primary" />
     default:
@@ -131,6 +175,96 @@ function useWaitClock(waiting: boolean, cancellable: boolean) {
   return { slow, waited }
 }
 
+/**
+ * The shell commands the agent left running, each as a row: what it is, how long
+ * it has run, and the newest lines it printed — the progress a person is
+ * waiting on, which the line above can only summarise. The command itself is
+ * the row's title when the model gave it no words of its own, and its tooltip
+ * when it did. The clock ticks here and nowhere else in the body.
+ *
+ * With `onReveal`, a job that names the `bash` call that started it is a
+ * button to that call in the transcript; the output under it stays text, so it
+ * can still be selected and copied.
+ */
+function BackgroundJobs({
+  jobs,
+  onReveal,
+}: {
+  jobs: NonNullable<Status["jobs"]>
+  onReveal?: (toolCallId: string) => void
+}) {
+  const now = useNow(true)
+  return (
+    <ul className="harness-part-in [--part-i:2] space-y-1.5 pt-0.5" aria-label="Background commands">
+      {jobs.map((job) => {
+        const name = job.description || job.command
+        const head = (
+          <>
+            <span
+              className={cn(
+                "min-w-0 truncate text-foreground",
+                !job.description && "font-mono",
+                onReveal && job.toolCallId && "underline-offset-2 group-hover/job:underline"
+              )}
+              title={job.command}
+            >
+              {name}
+            </span>
+            <span className="shrink-0 text-muted-foreground tabular-nums">
+              {formatDuration(Math.max(0, now - job.startedAt))}
+            </span>
+          </>
+        )
+        const toolCallId = job.toolCallId
+        return (
+          <li key={job.id} className="min-w-0">
+            {onReveal && toolCallId ? (
+              <button
+                type="button"
+                className="group/job flex max-w-full min-w-0 items-baseline gap-2 rounded-sm text-start text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                aria-label={`Show ${name} in the transcript`}
+                onClick={() => onReveal(toolCallId)}
+              >
+                {head}
+              </button>
+            ) : (
+              <div className="flex min-w-0 items-baseline gap-2 text-xs">{head}</div>
+            )}
+            {job.tail && (
+              <pre className="mt-0.5 max-h-12 overflow-hidden font-mono text-[11px] leading-4 break-all whitespace-pre-wrap text-muted-foreground select-text">
+                {job.tail}
+              </pre>
+            )}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+/** The jobs with their jump: `locate` names the transcript row a call is drawn
+    in (a call nested in a tool group or a fold is inside a row of its own), and
+    the scroll is the same one the Agents panel's jump makes. Its own component
+    because the scroller's hook only answers inside a transcript, and this line
+    is also drawn where there is none (the assistant panel). */
+function JumpableJobs({
+  jobs,
+  locate,
+}: {
+  jobs: NonNullable<Status["jobs"]>
+  locate: (id: string) => string | undefined
+}) {
+  const jump = useTranscriptJump()
+  const onReveal = React.useCallback(
+    (toolCallId: string) => {
+      const row = locate(toolCallId)
+      if (row) jump(row, { align: "start", behavior: "smooth" })
+    },
+    [locate, jump]
+  )
+  return <BackgroundJobs jobs={jobs} onReveal={onReveal} />
+}
+
 /** What the line has said, per thread, newest last. Module-level so a remount keeps it.
     ponytail: this device's view of the status only; not journaled, gone on reload. */
 const LOG_MAX = 50
@@ -143,6 +277,7 @@ export function ThreadStatus({
   actions,
   onAction,
   canRetryAsPaths = false,
+  locate,
 }: {
   status: Status
   sessionId: string
@@ -151,6 +286,9 @@ export function ThreadStatus({
   onAction?: (kind: StatusActionKind, itemId?: string) => void
   /** Whether "Retry as file paths" would change anything (`wentInline`). */
   canRetryAsPaths?: boolean
+  /** The transcript row an item is drawn in, when this line is inside a
+      transcript: what makes a background job a jump to the call that started it. */
+  locate?: (id: string) => string | undefined
 }) {
   const navigate = useNavigate()
   const [busy, setBusy] = React.useState(false)
@@ -171,15 +309,9 @@ export function ThreadStatus({
     [retry?.attempt, retry?.delayMs] // eslint-disable-line react-hooks/exhaustive-deps
   )
   const retrySeconds = useSecondsUntil(retryAt)
-  // The open turn's clock, and the thread's total with it once there is a past to add.
-  const now = useNow(!!status.ran)
-  const ran = status.ran
-  const turnMs = ran ? Math.max(0, now - ran.since) : 0
-  const runtime = ran
-    ? ran.before > 0
-      ? `${formatDuration(turnMs)} · ${formatDuration(ran.before + turnMs)} total`
-      : formatDuration(turnMs)
-    : undefined
+  /* The thread's time, drawn beside the sentence and outside its swap: a clock
+     that ticks must not re-key the words (see `PhaseLine`'s `trail`). */
+  const runtime = status.timing ? <TimeSummary timing={status.timing} /> : undefined
   // A detail folded for one failure must not stay open for the next.
   React.useEffect(() => setOpen(false), [status.kind, status.itemId])
 
@@ -206,6 +338,14 @@ export function ThreadStatus({
   const run = (kind: StatusActionKind) => {
     if (kind === "cancel") return actions.cancelWait(sessionId)
     if (kind === "settings") return void navigate("/settings/agents")
+    if (kind === "retryNow") {
+      setBusy(true)
+      actions
+        .retryNow(sessionId)
+        .catch(() => {})
+        .finally(() => setBusy(false))
+      return
+    }
     if (kind === "revive" || kind === "reconnect" || kind === "restore") {
       setBusy(true)
       const go = kind === "restore" ? actions.restoreThread : actions.reconnectThread
@@ -233,6 +373,7 @@ export function ThreadStatus({
   const hasBody =
     opening ||
     !!retry ||
+    !!status.jobs?.length ||
     !!((showStatusDetail && (detail || status.slow)) || status.more || status.install || bar || visible.length || showCopy)
 
   /* One body for the life of the line, never remounted: a change of kind used to
@@ -240,9 +381,18 @@ export function ThreadStatus({
      parts fade in as they appear, and it closes on the last content it held
      (a closing box with nothing in it is just a cut). */
   const last = React.useRef<React.ReactNode>(null)
+  /* The box the body is drawn in, glided rather than snapped. A rung change adds
+     a row (an attempt, a bar, an install line) and the height arrived whole on
+     one frame, so everything under the line stepped. `useGrowGlide` plays the
+     new height from the one it had, on the same curve the rest of the app moves
+     on, and only while this line is live — a settled card takes its height as it
+     is. The grid-rows transition above still opens and closes the *clip*; this is
+     what makes the space it uncovers belong to one movement. */
+  const bodyRef = React.useRef<HTMLDivElement>(null)
+  useGrowGlide(bodyRef, live)
   if (hasBody) {
     last.current = (
-      <div className="min-w-0 space-y-1 pl-7 pt-1 text-sm">
+      <div className={cn(STATUS_BODY, "pt-1")}>
           {/* The attempt, as one meta line. It used to lead with a row of dots
               — one per attempt, the current one pulsing — which is a picture
               nothing else in the app draws and which restated a count the words
@@ -280,6 +430,10 @@ export function ThreadStatus({
               {opening && slow && status.slow && <span className="mt-1 block">{status.slow}</span>}
             </div>
           )}
+          {/* Not a description, so the detail switch does not take it: the
+              jobs and their output are the progress itself. */}
+          {status.jobs && status.jobs.length > 0 &&
+            (locate ? <JumpableJobs jobs={status.jobs} locate={locate} /> : <BackgroundJobs jobs={status.jobs} />)}
           {status.install && (
             <code className="harness-part-in [--part-i:2] block w-fit max-w-full rounded-md bg-muted px-2 py-1 font-mono text-xs break-all text-foreground select-text">
               {status.install}
@@ -293,22 +447,21 @@ export function ThreadStatus({
               carries five actions; a status line carries one or two, so they
               share the line and the fold leads it. */}
           {(visible.length > 0 || showCopy || status.more) && (
-            <div className="harness-part-in [--part-i:3] flex flex-wrap items-center gap-2 pt-1">
-              {status.more && (
-                <Disclosure open={open} onToggle={() => setOpen((v) => !v)} className="me-1">
-                  {open ? "Hide details" : "Show details"}
-                </Disclosure>
-              )}
+            <div className={cn("harness-part-in [--part-i:3]", STATUS_ACTIONS)}>
+              {status.more && <DetailsToggle open={open} onToggle={() => setOpen((v) => !v)} />}
               {visible.map((a) => (
                 <ActionPill
                   key={a.kind}
                   variant={a.kind === "dismiss" ? "ghost" : "outline"}
                   className={a.kind === "dismiss" ? "text-muted-foreground" : undefined}
-                  disabled={busy && (a.kind === "revive" || a.kind === "reconnect" || a.kind === "restore")}
+                  disabled={
+                    busy && (a.kind === "revive" || a.kind === "reconnect" || a.kind === "restore" || a.kind === "retryNow")
+                  }
                   onClick={() => run(a.kind)}
                 >
                   {a.kind === "continue" && <PlayIcon />}
                   {a.kind === "retry" && <RotateCwIcon />}
+                  {a.kind === "retryNow" && <RotateCwIcon className={busy ? "animate-spin" : undefined} />}
                   {a.kind === "retryAsPaths" && <PaperclipIcon />}
                   {a.kind === "settings" && <SettingsIcon />}
                   {(a.kind === "revive" || a.kind === "reconnect" || a.kind === "restore") && (
@@ -348,27 +501,62 @@ export function ThreadStatus({
   return (
     /* No padding of its own: the foot gives every item one `py-1` wrapper
        (thread-view), this one included. */
-    <div className="harness-status" data-tone={status.tone}>
-      <button
-        type="button"
-        className="block w-full text-left"
-        aria-expanded={showLog}
-        title={showLog ? "Hide events" : "Show events"}
-        onClick={() => setShowLog((v) => !v)}
-      >
-        <PhaseLine
-          text={text}
-          still={!live}
-          /* The sentence takes the reading's own tone, so the line and the pill
-             under it say the same thing: a retry is amber, not primary. */
-          tone={status.tone === "error" ? "error" : status.tone === "warn" ? "warn" : "normal"}
-          label={opening ? "Opening this thread" : (LABEL[status.kind] ?? "Agent status")}
-          mark={statusMark(status)}
-          trail={runtime}
-        />
-      </button>
+    /* A question and a failure keep the one wash this design allows — a page of
+       text should stop a reader rather than slide past them. A working line, a
+       backoff, a connection and an opening put nothing round themselves at all
+       (index.css, "A status line"). */
+    <div
+      className="harness-status"
+      data-tone={status.tone}
+      data-ground={status.kind === "waiting" || status.kind === "turn-failed" ? "" : undefined}
+    >
+      {/* The head is a strip, not a button. The whole of it used to be one,
+          because a press anywhere on the line opened the log of past readings —
+          which made the sentence unselectable (the one thing in a transcript
+          that gets copied into a bug report) and put a disclosure on a status
+          nobody would guess was there. The sentence is now text, and the log is
+          behind the affordance in the last column, where a disclosure is. */}
+      <div className="harness-status-head">
+        <div className="harness-status-reading">
+          <PhaseLine
+            text={text}
+            still={!live}
+            /* The sentence takes the reading's own tone, so the line and the pill
+               under it say the same thing: a retry is amber, not primary. */
+            tone={status.tone === "error" ? "error" : status.tone === "warn" ? "warn" : live ? "progress" : "normal"}
+            label={opening ? "Opening this thread" : (LABEL[status.kind] ?? "Agent status")}
+            mark={statusMark(status)}
+            markKey={status.kind}
+            trail={runtime}
+          />
+        </div>
+        <span className="harness-status-standing" aria-hidden>
+          {STANDING[status.kind] ?? "Status"}
+        </span>
+        {/* The log, as a run of ticks rather than a word: one per reading this
+            line has carried, the newest filled. A thread that has moved through
+            four rungs says so at a glance, and the disclosure is only drawn once
+            there is more history than the head can show. */}
+        <button
+          type="button"
+          className="harness-status-log-toggle"
+          aria-expanded={showLog}
+          aria-label={showLog ? "Hide events" : "Show events"}
+          title={showLog ? "Hide events" : "Show events"}
+          onClick={() => setShowLog((v) => !v)}
+        >
+          {log.length > 1 && (
+            <span className="harness-status-ticks" aria-hidden>
+              {log.slice(-TICKS).map((_, i, all) => (
+                <span key={i} data-current={i === all.length - 1 ? "" : undefined} />
+              ))}
+            </span>
+          )}
+          <ChevronDownIcon aria-hidden className={cn("size-3 transition-transform", showLog && "rotate-180")} />
+        </button>
+      </div>
       {showLog && (
-        <ul className="max-h-48 space-y-1 overflow-auto pl-7 pt-1 text-xs text-muted-foreground">
+        <ul className="harness-status-log">
           {[...log].reverse().map((e, i) => (
             <li key={i} className="flex gap-2">
               <time className="shrink-0 tabular-nums">{clock(e.at)}</time>
@@ -378,8 +566,8 @@ export function ThreadStatus({
         </ul>
       )}
       {last.current && (
-        <div className="harness-status-body" data-open={hasBody} inert={!hasBody}>
-          {last.current}
+        <div ref={bodyRef} className="harness-status-body" data-open={hasBody} inert={!hasBody}>
+          <div className="harness-status-clip">{last.current}</div>
         </div>
       )}
     </div>

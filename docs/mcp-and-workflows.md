@@ -894,6 +894,36 @@ path, and the native desktop view still to come).
   `/wf/<key>/<sessionId>/runs/:id/pause|resume` behind `pause_workflow`/`resume_workflow`.
   `wait_workflow` must be re-called while the status is `paused` as it is while `running`.
 
+## Skills: a directory, or a document
+
+A skill is a directory holding `SKILL.md`, and a library row is either a pointer at one the
+user made or the owner of one made here. `skills.source` says which:
+
+- **`external`** — the row names a `path` on the server. A spawn symlinks it into the project
+  and never writes to it; deleting the row leaves the user's files alone. Every row written
+  before managed skills existed is this one, and a bundle written before it restores as it.
+- **`managed`** — the row owns the text: `content` is the `SKILL.md` body (frontmatter is
+  written from `name`/`description` by `renderSkillMd`, which is what makes the file's own
+  frontmatter agree with the listing's), `files` are supporting files relative to the skill's
+  directory, and `data/skills/<id>` is the copy of record — keyed on the id, never the name,
+  because a rename is the one edit that must not move the directory under a running thread.
+  `path` is null. Deleting the row removes the directory, and switching a row to `external`
+  removes it too.
+
+Materialising (`materialize.ts`) is one sweep over both kinds and one rule for what it may
+delete: a symlink whose target is a library path, or a directory whose `SKILL.md` carries the
+`managed by daedalus-harness` marker. A directory or symlink the user made with the same name
+after the sweep is theirs and wins — the row is still linked, and the projection says nothing
+about it. `materializeWorkspace` is async and awaited: it reads the library, and a spawn that
+did not wait could start the agent before its skills were on disk.
+
+The three routes that make a skill editable are `POST /api/skills/check` (what the agent's
+listing would show, before it is saved), `GET /api/skills/:id/content` (the editor's load —
+an external row's text is read off disk and is `editable: false`), and the generic CRUD on
+`/api/skills`, whose payload is the union. The thread route `/api/sessions/:id/skills/:name/
+content` still answers a "Load skill" row, and resolves a managed skill to its derived
+directory.
+
 ## Two owners: profile and thread
 
 - **MCP servers and skills are selected; library slash commands are globally available.**

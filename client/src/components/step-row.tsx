@@ -8,10 +8,12 @@ import { AnimatePresence, m, useReducedMotion } from "motion/react"
 import { ChevronRightIcon } from "lucide-react"
 import { toast } from "@/lib/toast"
 import { reportError } from "@/lib/errors"
+import { writeClipboard } from "@/lib/clipboard"
+import { SmokeGlow } from "@/components/ui/smoke-glow"
 import { FileBadge, CHIP } from "@/components/tool-parts"
 import type { FileRange } from "@/lib/tools"
-import { toolVariantOf, useLayoutOptionsContext, type ToolLayout, type ToolVariant } from "@/lib/layout-options"
-import { leavePlace, nudge, pulse, takePlace, titleSettles, useFoldMorph, type FoldTiming } from "@/lib/morph"
+import { useLayoutOptionsContext } from "@/lib/layout-options"
+import { leavePlace, nudge, pulse, takePlace, titleSettles, type FoldTiming } from "@/lib/morph"
 import { cn } from "@/lib/utils"
 import { useRowState } from "@/lib/row-open"
 import { dominantTextDir, textDir } from "@/lib/text-direction"
@@ -36,12 +38,15 @@ export function copyText(text: string) {
     .catch((err) => reportError(err, "Couldn't copy"))
 }
 
-/* Steps read as one timeline: a hairline rail down the gutter with a node per
-   step (rail geometry in index.css). The thing acted on is the headline, and
-   the kind of step is the leading icon — it was also a word in the right-hand
-   column, which spent a column of every row repeating what the mark beside it
-   already said. Only a failure claims that column now. Everything a step
-   produced is collapsed behind the row until clicked. */
+/* Steps are a timeline (index.css, "Steps are a timeline"): each is one line -
+   its status node, its title, its readings. The node says what the step is
+   doing (`data-state`): an arc orbits it while the call is out, it breathes
+   amber while it waits on the reader, it turns red when it failed, and it takes
+   the success colour for one beat as it lands. The thing acted on is the
+   headline; only a failure claims the trailing column with a word. Everything
+   a step produced is folded behind the line until it is clicked, and opening
+   it lifts the line into a card of the theme's own, its detail rising in
+   under the title. */
 
 /* ── Direction ── a step reads in the direction of its own text: an Arabic
    title puts the mark on the right and the title flush beside it, as one unit,
@@ -55,21 +60,34 @@ export const StepDirContext = React.createContext<"rtl" | "ltr" | null>(null)
     "n in parallel" chip. Calls inside a batch carry no place chip of their
     own: the wash and the lanes already say which rows went out together, and
     a "2/3" on every title cost the line the width the title needed. */
+/** The box a glyph stands in, in its row and in a folded group's ribbon
+    (thread-items/run-chips.tsx): one size at both ends, so a flight between
+    them is a move and nothing else. It is bare: the ring a state draws is the
+    node's round it (`.step-node`, index.css "Steps are a timeline"), never a
+    box of the glyph's own. */
+export const GLYPH = "step-mark shrink-0"
+
 export const BATCH_CHIP = "shrink-0 bg-primary/10 font-medium tabular-nums text-primary"
 
-/* Closing gets its own symmetric curve: the opening ease-out run backwards
-   dropped ~70% of the height in the first frame and then crawled. */
-export const DISCLOSE_EXIT = { duration: 0.28, ease: [0.4, 0, 0.2, 1] as const }
-/* The disclosure's two timings, as the morph that rides them is told them
-   (lib/morph.ts): the detail's width and place move on the same clock as its
-   height, or the box would arrive at its mark before it had closed. */
-const DISCLOSE_OPEN = { duration: 0.38, ease: [0.16, 1, 0.3, 1] as const }
+/* ── The fold's one clock ──
+   Opening a step is one morph: the line's ground becomes the card (its fill,
+   its ring, its lift, the room it takes from its neighbours), the box grows to
+   hold the detail, and the detail rises in - all on these two timings, which
+   index.css repeats as `--step-fold-open` / `--step-fold-close` for the frame.
+   On three clocks (a 200ms fill, a 260ms height, a 320ms margin) the frame was
+   finished before the box was, and on close it vanished at once while the
+   detail was still folding. Closing is quicker and symmetric: the opening
+   ease-out run backwards dropped most of the height in the first frame. */
+export const DISCLOSE_EXIT = { duration: 0.26, ease: [0.4, 0, 0.2, 1] as const }
+/** The open half of the same fold. Exported because the thought drawn as prose
+    (`ThoughtBlock`) is the same disclosure by another shape, and the two must
+    open on one clock rather than two that nearly agree. */
+export const DISCLOSE_OPEN = { duration: 0.34, ease: [0.16, 1, 0.3, 1] as const }
 /** A disclosure's motion timing, as the morph's (WAAPI: ms and a CSS curve). */
 export const foldTiming = (motion: { duration: number; ease: readonly number[] }): FoldTiming => ({
   duration: motion.duration * 1000,
   easing: `cubic-bezier(${motion.ease.join(", ")})`,
 })
-const STEP_FOLD = { open: foldTiming(DISCLOSE_OPEN), close: foldTiming(DISCLOSE_EXIT) }
 
 /** Whether a finished animation was the *open* one. `onAnimationComplete` also
     fires for the exit, and restoring `overflow: visible` there painted every
@@ -81,7 +99,7 @@ export const finishedOpening = (definition: unknown) =>
 /**
  * A step's disclosure: the reader's answer when they have given one, else the
  * row's own default. Shared by `StepRow` and the rows that draw their own
- * shape over the same rules (a worker's capsule, thread-items/rows.tsx).
+ * shape over the same rules (a worker's line, thread-items/rows.tsx).
  */
 export function useStepOpen(
   persistKey: string | undefined,
@@ -167,6 +185,58 @@ export function StepMeta({ parts, className }: { parts: React.ReactNode[]; class
   )
 }
 
+/* ── A step's state ──
+   One word on the row and on its node (`data-state`), read by the design in
+   index.css ("Steps are a timeline"): `running` while the call is out,
+   `waiting` while it is held on the reader's approval, `failed`, and `done`.
+   A row with no status (a plan, a compaction) has none, and draws no ring. */
+export type StepState = "running" | "waiting" | "failed" | "done"
+
+export function stepStateOf(status: string | null | undefined, waiting = false): StepState | undefined {
+  if (status === "failed") return "failed"
+  if (status === "in_progress" || status === "pending") return waiting ? "waiting" : "running"
+  if (status === "completed") return "done"
+  return undefined
+}
+
+/** How long a settled node wears the success colour before it rests in grey:
+    the length of `pulse`'s beat and the colour's own fade back. */
+const SETTLE_MS = 900
+
+/** A node whose step just finished well: `data-settled` (index.css) tints it
+    in the success colour for one beat, and the node's colour transition eases
+    it back. Written on the element rather than held in state — it is a moment,
+    not a fact about the step, and a re-render must not replay it. */
+export function settleMark(el: HTMLElement | null) {
+  if (!el) return
+  el.dataset.settled = ""
+  window.setTimeout(() => {
+    delete el.dataset.settled
+  }, SETTLE_MS)
+}
+
+/** What an opened step shows, under its title. A detail the reader opened
+    rises into the card a beat behind the box growing round it, and on close
+    leaves first and quickly, so the box folds empty rather than cutting
+    through content; one the row mounted with stands still. `enter` is read
+    once, when it mounts. */
+function StepDetail({ enter, go, flush, children }: { enter: boolean; go: boolean; flush: boolean; children: React.ReactNode }) {
+  const [rises] = React.useState(enter)
+  const hidden = { opacity: 0, y: -8, scale: 0.985 }
+  return (
+    <m.div
+      className={flush ? "step-detail step-detail-flush" : "step-detail"}
+      initial={rises ? hidden : false}
+      animate={go || !rises ? { opacity: 1, y: 0, scale: 1 } : hidden}
+      exit={{ opacity: 0, y: -4, scale: 0.99, transition: { duration: 0.14, ease: [0.4, 0, 1, 1] } }}
+      transition={{ duration: 0.3, delay: 0.06, ease: [0.16, 1, 0.3, 1] }}
+      style={{ transformOrigin: "top" }}
+    >
+      {children}
+    </m.div>
+  )
+}
+
 export function useElapsed(startedAt: number, active: boolean): number | null {
   const [ms, setMs] = React.useState<number | null>(null)
   React.useEffect(() => {
@@ -244,15 +314,30 @@ export const StepRow = React.memo(function StepRow({
   defaultOpen = false,
   openSetting,
   autoOpen,
+  open: controlledOpen,
+  onOpenChange,
   plain = false,
+  muted = false,
   persistKey,
   icon: Icon,
   iconAccent,
-  iconChip,
-  toolLayout,
-  toolVariant,
+  disclosure = "mark",
+  detailFlush = false,
+  framed = false,
   dir,
 }: {
+  /** A tool call standing on its own, outside any group: drawn in a group
+      card's shell (`.step[data-framed]`), so a lone call and a group beside it
+      read as the same object - one holding one row. */
+  framed?: boolean
+  /** Where the row says it opens: the chevron in the glyph's slot on hover
+      (`mark`, a tool call), or a chevron at the line's end that turns as it
+      opens (`end`, a group of steps inside a group - the row that holds rows). */
+  disclosure?: "mark" | "end"
+  /** The detail is a list of rows of its own: it fills the card edge to edge
+      with no padding of its own, so the rows inside keep the line's geometry
+      and nothing is indented. */
+  detailFlush?: boolean
   /** Overrides the direction read from `target` — a node target (a live
       thought's shimmer) has none of its own. */
   dir?: "rtl" | "ltr"
@@ -342,8 +427,20 @@ export const StepRow = React.memo(function StepRow({
       click still outranks it, so a reader who opened the folded detail keeps it
       open. `undefined` leaves the row on the ordinary latch. */
   autoOpen?: boolean
+  /** The disclosure state owned by the caller instead of this row — for a row
+      whose glyph flight (`useMarkMorph`) has to see the fold flip in the same
+      render. Paired with `onOpenChange`; the row still decides when it is
+      expandable. */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
   /** Draw the row like plain transcript prose, without step chrome or gutter. */
   plain?: boolean
+  /** Keep the title's muted voice even while the row is open or at work. Every
+      other step turns to ink when opened, because what it opened onto is the
+      thing being read; a thought's title is its clock over prose that is
+      already a step quieter than the answer, so it stays quiet (`muted`, the
+      thought drawn as a step). A failure still claims the colour. */
+  muted?: boolean
   /** The item this row draws, so the reader's open/closed answer survives the
       row going dormant and coming back (`lib/row-open`). */
   persistKey?: string
@@ -351,34 +448,34 @@ export const StepRow = React.memo(function StepRow({
       the disclosure affordance appears where the eye already is instead of at
       the far end of the line. */
   icon?: React.ComponentType<{ className?: string }>
-  /** The mark's own colour — a kind accent ("a shell command is zinc, a
-      thought is sky, a tool is violet"). When absent the mark keeps the
+  /** The glyph's own colour — a kind accent ("a shell command is zinc, a
+      thought is sky, a tool is violet"). When absent the glyph keeps the
       neutral voice, so the rows that are not work-bearing steps (a plan, a
-      compaction) stay quiet; a failure still claims the column. */
+      compaction) stay quiet; a failure still claims the colour. */
   iconAccent?: string
-  /** The accent's tinted tile behind the mark (`KIND_CHIPS`), so a coloured
-      icon wears its own background; a failure tints the tile red instead. */
-  iconChip?: string
-  /** Optional tool-specific layout; non-tool steps keep the transcript default. */
-  toolLayout?: ToolLayout
-  /** The layout's variant; resolved against `toolLayout`, so a stale one is harmless. */
-  toolVariant?: ToolVariant
 }) {
-  const [open, setOpen] = useStepOpen(persistKey, defaultOpen, openSetting, autoOpen)
+  /* Controlled, the caller owns the remembered answer too: a second reader of
+     the same `persistKey` in row memory would write two copies of one click. */
+  const [ownOpen, setOwnOpen] = useStepOpen(controlledOpen !== undefined ? undefined : persistKey, defaultOpen, openSetting, autoOpen)
+  const open = controlledOpen ?? ownOpen
+  const setOpen = React.useCallback(
+    (value: boolean | ((previous: boolean) => boolean)) => {
+      const next = typeof value === "function" ? value(open) : value
+      if (controlledOpen !== undefined) onOpenChange?.(next)
+      else setOwnOpen(next)
+    },
+    [controlledOpen, onOpenChange, open, setOwnOpen]
+  )
   const expandable =
     plainBody !== undefined || (detail !== undefined && detail !== null && detail !== false)
   const { calmMotion } = useLayoutOptionsContext()
   const systemReducedMotion = useReducedMotion()
   const reduceMotion = calmMotion || systemReducedMotion
   const detailClipRef = React.useRef<HTMLDivElement>(null)
-  /* ── The detail and the mark are one thing (lib/morph.ts) ──
-     Opened, the detail grows out of the step's mark on the rail; closed — by
-     the reader, or by a live row folding the moment it stops — it shrinks back
-     into it. In place, on the box the disclosure already animates. */
+  /* The detail opens as a plain reveal — its height, then its content fading
+     in a beat behind — not grown out of the mark: a box scaling out of a 20px
+     glyph while its height also animated read as two effects fighting. */
   const markRef = React.useRef<HTMLSpanElement>(null)
-  /* A row drawn without a mark folds towards its own title line instead. */
-  const headRef = React.useRef<HTMLButtonElement>(null)
-  useFoldMorph(open, detailClipRef, () => markRef.current ?? headRef.current, STEP_FOLD, !!reduceMotion)
   /* The same step, regrouped: it travels from where it stood rather than
      rising in again (lib/morph.ts, "The same row, somewhere else"). */
   const rootRef = React.useRef<HTMLDivElement>(null)
@@ -389,13 +486,49 @@ export const StepRow = React.memo(function StepRow({
     return () => leavePlace(persistKey, el)
   }, [persistKey])
   /* Running, then not: the mark takes the result with one beat, or flinches
-     at a failure. */
+     at a failure. A step that finished well also wears the success colour for
+     the length of that beat (`settleMark`), so the moment work lands is seen
+     and not only the grey it rests in afterwards. */
   const wasActive = React.useRef(status === "in_progress" || status === "pending")
   React.useEffect(() => {
     const now = status === "in_progress" || status === "pending"
-    if (wasActive.current && !now && !reduceMotion) (status === "failed" ? nudge : pulse)(markRef.current)
+    if (wasActive.current && !now && !reduceMotion) {
+      if (status === "failed") nudge(markRef.current)
+      else {
+        settleMark(markRef.current)
+        pulse(markRef.current)
+      }
+    }
     wasActive.current = now
   }, [status, reduceMotion])
+  /* Whether the row stood before its detail mounted: only a detail the reader
+     opened slides in, never one a row mounted with (an edit's diff on replay). */
+  const mounted = React.useRef(false)
+  React.useEffect(() => {
+    mounted.current = true
+  }, [])
+  /* While the detail folds away the card is still a card, shrinking with it
+     (`data-closing`, index.css): its frame eases back to a line on the fold's
+     clock rather than the pointer's. Cleared when the fold has finished. */
+  const [closing, setClosing] = React.useState(false)
+  /* Opening mounts the whole detail - a diff, a highlighted command output -
+     and that commit is a long frame (measured at 130-580ms). Started in it,
+     the morph's clock ran out before the first frame was painted: the box
+     appeared at 90% of its height and the card's fill was already done. So
+     the card and the box start together on the first frame *after* the detail
+     has painted (`grown`); the detail is mounted, folded, in between. */
+  const [grown, setGrown] = React.useState(open)
+  React.useEffect(() => {
+    if (!open || reduceMotion) return setGrown(open)
+    const frame = requestAnimationFrame(() => setGrown(true))
+    return () => cancelAnimationFrame(frame)
+  }, [open, reduceMotion])
+  const wasOpen = React.useRef(open)
+  React.useLayoutEffect(() => {
+    if (wasOpen.current === open) return
+    wasOpen.current = open
+    setClosing(!open && !reduceMotion)
+  }, [open, reduceMotion])
   const belowContent = typeof below === "function" ? below(open, setOpen) : below
   const active = status === "in_progress" || status === "pending"
   /* The title is one element for as long as the step runs, so a command
@@ -424,148 +557,91 @@ export const StepRow = React.memo(function StepRow({
     !active && startedAt !== undefined && endedAt !== undefined && endedAt >= startedAt
       ? Math.max(0, endedAt - startedAt - (waitedMs ?? 0))
       : null
-  /* A row with something to open, drawn in the step shape: the plain thought
-     block is its own card already. */
-  const capsule = expandable && !plain
-  /* The frame is there only while the row is a card, and for the moment it
-     takes to stop being one: an element a row, on every row, for a state most
-     rows are never in, is a transcript's worth of nodes. */
-  const [grounded, setGrounded] = React.useState(open)
-  React.useEffect(() => {
-    if (open) return setGrounded(true)
-    const timer = window.setTimeout(() => setGrounded(false), 360)
-    return () => window.clearTimeout(timer)
-  }, [open])
-  const framed = capsule && (open || grounded)
   const runDir = React.useContext(StepDirContext)
   const d = runDir ?? dir ?? dominantTextDir(typeof target === "string" ? target : caption)
-  const variant = toolLayout && toolVariant ? toolVariantOf(toolLayout, toolVariant) : undefined
-  const compact = toolLayout === "timeline" && variant === "compact"
-  const minimal = toolLayout === "timeline" && variant === "minimal"
+  /* The glyph wears its kind's colour, on a soft disc of the same hue
+     (`.step-node`, index.css "Steps are a timeline"), so a list reads by what
+     kind of work each line was; state is drawn over it - the ring while the
+     step is out, the negative colour when it failed, the success flash as it
+     lands. A row with no kind (a plan, a compaction) stays grey. */
+  const tone = failed ? "text-destructive" : (iconAccent ?? (active ? "text-primary" : "text-muted-foreground"))
+  const state = stepStateOf(status, waiting)
 
   return (
     <div
       ref={rootRef}
       dir={d}
-      /* A call is a capsule too (index.css, "A step is a capsule"): a line while
-         it is folded, and the same line grown into a card that holds what it
-         did while it is open — the frame is one element under the row, so the
-         card is the row's own box and grows with the detail's height. */
-      data-step-cap={capsule ? "" : undefined}
-      data-open={capsule && open ? "" : undefined}
-      data-live={capsule && active ? "" : undefined}
-      data-failed={capsule && failed ? "" : undefined}
-      data-flush={capsule && toolLayout === "rail" ? "" : undefined}
-      className={cn(
-        framed && "relative isolate",
-        compact && "-my-0.5",
-        minimal && "my-0",
-        toolLayout === "rail" &&
-          cn(
-            "my-1 border-s-2 ps-3 transition-colors duration-300",
-            failed
-              ? "border-destructive"
-              : active
-                ? "border-primary"
-                : status === "completed"
-                  ? "border-success"
-                  : ""
-          )
-      )}
+      data-open={!plain && expandable && open && grown ? "" : undefined}
+      data-closing={!plain && closing ? "" : undefined}
+      data-tone={failed ? "failed" : undefined}
+      data-state={plain ? undefined : state}
+      data-framed={!plain && framed ? "" : undefined}
+      className={plain ? undefined : "step"}
     >
-      {framed && <span aria-hidden className="step-ground" />}
       {/* The row is the wrapper, not the button. The trailing columns — the
           metric and the label — sit OUTSIDE the disclosure control, because
-          the metric is a popover trigger now (a step's tokens carry the same
+          the metric is a popover trigger (a step's tokens carry the same
           breakdown a turn's do) and a button may not hold a button. The
-          wrapper keeps every class the button used to carry, `group/step`
-          included, so the hover tint still covers the whole line and the
-          chevron still swaps in when the pointer is anywhere on it. */}
+          wrapper is the hover ground and the `group/step`, so the tint covers
+          the whole line and the chevron swaps in when the pointer is anywhere
+          on it. */}
       <div
         className={cn(
           // items-start, not items-baseline: the target span is `truncate`
-          // (overflow: hidden), so its baseline is its bottom edge — baseline
-          // alignment lifted the title ~5px above the "edit"/"run" label. Every
-          // child is a leading-6 line box (the icon is given the same height),
+          // (overflow: hidden), so its baseline is its bottom edge. Every
+          // child is a leading-6 line box (the mark is given the same height),
           // so starting them lines them up exactly — and a row that grew a
-          // caption keeps its label and metric pinned to the first line rather
-          // than drifting to the middle of two, which `items-center` did.
-          // The hover ground is 4px round the 24px line box's 20px disc — the
-          // -mx-1/px-1 bleed and py-0.5 put the disc 4px from every edge, so
-          // the corner is the disc's 10px + 4px = rounded-xl. The width is
-          // calc(100% + 8px) so the bleed cancels on BOTH sides: a `w-full`
-          // box only shifts left under a negative start margin, which left the
-          // row's content edge 8px shy of the right edge messages run to.
-          "group/step -mx-1 flex w-[calc(100%+0.5rem)] min-w-0 items-start gap-2 rounded-xl px-1 py-0.5 transition-colors duration-150",
-          stackMeta && "flex-wrap @panel-sm:flex-nowrap",
-          plain && "mx-0 w-full px-0 py-0 hover:bg-transparent",
-          expandable && !plain && "hover:bg-muted",
-          compact && "py-0",
-          minimal && "py-0",
-          toolLayout === "rail" && "mx-0 w-full hover:bg-muted"
+          // caption keeps its readings pinned to the first line rather than
+          // drifting to the middle of two.
+          "group/step",
+          plain ? "flex w-full min-w-0 items-start" : "step-line",
+          /* The disclosure's focus is drawn on the whole rounded line, the
+             readings included, not as a square outline round the button. */
+          "has-[>button:focus-visible]:ring-2 has-[>button:focus-visible]:ring-inset has-[>button:focus-visible]:ring-ring/50",
+          stackMeta && "flex-wrap @panel-sm:flex-nowrap"
         )}
       >
         <button
-          ref={headRef}
           type="button"
           disabled={!expandable}
           onClick={() => setOpen((o) => !o)}
           aria-expanded={expandable ? open : undefined}
-          className={cn("flex min-w-0 flex-1 items-start gap-2 text-start", plain && "gap-0", stackMeta && "basis-full @panel-sm:basis-0")}
+          className={cn("flex min-w-0 flex-1 items-start gap-2 text-start outline-none focus-visible:outline-none", plain && "gap-0", stackMeta && "basis-full @panel-sm:basis-0")}
         >
           {!plain && Icon && (
             <span
               ref={markRef}
-              /* Named for the chip that stands for this step in a folded
-                 group's header: the two are one mark (lib/morph.ts). */
-              data-step-mark={persistKey}
+              data-state={state}
               className={cn(
-                // h-6, not size-3.5: the mark has to occupy a whole line box, or
-                // `items-start` would hang it off the top of the text it marks.
-                // The row assembles mark → title → command (`harness-part-in`,
-                // index.css); the mark is part 0 and states no `--part-i`.
-                "harness-mark-in relative flex h-6 w-5 shrink-0 items-center justify-center transition-colors duration-300",
-                failed
-                  ? "text-destructive"
-                  : (iconAccent ?? (active ? "text-primary" : "text-muted-foreground"))
+                // The slot occupies a whole line box (`h-6`), so the glyph is
+                // centred on the title's line rather than hung off its top. It
+                // is the step's status node (`.step-node`, index.css): the ring
+                // round it says running, waiting or failed. The row assembles
+                // mark → title → command (`harness-part-in`); the mark is part 0.
+                "step-node harness-mark-in",
+                tone
               )}
             >
-              {/* The accent's tile: a coloured mark wears its own tinted
-                  background (`KIND_CHIPS`), and a failed one wears the red a
-                  failure claims everywhere else. Absolute so the column's
-                  geometry — which the rail is tuned to — does not move. */}
-              {/* An opaque disc under the translucent tint: the run's rail
-                  meets the mark at its edges, and a see-through mark read as
-                  the line broken behind it. It takes the row's hover ground
-                  with the row, so the disc never darkens a hovered line. */}
-              {iconChip && (
-                <span
-                  aria-hidden
-                  className={cn("absolute size-5 rounded-[6px] bg-background transition-colors duration-150", expandable && "group-hover/step:bg-muted")}
-                />
-              )}
-              {iconChip && (
-                <span
-                  aria-hidden
-                  className={cn(
-                    "absolute size-5 rounded-[6px] transition-colors duration-300",
-                    failed ? "bg-destructive/10" : (iconChip ?? "bg-muted")
-                  )}
-                />
-              )}
-              {Icon && (
+              {/* Bare: the glyph in its kind's colour, with no tile behind it,
+                  in a box named for the glyph that stands for this step in a
+                  folded group's ribbon — the two are one mark, the same size,
+                  so opening the group carries each to its row (lib/morph.ts).
+                  Where the row opens, the chevron stands in for the glyph on
+                  hover and while it is open, so the affordance appears where
+                  the eye already is. */}
+              <span data-step-mark={persistKey} className={GLYPH}>
                 <Icon
                   className={cn(
-                    "step-glyph relative size-3",
-                    expandable && (open ? "opacity-0" : "group-hover/step:opacity-0")
+                    "step-glyph size-4",
+                    expandable && disclosure === "mark" && (open ? "opacity-0" : "group-hover/step:opacity-0")
                   )}
                 />
-              )}
-              {expandable && (
+              </span>
+              {expandable && disclosure === "mark" && (
                 <ChevronRightIcon
                   aria-hidden
                   className={cn(
-                    "absolute size-3.5 text-muted-foreground transition-[opacity,transform] duration-100",
+                    "absolute size-4 text-muted-foreground transition-[opacity,transform] duration-(--step-fold-open) ease-surface",
                     d === "rtl" && "-scale-x-100",
                     open
                       ? d === "rtl" ? "-rotate-90 opacity-100" : "rotate-90 opacity-100"
@@ -587,8 +663,16 @@ export const StepRow = React.memo(function StepRow({
                   className={cn(
                     "min-w-0 truncate text-sm leading-6 transition-colors duration-300",
                     mono && "font-mono",
-                    failed ? "text-destructive" : "text-muted-foreground",
-                    active && "harness-shimmer",
+                    /* A step is quieter than the answer it serves: muted at
+                       rest, ink when pointed at, opened or at work (index.css,
+                       "Steps are quieter than the answer"). */
+                    failed
+                      ? "text-destructive"
+                      : open || active
+                        ? muted
+                          ? "text-muted-foreground"
+                          : "text-foreground"
+                        : "text-muted-foreground group-hover/step:text-foreground",
                     /* Only on a title that replaced another: the first one
                        arrives with its row (`harness-part-in`). */
                     titleSwaps.current > 0 && "harness-phase-swap"
@@ -603,7 +687,7 @@ export const StepRow = React.memo(function StepRow({
                 <span
                   dir={dominantTextDir(caption)}
                   className={cn(
-                    "harness-part-in [--part-i:2] -mt-1 min-w-0 truncate text-xs leading-5 text-muted-foreground",
+                    "harness-part-in [--part-i:2] -mt-1 min-w-0 truncate text-xs leading-5 text-muted-foreground/75",
                     dominantTextDir(caption) === "rtl" ? "text-right" : "text-left",
                     mono && "font-mono"
                   )}
@@ -632,65 +716,78 @@ export const StepRow = React.memo(function StepRow({
           ]}
         />
         {control}
+        {expandable && disclosure === "end" && (
+          /* Pointer-only: the title's button is the control a keyboard and a
+             screen reader get, and it already says expanded or not. */
+          <span aria-hidden onClick={() => setOpen((o) => !o)} className="flex h-6 shrink-0 cursor-pointer items-center">
+            <ChevronRightIcon
+              className={cn(
+                "step-chevron text-muted-foreground transition-transform duration-(--step-fold-open) ease-surface group-hover/step:text-foreground",
+                d === "rtl" && "-scale-x-100",
+                open ? (d === "rtl" ? "-rotate-90" : "rotate-90") : "group-hover/step:translate-x-0.5"
+              )}
+            />
+          </span>
+        )}
+        {/* A step at work smokes, as the composer does while a turn runs:
+            a haze in the kind's own colour breathing through the line
+            (`SmokeGlow`, the composer's light). It replaced a ring orbiting
+            the glyph and a light running along the foot - two motions on one
+            row, both mechanical. */}
+        {!plain && (state === "running" || state === "waiting") && (
+          <SmokeGlow
+            colors={["currentColor"]}
+            paused={reduceMotion || state === "waiting"}
+            className={cn("step-smoke inset-y-0", state === "waiting" ? "text-warning" : (iconAccent ?? "text-primary"))}
+          />
+        )}
       </div>
 
-      {/* The disclosure animates its own height so the surrounding transcript
-          follows the content into place rather than jumping. Content is clipped
-          only during this short transition; once open it returns to natural
-          height and can stream or scroll normally. */}
       {belowContent && (
         /* `empty:hidden`: `below` is often a component that renders nothing
            for this call, which React cannot see from here — and an empty box
-           still kept its `mb-1`, 4px of blank under every such row, which is
-           what doubled a group card's bottom inset against its sides. */
-        <div className={cn("harness-fade-in mb-1 min-w-0 empty:hidden", !belowFlush && !plain && "ps-7")}>{belowContent}</div>
+           still kept its `mb-1`, 4px of blank under every such row. */
+        <div className={cn("harness-fade-in mb-1 min-w-0 empty:hidden", !belowFlush && !plain && "step-below")}>{belowContent}</div>
       )}
-      <AnimatePresence initial={false}>
+      {/* The disclosure animates its own height so the surrounding transcript
+          follows the content into place rather than jumping. Content is
+          clipped only during this short transition; once open it returns to
+          natural height and can stream or scroll normally. */}
+      <AnimatePresence initial={false} onExitComplete={() => setClosing(false)}>
         {expandable && open && !plain && (
           <m.div
             key="step-detail-clip"
             ref={detailClipRef}
-            initial={reduceMotion ? false : { opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            /* The fade leaves late (ease-in), so the box is still there to be
-               seen going into its mark; the height keeps the exit's own curve. */
-            exit={{
-              opacity: 0,
-              height: 0,
-              transition: reduceMotion
-                ? { duration: 0 }
-                : { ...DISCLOSE_EXIT, opacity: { duration: DISCLOSE_EXIT.duration, ease: "easeIn" } },
-            }}
+            /* The box only: the detail inside fades and rises on its own
+               (`StepDetail`), so the height reads as the card growing. */
+            initial={reduceMotion ? false : { height: 0 }}
+            animate={{ height: grown ? "auto" : 0 }}
+            exit={{ height: 0, transition: reduceMotion ? { duration: 0 } : DISCLOSE_EXIT }}
             transition={reduceMotion ? { duration: 0 } : DISCLOSE_OPEN}
             onAnimationStart={() => {
-              if (detailClipRef.current) detailClipRef.current.style.overflow = "hidden"
+              const el = detailClipRef.current
+              if (!el) return
+              /* The glyphs an open group's row carries home fly in over this
+                 box's top edge (`useMarkMorph`), which `overflow: hidden`
+                 would clip — `StepListClip` solves the same thing the same
+                 way (over the top by the flight's room, never below). */
+              if (detailFlush) Object.assign(el.style, { overflow: "visible", clipPath: "inset(-56px 0px 0px 0px)" })
+              else el.style.overflow = "hidden"
             }}
             onAnimationComplete={(definition) => {
-              if (finishedOpening(definition) && detailClipRef.current) detailClipRef.current.style.overflow = "visible"
+              const el = detailClipRef.current
+              if (!finishedOpening(definition) || !el) return
+              el.style.overflow = "visible"
+              if (detailFlush) el.style.clipPath = ""
             }}
-            /* `-mx-1` on the plain row's clip: the header's hover ground
-               bleeds 4px past the content edge on each side, so a payload
-               narrower than that left the two edges 4px apart. The rail
-               layout's row does not bleed, so neither does its detail. */
-            className={cn("overflow-hidden", toolLayout !== "rail" && "-mx-1")}
+            className="overflow-hidden"
           >
-            {/* Spacing lives inside the clip: a margin on the animated box is
-                outside its height and snapped away after every collapse.
-                Full width, not under the title column like `below`: a
-                payload (a diff, a command's output, a JSON well) needs the
-                column the mark would otherwise cost it. */}
-            <div
-              className={cn(
-                /* `px-1.5`: the card's edge is on the row's 4px bleed, so what
-                   it holds stands a step inside it. */
-                "mt-1 mb-2 min-w-0 space-y-2 px-1.5",
-                compact && "mt-1 mb-1 space-y-1",
-                minimal && "mt-0 mb-1 space-y-1",
-                toolLayout === "rail" && "mt-1 ps-3"
-              )}
-            >
+            {/* Spacing lives inside the clip (`.step-detail`'s padding): a
+                margin on the animated box is outside its height and snapped
+                away after every collapse. */}
+            <StepDetail enter={mounted.current && !reduceMotion} go={grown} flush={detailFlush}>
               {detail}
-            </div>
+            </StepDetail>
           </m.div>
         )}
       </AnimatePresence>
@@ -698,4 +795,3 @@ export const StepRow = React.memo(function StepRow({
   )
 })
 StepRow.displayName = "StepRow"
-import { writeClipboard } from "@/lib/clipboard"

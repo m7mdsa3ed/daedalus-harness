@@ -49,6 +49,7 @@ import { ImageIcon } from "lucide-react"
 import { ErrorNote } from "@/components/error-note"
 import { Empty } from "@/components/empty"
 import { PickerSkeleton, SkeletonText } from "@/components/ui/skeletons"
+import { Skeleton } from "@/components/ui/skeleton"
 import { useConfirm } from "@/components/confirm-dialog"
 import { Panel, PanelContent, PanelItem, PanelTrigger } from "@/components/ui/panel"
 import { DataTable, TitleCell, type TableAction } from "@/components/ui/data-table"
@@ -76,9 +77,10 @@ import {
   Row,
   Section,
   Segmented,
-  StatStrip,
+  ROWS_CARD,
   StatusBadge,
   type StatusTone,
+  Toolbar,
   lines,
 } from "./primitives"
 import { KeyValueRows } from "./key-value-rows"
@@ -110,22 +112,24 @@ const BUILTINS: {
 const builtinOf = (kind: BuiltinKind) => BUILTINS.find((b) => b.kind === kind)
 
 /* ── The page ──
-   A status board with a table under it. The question this page answers is
-   "which of these is working?", so the four readings come first (how many,
-   how many connect, how many need a hand, what they offer in all), and the
-   table is the answer per server: what it is, how it connects, whether it did,
-   and what it offers. The listing each row draws is the server's own stored
-   one (`mcp_catalog`); nothing here connects until Check says so.
+   A compact list of servers, one line each, grouped by what the reader has to do about them. The
+   question this page answers is "which of these is working, and what does a
+   thread that links it get?", so a server that needs a hand (OAuth nobody
+   connected, a check that failed) is lifted out of the list into its own group
+   at the top, with the fix shown under its row unopened; the rest are split
+   into the reader's own servers and the harness's built-ins, because those
+   differ in what can be done to them (a built-in has nothing to edit).
 
-   Wide, a row is a table row with its actions revealed on hover and its detail
-   (endpoint, OAuth, the failure) one click down. Narrow, the same row is a
-   list entry that carries that detail inline, because a phone has no hover and
-   no room for a second click to learn why a server is red. */
+   A row is one line - mark, name over endpoint, what it offers, status - and
+   is itself the disclosure for its facts and counts. Narrow, the offers and
+   transport drop out, the status becomes its dot, and Check folds into the
+   row's menu, so a phone keeps one line per server.
+   The listing each row draws is the server's own stored one (`mcp_catalog`);
+   nothing here connects until Check says so. */
 
 type Health = "connected" | "auth" | "error" | "idle"
 
-/** One server with the stored reading its row is drawn from. The cells are
-    plain functions of this, so no cell calls a hook of its own. */
+/** One server with the stored reading its card is drawn from. */
 interface ServerRow {
   server: McpServerDef
   health: Health
@@ -138,7 +142,7 @@ interface ServerRow {
 }
 
 /** A built-in whose server is a *thread's* own is never connectable from here,
-    so its row says so instead of reading a connection it cannot make. */
+    so its card says so instead of reading a connection it cannot make. */
 const isThreadScoped = (server: McpServerDef) => server.type === "builtin" && !!server.threadScoped
 
 /** One server's health, from the stored listing. OAuth that nobody has
@@ -160,6 +164,8 @@ const TONE: Record<Health, StatusTone> = {
   idle: "neutral",
 }
 
+const needsAttention = (row: ServerRow) => row.health === "auth" || row.health === "error"
+
 const FILTERS: { id: "all" | Exclude<Health, "idle">; label: string }[] = [
   { id: "all", label: "All" },
   { id: "connected", label: "Connected" },
@@ -179,11 +185,12 @@ function endpointOf(server: McpServerDef): string {
 const transportOf = (server: McpServerDef) =>
   server.type === "builtin" ? "Built-in" : server.type === "http" ? "HTTP" : "stdio"
 
-/** The read each row makes, taken out of the query objects so the combined
+/** The read each card makes, taken out of the query objects so the combined
     answer is plain data (structurally shared, stable between unrelated
     renders). */
 const readListings = (results: UseQueryResult<McpCheckResult, Error>[]) =>
   results.map((r) => ({ data: r.data, error: r.error?.message, fetching: r.isFetching }))
+
 
 export function McpPage() {
   const { settings } = useSettingsPage()
@@ -214,10 +221,10 @@ export function McpPage() {
   const browserMcp = useFeature("browserMcp")
   const missing = BUILTINS.filter((b) => !has(b.kind) && (b.kind !== "browser" || browserMcp))
 
-  /* The same key and fetch `useMcpCatalog` makes, so a row's own read (the
+  /* The same key and fetch `useMcpCatalog` makes, so a card's own read (the
      mark's) and this one are a single cache entry and a single request — the
-     table needs every row's answer in one place, and a hook cannot be called
-     in a loop. */
+     page needs every server's answer in one place, and a hook cannot be
+     called in a loop. */
   const listings = useQueries({
     queries: mcpServers.map((s) => ({
       queryKey: mcpCatalogKey(settings, s.id),
@@ -250,142 +257,54 @@ export function McpPage() {
   const [status, setStatus] = React.useState<StatusFilter>("all")
   const needle = query.trim().toLowerCase()
   const count = (id: StatusFilter) => (id === "all" ? rows.length : rows.filter((r) => r.health === id).length)
-  const offered = rows.reduce((n, r) => n + (r.data?.ok ? r.data.tools.length : 0), 0)
   const shown = rows.filter(
     (r) =>
       (status === "all" || r.health === status) &&
-      (!needle || `${r.server.name} ${mcpSubtitle(r.server)}`.toLowerCase().includes(needle))
+      (!needle || `${r.server.name} ${mcpSubtitle(r.server)} ${endpointOf(r.server)}`.toLowerCase().includes(needle))
   )
+  const attention = shown.filter(needsAttention)
+  const own = shown.filter((r) => !needsAttention(r) && r.server.type !== "builtin")
+  const builtin = shown.filter((r) => !needsAttention(r) && r.server.type === "builtin")
+  const clearFilters = () => {
+    setQuery("")
+    setStatus("all")
+  }
 
-  /* Row handlers read the latest closure through a ref, so the action list and
-     the renderers the table memoises against stay one identity while the page
-     re-renders around them. */
   const [checking, setChecking] = React.useState<ReadonlySet<string>>(new Set())
-  const latest = React.useRef({ settings, navigate, invalidate, confirm, qc })
-  latest.current = { settings, navigate, invalidate, confirm, qc }
-
-  const actions = React.useMemo<TableAction<ServerRow>[]>(
-    () => [
-      {
-        id: "check",
-        label: "Check now",
-        icon: <SearchCheckIcon />,
-        position: "left",
-        hidden: (r) => isThreadScoped(r.server),
-        disabled: (r) => checking.has(r.server.id) || r.fetching,
-        onClick: ({ server }) => {
-          const { settings, qc } = latest.current
-          setChecking((s) => new Set(s).add(server.id))
-          /* The toast flavour, because Check stays on screen: it connects
-             *now* — the one door that refuses the stored answer — and writes
-             what comes back into the cache the row draws from. */
-          api<McpCheckResult>(settings, `/api/mcp-servers/${server.id}/check`, { method: "POST" })
-            .then((result) => qc.setQueryData(mcpCatalogKey(settings, server.id), result))
-            .catch((err) => reportError(err, `Couldn't check ${server.name}`))
-            .finally(() =>
-              setChecking((s) => {
-                const next = new Set(s)
-                next.delete(server.id)
-                return next
-              })
-            )
-        },
-      },
-      {
-        id: "edit",
-        label: "Edit",
-        icon: <PencilIcon />,
-        position: "left",
-        // A built-in has nothing to edit — it is resolved at spawn, not stored.
-        hidden: (r) => r.server.type === "builtin",
-        onClick: ({ server }) => void latest.current.navigate(settingsFormPath("mcp", server.id)),
-      },
-      {
-        id: "tools",
-        label: "What it offers",
-        icon: <WrenchIcon />,
-        hidden: (r) => !r.data?.ok,
-        onClick: ({ server }) => void latest.current.navigate(mcpDetailPath(server.id)),
-      },
-      {
-        id: "delete",
-        label: "Delete",
-        icon: <Trash2Icon />,
-        tone: "danger",
-        onClick: async ({ server }) => {
-          const { settings, confirm, invalidate } = latest.current
-          if (
-            !(await confirm({
-              title: `Delete "${server.name}"?`,
-              description: `The MCP server is removed from the library and unlinked from every profile and thread that used it. Threads already running keep it until they are restarted.`,
-              destructive: true,
-              confirmLabel: "Delete",
-            }))
-          )
-            return
-          try {
-            await api(settings, `/api/mcp-servers/${server.id}`, { method: "DELETE" })
-            await invalidate("mcp-servers")
-          } catch (err) {
-            reportError(err, "Couldn't delete the MCP server")
-          }
-        },
-      },
-    ],
-    [checking]
-  )
-
-  const refresh = React.useCallback(() => latest.current.invalidate("mcp-servers"), [])
-  const columns = React.useMemo<ColumnDef<ServerRow, unknown>[]>(
-    () => [
-      {
-        id: "server",
-        header: "Server",
-        meta: { title: true, className: "min-w-56" },
-        cell: ({ row }) => (
-          <TitleCell
-            title={row.original.server.name}
-            subtitle={
-              <span className={cn(row.original.server.type !== "builtin" && "font-mono text-xs")}>
-                {endpointOf(row.original.server)}
-              </span>
-            }
-          />
-        ),
-      },
-      {
-        id: "transport",
-        header: "Transport",
-        meta: { className: "hidden @panel-md:table-cell" },
-        cell: ({ row }) => (
-          <Badge variant="outline" className="font-normal">
-            {transportOf(row.original.server)}
-          </Badge>
-        ),
-      },
-      {
-        id: "status",
-        header: "Status",
-        cell: ({ row }) => <McpStatus row={row.original} />,
-      },
-      {
-        id: "offers",
-        header: "Offers",
-        meta: { align: "end" },
-        cell: ({ row }) => <McpOffers row={row.original} />,
-      },
-    ],
-    []
-  )
-
-  const renderRow = React.useCallback(
-    (row: ServerRow) => <McpMobileRow row={row} settings={latest.current.settings} refresh={refresh} />,
-    [refresh]
-  )
-  const renderExpanded = React.useCallback(
-    (row: ServerRow) => <McpExpanded row={row} settings={latest.current.settings} refresh={refresh} />,
-    [refresh]
-  )
+  const check = (server: McpServerDef) => {
+    setChecking((s) => new Set(s).add(server.id))
+    /* The toast flavour, because Check stays on screen: it connects *now* —
+       the one door that refuses the stored answer — and writes what comes back
+       into the cache the card draws from. */
+    api<McpCheckResult>(settings, `/api/mcp-servers/${server.id}/check`, { method: "POST" })
+      .then((result) => qc.setQueryData(mcpCatalogKey(settings, server.id), result))
+      .catch((err) => reportError(err, `Couldn't check ${server.name}`))
+      .finally(() =>
+        setChecking((s) => {
+          const next = new Set(s)
+          next.delete(server.id)
+          return next
+        })
+      )
+  }
+  const remove = async (server: McpServerDef) => {
+    if (
+      !(await confirm({
+        title: `Delete "${server.name}"?`,
+        description: `The MCP server is removed from the library and unlinked from every profile and thread that used it. Threads already running keep it until they are restarted.`,
+        destructive: true,
+        confirmLabel: "Delete",
+      }))
+    )
+      return
+    try {
+      await api(settings, `/api/mcp-servers/${server.id}`, { method: "DELETE" })
+      await invalidate("mcp-servers")
+    } catch (err) {
+      reportError(err, "Couldn't delete the MCP server")
+    }
+  }
+  const refresh = React.useCallback(() => invalidate("mcp-servers"), [invalidate])
 
   /* Browse sits beside Import for a reason: they are the same question asked of
      two places — what is already on this machine, and what the world has
@@ -425,6 +344,119 @@ export function McpPage() {
     </Panel>
   )
 
+  /* The row is DataTable's list row (the one every settings table draws), so
+     the page states only what a server row says: its cells, its actions, its
+     detail, and the fix it shows unopened. Handlers read the latest closure
+     through a ref so the memoised columns and actions keep one identity. */
+  const latest = React.useRef({ settings, navigate, check, remove, refresh })
+  latest.current = { settings, navigate, check, remove, refresh }
+
+  const actions = React.useMemo<TableAction<ServerRow>[]>(
+    () => [
+      {
+        id: "check",
+        label: (r) => (checking.has(r.server.id) ? `Checking ${r.server.name}…` : "Check now"),
+        icon: (r) => <SearchCheckIcon className={cn(checking.has(r.server.id) && "animate-pulse")} />,
+        hidden: (r) => isThreadScoped(r.server),
+        disabled: (r) => checking.has(r.server.id) || r.fetching,
+        onClick: (r) => latest.current.check(r.server),
+      },
+      {
+        id: "edit",
+        label: "Edit",
+        icon: <PencilIcon />,
+        // A built-in has nothing to edit — it is resolved at spawn, not stored.
+        hidden: (r) => r.server.type === "builtin",
+        onClick: (r) => void latest.current.navigate(settingsFormPath("mcp", r.server.id)),
+      },
+      {
+        id: "tools",
+        label: "What it offers",
+        icon: <WrenchIcon />,
+        hidden: (r) => !r.data?.ok,
+        onClick: (r) => void latest.current.navigate(mcpDetailPath(r.server.id)),
+      },
+      {
+        id: "delete",
+        label: "Delete",
+        icon: <Trash2Icon />,
+        tone: "danger",
+        onClick: (r) => void latest.current.remove(r.server),
+      },
+    ],
+    [checking]
+  )
+
+  const columns = React.useMemo<ColumnDef<ServerRow, unknown>[]>(
+    () => [
+      {
+        id: "server",
+        header: "Server",
+        meta: { title: true },
+        cell: ({ row }) => <McpServerCell row={row.original} />,
+      },
+      {
+        id: "offers",
+        header: "Offers",
+        meta: { align: "end", className: "hidden w-40 @panel-md:table-cell" },
+        cell: ({ row }) => (
+          <span className="block truncate" title={row.original.data?.ok ? listedWhen(row.original.data) : undefined}>
+            {offersShort(row.original)}
+          </span>
+        ),
+      },
+      {
+        id: "status",
+        header: "Status",
+        meta: { className: "w-px" },
+        cell: ({ row }) => (
+          <span className="flex" title={row.original.data && !row.original.data.ok ? row.original.data.error : row.original.readError}>
+            <StatusBadge tone={TONE[row.original.health]}>{row.original.text}</StatusBadge>
+          </span>
+        ),
+      },
+    ],
+    []
+  )
+
+  const renderExpanded = React.useCallback(
+    (row: ServerRow) => <McpExpanded row={row} settings={latest.current.settings} refresh={latest.current.refresh} />,
+    []
+  )
+  /* A server that needs a hand says why under its row without being opened. */
+  const renderBelow = React.useCallback(
+    (row: ServerRow) =>
+      needsAttention(row) ? (
+        <div className="space-y-2">
+          <McpDetail row={row} settings={latest.current.settings} refresh={latest.current.refresh} />
+        </div>
+      ) : null,
+    []
+  )
+  const renderMobileRow = React.useCallback((row: ServerRow) => <McpMobileLine row={row} />, [])
+  const renderMark = React.useCallback((row: ServerRow) => <McpMark server={row.server} />, [])
+
+  const group = (label: string, hint: string | undefined, list: ServerRow[]) =>
+    list.length > 0 && (
+      <Section label={label} hint={hint} count={list.length}>
+        <DataTable
+          variant="list"
+          header={false}
+          columns={columns}
+          data={list}
+          getRowId={(r) => r.server.id}
+          actions={actions}
+          mark={renderMark}
+          expand={{ render: renderExpanded, cards: true }}
+          below={renderBelow}
+          mobile={{ renderRow: renderMobileRow }}
+          viewToggle={false}
+          pageSize={100}
+          hidePageSize
+        />
+      </Section>
+    )
+
   return (
     <>
       <PageHeader
@@ -448,71 +480,57 @@ export function McpPage() {
         </Empty>
       ) : (
         <>
-          <StatStrip
-            stats={[
-              { label: "Servers", value: rows.length, loading: catalog.isPending },
-              { label: "Connected", value: count("connected"), tone: count("connected") > 0 ? "ok" : "default", loading: catalog.isPending },
-              { label: "Need attention", value: count("auth") + count("error"), tone: count("error") > 0 ? "bad" : count("auth") > 0 ? "warn" : "default", loading: catalog.isPending },
-              { label: "Tools offered", value: offered, loading: catalog.isPending },
-            ]}
+          <Toolbar
+            search={query}
+            onSearch={setQuery}
+            placeholder="Search MCP servers…"
+            chips={FILTERS.map(({ id, label }) => ({ id, label, count: catalog.isPending ? undefined : count(id) }))}
+            chip={status}
+            onChip={(id) => setStatus(id as StatusFilter)}
           />
-          <DataTable
-            columns={columns}
-            data={shown}
-            getRowId={(r) => r.server.id}
-            isLoading={catalog.isPending}
-            actions={actions}
-            mark={(r) => (
-              <span
-                data-mcp-disc={mcpHue(r.server) == null ? undefined : ""}
-                style={mcpHueStyle(r.server)}
-                className={cn(
-                  "grid size-7 shrink-0 place-items-center rounded-lg",
-                  mcpHue(r.server) == null && "bg-muted",
-                )}
-              >
-                <McpIcon server={r.server} className="size-5" />
-              </span>
-            )}
-            mobile={{ renderRow }}
-            expand={{ render: renderExpanded }}
-            pageSize={50}
-            emptyIcon={<PlugIcon />}
-            filtering={{
-              search: { value: query, onChange: setQuery, placeholder: "Search MCP servers…" },
-              fields: [
-                {
-                  id: "status",
-                  label: "Status",
-                  type: "segmented",
-                  options: FILTERS.map(({ id, label }) => ({ value: id, label: `${label} ${count(id)}` })),
-                },
-              ],
-              values: { status },
-              onChange: (_id, value) => setStatus((value as StatusFilter) || "all"),
-              count: status === "all" ? 0 : 1,
-              onClear: () => setStatus("all"),
-              totalCount: rows.length,
-            }}
-          />
+          {catalog.isPending ? (
+            <Section>
+              <ul aria-busy="true" aria-label="Loading MCP servers" className={ROWS_CARD}>
+                {[0, 1, 2, 3].map((i) => (
+                  <li key={i} className="flex items-center gap-3 px-3.5 py-3 @panel-sm:px-4.5">
+                    <Skeleton className="size-8 rounded-lg" />
+                    <div className="flex-1 space-y-1.5">
+                      <Skeleton className="h-3.5 w-1/3" />
+                      <Skeleton className="h-3 w-1/2" />
+                    </div>
+                    <Skeleton className="hidden h-5 w-20 rounded-full @panel-sm:block" />
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          ) : shown.length === 0 ? (
+            <Empty
+              icon={PlugIcon}
+              action={
+                <Button variant="outline" onClick={clearFilters}>
+                  Clear filters
+                </Button>
+              }
+            >
+              No servers match {needle ? <>“{query.trim()}”</> : "this filter"}.
+            </Empty>
+          ) : (
+            <div aria-live="polite">
+              {group("Needs attention", "Fix these before a thread links them — the card says what is wrong.", attention)}
+              {group("Your servers", undefined, own)}
+              {group("Built-in", "The harness's own servers, resolved when a thread spawns.", builtin)}
+            </div>
+          )}
         </>
       )}
     </>
   )
 }
 
-/* ── Cells ── */
+/* ── The row's parts ── */
 
-function McpStatus({ row }: { row: ServerRow }) {
-  return (
-    <span className="flex min-w-0" title={row.data?.error ?? row.readError}>
-      <StatusBadge tone={TONE[row.health]}>{row.text}</StatusBadge>
-    </span>
-  )
-}
-
-/** How old the listing is, said as the reading's own tooltip: a remembered
-    answer must never read as a connection that just happened. */
+/** How old the listing is: a remembered answer must never read as a
+    connection that just happened. */
 function listedWhen(result: McpCheckResult) {
   const connected = `connected in ${result.ms}ms`
   if (!result.checkedAt) return connected
@@ -521,50 +539,178 @@ function listedWhen(result: McpCheckResult) {
   return `${connected}, ${mins < 60 ? `${mins}m` : `${Math.round(mins / 60)}h`} ago`
 }
 
+/** The short reading a row carries in its own line: what a thread that links
+    the server gets, or why there is nothing to say yet. */
+function offersShort(row: ServerRow): string {
+  if (isThreadScoped(row.server)) return "Per thread"
+  const data = row.data
+  if (!data?.ok) return row.fetching ? "Reading…" : "—"
+  const parts = [
+    `${data.tools.length} ${data.tools.length === 1 ? "tool" : "tools"}`,
+    data.prompts.length > 0 && `${data.prompts.length} ${data.prompts.length === 1 ? "prompt" : "prompts"}`,
+    data.resources.length > 0 && `${data.resources.length} ${data.resources.length === 1 ? "resource" : "resources"}`,
+  ].filter(Boolean)
+  return parts.join(" · ")
+}
+
+const TRANSPORT_ICON = { builtin: PlugIcon, http: GlobeIcon, stdio: TerminalIcon } as const
+
+/** The server's own disc: its hue when it has one, the muted tile otherwise.
+    Fills the list row's mark slot. */
+function McpMark({ server }: { server: McpServerDef }) {
+  const hue = mcpHue(server)
+  return (
+    <span
+      data-mcp-disc={hue == null ? undefined : ""}
+      style={mcpHueStyle(server)}
+      className={cn("grid size-full place-items-center", hue == null && "bg-muted text-muted-foreground")}
+    >
+      <McpIcon server={server} className="size-4" />
+    </span>
+  )
+}
+
+/** Name and transport over the endpoint: what the server is, in one cell. */
+function McpServerCell({ row }: { row: ServerRow }) {
+  const { server } = row
+  const TransportIcon = TRANSPORT_ICON[server.type]
+  return (
+    <span className="block min-w-0">
+      <span className="flex min-w-0 items-center gap-2">
+        <span className="truncate text-sm leading-5 font-medium">{server.name}</span>
+        <span className="hidden shrink-0 items-center gap-1 text-xs font-normal text-muted-foreground @panel-sm:inline-flex">
+          <TransportIcon className="size-3" aria-hidden />
+          {transportOf(server)}
+        </span>
+      </span>
+      <span
+        className={cn("block truncate text-xs leading-5 font-normal text-muted-foreground", server.type !== "builtin" && "font-mono")}
+        title={endpointOf(server)}
+      >
+        {server.type === "builtin" ? (builtinOf(server.builtin)?.detail ?? endpointOf(server)) : endpointOf(server)}
+      </span>
+    </span>
+  )
+}
+
+const STATUS_DOT_CLASS: Record<Health, string> = {
+  connected: "bg-success",
+  auth: "bg-warning",
+  error: "bg-destructive",
+  idle: "bg-muted-foreground/60",
+}
+
+/** The narrow list's line: the same mark and cell, the status as its dot (the
+    word stays its label), and the row's menu beside it from the table. */
+function McpMobileLine({ row }: { row: ServerRow }) {
+  return (
+    <div className="flex min-w-0 items-center gap-3">
+      <span className="size-8 shrink-0 overflow-hidden rounded-lg">
+        <McpMark server={row.server} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <McpServerCell row={row} />
+      </div>
+      <span
+        role="img"
+        aria-label={row.text}
+        title={row.text}
+        className={cn("size-2 shrink-0 rounded-full", STATUS_DOT_CLASS[row.health])}
+      />
+    </div>
+  )
+}
+
+/** The open row: the facts the line cuts short, what the server offers (a
+    link to its own page), and the same fix `below` shows on a closed row. */
+function McpExpanded({
+  row,
+  settings,
+  refresh,
+}: {
+  row: ServerRow
+  settings: ServerSettings
+  refresh: () => Promise<void>
+}) {
+  const { server, data } = row
+  const info = data?.ok ? data.serverInfo : undefined
+  return (
+    <div className="space-y-3">
+      <dl className="grid gap-x-6 gap-y-2 text-sm @panel-md:grid-cols-[repeat(auto-fit,minmax(12rem,1fr))]">
+        <div className="min-w-0">
+          <dt className="text-xs font-medium text-muted-foreground">
+            {server.type === "http" ? "URL" : server.type === "stdio" ? "Command" : "Purpose"}
+          </dt>
+          <dd className={cn("mt-0.5 break-all", server.type !== "builtin" && "font-mono text-xs")}>{endpointOf(server)}</dd>
+        </div>
+        {info && (
+          <div className="min-w-0">
+            <dt className="text-xs font-medium text-muted-foreground">Reports as</dt>
+            <dd className="mt-0.5">
+              {info.name}
+              {info.version ? ` ${info.version}` : ""}
+            </dd>
+          </div>
+        )}
+        {data?.ok && (
+          <div className="min-w-0">
+            <dt className="text-xs font-medium text-muted-foreground">Listed</dt>
+            <dd className="mt-0.5">{listedWhen(data)}</dd>
+          </div>
+        )}
+      </dl>
+      {!isThreadScoped(server) && <McpOffers row={row} />}
+      <McpDetail row={row} settings={settings} refresh={refresh} />
+    </div>
+  )
+}
+
 /**
- * What this server advertises — tools, prompts and resources.
+ * What this server advertises — tools, prompts and resources — as three
+ * counts.
  *
- * Drawn without being asked for: a row that says only its command tells the
- * reader nothing about what a thread linking it actually gets. The result is a
- * *reading*, so it is a badge with the counts in it, and a **link to the
- * server's own page**, where each entry is drawn as the contract it is; the
- * tooltip says how old the remembered answer is. A server that offers nothing
- * is said to, rather than drawn as a row with an empty cell.
+ * Drawn without being asked for: a card that says only its command tells the
+ * reader nothing about what a thread linking it actually gets. The counts are a
+ * **link to the server's own page**, where each entry is drawn as the contract
+ * it is. Before a listing exists the slot says why there is none rather than
+ * drawing three zeros, which would read as a server that offers nothing.
  */
 function McpOffers({ row }: { row: ServerRow }) {
   const { server, data } = row
-  if (isThreadScoped(server) || !data?.ok) return <span className="text-sm text-muted-foreground">—</span>
-  const groups = (
-    [
-      ["tools", data.tools],
-      ["prompts", data.prompts],
-      ["resources", data.resources],
-    ] as const
-  ).filter(([, list]) => list.length > 0)
-  if (groups.length === 0) {
+  if (!data?.ok) {
+    if (needsAttention(row)) return null
     return (
-      <span className="text-sm text-muted-foreground" title={listedWhen(data)}>
-        Nothing advertised
-      </span>
+      <p className="rounded-xl border border-dashed px-3 py-2.5 text-xs text-muted-foreground">
+        {row.fetching ? "Reading what it offers…" : "Not listed yet — Check connects and reads what it offers."}
+      </p>
     )
   }
+  const counts = [
+    ["Tools", data.tools.length],
+    ["Prompts", data.prompts.length],
+    ["Resources", data.resources.length],
+  ] as const
   return (
     <Link
       to={mcpDetailPath(server.id)}
-      onClick={(e) => e.stopPropagation()}
-      className="inline-flex items-center pointer-coarse:min-h-11"
+      className="group/offers grid grid-cols-3 divide-x rounded-xl bg-muted/40 py-2 outline-none transition-colors hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      aria-label={`${server.name} offers ${counts.map(([label, n]) => `${n} ${label.toLowerCase()}`).join(", ")} — open details`}
       title={`${data.serverInfo?.name ?? server.name} — ${listedWhen(data)}`}
     >
-      <Badge variant="secondary" className="cursor-pointer hover:bg-secondary/80">
-        <PlugZapIcon /> {groups.map(([label, list]) => `${list.length} ${label}`).join(", ")}
-      </Badge>
+      {counts.map(([label, n]) => (
+        <span key={label} className="min-w-0 px-3 text-center">
+          <span className={cn("block text-lg leading-6 font-semibold tabular-nums", n === 0 && "text-muted-foreground/60")}>{n}</span>
+          <span className="block truncate text-[11px] tracking-wide text-muted-foreground uppercase group-hover/offers:text-foreground">
+            {label}
+          </span>
+        </span>
+      ))}
     </Link>
   )
 }
 
 /** The failure, the OAuth state and the thread-scoped explanation — what a
-    row has to say beyond its columns. Shared by the table's expanded row and
-    the narrow list's inline one, so the two cannot drift. */
+    card has to say beyond its facts, with the fix beside it. */
 function McpDetail({
   row,
   settings,
@@ -585,90 +731,6 @@ function McpDetail({
       )}
       {row.health === "error" && failure && <ErrorNote error={inlineFromQuery(failure, "The last check failed")} />}
     </>
-  )
-}
-
-/** The table's expanded row: the facts the columns cut short (the whole
-    endpoint, what the server calls itself, how old the reading is), then the
-    detail. */
-function McpExpanded({
-  row,
-  settings,
-  refresh,
-}: {
-  row: ServerRow
-  settings: ServerSettings
-  refresh: () => Promise<void>
-}) {
-  const { server, data } = row
-  const info = data?.ok ? data.serverInfo : undefined
-  const facts: [string, React.ReactNode][] = [
-    [
-      server.type === "http" ? "URL" : server.type === "stdio" ? "Command" : "Purpose",
-      <span key="e" className={cn("break-all", server.type !== "builtin" && "font-mono text-xs")}>
-        {endpointOf(server)}
-      </span>,
-    ],
-    ...(info ? ([["Reports as", `${info.name}${info.version ? ` ${info.version}` : ""}`]] as [string, React.ReactNode][]) : []),
-    ...(data?.ok ? ([["Listed", listedWhen(data)]] as [string, React.ReactNode][]) : []),
-  ]
-  return (
-    <div className="space-y-3 py-1">
-      <dl className="grid gap-x-6 gap-y-2 text-sm @panel-md:grid-cols-[repeat(auto-fit,minmax(14rem,1fr))]">
-        {facts.map(([label, value]) => (
-          <div key={label} className="min-w-0">
-            <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
-            <dd className="mt-0.5">{value}</dd>
-          </div>
-        ))}
-      </dl>
-      <McpDetail row={row} settings={settings} refresh={refresh} />
-    </div>
-  )
-}
-
-/** The narrow list's row: mark, name, endpoint, status, then the badges and
-    whatever needs a hand — there is no hover on a phone and no room for a
-    second tap to learn why a server is red. */
-function McpMobileRow({
-  row,
-  settings,
-  refresh,
-}: {
-  row: ServerRow
-  settings: ServerSettings
-  refresh: () => Promise<void>
-}) {
-  const { server } = row
-  return (
-    <div className="min-w-0 flex-1 space-y-2">
-      <div className="flex min-w-0 items-center gap-3">
-        <span
-          data-mcp-disc={mcpHue(server) == null ? undefined : ""}
-          style={mcpHueStyle(server)}
-          className={cn(
-            "flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-lg",
-            mcpHue(server) == null && "bg-muted text-muted-foreground",
-          )}
-        >
-          <McpIcon server={server} className="size-5" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium">{server.name}</div>
-          <div className={cn("truncate text-sm text-muted-foreground", server.type !== "builtin" && "font-mono text-xs")}>
-            {endpointOf(server)}
-          </div>
-          <McpStatus row={row} />
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Badge variant="outline" className="font-normal">
-          {transportOf(server)}
-        </Badge>
-        {row.data?.ok && <McpOffers row={row} />}
-      </div>
-      <McpDetail row={row} settings={settings} refresh={refresh} />
-    </div>
   )
 }
 
@@ -1356,6 +1418,11 @@ function McpForm({
     /* How the row authenticates: "auto" asks the server on save (probe), the
        other two are the person's word and the probe never overrides them. */
     authMode: (server?.type === "http" ? server.auth : "auto") as "auto" | "none" | "oauth",
+    /* A pre-registered OAuth client, for authorization servers that publish
+       no registration endpoint (Google Workspace MCP). The secret starts
+       blank: blank on save keeps the stored one, exactly like a profile key. */
+    oauthClientId: server?.type === "http" ? server.oauthClientId ?? "" : "",
+    oauthClientSecret: "",
   }))
   /* The two lists the form owns, as rows rather than `NAME=value` text: a stdio
      server's env and an http server's headers. Both are `{name, value}` pairs on
@@ -1435,7 +1502,15 @@ function McpForm({
       }
       const payload =
         form.type === "http"
-          ? { type: "http", name: form.name, logoUrl: form.logoUrl.trim() || undefined, url: form.url, headers: headerPairs(), auth }
+          ? {
+              type: "http",
+              name: form.name,
+              logoUrl: form.logoUrl.trim() || undefined,
+              url: form.url,
+              headers: headerPairs(),
+              auth,
+              ...(form.oauthClientId.trim() ? { oauthClientId: form.oauthClientId.trim(), oauthClientSecret: form.oauthClientSecret.trim() || undefined } : {}),
+            }
           : {
               type: "stdio",
               name: form.name,
@@ -1551,6 +1626,37 @@ function McpForm({
               ]}
             />
           </Field>
+          {(form.authMode === "oauth" || form.auth === "oauth") && (
+            <>
+              <Field
+                label="OAuth client ID (optional)"
+                hint="For servers whose provider won't register this app for you (Google Workspace MCP): create a Web OAuth client in the provider's console with the AI-agent option, add this server's /oauth/mcp/callback as a redirect URI, and paste its client ID here. Leave blank to register dynamically."
+              >
+                <Input
+                  value={form.oauthClientId}
+                  onChange={(e) => set({ oauthClientId: e.target.value })}
+                  placeholder="….apps.googleusercontent.com"
+                  className="font-mono"
+                />
+              </Field>
+              <Field
+                label="OAuth client secret"
+                hint={
+                  server?.type === "http" && server.hasOauthClient
+                    ? "A secret is stored — leave blank to keep it, type to replace it. It is never shown."
+                    : "Stored on the server only, never sent back to the browser."
+                }
+              >
+                <Input
+                  type="password"
+                  value={form.oauthClientSecret}
+                  onChange={(e) => set({ oauthClientSecret: e.target.value })}
+                  className="font-mono"
+                  autoComplete="off"
+                />
+              </Field>
+            </>
+          )}
           <Field label="Headers" hint="Sent with every request to this server. A token typed here is stored with the row.">
             <KeyValueRows
               rows={headerRows}

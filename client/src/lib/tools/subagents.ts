@@ -117,9 +117,22 @@ function jsonAnswer(item: Pick<ToolItem, "rawOutput"> & { content?: ToolItem["co
   return null
 }
 
-export function extractSubagent(
-  item: Pick<ToolItem, "title" | "meta" | "rawInput" | "rawOutput"> & { content?: ToolItem["content"] }
-): SubagentCall | null {
+type SubagentSource = Pick<ToolItem, "title" | "meta" | "rawInput" | "rawOutput"> & { content?: ToolItem["content"] }
+
+/* Read once per item object. `buildRows` asks three times per tool call on
+   every update (launches, projected children, Codex lifecycle) and the views
+   ask again, and the JSON answer parse made it most of a live turn's row
+   building. The answer is a pure reading of fields the reducer replaces rather
+   than mutates, so a call that changed is a new object and misses. */
+const SUBAGENT_CALLS = new WeakMap<object, SubagentCall | null>()
+
+export function extractSubagent(item: SubagentSource): SubagentCall | null {
+  let call = SUBAGENT_CALLS.get(item)
+  if (call === undefined) SUBAGENT_CALLS.set(item, (call = readSubagentCall(item)))
+  return call
+}
+
+function readSubagentCall(item: SubagentSource): SubagentCall | null {
   const codex = asRecord(vendorMeta(item.meta, "codex")?.subagent)
   if (codex) {
     const path = str(codex.path)

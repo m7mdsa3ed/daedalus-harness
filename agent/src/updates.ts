@@ -70,6 +70,14 @@ export class Emitter {
     await publishGoal(this.store, this.sessionId, goal, (u) => this.transient(u));
   }
 
+  /** Write messages into the session's history without a turn running. The
+      door a notice between turns takes (`background.ts`): the model reads it on
+      its next step whether or not this process said it live, and nothing here
+      opens a turn. */
+  appendHistory(messages: import("ai").ModelMessage[]): void {
+    this.store.appendMessages(this.sessionId, messages);
+  }
+
   /** Live-only: notified but not journaled (live progress like terminal deltas). */
   async transient(update: AnySessionUpdate, childId?: string): Promise<void> {
     if (!this.live) return;

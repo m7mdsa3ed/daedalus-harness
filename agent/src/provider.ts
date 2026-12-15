@@ -60,13 +60,35 @@ function thinkingDisplay(env: AgentEnv, modelId: string, effort: Effort | null):
   return { anthropic: { thinking: { type: "adaptive", display: "summarized" } } };
 }
 
-/** The providerOptions of a model step: cache affinity and thinking display. */
+/* Anthropic's /messages is the only wire that can carry reasoning back: a
+   thinking block is replayed by the `signature` Anthropic issued with it. A
+   model that is not one of Anthropic's own — a DeepSeek reached through a
+   gateway speaking the Anthropic shape, say — streams thinking text and no
+   signature, so the SDK re-sends text it cannot turn into a thinking block and
+   warns "unsupported reasoning metadata" once per part, on every step, for the
+   rest of the thread. That is a log that grows without bound saying one thing.
+
+   The capability test is the SDK's own rather than a vendor id, and the answer
+   is not a dropped thought: reasoning still streams and still shows. It is only
+   barred from the prompt, where it could never have been used. */
+function reasoningReplay(env: AgentEnv, modelId: string): SharedV4ProviderOptions | undefined {
+  if (env.protocol !== "anthropic" || getModelCapabilities(modelId).isKnownModel) return undefined;
+  return { anthropic: { sendReasoning: false } };
+}
+
+/** The providerOptions of a model step: cache affinity, thinking and reasoning. */
 export function stepOptions(
   env: AgentEnv,
   sessionId: string,
   modelId: string,
   effort: Effort | null,
 ): SharedV4ProviderOptions | undefined {
-  const options = { ...cacheAffinity(env, sessionId), ...thinkingDisplay(env, modelId, effort) };
+  const display = thinkingDisplay(env, modelId, effort);
+  const replay = reasoningReplay(env, modelId);
+  const options = {
+    ...cacheAffinity(env, sessionId),
+    /* Both live under `anthropic`, so one spread would drop the other. */
+    ...(display || replay ? { anthropic: { ...display?.anthropic, ...replay?.anthropic } } : {}),
+  };
   return Object.keys(options).length > 0 ? options : undefined;
 }

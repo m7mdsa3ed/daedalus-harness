@@ -705,6 +705,16 @@ export const mcpServers = pgTable("mcp_servers", {
       because a spawn must not make a network call to find out what to hand
       the agent. Only ever meaningful on an `http` row. */
   auth: text("auth", { enum: ["none", "oauth"] }).notNull().default("none"),
+  /** A pre-registered OAuth client the person created at the authorization
+      server's own console, for servers that publish no Dynamic Client
+      Registration endpoint (RFC 7591) — Google Workspace MCP servers are the
+      case that forced this: their clients must be created in Google Cloud
+      Console with the AI-agent flag. Null = register dynamically at Connect,
+      as before. The secret is a credential like a profile key: it never
+      leaves the server (the API says only `hasOauthClient`), and `backup.ts`
+      blanks it under `secrets=0` with the blank-keeps-stored import rule. */
+  oauthClientId: text("oauth_client_id"),
+  oauthClientSecret: text("oauth_client_secret"),
 });
 
 /**
@@ -776,11 +786,41 @@ export const mcpOauth = pgTable("mcp_oauth", {
   updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
 });
 
+/**
+ * A reusable skill: a directory holding `SKILL.md` that a thread links and a
+ * spawn projects into its workspace (`materialize.ts`).
+ *
+ * There are two ways a row can be one, and `source` is which:
+ *
+ * - `external` — the user's own directory on the server, named by `path`. The
+ *   harness only ever symlinks it, and deleting the row never touches it.
+ * - `managed` — authored here. The row owns the text (`content` plus whatever
+ *   supporting `files` the skill ships), the harness writes it out under
+ *   `data/skills/<id>` and projects *that*, and deleting the row takes its
+ *   files back. `path` is null: there is no user directory to point at.
+ *
+ * `source` is a field and not an inference from `path`, because the two rows
+ * already exist in every install and a migration has to be able to say which
+ * one each is without guessing.
+ */
 export const skills = pgTable("skills", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
-  /** Directory on the server holding SKILL.md. */
-  path: text("path").notNull(),
+  /** One line, out of the frontmatter's `description`; what the Skills listing
+      in the agent's prompt shows beside the name. Empty for a row written
+      before the harness read descriptions. */
+  description: text("description").notNull().default(""),
+  /** The directory on the server holding SKILL.md — `external` rows only. Null
+      on a managed row, whose directory is derived. */
+  path: text("path"),
+  /** `external` | `managed`. Never null: the default is what every row written
+      before this column existed is, and it is the one that touches no disk. */
+  source: text("source").$type<"external" | "managed">().notNull().default("external"),
+  /** The SKILL.md body of a managed row, frontmatter excluded. */
+  content: text("content"),
+  /** Supporting files beside SKILL.md, as paths relative to the skill's own
+      directory (`reference/api.md`, `scripts/run.sh`). */
+  files: jsonb("files").$type<{ path: string; content: string }[]>(),
 });
 
 export const commands = pgTable("commands", {
@@ -1514,6 +1554,20 @@ export const sessionEvents = pgTable(
      * choosing on stats rather than on guesses.
      */
     index("session_events_activity").on(t.sessionId, t.at),
+    /**
+     * The reply chunks, on their own — what the turn rail (`turnTicks`) and the
+     * recap read. Both ask for the same row: an `update` whose
+     * `payload.update.sessionUpdate` is `agent_message_chunk`. On the main
+     * index that was a scan of every row of the thread with the payload
+     * fetched, because the predicate had to cast `payload::text` to find a
+     * chunk among tool calls and diffs. This index holds the few chunk rows
+     * and nothing else, and is readable index-only: the query needs `seq` and
+     * the predicate, both here. Partial on the expression, so it costs a
+     * fraction of the table and never changes an existing row.
+     */
+    index("session_events_agent_chunks")
+      .on(t.sessionId, t.seq)
+      .where(sql`kind = 'update' and payload->'update'->>'sessionUpdate' = 'agent_message_chunk'`),
   ],
 );
 
@@ -2395,8 +2449,10 @@ export const signalSimulations = pgTable(
     description: text("description").notNull().default(""),
     /** What the run starts with (input.*). */
     input: jsonb("input").$type<unknown>(),
-    /** Per-step results by node id: the simulation script's `nodes`. */
+    /** Per-step scripts by node id: the simulation script's `nodes` (results, visits). */
     overrides: jsonb("overrides").$type<Record<string, unknown>>().notNull().default({}),
+    /** How the run starts and what reaches it: startAt, subject, state, entry, startEvent, maxDays, events. Null: start now with the input. */
+    setup: jsonb("setup").$type<Record<string, unknown> | null>(),
     createdAt: bigint("created_at", { mode: "number" }).notNull(),
     updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
   },

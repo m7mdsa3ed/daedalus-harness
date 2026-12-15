@@ -20,7 +20,11 @@ import type { CommandInput, McpServerInput, SkillInput } from "./library.js";
  * each is in, are data.
  */
 
-export type Found<T> = T & { source: string };
+/** A candidate plus where it was found. The label is `foundIn`, not
+    `source`: a skill row now *has* a `source` (the kind of skill it is), and
+    two fields of that name on one object is how a discovery label ends up
+    stored as a skill's kind. */
+export type Found<T> = T & { foundIn: string };
 
 const HOME = homedir();
 
@@ -83,10 +87,10 @@ function claudeJsonMcpServers(path: string, agentName: string): Found<McpServerI
     return [];
   }
   const found: Found<McpServerInput>[] = [];
-  const collect = (map: unknown, source: string) => {
+  const collect = (map: unknown, foundIn: string) => {
     for (const [name, entry] of Object.entries((map ?? {}) as Record<string, Record<string, unknown>>)) {
       const server = fromEntry(name, entry);
-      if (server) found.push({ ...server, source });
+      if (server) found.push({ ...server, foundIn });
     }
   };
   collect(config.mcpServers, sourceLabel(agentName, "global"));
@@ -140,17 +144,53 @@ function codexTomlMcpServers(path: string, agentName: string): Found<McpServerIn
   return Object.entries(parseCodexMcp(readFileSync(path, "utf8")))
     .map(([name, table]) => {
       const server = fromEntry(name, table); // same command/args/env/url shape
-      return server ? { ...server, source: agentName } : null;
+      return server ? { ...server, foundIn: agentName } : null;
     })
     .filter((s): s is Found<McpServerInput> => s !== null);
 }
 
-/** Immediate subdirectories holding a SKILL.md. Symlinks are ours — skip them. */
-function skillsIn(root: string, source: string): Found<SkillInput>[] {
+/** The `description` out of a SKILL.md's frontmatter. It is the one key both
+    readers of the format agree on, and what makes an imported row more than a
+    bare path. A folded value (`description: >-`) is joined back into one line,
+    which is how it is shown everywhere else. */
+function skillDescription(path: string): string {
+  try {
+    const raw = readFileSync(join(path, "SKILL.md"), "utf8");
+    const frontmatter = /^---\n([\s\S]*?)\n---/.exec(raw);
+    if (!frontmatter) return "";
+    const lines = frontmatter[1].split("\n");
+    const start = lines.findIndex((line) => /^description:/.test(line));
+    if (start === -1) return "";
+    const first = lines[start].replace(/^description:\s*/, "").replace(/^[>|][+-]?/, "").replace(/^["']|["']$/g, "").trim();
+    /* A folded scalar (`description: >-`) continues on the indented lines
+       below, and is one line of prose once joined back. */
+    const folded: string[] = [];
+    for (const line of lines.slice(start + 1)) {
+      const match = /^\s+(\S.*)$/.exec(line);
+      if (!match) break;
+      folded.push(match[1]);
+    }
+    return [first, ...folded].filter(Boolean).join(" ").trim();
+  } catch {
+    return "";
+  }
+}
+
+/** Immediate subdirectories holding a SKILL.md. Symlinks are ours — skip them.
+ *
+ * `foundIn` is the discovery label — which runtime's directory this came out of
+ * — and not the skill's `source`: a discovered skill is always `external` (it
+ * is a directory that already exists), and `source` is the field the library
+ * row stores. Both used to be spelled `source` here, and spreading the label
+ * over the row wrote `source: "Claude Code"` into a schema that wanted a kind. */
+function skillsIn(root: string, foundIn: string): Found<SkillInput>[] {
   if (!existsSync(root)) return [];
   return readdirSync(root)
-    .map((name) => ({ name, path: join(root, name), source }))
-    .filter((s) => !lstatSync(s.path).isSymbolicLink() && existsSync(join(s.path, "SKILL.md")));
+    .flatMap((name): Found<SkillInput>[] => {
+      const path = join(root, name);
+      if (lstatSync(path).isSymbolicLink() || !existsSync(join(path, "SKILL.md"))) return [];
+      return [{ source: "external" as const, name, path, description: skillDescription(path), foundIn }];
+    });
 }
 
 export async function discoverMcpServers(): Promise<Found<McpServerInput>[]> {
@@ -170,7 +210,7 @@ export async function discoverMcpServers(): Promise<Found<McpServerInput>[]> {
 }
 
 /** `<root>/*.md` -> library shape; description/argument-hint out of frontmatter. */
-function commandsIn(root: string, source: string): Found<CommandInput>[] {
+function commandsIn(root: string, foundIn: string): Found<CommandInput>[] {
   if (!existsSync(root)) return [];
   const found: Found<CommandInput>[] = [];
   for (const entry of readdirSync(root)) {
@@ -202,24 +242,24 @@ function commandsIn(root: string, source: string): Found<CommandInput>[] {
     }
     content = content.trim();
     if (!content) continue;
-    found.push({ name, description: description || name, argumentHint, content, source });
+    found.push({ name, description: description || name, argumentHint, content, foundIn });
   }
   return found;
 }
 
 export async function discoverCommands(): Promise<Found<CommandInput>[]> {
-  return (await everyDeclared("commands")).flatMap(({ path, source }) => commandsIn(path, source));
+  return (await everyDeclared("commands")).flatMap(({ path, foundIn }) => commandsIn(path, foundIn));
 }
 
 export async function discoverSkills(): Promise<Found<SkillInput>[]> {
-  return (await everyDeclared("skills")).flatMap(({ path, source }) => skillsIn(path, source));
+  return (await everyDeclared("skills")).flatMap(({ path, foundIn }) => skillsIn(path, foundIn));
 }
 
 /** Every directory the agent rows declare for one kind, expanded and labelled.
     A path two agents both name (they do share directories — OpenCode reads
     `.claude/skills` too) is visited once: the same skill found twice is one
     library row offered twice. */
-async function everyDeclared(kind: "skills" | "commands"): Promise<{ path: string; source: string }[]> {
+async function everyDeclared(kind: "skills" | "commands"): Promise<{ path: string; foundIn: string }[]> {
   const seen = new Map<string, string>();
   for (const agent of (await listAgents())) {
     for (const pattern of agent.discovery?.[kind] ?? []) {
@@ -228,5 +268,5 @@ async function everyDeclared(kind: "skills" | "commands"): Promise<{ path: strin
       }
     }
   }
-  return [...seen].map(([path, source]) => ({ path, source }));
+  return [...seen].map(([path, foundIn]) => ({ path, foundIn }));
 }

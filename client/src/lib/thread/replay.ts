@@ -138,7 +138,8 @@ export const foldCaughtUp: Fold<"onCaughtUp"> = (
   background,
   goal,
   goalActions,
-  stagedSteerAt
+  stagedSteerAt,
+  shells
 ) => {
   const { host, sink } = ctx
   const id = host.id
@@ -190,6 +191,9 @@ export const foldCaughtUp: Fold<"onCaughtUp"> = (
      than folded for the one reason nothing else here needs: the run's beats
      *are* journaled, so the replay's last word about it is whatever the run was
      saying when it died — `running`, forever. */
+  /* What that work is, when it is the agent's own shell commands — before the
+     flag, so a line that turns busy already knows what it is busy with. */
+  send({ type: "shells", id, shells: shells ?? [] })
   send({ type: "background", id, active: !!background })
   /* And the goal, for the reason the context reading is here: the server keeps
      the newest on the row, and a resume's delta may hold none of the updates

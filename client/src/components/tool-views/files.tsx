@@ -19,7 +19,7 @@ import {
   PANE_MAX_H,
   SHELL_COMMAND,
   SHELL_FOOTER,
-  SHELL_SKELETON,
+  ShellWaiting,
   ShellPane,
   ShellScript,
   ShowAll,
@@ -315,7 +315,7 @@ export function TerminalDetail({ item, active }: { item: ToolItem; active: boole
           footer={over ? <ShowAll onClick={showAll} /> : null}
         />
       )}
-      {!out.trim() && active && <ToolCallSkeleton className={SHELL_SKELETON} />}
+      {!out.trim() && active && <ShellWaiting />}
       {/* A footer only a failure earns. "exited 0" is what every command that
           worked would say, which is nothing worth the row — but a run that
           died is a row worth having, because it is what carries the copy of

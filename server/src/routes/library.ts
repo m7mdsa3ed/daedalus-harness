@@ -8,6 +8,7 @@ import {
   PersonaInputSchema,
   SkillInputSchema,
   commands,
+  managedSkillDir,
   mcpServers,
   personas,
   skills,
@@ -77,6 +78,46 @@ export function libraryRoutes(app: Hono, deps: { sessions: SessionManager }): vo
     );
   }
 
+  /* ── A skill's body ──
+   *
+   * The library list carries names and paths, never the text: a settings table
+   * does not need every SKILL.md, and an external skill's directory may be
+   * large. These two routes are the editor's load and save, and the save is a
+   * full replacement of the row — a managed skill is edited as one document,
+   * where a `PUT /api/skills/:id` that left `content` out would silently blank
+   * it.
+   */
+  app.get("/api/skills/:id/content", async (c) => {
+    const skill = await skills.full(c.req.param("id"));
+    if (!skill) return c.json({ error: "not found" }, 404);
+    /* An external skill's body is read from where it lives, so the editor shows
+       the truth on disk rather than a cached copy that has since been edited by
+       hand. */
+    if (skill.source === "external" && skill.path) {
+      try {
+        return c.json({ ...skill, content: await readFile(join(skill.path, "SKILL.md"), "utf8"), editable: false });
+      } catch {
+        return c.json({ ...skill, content: null, editable: false });
+      }
+    }
+    return c.json({ ...skill, editable: true });
+  });
+
+  /** Dry-run a SKILL.md without saving it: the form's Check. Answers what both
+      readers will see — a name, a description — so a skill that would appear in
+      the agent's listing with no description is caught here rather than by a
+      puzzled reader later. */
+  app.post("/api/skills/check", async (c) => {
+    const parsed = z
+      .object({ name: z.string().default(""), description: z.string().default(""), content: z.string().default("") })
+      .safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: parsed.error.issues }, 400);
+    const problems: string[] = [];
+    if (!parsed.data.description.trim()) problems.push("no description — the agent's Skills listing would show it as (no description)");
+    if (!parsed.data.content.trim()) problems.push("an empty body — the agent has nothing to read");
+    return c.json({ ok: problems.length === 0, problems });
+  });
+
   /** The SKILL.md a thread's "Load skill" row loaded, found by name — the tool's own output is
       only an acknowledgement. Looked for where a runtime would have: the thread's own workspace,
       the library, then the agents' own skill directories (`~/.claude/skills`, …). */
@@ -88,7 +129,18 @@ export function libraryRoutes(app: Hono, deps: { sessions: SessionManager }): vo
     const bare = name.slice(name.lastIndexOf(":") + 1); // plugin skills are `plugin:skill`
     const dirs = [
       ...(project ? [".claude", ".opencode"].map((d) => join(threadCwd(session, project), d, "skills", bare)) : []),
-      ...[...(await skills.list()), ...(await discoverSkills())].filter((s) => s.name === name || s.name === bare).map((s) => s.path),
+      /* A managed skill's directory is derived from its id, so `path` is null:
+         the reader is the row's own. An external row and anything discovered
+         still read their directory. */
+      ...[...(await skills.list()), ...(await discoverSkills())]
+        .filter((s) => s.name === name || s.name === bare)
+        .flatMap((s) => {
+          /* A discovered entry is always an external directory; only a library
+             row can be managed, and only then is its directory derived. */
+          if (s.source === "managed") return "id" in s ? [managedSkillDir(s.id)] : [];
+          const path: string | null = "path" in s ? s.path : null;
+          return path ? [path] : [];
+        }),
     ];
     for (const dir of dirs) {
       try {
@@ -248,11 +300,14 @@ export function libraryRoutes(app: Hono, deps: { sessions: SessionManager }): vo
   // Importable entries from the agents' own configs, minus what the library already has.
   app.get("/api/import", async (c) => {
     const haveMcp = new Set((await mcpServers.list()).map((s) => s.name));
-    const havePaths = new Set((await skills.list()).map((s) => s.path));
+    /* Only an external row can already hold an imported path; a managed one has
+       none, so a skill authored here is never offered as "already in the
+       library" when the same directory turns up in an agent's own config. */
+    const havePaths = new Set((await skills.list()).flatMap((s) => (s.path ? [s.path] : [])));
     const haveCommands = new Set((await commands.list()).map((s) => s.name));
     return c.json({
       mcpServers: (await discoverMcpServers()).filter((s) => !haveMcp.has(s.name)),
-      skills: (await discoverSkills()).filter((s) => !havePaths.has(s.path)),
+      skills: (await discoverSkills()).filter((s) => s.source !== "managed" && !havePaths.has(s.path)),
       commands: (await discoverCommands()).filter((s) => !haveCommands.has(s.name)),
     });
   });
@@ -317,22 +372,47 @@ function mcpOauthRoutes(app: Hono): void {
          reference clients do and the least surprising. A per-row scope field
          is a later refinement. */
       const scope = probe.scopesSupported.length ? probe.scopesSupported.join(" ") : null;
-      const client = await registerMcpClient(probe.metadata, redirectUri, scope);
-      row = await mcpOauth.put({
-        mcpServerId: id,
-        resource: probe.resource,
-        issuer: probe.issuer,
-        metadata: probe.metadata,
-        clientId: client.client_id,
-        clientSecret: client.client_secret ?? null,
-        redirectUri,
-        scope: client.scope ?? scope,
-        accessToken: null,
-        refreshToken: null,
-        expiresAt: null,
-        lastError: null,
-      });
-    } else if (row.redirectUri !== redirectUri) {
+      if (server.type === "http" && server.oauthClientId) {
+        /* A pre-registered client the person created at the authorization
+           server's own console — the only door when the AS publishes no
+           registration endpoint (Google Workspace MCP servers). Registration
+           is skipped whole; discovery above already named the resource,
+           issuer and metadata the flow needs. */
+        row = await mcpOauth.put({
+          mcpServerId: id,
+          resource: probe.resource,
+          issuer: probe.issuer,
+          metadata: probe.metadata,
+          clientId: server.oauthClientId,
+          clientSecret: server.oauthClientSecret?.trim() || null,
+          redirectUri,
+          scope,
+          accessToken: null,
+          refreshToken: null,
+          expiresAt: null,
+          lastError: null,
+        });
+      } else {
+        const client = await registerMcpClient(probe.metadata, redirectUri, scope);
+        row = await mcpOauth.put({
+          mcpServerId: id,
+          resource: probe.resource,
+          issuer: probe.issuer,
+          metadata: probe.metadata,
+          clientId: client.client_id,
+          clientSecret: client.client_secret ?? null,
+          redirectUri,
+          scope: client.scope ?? scope,
+          accessToken: null,
+          refreshToken: null,
+          expiresAt: null,
+          lastError: null,
+        });
+      }
+    } else if (row.redirectUri !== redirectUri && !(server.type === "http" && server.oauthClientId)) {
+      /* A stored client is registered at the AS's console with the redirect
+         URI the person typed there; a moved base cannot re-register it, so
+         only a dynamically registered client re-registers here. */
       const client = await registerMcpClient(row.metadata, redirectUri, row.scope);
       row = (await mcpOauth.patch(id, {
         clientId: client.client_id,

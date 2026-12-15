@@ -3,7 +3,7 @@
    prefers the server's answer over a journal that still holds a dead run's last
    `running` — which is the whole reason the field exists.
 
-     ../server/node_modules/.bin/tsx src/lib/background.check.mjs   (from client/)
+     pnpm exec tsx --tsconfig tsconfig.app.json src/lib/background.check.mjs   (from client/)
 */
 import assert from "node:assert"
 
@@ -38,6 +38,7 @@ const session = (extra = {}) => ({ id: "s", backgroundActive: false, ...extra })
   const status = statusFor(thread)
   assert.equal(status?.kind, "background", "the foot of the transcript names the run")
   assert.match(status.headline, /running$/)
+  assert.equal(status.work, "workflow", "a run with a workflow task is one")
   assert.equal(status.tone, "progress")
   assert.equal(backgroundOf(session(), thread), true)
 
@@ -65,6 +66,29 @@ const session = (extra = {}) => ({ id: "s", backgroundActive: false, ...extra })
   const thread = { ...emptyThread, phase: { kind: "live" }, items: [{ kind: "async-task", id: "a", taskId: "a", name: "n", taskType: "workflow", description: "", state: "running", progress: [], startedAt: 1 }] }
   assert.equal(backgroundOf(session({ backgroundActive: undefined }), thread), true)
   assert.equal(backgroundOf(session({ backgroundActive: undefined }), undefined), false)
+}
+
+// The agent's own shell commands in the background: said as commands, never as
+// a workflow, with each job and its newest output handed to the line to draw.
+{
+  const job = { id: "shell-1", command: "php artisan test --filter=Contracts", description: "Run the contracts tests", startedAt: 1, tail: "Tests: 12 passed", toolCallId: "call-3" }
+  const thread = { ...emptyThread, phase: { kind: "live" }, background: true, shells: [job] }
+  const status = statusFor(thread)
+  assert.equal(status?.kind, "background")
+  assert.equal(status.work, "commands")
+  assert.equal(status.headline, "A command is running in the background")
+  assert.doesNotMatch(`${status.headline} ${status.detail}`, /workflow/i, "a test run is not a workflow")
+  assert.deepEqual(status.jobs, [job], "the jobs ride the line, output and the call that started each one")
+  const two = statusFor({ ...thread, shells: [job, { ...job, id: "shell-2" }] })
+  assert.equal(two.headline, "2 commands are running in the background")
+}
+
+// Background work nothing on this device names: said as that, not as a workflow.
+{
+  const status = statusFor({ ...emptyThread, phase: { kind: "live" }, background: true })
+  assert.equal(status?.work, "unknown")
+  assert.doesNotMatch(status.headline, /workflow/i)
+  assert.equal(status.jobs, undefined)
 }
 
 console.log("background check OK")

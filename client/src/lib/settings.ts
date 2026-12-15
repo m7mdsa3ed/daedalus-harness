@@ -547,6 +547,12 @@ export interface McpServerHttp {
       server and the agent is handed a loopback shim URL, never this one — see
       `server/src/mcp-shim.ts`. A stored answer, discovered by the probe. */
   auth: "none" | "oauth"
+  /** A pre-registered OAuth client id from the provider's own console, for
+      authorization servers with no registration endpoint (Google). The
+      secret never travels to the browser — hasOauthClient is its stand-in. */
+  oauthClientId?: string
+  hasOauthClient?: boolean
+  oauthClientSecret?: string
 }
 
 /** What the list route says about an `http` row's OAuth connection. Derived
@@ -766,11 +772,29 @@ export function expiresIn(at: number): string {
   return hours < 48 ? `expires in ${hours}h` : `expires in ${Math.round(hours / 24)}d`
 }
 
+/** A reusable skill. `external` is a directory on the server that already
+    holds SKILL.md and is symlinked into a project; `managed` is one authored
+    in Settings, whose text this install owns and whose directory is derived
+    from its id (`data/skills/<id>`). */
 export interface SkillDef {
   id: string
   name: string
-  /** Directory on the server holding SKILL.md. */
-  path: string
+  description: string
+  source: "external" | "managed"
+  /** The user's directory — null on a managed skill, which has none. */
+  path: string | null
+  /** Managed only: whether a body is stored, without the text travelling. */
+  hasContent?: boolean
+}
+
+/** `GET /api/skills/:id/content` — the editor's load. An external row reads its
+    SKILL.md off disk and is never editable here; a managed one is the row. */
+export interface SkillContent extends SkillDef {
+  /** The SKILL.md, frontmatter included for an external row and excluded for a
+      managed one (the form owns those two fields). */
+  content: string | null
+  files?: { path: string; content: string }[]
+  editable: boolean
 }
 
 /** A reusable slash command: materialized into <cwd>/.claude/commands at spawn,
@@ -818,9 +842,12 @@ export interface ModelPrompt {
 
 /** Entries discovered in the agents' own configs, offered for import. */
 export interface ImportCandidates {
-  mcpServers: (Omit<McpServerDef, "id"> & { source: string })[]
-  skills: (Omit<SkillDef, "id"> & { source: string })[]
-  commands: (Omit<CommandDef, "id"> & { source: string })[]
+  mcpServers: (Omit<McpServerDef, "id"> & { foundIn: string })[]
+  /** A candidate skill is `external` already — it is a directory that exists.
+      `foundIn` is which runtime's own directory it came out of, and is the one
+      field the import form drops rather than sends. */
+  skills: (Omit<SkillDef, "id"> & { foundIn: string })[]
+  commands: (Omit<CommandDef, "id"> & { foundIn: string })[]
 }
 
 /** What a profile says about one of the agents it can spawn. The key set of

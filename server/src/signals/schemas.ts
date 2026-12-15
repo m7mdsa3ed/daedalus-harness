@@ -473,12 +473,42 @@ export const SIMULATION_SCRIPT_SCHEMA: JsonSchema = {
     nodes: {
       title: "Step results",
       type: "object",
-      description: "Per-step results by node id; a scripted step ignores the lists above",
+      description: 'Per-step results by node id ("slug/id" for a step of a subflow); a scripted step ignores the lists above',
       additionalProperties: {
         type: "object",
         properties: {
-          results: { title: "Results", type: "array", description: "Successive results of the step; the last one repeats", items: {} },
+          results: {
+            title: "Results",
+            type: "array",
+            description:
+              "Successive results of the step. A step that calls out (tool, AI, HTTP, agent turn) takes one per call and the last repeats; a tool that starts a job takes the job's output. A step that waits (Wait for event: the event's payload; Ask a person: the outcome or { outcome, values }) takes one per wait, and when the list runs out the wait's own timeout decides",
+            items: {},
+          },
           error: { title: "Error", type: "string", description: "Fail the step with this error (tool, AI and HTTP steps)" },
+          afterMinutes: { title: "After (minutes)", type: "number", description: "Simulated minutes before a waiting step's result arrives (default 1)" },
+          visits: {
+            title: "Visits",
+            type: "array",
+            description: "Per visit of the step, first to last. A visit past the list, or a null, runs as usual",
+            items: {
+              type: ["object", "null"],
+              properties: {
+                input: {
+                  title: "Input",
+                  type: "object",
+                  description: "Set on the run right before the step runs",
+                  properties: {
+                    state: { title: "State", type: "object", description: "Merged over the run's state (objects key by key, anything else replaced)", additionalProperties: true },
+                    last: { title: "Previous output", type: ANY_TYPE, description: "Replaces what the step reads as the previous step's output" },
+                    event: { title: "Event", type: ANY_TYPE, description: "Replaces what the step reads as the event" },
+                  },
+                },
+                port: { title: "Leave on", type: "string", description: "Replace the step: it leaves on this port without running (default: its first port, when an output is given)" },
+                output: { title: "Output", type: ANY_TYPE, description: "Replace the step: it does not run and this is its output" },
+                afterMinutes: { title: "Takes (minutes)", type: "number", description: "A replaced step: simulated minutes it takes" },
+              },
+            },
+          },
         },
       },
     },

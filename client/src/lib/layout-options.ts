@@ -64,32 +64,16 @@ export function isSubagentPeek(value: unknown): value is SubagentPeek {
   return SUBAGENT_PEEKS.some((peek) => peek === value)
 }
 
-export const TOOL_LAYOUTS = ["timeline", "rail", "branch"] as const
-export type ToolLayout = (typeof TOOL_LAYOUTS)[number]
+/** How much of a thought drawn as a step is shown under its line, before it is
+    opened (`thoughtStep`). A count, not a mode: the step shape already folds the
+    reasoning behind a click, and the question is only how many lines of it are
+    worth standing in the transcript unopened — the block shape answers the same
+    question with its own fold, three lines of it. */
+export const THOUGHT_PEEKS = ["off", "one", "three"] as const
+export type ThoughtPeek = (typeof THOUGHT_PEEKS)[number]
 
-/** Each layout's variants, the first being its own default. One stored
-    `toolVariant` serves every layout, so switching layout keeps the pick and
-    `toolVariantOf` falls back to the new layout's first when it names none. */
-export const TOOL_VARIANTS = {
-  timeline: ["default", "compact", "minimal"],
-  rail: ["default"],
-  branch: ["commits", "fork", "hollow"],
-} as const satisfies Record<ToolLayout, readonly string[]>
-export type ToolVariant = (typeof TOOL_VARIANTS)[ToolLayout][number]
-
-const ALL_TOOL_VARIANTS: readonly string[] = Object.values(TOOL_VARIANTS).flat()
-
-export function isToolVariant(value: unknown): value is ToolVariant {
-  return ALL_TOOL_VARIANTS.includes(value as string)
-}
-
-export function toolVariantOf(layout: ToolLayout, variant: ToolVariant): ToolVariant {
-  const own: readonly string[] = TOOL_VARIANTS[layout]
-  return own.includes(variant) ? variant : TOOL_VARIANTS[layout][0]
-}
-
-export function isToolLayout(value: unknown): value is ToolLayout {
-  return TOOL_LAYOUTS.some((layout) => layout === value)
+export function isThoughtPeek(value: unknown): value is ThoughtPeek {
+  return THOUGHT_PEEKS.some((peek) => peek === value)
 }
 
 /** The app shell's arrangement: which frame lays out the sidebar, the header
@@ -205,14 +189,23 @@ export interface LayoutOptions {
   /** Wall-clock time beside each message and step. */
   showTimestamps: boolean
   /** Fold runs of consecutive tool calls into one expandable block
-   *  (`groupToolRuns`). The thinking around the calls rides inside, from the
-   *  moment it arrives; the answer ends a run and is drawn where it arrived. */
+   *  (`groupToolRuns`). The thinking around the calls rides inside when it is
+   *  drawn as a step (`thoughtStep`); the answer ends a run and is drawn where
+   *  it arrived. */
   groupTools: boolean
   /** Prose the agent wrote between two calls of one stretch rides inside their
-   *  group, in its place, instead of ending it (`groupToolRuns`). Off, every
-   *  sentence between two calls is a row of its own and a group on each side.
-   *  The answer — prose nothing follows — is never folded either way. */
+   *  group, in its place, instead of ending it (`groupToolRuns`). Off — the
+   *  default — every sentence between two calls is a row of its own and a group
+   *  on each side. The answer — prose nothing follows — is never folded either
+   *  way. */
   groupNotes: boolean
+  /** Fold consecutive steps that are the same step — four reads, three
+   *  searches, a run of calls to one MCP server — into one row you can open
+   *  (`groupSimilarRuns`), and leave every other step its own row. The lighter
+   *  half of `groupTools`, which already does this inside each of its groups,
+   *  so at the top level this is read only while that is off. Inside a script
+   *  it is read either way (`foldScriptCalls`). */
+  groupSimilar: boolean
   /** Keep the group the agent is still working in open. Off, it folds like a
    *  finished one and peeks its last few steps under the counting line. */
   openRunningGroup: boolean
@@ -241,8 +234,15 @@ export interface LayoutOptions {
   /** Draw a thought the way a tool call is drawn — its own mark, "Thought for
    *  12s" as the title, the reasoning one click behind it — instead of the
    *  muted block that stands in the transcript. Off, thinking keeps that block:
-   *  its duration over three lines of excerpt. */
+   *  its duration over three lines of excerpt, and a thought joins no run: it
+   *  ends the group it would have been part of, because a fold of step rows has
+   *  no room for a card. */
   thoughtStep: boolean
+  /** How many lines of a step-drawn thought stand under its line before it is
+   *  opened (`ThoughtPeek`). Off — the default — the row is its clock and
+   *  nothing else until it is clicked. Drawn only by the step shape: the block
+   *  has its own fold, three lines of it. */
+  thoughtPeek: ThoughtPeek
   /** Draw a thought at the height it is rather than in a capped box. On, a long
    *  reasoning block runs on and the transcript is what scrolls; off, the
    *  reading stops at a fraction of the panel and scrolls inside itself
@@ -265,10 +265,6 @@ export interface LayoutOptions {
    *  JSON tree at the foot of every tool step's body. For checking what a
    *  runtime actually said, not for reading the work. */
   showRawToolData: boolean
-  /** The visual arrangement of tool-call rows in the transcript. */
-  toolLayout: ToolLayout
-  /** The layout's variant (`TOOL_VARIANTS`); read through `toolVariantOf`. */
-  toolVariant: ToolVariant
   /** How close together calls with no step id must start to count as one
    *  parallel batch (`lib/tool-batches.ts`). A runtime that sends the id is
    *  never read by this. */
@@ -452,7 +448,8 @@ export interface LayoutOptions {
 export const LAYOUT_DEFAULTS: LayoutOptions = {
   showTimestamps: true,
   groupTools: false,
-  groupNotes: true,
+  groupNotes: false,
+  groupSimilar: true,
   openRunningGroup: true,
   parallelGroups: true,
   groupShellCommands: false,
@@ -462,6 +459,7 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   autoScroll: true,
   showThinking: true,
   thoughtStep: true,
+  thoughtPeek: "off",
   thoughtFullHeight: false,
   codeWrap: false,
   wideTranscript: false,
@@ -470,8 +468,6 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   subagentPeek: "live",
   showToolCommand: true,
   showRawToolData: false,
-  toolLayout: "timeline",
-  toolVariant: "default",
   batchBurst: "250ms",
   splitDiffs: false,
   stepDividers: false,
@@ -578,6 +574,18 @@ const CHOICES: Partial<Record<keyof LayoutOptions, readonly string[]>> = {
   sidebarWithin: SIDEBAR_WITHIN,
   sidebarSubThreads: SIDEBAR_SUBS,
   tabNavigation: TAB_NAVIGATIONS,
+  thoughtPeek: THOUGHT_PEEKS,
+}
+
+/** Whether a thought is grouped as a step of the work around it. "Thinking as
+    a step" says so for the whole transcript; "Answers only" says so too,
+    because it folds every thought into the work between two answers, and
+    inside a group a thought is always drawn as a step (a fold's list has no
+    room for a prose block). One answer for every builder and every reader of
+    the live tail, so the rows are never read with a rule they were not built
+    with. */
+export function thoughtsGroup(options: Pick<LayoutOptions, "thoughtStep" | "answersOnly">): boolean {
+  return options.thoughtStep || options.answersOnly
 }
 
 /** Keep only known fields *of the right shape*: the stored blob is
@@ -624,16 +632,6 @@ function pick(raw: unknown): Partial<LayoutOptions> {
       if (isSubagentPeek(value)) out[key] = value
       else if (legacy === 0 || legacy === false) out[key] = "off"
       else if (typeof legacy === "number" || legacy === true) out[key] = "always"
-    } else if (key === "toolLayout") {
-      if (isToolLayout(value)) out[key] = value
-      /* "compact" and "minimal" were layouts of their own before they became
-         timeline variants; the other retired ones fall back to the default. */
-      else if (value === "compact" || value === "minimal") {
-        out[key] = "timeline"
-        if (!isToolVariant(source.toolVariant)) out.toolVariant = value
-      }
-    } else if (key === "toolVariant") {
-      if (isToolVariant(value)) out[key] = value
     } else if (key === "streamSpeed") {
       if (isStreamSpeed(value)) out[key] = value
     } else if (key === "batchBurst") {

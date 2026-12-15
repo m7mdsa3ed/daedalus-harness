@@ -56,6 +56,59 @@ export function letterbox(
   return { x: (elementWidth - width) / 2, y: (elementHeight - height) / 2, width, height, scale }
 }
 
+/** The shape a panel's page is drawn in, as width over height (16:9). A panel
+    is whatever the sash left it, and the page is not: it keeps the shape a
+    browser window has, so a resize bars the panel (`letterbox`) instead of
+    re-laying the page out to a phone's column. */
+export const PANEL_ASPECT = 16 / 9
+
+/** How a panel treats its page's size, the reader's pick in the toolbar:
+    `ratio` is the 16:9 fit, `fill` the panel's own box (the page reflows to
+    whatever the split is), and `free` declares nothing at all — the page keeps
+    the size it has and the panel scales it down into itself. */
+export const PAGE_FITS = ["ratio", "fill", "free"] as const
+export type PageFit = (typeof PAGE_FITS)[number]
+
+export function isPageFit(value: unknown): value is PageFit {
+  return PAGE_FITS.some((fit) => fit === value)
+}
+
+/** A panel's box fitted to `PANEL_ASPECT`, the largest 16:9 rectangle inside
+    it, centred. The panel is measured in CSS px and the tab's viewport is
+    declared in them, so this is the whole of the fit: `contain`, never
+    `cover`, because a page cut off at the edges is worse than bars. */
+export function panelViewport(
+  width: number,
+  height: number,
+  aspect: number = PANEL_ASPECT
+): { width: number; height: number } {
+  if (!(width > 0 && height > 0 && aspect > 0)) return { width: 0, height: 0 }
+  const fitted = Math.min(width, height * aspect)
+  return { width: Math.round(fitted), height: Math.round(fitted / aspect) }
+}
+
+/** The fit a panel can actually lay: a stored `free` on a panel that cannot
+    offer it (`fits`) is that menu's rows going away, so it falls back to the
+    first rather than leaving a pick nothing can honour. */
+export function fitIn(fit: PageFit, fits: readonly PageFit[]): PageFit {
+  return fits.includes(fit) ? fit : (fits[0] ?? "ratio")
+}
+
+/** The page's box inside a panel, for the reader's `PageFit`: the 16:9 fit, the
+    panel's own box, or nothing (`free`, which declares no size at all so the
+    page keeps the one it has). Both panels read this, so the streamed canvas
+    and the desktop app's native view place the page identically. */
+export function fitPage(
+  fit: PageFit,
+  width: number,
+  height: number
+): { width: number; height: number } | null {
+  if (!(width > 0 && height > 0)) return null
+  if (fit === "free") return null
+  if (fit === "fill") return { width: Math.round(width), height: Math.round(height) }
+  return panelViewport(width, height)
+}
+
 const scaleOf = (frame: FrameGeometry) => (frame.pageScaleFactor > 0 ? frame.pageScaleFactor : 1)
 
 /** A point in the element (offsetX/offsetY) as CSS px of the page's viewport,

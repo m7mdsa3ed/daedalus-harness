@@ -61,9 +61,10 @@ const toolNode: NodeTypeSpec = {
 };
 
 /** A tool that starts a long job: where its id is in the result, and how long to wait. */
-type ToolAsyncSpec = { idPath: string; timeoutMinutes: number };
+export type ToolAsyncSpec = { idPath: string; timeoutMinutes: number };
 
-function toolAsyncSpec(raw: unknown): ToolAsyncSpec | null {
+/** A tool step's `async` setting read as a spec; null when the step does not wait for a job. Also how the simulator knows a call starts one. */
+export function toolAsyncSpec(raw: unknown): ToolAsyncSpec | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const spec = raw as Record<string, unknown>;
   return { idPath: typeof spec.idPath === "string" && spec.idPath ? spec.idPath : "operationId", timeoutMinutes: Number(spec.timeoutMinutes ?? 60) };

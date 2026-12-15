@@ -26,6 +26,15 @@ const OPTIONS: acp.PermissionOption[] = [
   { optionId: "reject_always", name: "Always reject", kind: "reject_always" },
 ];
 
+/* A question about one moment rather than about a tool: no standing answer,
+   because "yes, this one may outlive its wait" is not a permission a person
+   means to grant to every command the agent runs for the rest of the session
+   (a long command kept running, `tools/bash.ts`). */
+export const ONE_TIME_OPTIONS: acp.PermissionOption[] = [
+  { optionId: "allow", name: "Keep it running", kind: "allow_once" },
+  { optionId: "reject", name: "Stop it", kind: "reject_once" },
+];
+
 /* The ask is a wrapper inside each gated tool's execute — not ai's
    toolApproval, which round-trips through the model — because the answer has
    to come synchronously from the client, and its `toolCall.kind` is what the
@@ -36,11 +45,15 @@ export async function checkPermission(
   session: Session,
   group: PermissionGroup,
   ask: PermissionAsk,
+  opts: { options?: acp.PermissionOption[] } = {},
 ): Promise<void> {
   if (session.mode === "bypassPermissions") return;
   if (session.mode === "acceptEdits" && group === "edit") return;
-  if (session.alwaysAllow.has(ask.toolName)) return;
-  if (session.alwaysReject.has(ask.toolName)) throw new PermissionRejected(ask.title);
+  /* A one-time question is never answered by a standing rule: the permission
+     it shares a tool name with was a different permission (`ONE_TIME_OPTIONS`). */
+  const standing = opts.options === undefined;
+  if (standing && session.alwaysAllow.has(ask.toolName)) return;
+  if (standing && session.alwaysReject.has(ask.toolName)) throw new PermissionRejected(ask.title);
 
   /* Raced against the turn's abort: session.cancel() has to unblock a pending
      ask, because once the turn is being torn down the client's answer may
@@ -57,7 +70,7 @@ export async function checkPermission(
         status: "pending",
         rawInput: ask.rawInput,
       },
-      options: OPTIONS,
+      options: opts.options ?? OPTIONS,
     }),
     signal,
     () => new PermissionRejected(ask.title),
@@ -71,10 +84,10 @@ export async function checkPermission(
     case "allow":
       return;
     case "allow_always":
-      session.alwaysAllow.add(ask.toolName);
+      if (standing) session.alwaysAllow.add(ask.toolName);
       return;
     case "reject_always":
-      session.alwaysReject.add(ask.toolName);
+      if (standing) session.alwaysReject.add(ask.toolName);
       throw new PermissionRejected(ask.title);
     default:
       throw new PermissionRejected(ask.title);

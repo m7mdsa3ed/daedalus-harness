@@ -248,6 +248,82 @@ test("saved simulations: create, list, edit and delete a scenario per signal", a
   assert.equal((await call("GET", `/api/signals/${id}/simulations`)).body.simulations.length, 0);
 });
 
+test("a scenario keeps its run setup and its step scripts, and runs by id", async () => {
+  // A wait and an ask: the two kinds of step a scenario answers instead of an outside call.
+  const definition = {
+    triggers: [{ id: "manual", type: "manual" }],
+    nodes: [
+      { id: "wait", type: "wait.event", config: { event: "reply.received", timeoutMinutes: 30 } },
+      { id: "ok", type: "ask", config: { kind: "approval", title: "Send?" } },
+      { id: "sent", type: "end", config: { output: "={ text: nodes.wait.text, lead: subject.id, tz: state.tz, at: localTime(now(), state.tz) }" } },
+      { id: "quiet", type: "end", config: { output: "={ quiet: true }" } },
+    ],
+    edges: [
+      { id: "a", source: "wait", target: "ok" },
+      { id: "b", source: "wait", sourcePort: "timeout", target: "quiet" },
+      { id: "c", source: "ok", sourcePort: "approve", target: "sent" },
+    ],
+  };
+  const created = await call("POST", "/api/signals", { slug: "scenario-setup", name: "Scenario setup", definition, ...OWNER });
+  const id = created.body.signal.id as string;
+
+  const setup = { startAt: "2026-12-01T12:00:00+02:00", subject: { type: "lead", id: 42 }, state: { tz: "Africa/Cairo" } };
+  const made = await call("POST", `/api/signals/${id}/simulations`, { name: "Replies and is approved", setup, overrides: { wait: { results: [{ text: "yes please" }] }, ok: { results: ["approve"] } } });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  assert.deepEqual(made.body.simulation.setup, { ...setup, subject: { type: "lead", id: "42" } });
+  assert.equal((await call("POST", `/api/signals/${id}/simulations`, { name: "Bad clock", setup: { startAt: "noon" } })).status, 400, "a start time must be an ISO time");
+
+  const simId = made.body.simulation.id as string;
+  const ran = await call("POST", `/api/signals/${id}/simulations/${simId}/run`, {});
+  assert.equal(ran.status, 200, JSON.stringify(ran.body));
+  assert.equal(ran.body.instance.status, "completed");
+  // The two answers take a simulated minute each, from the scenario's own clock.
+  assert.deepEqual(ran.body.instance.context.result, { text: "yes please", lead: "42", tz: "Africa/Cairo", at: "12:02" });
+  assert.ok(ran.body.steps.find((s: { nodeId: string; kind: string }) => s.nodeId === "wait" && s.kind === "done").scripted);
+  assert.equal((await call("POST", `/api/signals/${id}/simulations/nope/run`, {})).status, 404);
+
+  // The same request as one call, with a starting state.
+  const direct = await call("POST", `/api/signals/${id}/simulate`, { state: { tz: "Asia/Riyadh" }, startAt: setup.startAt, script: { nodes: { wait: { visits: [{ port: "out", output: { text: "forced" } }] }, ok: { visits: [{ port: "approve" }] } } } });
+  assert.deepEqual(direct.body.instance.context.result, { text: "forced", lead: "1", tz: "Asia/Riyadh", at: "13:00" });
+
+  // A patch that does not name the setup keeps it; null clears it.
+  const renamed = await call("PATCH", `/api/signals/${id}/simulations/${simId}`, { name: "Renamed" });
+  assert.equal(renamed.body.simulation.setup.startAt, setup.startAt);
+  const cleared = await call("PATCH", `/api/signals/${id}/simulations/${simId}`, { setup: null });
+  assert.equal(cleared.body.simulation.setup, null);
+});
+
+test("a template installs with its scenarios and the templates it requires", async () => {
+  const list = await call("GET", "/api/signals/templates");
+  const busy = list.body.templates.find((t: { slug: string }) => t.slug === "sdr-busy-retry");
+  assert.deepEqual(busy.requires, [{ slug: "sdr-handoff", name: "AI SDR: handoff to a human SDR" }]);
+  assert.equal(busy.scenarios.length, 4);
+  assert.ok(busy.scenarios.every((s: { name: string; description: string }) => s.name && s.description));
+  assert.equal(busy.category, "sales");
+
+  const installed = await call("POST", "/api/signals/templates/sdr-busy-retry/install", OWNER);
+  assert.equal(installed.status, 201, JSON.stringify(installed.body));
+  assert.deepEqual(installed.body.alongside.map((s: { slug: string }) => s.slug), ["sdr-handoff"]);
+  const id = installed.body.signal.id as string;
+
+  const scenarios = (await call("GET", `/api/signals/${id}/simulations`)).body.simulations as Array<{ id: string; name: string; setup: { startAt?: string; state?: unknown } }>;
+  assert.deepEqual(scenarios.map((s) => s.name), busy.scenarios.map((s: { name: string }) => s.name), "in the template's order");
+  assert.ok(scenarios.every((s) => s.setup?.startAt && s.setup?.state));
+  assert.equal((await call("GET", "/api/signals/sdr-handoff/simulations")).body.simulations.length, 5, "the required template brought its own");
+
+  // The fifteenth busy result: the scenario runs through the required signal's draft too.
+  const fifteenth = scenarios.find((s) => s.name.startsWith("The fifteenth"))!;
+  const ran = await call("POST", `/api/signals/${id}/simulations/${fifteenth.id}/run`, {});
+  assert.equal(ran.status, 200, JSON.stringify(ran.body));
+  assert.deepEqual(ran.body.instance.context.result, { next: "end", reason: "not_connecting" });
+  assert.ok(ran.body.steps.some((s: { signal: string; nodeId: string }) => s.signal === "sdr-handoff" && s.nodeId === "assign"));
+
+  // A required template already in the workspace is left as it is.
+  const wrong = await call("POST", "/api/signals/templates/sdr-wrong-contact/install", OWNER);
+  assert.equal(wrong.status, 201);
+  assert.deepEqual(wrong.body.alongside, []);
+});
+
 test("settings outside the builder: saved onto the draft, checked against the schema, published on request", async () => {
   const definition = {
     schemaVersion: 1,

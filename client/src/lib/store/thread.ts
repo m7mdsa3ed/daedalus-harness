@@ -1,5 +1,6 @@
 import type * as acp from "@daedalus/acp"
 import type {
+  BackgroundShell,
   CallsVia,
   GoalAction,
   QueuedMessage,
@@ -64,6 +65,11 @@ export interface ThreadState {
       journaled, because the run's own journaled beats are the thing that would
       keep saying `running` after the run died. */
   background: boolean
+  /** The shell commands the agent left running in the background, each with
+      its newest output (`shells` event / `caught_up`) — *what* the
+      `background` reading is busy with, when it is the agent's own commands
+      rather than a workflow or a subagent. Absolute and live-only like it. */
+  shells: BackgroundShell[]
   /** The project-browser tab this thread's agent last landed on
       (`browser_activity`), or null. Live-only like `background`, and read by
       the thread dock alone: the first one opens its browser panel there. */
@@ -75,6 +81,10 @@ export interface ThreadState {
       Not whether it compacts — ACP's `compaction_update` is any agent's to send,
       and most send it without ever taking an instruction. */
   canCompact: boolean
+  /** Whether the runtime takes a "retry now" request (`session_config.canRetryNow`)
+      — the status line's shortcut past a retry backoff. Absent on a runtime
+      that has no backoff of its own to skip. */
+  canRetryNow: boolean
   /** The session's long-running goal (AIR `_session/goal`), as the runtime
       last reported it — the `goal` event, and `caught_up` on attach. Null
       means no goal. Absolute and live-only like `background`: the server
@@ -269,9 +279,11 @@ export const emptyThread: ThreadState = {
   pausedError: null,
   retry: null,
   background: false,
+  shells: [],
   browserTab: null,
   canPause: false,
   canCompact: false,
+  canRetryNow: false,
   goal: null,
   goalActions: [],
   permissions: [],

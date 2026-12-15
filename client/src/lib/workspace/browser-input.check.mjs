@@ -21,7 +21,10 @@ import {
   letterbox,
   mouseButton,
   nextClick,
+  fitIn,
+  fitPage,
   pageToElement,
+  panelViewport,
   SEARCH_URL,
   touchGesture,
   wheelCommand,
@@ -44,6 +47,44 @@ assert.deepEqual(elementToPage(200, 150, 400, 300, frame), { x: 400, y: 300 })
 // Vertical bars: a 400x600 element holds the frame at 0.5 with 150px above and below.
 assert.deepEqual(letterbox(400, 600, 800, 600).y, 150)
 assert.deepEqual(elementToPage(200, 150, 400, 600, frame), { x: 400, y: 0 })
+
+// The panel's page keeps 16:9 whatever the sash does, and the panel bars it.
+assert.deepEqual(panelViewport(1280, 720), { width: 1280, height: 720 }, "already 16:9")
+assert.deepEqual(panelViewport(1600, 600), { width: 1067, height: 600 }, "a wide panel bars left and right")
+assert.deepEqual(panelViewport(400, 800), { width: 400, height: 225 }, "a tall panel bars above and below")
+assert.deepEqual(panelViewport(0, 500), { width: 0, height: 0 }, "no width, no page")
+assert.deepEqual(panelViewport(0, 0), { width: 0, height: 0 }, "an unmounted panel declares nothing")
+// Whatever the panel's shape, the box it declares holds the fixed ratio and
+// never leaves the panel.
+for (const [w, h] of [[1280, 720], [1000, 600], [320, 1400], [2560, 700]]) {
+  const fit = panelViewport(w, h)
+  assert.ok(fit.width <= w + 1 && fit.height <= h + 1, `${w}x${h} fits inside`)
+  assert.ok(Math.abs(fit.width / fit.height - 16 / 9) < 0.02, `${w}x${h} keeps 16:9`)
+}
+// A declared page is placed by the same letterbox the frames go through, so
+// the bars the fit leaves are the bars the pointer mapping knows about.
+const fitted = panelViewport(1600, 600)
+assert.deepEqual(letterbox(1600, 600, fitted.width, fitted.height), { x: 266.5, y: 0, width: 1067, height: 600, scale: 1 })
+
+// The reader's fit picks which box the page is laid in: the 16:9 fit, the
+// panel's own box, or none at all (the page keeps the size it has).
+assert.deepEqual(fitPage("ratio", 1600, 600), { width: 1067, height: 600 }, "ratio fits 16:9")
+assert.deepEqual(fitPage("fill", 1600, 600), { width: 1600, height: 600 }, "fill is the panel's own box")
+assert.equal(fitPage("free", 1600, 600), null, "free declares no size")
+assert.equal(fitPage("ratio", 0, 600), null, "an unmounted panel lays nothing")
+assert.equal(fitPage("fill", 400, 0), null)
+for (const fit of ["ratio", "fill"]) {
+  for (const [w, h] of [[1280, 720], [1000, 600], [320, 1400]]) {
+    const page = fitPage(fit, w, h)
+    assert.ok(page.width <= w + 1 && page.height <= h + 1, `${fit} ${w}x${h} stays inside the panel`)
+  }
+}
+
+// A panel only offers the fits it can lay: a native view is the page itself, so
+// there is no size of its own for it to keep.
+assert.equal(fitIn("free", ["ratio", "fill"]), "ratio", "a stored free falls back where it cannot be laid")
+assert.equal(fitIn("fill", ["ratio", "fill"]), "fill", "a fit the panel offers is kept")
+assert.equal(fitIn("free", ["ratio", "fill", "free"]), "free", "the streamed panel lays free")
 
 // offsetTop and pageScaleFactor (pinch zoom): DevTools' conversion.
 const zoomed = { deviceWidth: 800, deviceHeight: 600, offsetTop: 20, pageScaleFactor: 2 }

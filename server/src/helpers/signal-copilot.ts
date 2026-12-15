@@ -237,11 +237,12 @@ async function tools(ctx: HelperContext): Promise<Record<string, HelperTool>> {
       inputSchema: OBJECT({
         subject: { type: "object", properties: { type: { type: "string" }, id: { type: "string" } }, required: ["type", "id"], description: "Default { type: \"test\", id: \"1\" }" },
         input: { description: "The run's input (what a trigger would pass)" },
+        state: { type: "object", description: "What the run's state starts as, for a part of a larger flow simulated on its own" },
         startAt: { type: "string", description: "ISO start time; default now" },
         maxDays: { type: "number", exclusiveMinimum: 0, maximum: 120 },
         script: { type: "object", description: "tools (by \"server.tool\"), ai, replies, events, nodes: see get_reference shapes" },
       }),
-      execute: async (args: { subject?: { type: string; id: string }; input?: unknown; startAt?: string; maxDays?: number; script?: Record<string, unknown> }) => {
+      execute: async (args: { subject?: { type: string; id: string }; input?: unknown; state?: Record<string, unknown>; startAt?: string; maxDays?: number; script?: Record<string, unknown> }) => {
         const errors = validateDefinition(working.definition).filter((i) => i.level === "error");
         if (errors.length > 0) return { ran: false, errors: errors.map((i) => i.message) };
         const result = await simulate({
@@ -250,6 +251,7 @@ async function tools(ctx: HelperContext): Promise<Record<string, HelperTool>> {
           subflows: await subflowDrafts(working.definition),
           subject: args.subject ?? { type: "test", id: "1" },
           input: args.input ?? null,
+          ...(args.state ? { state: args.state } : {}),
           startAt: args.startAt ?? new Date().toISOString(),
           maxDays: args.maxDays,
           script: (args.script ?? {}) as never,

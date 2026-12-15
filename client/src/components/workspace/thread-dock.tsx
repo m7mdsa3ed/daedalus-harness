@@ -61,12 +61,11 @@ import {
   type WorkspaceDock,
 } from "@/components/workspace/dock-context"
 import { PanelContainer } from "@/components/workspace/panel-container"
-import { PanelLanding, panelFlight, panelKey } from "@/components/workspace/panel-morph"
+
 import { subscribeDockLayout } from "@/lib/workspace/panel-overlap"
 import type { Actions } from "@/lib/actions"
 import { reportError } from "@/lib/errors"
-import { InspectorContext, ThreadJumpContext, readingMark, type InspectorTab } from "@/lib/inspector"
-import { morphOut, pending, takeoff } from "@/lib/morph"
+import { InspectorContext, ThreadJumpContext, type InspectorTab } from "@/lib/inspector"
 import { useAllProjects } from "@/lib/queries/catalog"
 import { useFeature } from "@/lib/queries/surfaces"
 import { useBrowserAvailable } from "@/lib/queries/browser"
@@ -237,10 +236,6 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
   const stackedRef = React.useRef(stacked)
   stackedRef.current = stacked
   const apiRef = React.useRef<DockviewApi | null>(null)
-  /* The dock's own box: where a reading's flight to its panel is matched and
-     drawn (lib/morph.ts), since the panel is a pane beside the transcript the
-     reading sits in. */
-  const rootRef = React.useRef<HTMLDivElement>(null)
   const guardsRef = React.useRef(new Map<string, CloseGuard>())
   const jumpRef = React.useRef<((id?: string, turn?: { turnId: string; seq: number }) => void) | null>(null)
 
@@ -255,11 +250,6 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
     const add = (id: string, kind: Exclude<ThreadPanelKind, "transcript">, params?: object) => {
       const api = apiRef.current
       if (!api) return
-      /* A panel that is not there yet grows out of whatever asked for it
-         (lib/morph.ts): the reading that was pressed, if one already took off,
-         else the + every panel is opened from — which is also the honest origin
-         for one nobody pressed for (the agent's first browser call). */
-      if (!api.getPanel(id) && !pending(panelFlight(id))) takeoff(panelFlight(id), panelKey(rootRef.current))
       place(api, id, kind, params, stackedRef.current)
     }
     return {
@@ -350,19 +340,6 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
         if (id === "transcript") return
         const guard = guardsRef.current.get(id)
         if (guard && !(await guard())) return
-        /* A panel folds back into where it came from: a reading's into its
-           reading, every other into the + (and a reading's too, where the
-           composer is not drawing it). Kept here, before the dock takes the
-           pane away: by the time React unmounts what was in it, there is no box
-           left to measure. */
-        const root = rootRef.current
-        if (root) {
-          const section = SECTIONS.find((kind) => kind === id)
-          const box = [...root.querySelectorAll<HTMLElement>("[data-panel-box]")].find(
-            (el) => el.dataset.panelBox === id
-          )
-          morphOut(box, () => (section ? readingMark(root, section) : null) ?? panelKey(root), true)
-        }
         apiRef.current?.removePanel(panel)
       },
       registerCloseGuard: (id, guard) => {
@@ -458,11 +435,9 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
       (Panel: React.FC<IDockviewPanelProps>): React.FC<IDockviewPanelProps> =>
       (props) => (
         <PanelContainer>
-          <PanelLanding id={props.api.id} ground={props.api.id === "transcript"}>
-            <React.Suspense fallback={null}>
-              <Panel {...props} />
-            </React.Suspense>
-          </PanelLanding>
+          <React.Suspense fallback={null}>
+            <Panel {...props} />
+          </React.Suspense>
         </PanelContainer>
       )
     const map: Record<string, React.FC<IDockviewPanelProps>> = {
@@ -493,9 +468,6 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
   /* "Open in inspector" from the composer's readings: the reading's panel. */
   const openReading = React.useCallback(
     (tab: InspectorTab) => {
-      /* Taken off before the dock moves anything: stacked (a phone), opening
-         the panel hides the transcript the reading is in. */
-      takeoff(panelFlight(tab), readingMark(rootRef.current, tab))
       handle.open(tab)
     },
     [handle]
@@ -512,9 +484,7 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
       <ThreadDockContext.Provider value={value}>
         <InspectorContext.Provider value={meta ? openReading : null}>
           <ThreadJumpContext.Provider value={jumpRef}>
-            {/* `isolate`: a ghost flies over the dock's own panes, and must not
-                climb past this box onto the app's header with it. */}
-            <div ref={rootRef} data-morph-scope="" className="relative isolate flex h-full min-h-0 flex-1 flex-col">
+            <div className="relative isolate flex h-full min-h-0 flex-1 flex-col">
             <DockviewReact
               className="dock-nested card-dock h-full min-h-0 flex-1"
               components={components}
@@ -528,7 +498,6 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
                 teardownRef.current = onReady(event.api)
               }}
             />
-            <div data-morph-layer="" aria-hidden className="morph-layer" />
             </div>
           </ThreadJumpContext.Provider>
         </InspectorContext.Provider>
@@ -702,7 +671,6 @@ function ThreadPanelsMenu() {
             <Button
               size="icon-sm"
               variant="ghost"
-              data-panel-key=""
               aria-label="Open a panel in this thread"
               title="Open a panel in this thread"
               className="text-muted-foreground"

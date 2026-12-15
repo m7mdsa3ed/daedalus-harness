@@ -28,6 +28,11 @@ export const PAUSE_METHOD = "_daedalus/session/pause";
     "not retrying", and nothing about it is journaled, because a retry that
     succeeded is not something a replay should redraw. */
 export const RETRY_NOTIFICATION = "_daedalus/session/retry";
+/** Ask for the backoff a retry is waiting out to end now. Advertised as
+    `_meta["daedalus/retry-now"]`: a reader who does not want to wait out a
+    Retry-After has a button for it, and the wait is the same wait either way. */
+export const RETRY_NOW_METHOD = "_daedalus/session/retry_now";
+export const RETRY_NOW_CAPABILITY = "daedalus/retry-now";
 export const RESUME_METHOD = "_daedalus/session/resume";
 /** Agent → client. The one direction the pause pair never had: a hold this end
     took on its own, which the harness could not otherwise learn about. */

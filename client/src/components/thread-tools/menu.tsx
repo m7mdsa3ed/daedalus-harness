@@ -116,7 +116,9 @@ export function ThreadToolsSections({
         {...common}
         title="Skills"
         items={skills}
-        hint={(s) => s.path}
+        /* An authored skill has no directory to name; what it has is its
+           description, which is also the part a picker is read for. */
+        hint={(s) => s.path ?? s.description}
         inherited={inherited.skillIds}
         own={own.skillIds}
         unreadable={unreadable("skillIds")}

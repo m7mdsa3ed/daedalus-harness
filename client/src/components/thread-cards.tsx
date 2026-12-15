@@ -16,7 +16,6 @@ import {
   RotateCwIcon,
   SettingsIcon,
   ShieldCheckIcon,
-  SquareTerminalIcon,
   TriangleAlertIcon,
   UserRoundXIcon,
   XCircleIcon,
@@ -26,7 +25,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Notice } from "@/components/notice"
 import { CopyButton } from "@/components/ui/copy-button"
-import { RUN_RAIL_CLASS } from "@/components/thread-items/rail"
+import { GROUP_HEAD, GroupChevron } from "@/components/thread-items/step-list"
 import { ItemContextMenu, type MenuItemSpec } from "@/components/item-context-menu"
 import {
   CARD,
@@ -145,10 +144,14 @@ export function StreamedAgentText({ text, streaming }: { text: string; streaming
      written, and `Prose` is drawn a thousand times in a long transcript —
      subscribing every one of them to the option store would be a thousand
      subscriptions for a value only the tail can use. */
-  const effect = useStreamEffect(streaming)
   const painted = useStreamedText(text, streaming)
+  /* A row that stopped being written is still revealing what it owed
+     (`useStreamedText` drains rather than snapping), so the words it paints
+     keep their arrival until it has caught up. */
+  const revealing = streaming || painted.length < text.length
+  const effect = useStreamEffect(revealing)
   return (
-    <div className="contents" data-stream-idle={useStreamIdle(painted, streaming) || undefined}>
+    <div className="contents" data-stream-idle={useStreamIdle(painted, revealing) || undefined}>
       <AgentText text={painted} stream={effect} streaming={streaming} />
     </div>
   )
@@ -204,10 +207,11 @@ export function StreamedProse({
   streaming: boolean
   className?: string
 }) {
-  const effect = useStreamEffect(streaming)
   const painted = useStreamedText(text, streaming)
+  const revealing = streaming || painted.length < text.length
+  const effect = useStreamEffect(revealing)
   return (
-    <div className="contents" data-stream-idle={useStreamIdle(painted, streaming) || undefined}>
+    <div className="contents" data-stream-idle={useStreamIdle(painted, revealing) || undefined}>
       <ProseWithOpenui text={painted} stream={effect} className={className} streaming={streaming} />
     </div>
   )
@@ -422,10 +426,36 @@ export const TaskNotificationCard = React.memo(function TaskNotificationCard({
 })
 TaskNotificationCard.displayName = "TaskNotificationCard"
 
-/** The one action pill of an error or a status line (Continue, Retry, Reconnect…). */
-export function ActionPill(props: Omit<React.ComponentProps<typeof Button>, "size">) {
-  return <Button variant="outline" size="xs" {...props} />
+/** The one action pill of an error or a status line (Continue, Retry, Reconnect…).
+    Tinted in the card's tone (`.status-action`, index.css "A status card"), so
+    the thing to do next is the one coloured control in the row. */
+export function ActionPill({ variant = "outline", className, ...props }: Omit<React.ComponentProps<typeof Button>, "size">) {
+  return <Button variant={variant} size="xs" className={cn(variant === "outline" && "status-action", className)} {...props} />
 }
+
+/** "Show details" in a status card's action row: the same button family as the
+    actions beside it, its chevron standing on the text column the row starts at
+    (`STATUS_ACTIONS`'s `-ms-2` against the button's own `pl-2`). */
+export function DetailsToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return (
+    <Button variant="ghost" size="xs" aria-expanded={open} onClick={onToggle} className="text-muted-foreground hover:text-foreground">
+      <ChevronRightIcon data-icon="inline-start" className={cn("transition-transform duration-200", open && "rotate-90")} />
+      {open ? "Hide details" : "Show details"}
+    </Button>
+  )
+}
+
+/** A status line's action row: starts on the title's column, and pulls in by a
+    ghost button's padding so the first control's glyph stands on that column. */
+export const STATUS_ACTIONS = "-ms-2 flex flex-wrap items-center gap-1 pt-1 *:first:ps-2"
+/** A status line's body: under the sentence, on the step rows' title column.
+
+    `pt-0.5` rather than nothing: the sentence's own line box is `leading-6`, so a
+    paragraph that started flush would read as a second half of the headline.
+    The first child's top margin is cancelled (`*:first:mt-0`), because a
+    paragraph's own margin on top of that padding put the body 12px under a
+    sentence that sits 4px from its neighbours. */
+export const STATUS_BODY = "min-w-0 space-y-1 ps-(--step-indent) pt-0.5 text-sm *:first:mt-0"
 
 /* ── A setting that changed ──
    The row for a `config_notice`: a setting a person moved, said in the
@@ -528,32 +558,37 @@ export const ConfigChangeRow = React.memo(function ConfigChangeRow({
     <div className="flex justify-center py-1.5">
       <div className="flex min-w-0 max-w-full items-start gap-2 px-2 text-xs text-muted-foreground">
         <SettingsIcon aria-hidden className="mt-0.5 size-3 shrink-0 opacity-70" />
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-          {label && <span className="font-medium">{label}</span>}
-          {isSet ? (
-            <>
-              {deltaNames(added, true)}
-              {deltaNames(removed, false)}
-              {added.length === 0 && removed.length === 0 && (
-                <span className="text-muted-foreground">unchanged</span>
-              )}
-            </>
-          ) : pair ? (
-            <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-              <span className="sr-only">changed from</span>
-              <span className="truncate line-through decoration-border">{pair[0]}</span>
-              <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-border" />
-              <span className="sr-only">to</span>
-              <span className="truncate text-foreground/85" title={value}>
-                {value}
+        {/* Two lines: what moved, then — quiet, on its own line — why it moved.
+            A classifier's reason is a sentence, and sharing a row with the value
+            it explains turned one setting into an unbroken run of text. */}
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            {label && <span className="shrink-0 font-medium">{label}</span>}
+            {isSet ? (
+              <>
+                {deltaNames(added, true)}
+                {deltaNames(removed, false)}
+                {added.length === 0 && removed.length === 0 && (
+                  <span className="text-muted-foreground">unchanged</span>
+                )}
+              </>
+            ) : pair ? (
+              <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <span className="sr-only">changed from</span>
+                <span className="min-w-0 truncate line-through decoration-border">{pair[0]}</span>
+                <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-border" />
+                <span className="sr-only">to</span>
+                <span className="min-w-0 truncate font-medium text-foreground/85" title={value}>
+                  {value}
+                </span>
               </span>
-              {why && <span className="min-w-0 text-pretty wrap-anywhere">{why}</span>}
-            </span>
-          ) : (
-            <span className="min-w-0 text-pretty wrap-anywhere">{body ?? change?.to ?? text}</span>
-          )}
+            ) : (
+              <span className="min-w-0 text-pretty wrap-anywhere">{body ?? change?.to ?? text}</span>
+            )}
+          </div>
+          {why && <span className="min-w-0 text-pretty wrap-anywhere opacity-80">{why}</span>}
         </div>
-        {showTimestamp && <Timestamp at={at} className="ml-auto shrink-0 self-center" />}
+        {showTimestamp && <Timestamp at={at} className="ml-auto shrink-0" />}
       </div>
     </div>
   )
@@ -619,7 +654,7 @@ export const ErrorRow = React.memo(function ErrorRow({
   if (compact)
     return (
       <div className="flex min-w-0 items-start gap-2 text-sm leading-6 text-muted-foreground select-text">
-        <span className="flex h-6 w-5 shrink-0 items-center justify-center">
+        <span className="flex h-6 w-4 shrink-0 items-center justify-center">
           <TriangleAlertIcon className="size-3" />
         </span>
         <span className="min-w-0 truncate">{item.title}</span>
@@ -634,20 +669,24 @@ export const ErrorRow = React.memo(function ErrorRow({
      reports come softer (`ErrorItem.severity`): a warning in amber, an info
      note muted. */
   const tone = severity === "warning" ? "warn" : severity === "info" ? "neutral" : "error"
+  /* `data-ground`: a failure is an interruption, so its line keeps the one wash
+     in this design (index.css, "A status line"). It is a bare line otherwise. */
   return (
     <ItemContextMenu
       items={menuItems}
       className="select-text"
       onContextMenu={yieldToTextSelection}
     >
-      <div className="harness-status my-1" data-tone={tone}>
+      {/* A failure is an interruption, so its line keeps the one wash this
+          design allows; everything else stands on the transcript bare. */}
+      <div className="harness-status" data-tone={tone} data-ground={tone === "error" ? "" : undefined}>
         <div
           className={cn(
             "flex min-w-0 items-start gap-2 text-sm leading-6",
             tone === "warn" ? "text-warning" : tone === "neutral" ? "text-muted-foreground" : "text-destructive"
           )}
         >
-          <span className="flex h-6 w-5 shrink-0 items-center justify-center">
+          <span className="harness-status-figure">
             {tone === "neutral" ? (
               <InfoIcon aria-hidden className="size-4" />
             ) : tone === "warn" ? (
@@ -659,7 +698,7 @@ export const ErrorRow = React.memo(function ErrorRow({
           <p className="min-w-0 flex-1 font-medium text-pretty">{item.title}</p>
           {showTimestamp && <Timestamp at={item.at} />}
         </div>
-        <div className="min-w-0 space-y-1 pl-7 text-sm">
+        <div className={STATUS_BODY}>
           {item.reason && (
             <p className="max-w-prose leading-relaxed text-muted-foreground">{item.reason}</p>
           )}
@@ -675,12 +714,8 @@ export const ErrorRow = React.memo(function ErrorRow({
           )}
           {/* One row for everything the line offers, the fold leading it —
               the status line's order, so the two read alike. */}
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            {item.detail && (
-              <Disclosure open={open} onToggle={() => setOpen((v) => !v)} className="me-1">
-                {open ? "Hide details" : "Show details"}
-              </Disclosure>
-            )}
+          <div className={STATUS_ACTIONS}>
+            {item.detail && <DetailsToggle open={open} onToggle={() => setOpen((v) => !v)} />}
             {missing && (
               <ActionPill onClick={() => void navigate("/settings/agents")}>
                 <SettingsIcon />
@@ -864,16 +899,6 @@ export const VoiceStep = React.memo(function VoiceStep({
 })
 VoiceStep.displayName = "VoiceStep"
 
-/** The ground a `!` row stands on: the execute kind's tint at a wash, in the
-    parallel group's geometry — one shape for "this stretch is marked".
-
-    `px-1`, not `px-2`: the StepRow inside carries `-mx-1 px-1`, and the frame
-    supplies exactly that 4px, so the row's content lands on the transcript's
-    column instead of 4px right of every step beside it. No bleed for the same
-    reason — beside cards and rules that all sit on that column, a box 8px
-    outside it reads as an edge that does not line up. */
-const SHELL_WASH = "rounded-xl bg-kind-execute/6 px-1 py-1"
-
 /**
  * A `!` command the reader ran against the thread's project, in the transcript
  * where it ran.
@@ -888,9 +913,10 @@ const SHELL_WASH = "rounded-xl bg-kind-execute/6 px-1 py-1"
  *
  * Folded like a Bash step, and drawn from the moment the line starts — a
  * command that showed nothing until it finished would read as one that was
- * ignored. What sets it apart is said rather than shaped: the row sits on the
- * kind's own wash and wears a "Not sent to the agent" chip, because a line the
- * reader ran is the one step in the transcript the agent never saw.
+ * ignored. What sets it apart is said rather than shaped: the row wears a "Not
+ * sent to the agent" chip, because a line the reader ran is the one step in the
+ * transcript the agent never saw. It stood on a tinted wash as well; the
+ * outline draws nothing round a row, and the chip is the half that says it.
  */
 export const ShellStep = React.memo(function ShellStep({
   item,
@@ -906,11 +932,9 @@ export const ShellStep = React.memo(function ShellStep({
      one rule that decides these (`lib/tools/heading.ts`). */
   const heading = toolHeading({ title: "", rawInput: { command: item.command }, toolKind: "execute" })
   return (
-    <div className={SHELL_WASH}>
     <StepRow
       icon={KIND_ICONS.execute}
       iconAccent={KIND_COLORS.execute}
-      iconChip={KIND_CHIPS.execute}
       status={running ? "in_progress" : failed ? "failed" : null}
       target={heading.title}
       chip={
@@ -958,7 +982,6 @@ export const ShellStep = React.memo(function ShellStep({
       openSetting={view.expandShellCommands}
       persistKey={item.id}
     />
-    </div>
   )
 })
 ShellStep.displayName = "ShellStep"
@@ -987,54 +1010,31 @@ export const ShellRun = React.memo(function ShellRun({
   const [choice, setChoice] = useRowState<boolean | null>(items[0] && `shells:${items[0].id}`, null)
   const open = choice ?? running
   return (
-    <div className={SHELL_WASH}>
-      <button
-        type="button"
-        onClick={() => setChoice(!open)}
-        className="-mx-1 flex w-[calc(100%+0.5rem)] min-w-0 items-center gap-2 rounded-xl px-1 py-0.5 text-start transition-colors duration-150 hover:bg-muted"
-      >
-        {/* The folded run's own header: the kind's disc in the mark slot where a
-            run draws its avatars, and the chevron at the row's end. */}
-        <span
-          aria-hidden
-          className={cn(
-            "grid size-5 shrink-0 place-items-center rounded-full",
-            KIND_CHIPS.execute,
-            KIND_COLORS.execute
-          )}
-        >
-          <SquareTerminalIcon className="size-3" />
-        </span>
+    <div data-open={open ? "" : undefined} data-live={running ? "" : undefined} className="step-group">
+      {/* A tool group's header (thread-items/rows.tsx): the disclosure in the
+          mark's slot, then the count, then the readings at the line's end. */}
+      <button type="button" onClick={() => setChoice(!open)} aria-expanded={open} data-group-head="" className={GROUP_HEAD}>
+        <GroupChevron open={open} live={running} />
         <span
           className={cn(
-            "min-w-0 flex-1 truncate text-sm leading-6 text-muted-foreground",
+            "min-w-0 truncate text-sm leading-6 text-muted-foreground",
             running && "harness-shimmer"
           )}
         >
           {items.length} commands
         </span>
         <StepMeta
+          className="ms-auto"
           parts={[failed > 0 ? <span className="text-destructive">{failed} failed</span> : null]}
         />
-        {/* The disclosure, at the row's end — the same place a run's is. */}
-        <span className="flex h-6 w-4 shrink-0 items-center justify-center">
-          <ChevronRightIcon
-            aria-hidden
-            className={cn("size-3.5 text-muted-foreground transition-transform duration-200", open && "rotate-90")}
-          />
-        </span>
       </button>
       {open && (
-        /* The folded tool run's indent and clip: the commands are a group,
-           nested one step under the header. `-mx-2 px-2` is the room the
-           steps' 4px hover bleed needs — and a parallel group's 8px wash,
-           which is the wider of the two and the one that set the number. */
-        <div className="-mx-2 overflow-hidden px-2">
-          <div className={RUN_RAIL_CLASS}>
-            {items.map((item) => (
-              <ShellStep key={item.id} item={item} showTimestamp={showTimestamps} />
-            ))}
-          </div>
+        /* The commands are a group, standing in from the header like any
+           other group's rows. */
+        <div className="steps">
+          {items.map((item) => (
+            <ShellStep key={item.id} item={item} showTimestamp={showTimestamps} />
+          ))}
         </div>
       )}
     </div>

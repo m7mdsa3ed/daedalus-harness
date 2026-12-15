@@ -5,6 +5,8 @@
  * Every definition here must validate (`test/signals/templates.test.ts`).
  */
 import { DEFINITION_SCHEMA_VERSION, type SignalDefinition } from "./types.js";
+import type { Scenario } from "./scenarios.js";
+import { SDR_TEMPLATES } from "./templates-sdr.js";
 
 export type SignalTemplate = {
   slug: string;
@@ -26,9 +28,36 @@ export type SignalTemplate = {
    * install and never enters the definition. Absent: nothing is asked.
    */
   askSecrets?: string[];
+  /**
+   * Other templates this one runs as subflows. Install brings along the ones
+   * the workspace does not have yet, on the same project and with their own
+   * default settings, so a flow split across several signals arrives whole.
+   */
+  requires?: string[];
+  /**
+   * Scenarios installed with the signal (signal_simulations): what its
+   * Simulate panel offers from the first open. Every one runs to the end its
+   * description names (`test/signals/template-scenarios.test.ts`).
+   */
+  scenarios?: Scenario[];
 };
 
-export type TemplateCategory = "code" | "agents" | "board" | "ops" | "inbox" | "personal";
+export type TemplateCategory = "code" | "agents" | "board" | "ops" | "inbox" | "personal" | "sales";
+
+/** A template and everything it requires, each once, the template itself first. */
+export function templateClosure(slug: string, all: SignalTemplate[] = SIGNAL_TEMPLATES): SignalTemplate[] {
+  const out: SignalTemplate[] = [];
+  const queue = [slug];
+  while (queue.length > 0) {
+    const next = queue.shift()!;
+    if (out.some((t) => t.slug === next)) continue;
+    const template = all.find((t) => t.slug === next);
+    if (!template) continue;
+    out.push(template);
+    queue.push(...(template.requires ?? []));
+  }
+  return out;
+}
 
 /** The steps of a template in words, in order, for the gallery: each node's name and its `notes`. */
 export function templateSteps(t: SignalTemplate): Array<{ name: string; type: string; notes: string }> {
@@ -2076,6 +2105,7 @@ const ALL_TEMPLATES: SignalTemplate[] = [
   WEBHOOK_AGENT,
   ZOOM_TEAM_CHAT,
   INBOX_REPLY,
+  ...SDR_TEMPLATES,
 ];
 
 export const SIGNAL_TEMPLATES: SignalTemplate[] = ALL_TEMPLATES.map(withFailureHandling);

@@ -274,7 +274,7 @@ export interface NodeTypesAnswer {
   events: Array<{ name: string; description: string; owner: string; delivery: string; fields?: Array<{ name: string; description: string }> }>
 }
 
-export type SignalTemplateCategory = "code" | "agents" | "board" | "ops" | "inbox" | "personal"
+export type SignalTemplateCategory = "code" | "agents" | "board" | "ops" | "inbox" | "personal" | "sales"
 
 export interface SignalTemplateInfo {
   slug: string
@@ -291,6 +291,10 @@ export interface SignalTemplateInfo {
   settingsSchema?: Record<string, unknown> | null
   /** Trigger secrets install asks for (label + hint only; the value is never sent back to the client). Absent on an older server. */
   triggerSecrets?: Array<{ triggerId: string; label: string; hint: string | null }>
+  /** Saved simulations install writes beside the draft. Absent on an older server. */
+  scenarios?: Array<{ name: string; description: string }>
+  /** Other templates this one runs as subflows; install adds the ones the project lacks. Absent on an older server. */
+  requires?: Array<{ slug: string; name: string }>
   existing: string | null
 }
 
@@ -303,6 +307,10 @@ export interface SimulationStep {
   nodeType: string | null
   kind: "done" | "wait" | "end" | "error" | "retry"
   port?: string
+  /** What the step was handed on this visit. Absent on an older server. */
+  input?: unknown
+  /** The scenario answered or replaced this step. */
+  scripted?: boolean
   output?: unknown
   error?: string
   next: string | null
@@ -445,7 +453,7 @@ export function useSignalWrites() {
     install: useApiMutation(
       inv,
       (st, { slug, ...owner }: { slug: string; projectId: string; settings?: Record<string, unknown>; triggerSecrets?: Record<string, string> }) =>
-        post<{ signal: Signal }>(st, `/api/signals/templates/${encodeURIComponent(slug)}/install`, owner),
+        post<{ signal: Signal; alongside?: Array<{ id: string; slug: string; name: string }> }>(st, `/api/signals/templates/${encodeURIComponent(slug)}/install`, owner),
     ),
   }
 }

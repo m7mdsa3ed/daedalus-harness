@@ -23,6 +23,7 @@ import {
   type ProfilePreset,
   type Project,
   type ServerSettings,
+  type SkillContent,
   type SkillDef,
   type Space,
 } from "@/lib/settings"
@@ -331,6 +332,17 @@ export function useSkills(): SkillDef[] {
   return list<SkillDef>(useApiQuery<SkillDef[]>(skillsKey(settings), "/api/skills", {
     staleTime: CATALOG_STALE_MS,
   }).data)
+}
+
+/** One library skill with its body — the editor's load. An external row's text
+    is read off disk by the server and is `editable: false`. */
+export function useLibrarySkillContent(id: string | undefined): SkillContent | undefined {
+  const settings = useServer()
+  return useApiQuery<SkillContent>(
+    skillsKey(settings).concat([id ?? "", "edit"]),
+    `/api/skills/${id}/content`,
+    { enabled: !!id, staleTime: 0, retry: false }
+  ).data
 }
 
 /** The `SKILL.md` a thread's skill-load row loaded, read server-side by name. */

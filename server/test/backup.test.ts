@@ -514,6 +514,27 @@ async function routeTest(name: string, fn: () => Promise<void>) {
   });
 }
 
+/* ---- link reads inside a transaction see its own writes ---- */
+
+await test("a link read inside a transaction sees the links that transaction just wrote", async () => {
+  await seed();
+  const { SESSION_LINKS, linksOf, writeLinks } = await import("../src/db/links.js");
+  const sessionId = "link-tx-session";
+  await db.insert(sessionsTable).values({
+    id: sessionId, profileId: "p1", projectId: "w1", agentId: "fake", model: "", effort: "", title: "link tx", createdAt: 1,
+  });
+  const links = { mcpServerIds: ["m1"], skillIds: ["s1"], commandIds: ["c1"] };
+  // Before the fix, `readOne` queried the pool (db), so a read inside the
+  // transaction saw none of the rows `writeLinks` had just inserted on it.
+  const read = await db.transaction(async (tx) => {
+    await writeLinks(tx as never, SESSION_LINKS, sessionId, links);
+    return await linksOf(SESSION_LINKS, sessionId);
+  });
+  assert.deepEqual(read, links, "every link the transaction wrote is visible to it");
+  // And they persisted after the commit, one row per id.
+  assert.deepEqual(await linksOf(SESSION_LINKS, sessionId), links, "and the commit kept them");
+});
+
 await wipe();
 console.log(`backup: ${passed} passed, ${failures.length} failed`);
 for (const failure of failures) console.error(`\nFAIL ${failure}`);

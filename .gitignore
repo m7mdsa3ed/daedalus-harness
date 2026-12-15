@@ -27,3 +27,6 @@ node_modules/
 
 # Desktop build settings (DAEDALUS_UPDATE_URL)
 client/.env
+
+# docker compose settings (POSTGRES_PASSWORD, ports) — docs/docker.md
+/.env

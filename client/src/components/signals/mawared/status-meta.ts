@@ -18,6 +18,8 @@ export function effectSummary(def: WorkflowDefinition, types: Map<string, NodeTy
     const sim = types.get(node.type)?.simulate
     if (!sim) continue
     const kind = sim.as?.find((a) => Object.entries(a.when).every(([k, v]) => node.config?.[k] === v))?.kind ?? sim.kind
+    // A wait for an event or for a person is scripted in a simulation but touches nothing outside.
+    if (kind === "event" || kind === "person") continue
     if (kind === "call") s.calls++
     else if (kind === "answer") s.answers++
     else if (kind === "ai" || kind === "classify" || kind === "reply") s.ai++

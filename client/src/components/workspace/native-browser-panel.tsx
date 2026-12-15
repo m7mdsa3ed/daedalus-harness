@@ -42,7 +42,9 @@ import { useFeature } from "@/lib/queries/surfaces"
 import { serverForProject } from "@/lib/server-map"
 import { useSessionMeta, useThread } from "@/lib/store"
 import { cn } from "@/lib/utils"
-import { addressToUrl } from "@/lib/workspace/browser-input"
+import { addressToUrl, fitIn, fitPage } from "@/lib/workspace/browser-input"
+import { browserPrefs, setBrowserPrefs } from "@/lib/workspace/browser-prefs"
+import { NATIVE_FITS, PageFitMenu } from "@/components/workspace/page-fit-menu"
 import { watchOcclusion } from "@/lib/workspace/native-occlusion"
 import { usePublishPanelStatus } from "@/lib/workspace/panel-status"
 
@@ -93,9 +95,22 @@ export function NativeBrowserPanel({ api, params, actions }: PanelProps) {
   }, [projectId])
 
   /* ── Placement ── the page box's rectangle in window coordinates, sent on
-     every layout change; hidden (null) while the panel is not visible. */
+     every layout change; hidden (null) while the panel is not visible. The box
+     is the page's for the reader's fit (`fitPage`), centred in the panel: the
+     view is laid at that rectangle (electron/browser-host.cjs) and the panel's
+     own ground fills what is left over, which is the bars the streamed panel
+     draws in its canvas. */
   const surfaceRef = React.useRef<HTMLDivElement | null>(null)
+  const [pageBox, setPageBox] = React.useState({ left: 0, top: 0, width: 0, height: 0 })
   const [visible, setVisible] = React.useState(api.isVisible)
+  /* How this reader lays the page: browserPrefs, device-local, and the same
+     pick the streamed panel offers. A native view cannot keep the page's own
+     size, so `free` is not one of its rows (NATIVE_FITS) and a stored `free`
+     falls back here rather than laying nothing. */
+  const { fit: storedFit } = browserPrefs.use()
+  const fit = fitIn(storedFit, NATIVE_FITS)
+  const fitRef = React.useRef(fit)
+  fitRef.current = fit
   React.useEffect(() => {
     const sub = api.onDidVisibilityChange(({ isVisible }) => setVisible(isVisible))
     return () => sub.dispose()
@@ -108,7 +123,25 @@ export function NativeBrowserPanel({ api, params, actions }: PanelProps) {
       frame = 0
       if (!visible) return bridge.bounds(projectId, null)
       const r = el.getBoundingClientRect()
-      bridge.bounds(projectId, r.width > 0 && r.height > 0 ? { x: r.left, y: r.top, width: r.width, height: r.height } : null)
+      /* The page's box for this reader's fit (browserPrefs): the 16:9 fit, or
+         the whole panel. A native view has no `free` (see NATIVE_FITS). */
+      const page = fitPage(fitRef.current, r.width, r.height) ?? { width: r.width, height: r.height }
+      if (!(page.width >= 1 && page.height >= 1)) return bridge.bounds(projectId, null)
+      /* Centred in the panel: the same box that places the stream in its canvas,
+         so the two browsers of one project sit in the same place. */
+      const box = {
+        x: r.left + (r.width - page.width) / 2,
+        y: r.top + (r.height - page.height) / 2,
+        width: page.width,
+        height: page.height,
+      }
+      const laid = { left: box.x - r.left, top: box.y - r.top, width: box.width, height: box.height }
+      setPageBox((current) =>
+        current.left === laid.left && current.top === laid.top && current.width === laid.width && current.height === laid.height
+          ? current
+          : laid
+      )
+      bridge.bounds(projectId, box)
     }
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(report)
@@ -137,7 +170,9 @@ export function NativeBrowserPanel({ api, params, actions }: PanelProps) {
       cancelAnimationFrame(poll)
       if (frame) cancelAnimationFrame(frame)
     }
-  }, [projectId, visible])
+    /* `fit` is a dep because a pick changes the box without resizing the panel,
+       and nothing else here would hear it. */
+  }, [projectId, visible, fit])
 
   /* ── Occlusion ── harness UI over the page swaps the view for a still. */
   React.useEffect(() => {
@@ -269,6 +304,12 @@ export function NativeBrowserPanel({ api, params, actions }: PanelProps) {
             }}
           />
         </form>
+        <PageFitMenu
+          value={fit}
+          onValueChange={(next) => setBrowserPrefs({ fit: next })}
+          fits={NATIVE_FITS}
+          disabled={!front}
+        />
         <ClaimMark
           claim={state?.claim ?? "connecting"}
           waitingOn={state?.waitingOn ?? []}
@@ -281,10 +322,17 @@ export function NativeBrowserPanel({ api, params, actions }: PanelProps) {
       </PanelToolbar>
       {driver && <DriverStrip activity={driver} actions={actions} />}
 
-      <div ref={surfaceRef} className="relative min-h-0 flex-1 overflow-hidden bg-background">
+      <div ref={surfaceRef} className="relative min-h-0 flex-1 overflow-hidden bg-muted/40">
         {/* What shows where the native view is not: a still while harness UI
-            covers the panel, and the edge cases before the view is up. */}
-        {state?.still && <img src={state.still} alt="" className="absolute inset-0 size-full object-cover object-left-top" />}
+            covers the panel, and the edge cases before the view is up. It is
+            laid in the page's own box, so it stands exactly where the view was. */}
+        <div
+          aria-hidden
+          className="absolute bg-background"
+          style={{ left: pageBox.left, top: pageBox.top, width: pageBox.width, height: pageBox.height }}
+        >
+          {state?.still && <img src={state.still} alt="" className="size-full object-cover object-left-top" />}
+        </div>
         {front?.loading && <div aria-hidden className="absolute inset-x-0 top-0 h-0.5 animate-pulse bg-primary" />}
         {!state && !openError && (
           <div className="absolute inset-0 flex items-center justify-center text-xs text-muted-foreground">

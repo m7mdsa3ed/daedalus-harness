@@ -525,53 +525,20 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   runtime, an older journal — falls back to timing: starting within `batchBurst` of the batch's
   first call, or before its latest call has ended. A step with neither (a notice, a `session/load`
   replay, whose stamps are the reload's) never joins, so no evidence marks nothing. The batch is
-  drawn as a group of its own (`ToolRun`'s `parallel`), **framed as a card on the column**: the
-  app's edge tone (`ring-foreground/10`) over `bg-muted/30`, taking the accent (`ring-primary/30`)
-  while a call is out, and the calls on the run's rail — the same trunk, elbow and indent a plain run's steps have —
-  because a batch is still steps of the run. **Under the header, folded or open, `BatchLanes`
+  drawn as a group of its own (`ToolRun`'s `parallel`): a group of the outline like any other
+  (see "Steps are an outline" below), with no frame or wash of its own — the `n in parallel` chip
+  in its header and the lanes under it are what say it is one. **Open, `BatchLanes`
   draws one bar per call on the batch's own clock** (start to end, from `startedAt`/`endedAt`),
-  each in its kind's hue (`KIND_BARS`, the colour its step's mark wears — grey bars read as a
-  loading skeleton),
-  because what makes a batch a batch is that its calls ran *at the same time*, and the ledger it
-  replaced (rules above, below and between) said "together" without saying "at once". Overlapping
+  each in its kind's hue (`KIND_BARS`, the colour its step's glyph wears — grey bars read as a
+  loading skeleton), under the titles of the calls it times (`.step-lanes`),
+  because what makes a batch a batch is that its calls ran *at the same time*. Overlapping
   bars are the overlap and the long bar is the call holding the batch up; a live bar grows each
   second and sweeps, a failed one is destructive. Fewer than two timed calls draw no strip (a
   `session/load` replay has no stamps), past six the bars thin, past twelve they stop, and the
-  strip is `aria-hidden` because the header and the rows already say it. Not drawn in the Branch
-  layout, whose gutter is that same reading. Six treatments (`wash`, `card`, `columns`,
-  `bracket`, `ledger`, `tiles`) were a reading preference once (`groupStyle`); the picker is gone
-  and a stored `groupStyle` is ignored. **The chrome is one module** (`thread-items/group-style.tsx`):
-  the row asks for a treatment (`frame`) instead of spelling `bg-…` inline.
-  **A `repl` script wears the same frame** (`ScriptGroup`, the `n calls from code` chip), and under
-  its header `ScriptRibbon` draws its calls as one ribbon, a kind-coloured segment per call in the
-  order the code made them — a script's calls are a sequence, not an overlap, so it is not lanes,
-  and it needs no timing, so a replay keeps it.
-  **Both edges sit exactly on the transcript's column**, the same lines as the thinking card, a
-  todo card and the prose — `w-full`, never a bleed. `px-2` is not a free number: the header and
-  every call row inside carry StepRow's `-mx-1 px-1` hover bleed, and the frame's padding is the
-  room for it. A `-mx-1` bleed (to keep the inner rows on the step rows' lines) was tried and
-  read as a card out of line with the thinking card above it. An older version bled further (`-mx-2 px-2`, which put the frame
-  8px outside the column while technically holding its content still), and in one turn that read
-  as three different columns — thinking panel at +4, todo card and step rows at 0, batch at −8 —
-  so the batch's header started left of the card above it and its chevron ran past the prose
-  below. **A bleed is only free when it is the one thing on screen with an edge**; beside cards
-  and rules that all sit on the column, it reads as a box that does not line up. The paint room in
-  the clips that can hold a group (`-mx-2 px-2` in `thread-view.tsx`, `rows.tsx`,
-  `thread-cards.tsx`) stays and costs nothing — it is room, not an offset — so a style added
-  tomorrow that does want to bleed may use it.
-  **The weight is the transcript's, never a badge's**: the wash is the `!` run's strength
-  (`bg-primary/[0.06]` — one shape for "this stretch is marked") and the edge is the app's own
-  tone (`border-foreground/10`, what a card's border is) — **as a `border`, never the card's
-  `ring-1`**: a ring is a shadow painted outside the box, and every ancestor a group is drawn
-  through clips, so it lost its top and bottom to `MessageScrollerItem` and its sides to a run's
-  fold that stays `overflow:hidden` whenever the opening animation did not run. Padding the clips
-  for it (`-mb-1 pb-1`) fixed one clip and paid for it in the layout; `kit.tsx`'s `PAGE_FRAME`
-  states the same rule for a drawn answer's frames. A first
-  version reached for `bg-primary/10` and `ring-primary/25`, which put one row's frame 56 levels
-  below every other edge on screen — a box shouting over its own contents, and the one thing in
-  the transcript drawn that way. **A live batch takes the accent's colour on that same weight
-  (`ring-primary/30`, or `border-primary/30` on the card)**, so "these went out together and are
-  still coming back" is said by hue rather than by a heavier frame. **`columns` reflows on the
+  strip is `aria-hidden` because the header and the rows already say it. **A `repl` script is a
+  group too** (`ScriptGroup`, the `n calls from code` chip). Removed with the frames: the six
+  group treatments' last module export (`groupTreatment`), the script's `ScriptRibbon`, and every
+  `-mx-*` bleed a frame needed room for. **`columns` reflows on the
   panel's width, not the window's** (`@panel-sm`, the container query): two step rows side by side
   in half a panel is two columns of truncated titles, so below it the grid falls back to the list.
   The header says `3 in parallel` in the batch's hue (below `@panel-sm` the words drop to `sr-only` and the chip is the glyph and the count), on the app's own chip shape
@@ -607,14 +574,33 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   from both. **Thinking as a step**
   (`thoughtStep`, on) draws it the way a tool call is drawn — `BrainIcon` in the same mark
   column, `Thinking 12s` / `Thought for 12s` as the title, the reasoning behind the same
-  disclosure a call's body is behind, and `toolLayout`/`toolVariant` applied to it — so a
-  thought lines up with the calls around it. Off, it is the block, and it is a card: no mark of
-  the row's own and no gutter, because the card draws both. `ThoughtPreview` is a
-  `thought-surface` well under the clock — three lines of reasoning, the last fading into the
+  disclosure a call's body is behind — so a
+  thought lines up with the calls around it. **A step-drawn thought outside a group is a lone step,
+  so it wears the lone-call card** (`framed={!inGroup}`, `.step[data-framed]`) — the same ground,
+  edge and radius a tool call standing alone wears, open and closed alike, so a thought
+  beside a call is not the odd line out; inside a run it is a row of the run's list and takes none
+  of it. Its title stays in `--muted-foreground` even when the card is open (`StepRow`'s `muted`):
+  every other step turns to ink because what it opened onto is the payload being read, but a
+  thought's title is its clock over prose that is already a step quieter than the answer. **A closed
+  step can stand a few lines of its reasoning
+  under the clock** (`thoughtPeek`, "Lines shown", off by default): `ThoughtPeekStrip` draws one
+  or three of them in the row's `below` slot, cut by the same measured line `foldCut` finds and
+  faded through `--thought-fade` (`.thought-peek`, and `[data-cut]` is what arms the mask, so a
+  peek showing the whole reading wears none). It is drawn only while the row is closed — opened,
+  the detail below IS the reading — and while it streams the shown lines are the newest, sliding
+  up inside the cut, the rule `ThoughtReading` already keeps. The slot's own `.step-below` holds
+  the title's column, so the strip adds a line's padding and no indent of its own.
+  Off, it is the block (`ThoughtBlock`): **no mark and
+  no gutter either** — its clock and its reading start on the transcript's own column, the edge
+  the answer's paragraphs do, rather than reserving the icon column every step uses while drawing
+  no icon (which was indent for a mark the shape does not have). It draws no well — the outline
+  frames nothing. `ThoughtPreview` is a
+  `thought-surface` under the clock — three lines of reasoning, the last fading into the
   well (`.thought-preview`'s clamp and mask), so a folded thought says whether opening it is
   worth the click — and `ThoughtDetail` is the same well holding the whole of it, capped by
   `THOUGHT_MAX_H` and following itself while it streams. Opening swaps one for the other.
-  Either shape stands where it arrived, or rides inside the run it leads or sits within (`groupToolRuns`).
+  Either shape stands where it arrived; only the step shape rides inside the run it leads or sits
+  within (`groupToolRuns`), because a group of step rows has no room for the block.
   **The reasoning's palette rides the prose element itself** (`thought-prose`), which restates
   `--tw-prose-*` so thinking reads a step below the answer rather than at its body colour — a
   wrapper class cannot do it, because such a rule would match a descendant and the class and
@@ -642,7 +628,10 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   Appearance › Transcript › Thinking, off by default): on, `ThoughtReading` draws with no
   `max-h` and no scroller of its own, so a long reasoning block runs on and the transcript is
   what scrolls — the reader who wants the whole thought in the flow asks for it, and everyone
-  else keeps the steps after it in reach. `ThoughtBlock`'s open clip already measures
+  else keeps the steps after it in reach. The capped scroller's gutter is symmetric (`pe-1 pb-1`):
+  a reading whose last line butted the card's foot read as the card being cut short, so the
+  block-end gets the same 4px the inline-end does. `.step-detail`'s own block-end padding is the
+  inline one (`var(--step-pad)`) for the same reason, in every step, not only a thought's. `ThoughtBlock`'s open clip already measures
   `scroller.clientHeight`, which is the content at natural height, so the fold's animation
   needs no second branch.
   `components/ui/diff-view.tsx` is a dependency-free line LCS.
@@ -881,17 +870,14 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   animation id the dock's `--composer-dock-h` measurement waits out like a height
   transition); and the first message glides the centred composer down to its dock
   (`glide`, a `transform`, so it never fights the keyboard's `translate`).
-- **A reading and the panel it opens are one thing.** Each composer reading's trigger
-  says which panel is its (`data-reading="changes"`, `"agents"`, `"details trace"`), and
-  the `⋯` that holds them on a narrow panel is `data-reading-more`; `readingMark(root, tab)`
-  (`lib/inspector.ts`) picks the one on screen, the one whose popover is open first.
-  "Open in inspector" takes it off as `ind-<tab>` in whichever door answers — the thread
-  dock's `openReading`, or `ThreadView`'s `openInspector` where the view is not in a dock
-  (an aside window, whose inspector is the sheet) — and the panel lands it with
-  `landSoon`, because a dock pane has no box on the commit that mounts it. Closing is
-  `morphOut(panel, () => readingMark(...), true)`: from the dock's `closePanel`, *before*
-  the pane is removed (by the time React unmounts its contents there is nothing to
-  measure), and from `ThreadInspector`'s cleanup for the sheet. A panel's flight is a **card, never a copy** (`flyCard`): a panel is a dock of its own, lazy, thousands of nodes and laid out by container queries a copy leaves behind, so a copied panel flew as a shell while the real one waited unseen and then popped, and a flight drawn a frame at a time crawled through the frames a mounting panel stalls. The card is one box in the scope's ground (z-1000), laid out once at the panel's rect and moved by `transform` and `opacity` alone, which the compositor runs while the page is busy. Opening, the panel is held unseen from the commit that mounts it, the card grows out of the reading and the panel fades in as it lands; closing, the card stands where the panel stood from the same commit (so the pane going and the transcript re-laying out are not seen), shrinks onto the reading and the reading takes it with one beat. A card cannot be re-aimed, so it starts only when its target has held still for a frame — a dock sizes a new pane, and swaps the `⋯` for the readings, a frame or two late.
+- **A dock panel opens and closes in place — it is not a morph.** Panels were once one
+  gesture with the dock (a card growing out of the reading that asked for it, and the split
+  travelling with it); that whole path is removed — no `flyCard`, no `PanelLanding`, no
+  `data-panel-box`/`data-panel-key`, no `ind-<tab>` flight. A panel opens, closes and
+  resizes as the dock lays it out, in one frame. The morph engine still carries the
+  composer's own pairs (the typed words and their bubble, a queued row and its message, the
+  settings pill and the staged card) and a workflow run between its row and the composer;
+  `morph`/`morphOut` are those, and nothing inside a dock calls them.
 - **A flight can be re-aimed.** `morphOut`'s resolver rides along with the ghost: closing
   a dock panel re-lays the transcript out a frame later, which swaps the `⋯` a narrow
   panel showed for the readings themselves, so a target that loses its box is asked for
@@ -919,36 +905,114 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   nor faithful. Only a change is drawn (a row that mounts open draws as it did), the
   closing fold is filled forwards until motion removes the box and cancelled by a
   re-open, and it needs no layer, so the helper transcripts and the island get it too.
-- **A group of steps is a capsule: a pill that grows into a card** (the prototypes' `.cap`,
-  `t1-capsule.html`). `ToolRun` and `WorkFoldRow` are a `.run-cap` grid: folded, a pill as wide
-  as the marks and the one-line summary; open, peeking, or a batch or script (whose strip is
-  part of its closed face), a card across the column (`data-wide`). The box is an empty grid
-  item of its own (`[data-cap-ground]`), so `useCapsuleMorph` grows it by animating its
-  `width` without anything inside being laid out again, on the rail's own clock, and what
-  rides the header's end travels with the edge. The body spans the flexible track, which
-  keeps it out of the pill's column sizing: a body on its way out keeps the card's width.
-  `groupTreatment`'s frame is no longer used by the rows; live and nested are `data-live` /
-  `data-nested` on the capsule.
+- **Steps are a timeline: a status node per step, a card when opened, a spine through a group**
+  (`index.css`, "Steps are a timeline"). A step (`StepRow`, `.step`) is its node, its title and its
+  readings on one `.step-line`. **The glyph wears its kind's colour** (`iconAccent`, `--kind-*`) on a
+  soft disc of the same hue, and the ribbon and the summary's counts (`summarise().kind`) wear the
+  same colours; **state is drawn over the kind**: `stepStateOf` writes
+  `data-state` (`running`, `waiting` on an approval, `failed`, `done`) on the row and on its
+  `.step-node` — one `leading-6` line box tall (1.5rem, not a fixed 24px, so it stays on the
+  title's level at any reader font size) and the glyph centred on the title — whose one pseudo-element is
+  the ring: an orbiting arc in the glyph's colour while running (`--step-orbit`), an amber breathing
+  disc while waiting, a red disc when failed, nothing once done. **The moment a step lands is seen**:
+  `settleMark` sets `data-settled` for one beat (success colour, eased back to grey) beside
+  `pulse`; a failure keeps `nudge`. A running row also has a faint ground and a light travelling
+  along its foot (`harness-step-track`); a failed row keeps a trace of `--destructive`. **Opened,
+  a step is the theme's card** (`--card`, `--border`, a soft lift, margins easing in) and a detail
+  the reader opened rises into it (`StepDetail`, `step-detail-in`; one a row mounted with stands
+  still). **The open is one morph on one clock**: fill, ring, margin (`--step-fold-open`/`--step-fold-close`)
+  and height (`DISCLOSE_OPEN`/`DISCLOSE_EXIT`) start together on the first frame after the detail has
+  painted (`grown` — the mount is a long frame, and a clock started in it was spent before anything
+  drew), and `data-closing` keeps the card a card while it folds. **A group (`ToolRun`, `WorkFoldRow`, `ShellRun`, a worker, a workflow run's
+  `run-cap[data-outline]`) is a card too**, its state on the edge (`--step-card-live` halo,
+  `--step-card-failed`), the header's rule only while open, and a folded live group orbits its
+  chevron and names the step out right now after its summary (`NowLine`, `runningHeading`).
+  **No tree: a group in a group is a row that expands in place** (`StepNestContext`): it is drawn
+  through `StepRow` with `disclosure="end"` (trailing chevron) and `detailFlush`, so it opens into
+  a card on the tool call's fold clock with its rows edge to edge inside; a worker's body resets the
+  context. **No inset round a card**: a card's rows and a bare step both put their glyph
+  `--step-pad` from the transcript's edge, so every icon at every depth sits in one column — but
+  **a nested card steps in by `--step-pad`** (`margin-inline` on the recessed card, index.css), so
+  its ground never meets its parent card's edge and its rows keep their own columns inside it.
+  **Steps are quieter than the answer**: a step line's `text-sm` is scoped
+  smaller, titles rest muted and turn to ink on hover, open or work. **A step at work smokes**
+  (`SmokeGlow` in the kind's colour, `.step-smoke`) instead of an orbiting ring. Calm and reduced
+  motion keep every state and drop the movement.
+- **A card grows out of what it gathers** (`growFrom`, `useRegroupTravel`): when rows travel into a
+  group card or an opened nested card, the card is clipped to the union of its old box and those rows'
+  old boxes and the clip opens to its full size on the rows' travel clock. `tailShape` reads into
+  scripts, work folds and `!` runs so their regroups are seen.
+- **Live arrivals are queued and streamed text never snaps.** `useArrivalQueue` lets calls that
+  land together into the items `buildRows` reads one beat apart (`lib/arrival-queue.ts`: 110ms,
+  down to 45ms as it grows; a backlog over 8 is a replay and goes in whole; prose waits only
+  behind a waiting call). `useStreamedText` runs one loop per row with its clock in a ref — a
+  loop restarted per chunk reset the clock and fell behind the wire — and a row that stops being
+  the tail drains at `DRAIN_LAG_MS` instead of painting its backlog in one frame; callers keep the
+  word reveal while `painted.length < text.length`. **One
+  geometry, as variables**: `--step-pad` (8px), `--step-mark` (16px slot), `--step-gap` (8px),
+  `--step-indent` (the two together: the node's whole column),
+  `--step-title` (where words start: a title, a note, a thought) and `--step-node-y`
+  (16px, where the spine meets a node). Only the start edge moves with depth, so every line's
+  readings end on the column's end edge however deep the row is. **The tool layout picker is
+  removed** (`toolLayout`/`toolVariant`: Timeline with its Compact and Minimal variants, Accent
+  rail, Branch with its three) along with `branch-gutter.tsx`, `lib/tool-graph.ts`, the tree rail
+  (`rail.tsx`, `.run-rail*`, the rail's drawing) and the capsule's pill, frame and
+  `useCapsuleMorph` for these rows; a stored pick is ignored. `.run-cap` is now the workflow run's
+  card alone. **A group opening is one movement**: `StepListClip` (`thread-items/step-list.tsx`)
+  opens the list's height on `LIST_OPEN` and the rows inside do nothing of their own — they stand
+  where they will stand and the edge passes over them — while the header's glyphs fly to their
+  rows on the same clock (below). A row only animates itself (`harness-item-in` +
+  `harness-row-arrive`) when it *joins* rows already standing: a step landing in a live group.
+  The arrival is a short fade-and-rise plus a wash that drains — **no height animation**: growing
+  from `height: 0` to `auto` relied on `interpolate-size: allow-keywords` (Chromium only) and
+  re-laid out the transcript every frame.
+- **A row still being written grows smoothly — per row, never per group** (`useGrowGlide`,
+  `lib/morph.ts`). A call's title fills in, a result lands under it, an answer streams; each adds a
+  whole line and the box used to take it on one frame, so everything below stepped. The hook
+  watches *the row's own box* with a `ResizeObserver` and plays each new height from the one it
+  had (260 ms, the emphasized curve, `fill: "none"` so a re-target never pulls it back), and only
+  while that row is live — a settled row takes its height as it is. **The group is deliberately not
+  a client of it**: `StepListClip` already animates the box around its rows, and gliding the group
+  as well played one movement twice, off two clocks, which read as lag. `heightBusy` is the same
+  rule inside the hook — a row whose own descendant (a fold, a list clip, a thought's fold) is
+  animating a height skips its glide rather than doubling it. `offsetHeight` is the animated value
+  while an animation runs, so a mid-glide frame only re-baselines; otherwise the hook would chase
+  its own tail. Bounded both ways: past `GROW_MAX_STEP` in one frame it is a hitch (a font, a
+  measurer, a tab returning) and past `GROW_MAX_TOTAL` it is a fold opening or a replay landing,
+  and both are taken as they are. It is wired at the three row lists — the thread's `Entrance`, a
+  group's rows and a worker's rail (`GrowingRow`) — and **`arrivesIn`/`arrivalClass` say which
+  rows are steps that land with the newest-row wash**, so all three transcripts agree.
 - **A step arrives as its mark, then the line that grows out of it** (`harness-mark-in`,
   `harness-wipe-in`, `:dir()`-aware), takes its result with one beat of the mark
   (`pulse`), and a fold wears the mark's tint where it is the mark, on a longer clock
-  (`DISCLOSE_OPEN` 380 ms, `DISCLOSE_EXIT` 280 ms, `RAIL_OPEN` 400 ms).
+  (`DISCLOSE_OPEN` 340 ms, `DISCLOSE_EXIT` 260 ms, `LIST_OPEN` 400 ms).
 - **The same row somewhere else travels there** (`leavePlace`/`takePlace`, keyed by
   `persistKey`): regrouping remounts rows (a lone call joining a run, a batch getting its
   frame, a view option re-laying the transcript out), and a row that mounts within 400 ms
   of leaving starts from where it stood, with its entrances taken back (`data-rejoined`).
-- **A group's chips are its steps, and a chip is the row's own mark** (`thread-items/run-chips.tsx`).
-  Folded, a group wears one chip per step in the order they ran (the prototypes' `h.chips`), not a
-  stack of the distinct tools' icons: a legend cannot open into anything. `useToolMark` picks the
-  glyph and tint once for a call, and both the chip and `StepRow`'s mark draw it as the same 20px
-  tile with a 6px corner, so `useMarkMorph` only has to move it: on open each row's mark starts where
-  its chip stood (`data-mark-chip` / `data-step-mark`, read in the render that flips the fold) and
-  travels home on a WAAPI transform; on fold the chips fly up from the rows. In place, no ghost, no
-  copy, no per-frame measuring. The rail is clipped with `clip-path: inset(-56px -8px 0 -8px)` while
-  it animates rather than `overflow: hidden`, so a mark can fly in over its top edge. A chip that
-  joins a folded group later pops in (`harness-mark-in`); an open group wears one `GroupMark`. The
-  rail no longer folds into the header's mark, and a script's ribbon is gone (its chips are the same
-  sequence); a batch's lanes moved inside the rail's clip.
+- **A group's ribbon is its steps, and each glyph in it is the row's own** (`thread-items/run-chips.tsx`).
+  Folded, a group's header wears one bare glyph per step in the order they ran (`StepRibbon`, eight
+  on a wide panel, four on a narrow one, then a count), after its title. `useToolMark` picks the
+  glyph and colour once for a call, and the ribbon and `StepRow` draw it in the same 14px box
+  (`GLYPH`), so `useMarkMorph` only has to move it: on open each row's glyph starts where it stood
+  in the ribbon (`data-mark-chip` / `data-step-mark`, read in the render that flips the fold) and
+  travels home on a WAAPI transform; on fold they fly back up. Nothing is scaled or crossfaded —
+  the tinted 20px tile the two ends used to share is gone. A ribbon glyph carries both names, so
+  an outer group opening lands its glyphs on the ribbons of the folded groups inside it. In place,
+  no ghost, no copy, no per-frame measuring. The list is clipped with `clip-path: inset(-56px 0 0 0)`
+  while it animates rather than `overflow: hidden`, so a glyph can fly in over its top edge — the
+  same clip `StepRow`'s flush detail takes while a nested group's rows are uncovered. **A nested
+  group flies the same way**: it expands in place through `StepRow`'s disclosure rather than the
+  clipped list, so its open state is hoisted into `ToolRun` (`open`/`onOpenChange`) and the ribbon
+  is hidden while it is open — both ends of the fold flip in one render, and the constant
+  `drill` no longer pins `useMarkMorph` folded. A
+  glyph that joins a folded group later pops in (`harness-mark-in`). **Two rules the fold depends
+  on**: the marks it hides are the ones *leaving* with the list, never the arrivals — the header's
+  own ribbon glyphs answer to `data-step-mark` too and come first in the document, so hiding
+  "every mark named for a step that flew" hid the glyphs that had just landed, for good — and what
+  hides them is cancelled at the next flip, since a group reopened mid-fold keeps the same rows.
+  A ribbon glyph carries no `step-glyph` transition, and rows uncovered with their list wear
+  `data-revived` (no pop, wipe or grow), so nothing fades in under a flight.
 - **A workflow run is a capsule whose closed face is its shape** (the prototypes' `.cap-run`;
   `RunRow` in `workflow-run.tsx`). Always a card across the column (`.run-cap[data-run]`,
   `data-wide` set for good): one line holding the mark, name, state badge, `RunSegs` — a segment a
@@ -979,21 +1043,22 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   line at every width, folded until asked) anchored to the foot of a slot one line tall, so
   opening it grows upward as a floating card capped at `min(60dvh, 30rem)` and
   `--composer-dock-h` reserves only the line.
-- **A worker is a capsule: a pill that grows into a card holding its brief and its report**
-  (`SubagentStep`, `.run-cap[data-worker]`). The same box and `useCapsuleMorph` as a group. The
-  head is a `div` with the toggle button inside it (`data-cap-title`: mark and name), because the
-  ask chip, the token popover and Stop are controls of their own and a button may not hold one; a
-  click anywhere on the line that is not one of those toggles it. Folded and at work the line says
-  what it is on this second (`currentActivity`); otherwise who it is and what it did. `data-wide`
-  is open **or peeking** — the peek (`subagentPeek`) hangs the last few steps under the head
-  without opening the capsule. Its open state is `useStepOpen` (extracted from `StepRow`, same
-  keys, same latch), its mark keeps `data-step-mark={group.id}`, and `variant="body"` is
-  unchanged. `useCapsuleMorph` skips an end that is not drawn (`display: none` on a narrow panel).
+- **A worker is a group of the outline holding its brief and its report** (`SubagentStep`,
+  `.step-group[data-worker]`). The head is a `div` with the toggle button inside it (glyph and
+  name), because the ask chip, the token popover and Stop are controls of their own and a button
+  may not hold one; a click anywhere on the line that is not one of those toggles it, and the
+  chevron stands in for the glyph on hover and while open, as on a step. Folded and at work the
+  line says what it is on this second (`currentActivity`); otherwise who it is and what it did.
+  Its body (`.step-body`) stands in by the indent: the peek (`subagentPeek`) puts the last few
+  steps there without opening it, and open it holds the brief, the list (`SubagentTranscript`,
+  `.steps[data-flush]`) and the report. Its open state is `useStepOpen` (extracted from `StepRow`,
+  same keys, same latch), its glyph keeps `data-step-mark={group.id}`, and `variant="body"` is
+  unchanged.
 - **A long rail mounts in pieces** (`useRailFill` in `thread-items/rows.tsx`). A full
   `SubagentTranscript` (a worker's open body, never its peek) mounts its first 24 rows with the open
   and the rest after the open has played (420ms), 24 rows a frame, each a `startTransition`. Filled
-  rows wear `data-revived` on the rail step, so their entrances and rail draw stay off; a row that
-  arrives live afterwards enters as usual, and the working line waits for the rail's real foot.
+  rows wear `data-revived`, so their entrances stay off; a row that
+  arrives live afterwards enters as usual, and the working line waits for the list's real foot.
   Measured on a 307-row, 7,562-node worker: first frame of the open 252ms (was ~1.6–1.8s), no long
   frame under the height animation, fill frames 50–99ms, whole rail in about 4s. Until it is whole,
   find-in-page and copy see only the rows mounted so far.
@@ -1010,30 +1075,18 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   calm and stacking are the capsule's own attributes. Measured the same way: about 1ms each, and a
   large worker's fold paints its first frame in under 100ms instead of 413–495ms. A new `group-has-*/thread`
   or `[data-morph-scope]:has(…)` brings it straight back; measure with a long row open.
-- **A call is a capsule too.** An expandable `StepRow` that is open is a card: `.step-ground`, an
-  empty element on the row's own 4px bleed, mounted only while the row is open or closing
-  (`framed`), tinted live or failed. `leavePlace`/`takePlace` read no rects: a row leaving runs
-  inside the commit that removes it, and a measurement there was a forced layout per row.
-- **Every dock panel opens out of what asked for it and folds back into it, and there is one
-  implementation of that gesture.** `components/workspace/panel-morph.tsx` owns the shared half —
-  `PanelLanding` (wraps a panel's box as `data-panel-box`, lands `panelFlight(id)` = `ind-<id>`; a
-  dock's ground panel passes `ground` and lands nothing) and `panelKey` (the one element a panel
-  opens out of when nothing nearer did, `data-panel-key`) — and each dock supplies only its own
-  doors. **The thread dock** (`workspace/thread-dock.tsx`): `PanelLanding` wraps every non-transcript
-  panel, the dock's `add` takes off from the `+` (`data-panel-key`) unless a reading already did
-  (`pending`), and `closePanel` folds any panel into its reading where one is drawn, else the `+`.
-  **The signals builder** (`signals/mawared/BuilderDock.tsx`): its canvas is the ground and the
-  builder is a `data-morph-scope` of its own with a `data-morph-layer`, its canvas island is the
-  `data-panel-key`, and a panel opens out of the header button that asked for it (the `open` handle
-  takes the pressed element) or the canvas key, then folds back into the same button through one
-  `close` door — shared by the header's toggle and the strip tab's own ✕. **The Source Control dock**
-  (`workspace/scm/scm-dock.tsx`): its grid is a `data-morph-scope` with its own `data-morph-layer`,
-  its panes are wrapped in `PanelLanding`, and the Panes menu's top-right key is the
-  `data-panel-key`; the Panes menu's toggle takes off from that key and folds back into it, and the
-  strip tab's ✕ reaches the same `close` door through a context (the tabs are dockview's, drawn
-  outside the component). Takeoff is only on the doors: the first layout, a restore and the narrow
-  stack call the plain `open` and draw in place. Locations' edge-group rail is not a card and does
-  not fly. The card is `flyCard` in every dock, never a copy.
+- **An open step is its line over what it produced, not a card.** The detail's height animates
+  under the title and the title takes the foreground colour; there is no `.step-ground` frame.
+  `leavePlace`/`takePlace` read no rects: a row leaving runs inside the commit that removes it,
+  and a measurement there was a forced layout per row.
+- **A dock panel is drawn in place, and every dock draws it the same way.** The thread dock
+  (`workspace/thread-dock.tsx`), the signals builder (`signals/mawared/BuilderDock.tsx`) and
+  the Source Control dock (`workspace/scm/scm-dock.tsx`) each wrap a panel in
+  `PanelContainer` and nothing else — no landing box, no key, no takeoff and no fold door.
+  `closePanel`/`close` call `api.removePanel`/`api.close` directly; opening is `place`/`open`
+  and draws where the dock puts it. A dock wears no `data-morph-scope`/`data-morph-layer`
+  of its own — those existed only to draw a panel's flight — so the one scope left on a
+  thread is the transcript's (`thread-view.tsx`), which is where its words and rows fly.
 - **The turn rail's tick grows into a pill, and a jump is a short glide at any distance**
   (`thread-rail.tsx`). Hover or keyboard focus (`:focus-visible`) grows one `.turn-pill` out of the
   tick — its `max-width` from the tick's length to the room the panel has — with the turn's number
@@ -1519,21 +1572,23 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   **Group `!` commands** folds a run of commands run back to back into one line (`ShellRun`,
   `groupShellRuns`). **Group tool calls** folds a stretch of consecutive *calls* into one
   expandable run (`ToolRunGroup`/`ToolGroup`, `groupToolRuns`).
-  **A thought rides inside the run it explains, from the moment it arrives.** Leading a run,
-  between two of its calls or after the last one, it is a `RunItem`, drawn in place
-  (`think -> read -> think -> read -> think` is one fold). A trailing one used to stand outside
-  until the next call proved it was "between two", so every thought of a live turn was drawn
-  twice: as a row under the group, then as a step inside it. Only a thought behind something that
-  is itself waiting (a note, a setting change) waits with it, so arrival order holds.
-  **The thought before the answer stands outside** (`answering`): thoughts after a stretch's last
-  call come back out when what follows them is the answer, so the reasoning behind the reply is not
-  folded behind "read 12 files". Whether prose is the answer is certain only afterwards (a call
-  after it makes it a note, the turn ending on it makes it the answer) and nothing on the wire says
-  which while it streams, so settled rows are read as they ended and `live` rows keep the thought
-  in its group while the prose at their end is note-sized (`NOTE_LIMIT`), moving it out once, when
-  the prose outgrows a note or the turn ends.
-  **A note rides inside too** (`groupNotes`, "Notes inside groups", on): prose between two calls
-  of one stretch is narration, and as a break it cut one stretch into a group per sentence. It
+  **A thought rides inside the run it explains only when it is drawn as a step** (`thoughtStep`,
+  on). Then leading a run, between two of its calls or after the last one, it is a `RunItem`,
+  drawn in place (`think -> read -> think -> read -> think` is one fold). A trailing one used to
+  stand outside until the next call proved it was "between two", so every thought of a live turn
+  was drawn twice: as a row under the group, then as a step inside it. Only a thought behind
+  something that is itself waiting (a note, a setting change) waits with it, so arrival order
+  holds. **Drawn as a block** (`thoughtStep` off) **it joins no run** — a fold of step rows has no
+  room for a card, so the thought is a break and the group ends above it (`buildRows`'s
+  `groupThoughts`, which every transcript passes from the option).
+  **The thought before the answer stays in the group too.** It used to be taken back out
+  (`answering`) once the prose after it proved to be the answer, which left the final message with
+  a lone thinking row above it and moved that row out of the group the reader was watching. Every
+  thought of a stretch is its work wherever the stretch ends, so no row changes place because of
+  what came after it. A stretch with a single call still draws as plain rows.
+  **A note rides inside only when asked** (`groupNotes`, "Notes inside groups", off by default):
+  prose between two calls of one stretch is narration, and as a break it cut one stretch into a
+  group per sentence. It
   does wait for the call after it — prose nothing follows is the answer and is never folded — and
   it stands at the stretch's own level, between the same-kind runs and never inside one; the
   group's line says how many it holds. Prose before a stretch's first call is still a break.
@@ -1541,7 +1596,8 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   item rows are marked `[data-place]`, read once per change of `tailShape` (never per token) as
   `offsetTop` sums so a running entrance is not read as distance, and an id whose element changed
   is carried from where it stood on `translate`; main transcript only, off under calm or reduced
-  motion. A run is calls, thoughts, notes and the settings changed between them. What a
+  motion. A run is calls, step-drawn thoughts, asked-for notes and the settings changed between
+  them. What a
   group cannot be is a group of one call: that is still a step, not a fold.
   The counting line is the
   calls': it says what the group did, not what was on screen.
@@ -1646,14 +1702,16 @@ landed. Every rule here is gated on `useIsMobile()` (the device), never a panel'
 - **There is no bottom navigation bar.** The header's sidebar trigger opens the thread
   drawer on a phone, and is shown on every device. Bottom-anchored shell surfaces use
   `--safe-bottom` for the home-indicator inset; no navigation element claims that space.
-- **A sideways swipe on the tab strip walks the group's tabs** (`useTabSwipe`,
-  `dock-surface.tsx`) — left is next, right previous, wrapping, through the same
-  `cycleTab` the chords call. Only the strip: on the transcript a sideways drag is a text
-  selection or a code block's horizontal scroll. Native touch pointer events on the
-  document (dockview makes and unmakes strips, and a nested group has its own), a 10px
-  axis lock that lets a mostly-vertical touch go for good, a 56px commit, and
-  `touch-action: pan-y` on the narrow strip so the browser hands over the horizontal half.
-  A **downward** drag on the same strip is the tab overview (`workspace/tab-overview.tsx`,
+- **The strip's one swipe is a downward drag for the tab overview** (`useTabSwipe`,
+  `dock-surface.tsx`). **There is no sideways swipe to change tabs** — not on the strip and not
+  on a thread: it dragged the live panel and its neighbour across the screen on every touchmove, and
+  a transcript laid out twice per frame is what the gesture cost. Walking the tabs is `cycleTab` from
+  the chords (`nextTab`/`prevTab`), the palette rows and the overview's own list — one render, no
+  drag. Native touch pointer events on the document (dockview makes and unmakes strips, and a nested
+  group has its own), a 10px axis lock that lets a sideways or mostly-horizontal touch go for good,
+  and `touch-action: none` on the narrow strip so the browser hands the touch over instead of
+  scrolling it.
+  The **downward** drag on that strip is the tab overview (`workspace/tab-overview.tsx`,
   state in `lib/workspace/tab-overview.ts`): it follows the finger and is decided on release
   (35% of 220px, or a flick). **It is a morph of the tab, not a reveal**: the box grows from
   the tab's own pill (`originOf` measures `activeTabOf(strip)`, not the strip) to the whole
@@ -1671,9 +1729,9 @@ landed. Every rule here is gated on `useIsMobile()` (the device), never a panel'
 - **Pull-to-refresh is the app's own and reloads nothing.** The browser's is off
   (`overscroll-behavior: none` on html/body — Android reloaded the app under a running
   turn). `hooks/use-pull-to-refresh.ts` is the gesture, iOS-shaped (UIScrollView's rubber
-  band; one state machine, idle → tracking → pulling → refreshing; 88px *arms* it with a
-  haptic tick and the refresh fires on release, so a pull can be taken back and never fires
-  twice; a 60px rest while it runs, shown for at least 500ms; `touchcancel` is never a
+  band; one state machine, idle → tracking → pulling → refreshing; an 88px *gap arms* it with
+  a haptic tick and the refresh fires on release, so a pull can be taken back and never fires
+  twice; a 60px gap held while it runs, shown for at least 500ms; `touchcancel` is never a
   release, and the phone's tab strip is excluded because its drag-down is the tab overview);
   `components/pull-to-refresh.tsx` is its face, generic over `onRefresh`, `scope`, finger
   count and `indicator` (the logo drawing itself by default, `ActivityIndicator`, or any
@@ -1682,7 +1740,14 @@ landed. Every rule here is gated on `useIsMobile()` (the device), never a panel'
   every query of the server), and the transcript's **two-finger** pull, which needs no top
   because a long thread has none (`actions.refreshThread`, a reattach *as it is*, never a
   respawn). Two fingers claim the move only while it is still a drag down; a pinch or a pan
-  the browser has already taken is left to it. **The indicator is placed in viewport px
+  the browser has already taken is left to it. **Every distance the gesture talks about is the
+  gap the reader can see, so the chrome the box's own top hides is subtracted at the one place
+  it is measured** (`frame.hidden`): the box travels `hidden + gap`, which is what made a
+  transcript — whose top 40px sit under the header — open 40px less than asked and settle with
+  the logo on its first line. **The gap is the indicator's clip**, not just its position: it
+  is a window exactly as tall as the paper the pull has vacated, with the mark at its bottom
+  edge, so the mark is uncovered by the pull rather than painted over the header band or the
+  content behind it. **The indicator is placed in viewport px
   from the box's visible top** — `--dock-content-overlap` below the header's tab band and
   never above the safe-area inset — and portalled to the body, because in the edge-to-edge
   PWA a scroller's own top is behind the status bar. Opt a surface out with

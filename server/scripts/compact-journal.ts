@@ -32,7 +32,7 @@ const { values } = parseArgs({
 
 class DryRun extends Error {}
 
-interface Totals { turns: number; runs: number; removed: number; bytesBefore: number; bytesAfter: number }
+interface Totals { turns: number; runs: number; removed: number; stripped: number; bytesBefore: number; bytesAfter: number }
 
 async function threadBytes(sessionId: string): Promise<{ rows: number; bytes: number }> {
   const result = await db.execute<{ rows: string; bytes: string | null }>(sql`
@@ -57,7 +57,7 @@ async function closedTurns(sessionId: string): Promise<{ turnId: string; seq: nu
     and the size it would have had is measured inside it before the rollback. */
 async function compactThread(sessionId: string, apply: boolean): Promise<Totals> {
   const before = await threadBytes(sessionId);
-  const totals: Totals = { turns: 0, runs: 0, removed: 0, bytesBefore: before.bytes, bytesAfter: before.bytes };
+  const totals: Totals = { turns: 0, runs: 0, removed: 0, stripped: 0, bytesBefore: before.bytes, bytesAfter: before.bytes };
   const turns = await closedTurns(sessionId);
   if (apply) {
     const journal = new SessionJournal(db);
@@ -67,6 +67,7 @@ async function compactThread(sessionId: string, apply: boolean): Promise<Totals>
       totals.turns += 1;
       totals.runs += result.runs;
       totals.removed += result.removed;
+      totals.stripped += result.stripped;
     }
     totals.bytesAfter = (await threadBytes(sessionId)).bytes;
     return totals;
@@ -83,6 +84,7 @@ async function compactThread(sessionId: string, apply: boolean): Promise<Totals>
         totals.turns += 1;
         totals.runs += result.runs;
         totals.removed += result.removed;
+        totals.stripped += result.stripped;
       }
       const after = await tx.execute<{ bytes: string | null }>(sql`
         select sum(pg_column_size(payload)) as bytes from session_events where session_id = ${sessionId}
@@ -107,16 +109,16 @@ const ids = values.session
     `)).rows.map((row) => row.id);
 
 console.log(`${values.apply ? "APPLY" : "dry run"}: ${ids.length} thread(s)`);
-const sum: Totals = { turns: 0, runs: 0, removed: 0, bytesBefore: 0, bytesAfter: 0 };
+const sum: Totals = { turns: 0, runs: 0, removed: 0, stripped: 0, bytesBefore: 0, bytesAfter: 0 };
 let failed = 0;
 for (const [i, id] of ids.entries()) {
   const started = Date.now();
   try {
     const t = await compactThread(id, values.apply);
     for (const key of Object.keys(sum) as (keyof Totals)[]) sum[key] += t[key];
-    if (t.removed > 0 || ids.length === 1) {
+    if (t.removed > 0 || t.stripped > 0 || ids.length === 1) {
       console.log(
-        `[${i + 1}/${ids.length}] ${id.slice(0, 8)} turns=${t.turns} runs=${t.runs} rows-${t.removed} ` +
+        `[${i + 1}/${ids.length}] ${id.slice(0, 8)} turns=${t.turns} runs=${t.runs} rows-${t.removed} stripped=${t.stripped} ` +
           `${mb(t.bytesBefore)} -> ${mb(t.bytesAfter)} (${Date.now() - started}ms)`,
       );
     }
@@ -127,7 +129,7 @@ for (const [i, id] of ids.entries()) {
 }
 console.log(
   `\n${values.apply ? "compacted" : "would compact"} ${sum.turns} turns, ${sum.runs} runs: ` +
-    `${sum.removed} rows removed, payload ${mb(sum.bytesBefore)} -> ${mb(sum.bytesAfter)}` +
+    `${sum.removed} rows removed, ${sum.stripped} tool bodies stripped, payload ${mb(sum.bytesBefore)} -> ${mb(sum.bytesAfter)}` +
     (failed ? `, ${failed} thread(s) failed` : ""),
 );
 if (values.apply && values.vacuum) {

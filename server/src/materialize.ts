@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { commands as commandLibrary, skills as skillLibrary, type CommandDef } from "./library.js";
+import { MANAGED_MARKER, commands as commandLibrary, renderSkillMd, skills as skillLibrary, type CommandDef } from "./library.js";
 import type { LinkSet } from "./db/links.js";
 import type { WorkspaceLayout } from "./db/schema.js";
 
@@ -48,13 +48,20 @@ export function ensureProjectDir(cwd: string): void {
   if (!existsSync(cwd)) throw new Error(`the project's directory no longer exists: ${cwd}`);
 }
 
-export function materializeWorkspace(
+/**
+ * Both halves read the library, so this is async — and awaited by both callers.
+ * It briefly was not: the projection itself was fire-and-forget, so a spawn
+ * could start the agent before its skills were on disk. That was harmless
+ * while the write was synchronous and became a race the moment the rows moved
+ * to Postgres.
+ */
+export async function materializeWorkspace(
   cwd: string,
   layout: WorkspaceLayout,
   links: Pick<LinkSet, "skillIds">,
-): void {
-  if (layout.skills) materializeSkills(join(cwd, layout.dir, layout.skills), links.skillIds);
-  if (layout.commands) materializeCommands(join(cwd, layout.dir, layout.commands), layout);
+): Promise<void> {
+  if (layout.skills) await materializeSkills(join(cwd, layout.dir, layout.skills), links.skillIds);
+  if (layout.commands) await materializeCommands(join(cwd, layout.dir, layout.commands), layout);
 }
 
 /* ── The model allowlist ──
@@ -145,8 +152,39 @@ export function sweepSubagentRoles(cwd: string, layout: WorkspaceLayout): void {
    like the commands sweep and its marker below — only links this harness wrote
    are ours to delete. A manifest in the directory records their names; links
    whose targets resolve into the library's known skill paths are also
-   recognized, which covers directories written before the manifest existed. */
+   recognized, which covers directories written before the manifest existed.
+
+   A *managed* skill is a real directory here rather than a symlink (its source
+   is `data/skills/<id>`, which would work too, but a copy is what lets a
+   runtime read it even when the data directory is elsewhere). Its files carry
+   MANAGED_MARKER in SKILL.md, so the same sweep rule covers it: ours is what
+   the marker says is ours, and a directory a person made with the same name is
+   theirs and is left exactly as it is. */
 const SKILLS_MANIFEST = ".daedalus-managed.json";
+
+/** Does this directory hold a skill the harness wrote? Read SKILL.md, which is
+    the file every skill has, and look for the same marker commands use. */
+function isManagedSkillDir(dir: string): boolean {
+  try {
+    return readFileSync(join(dir, "SKILL.md"), "utf8").includes(MANAGED_MARKER);
+  } catch {
+    return false;
+  }
+}
+
+/** Write one managed skill's files under `skillsDir`. The row is the record, so
+    the directory is replaced wholesale: a file the row no longer lists was
+    deleted in the editor, and a stale one is a skill that does not match what
+    the panel says it does. */
+function writeManagedSkill(skillsDir: string, dirName: string, files: { path: string; content: string }[]): void {
+  const dir = join(skillsDir, dirName);
+  rmSync(dir, { recursive: true, force: true });
+  for (const file of files) {
+    const target = join(dir, file.path);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, file.content);
+  }
+}
 
 function readManifest(path: string): string[] {
   try {
@@ -157,39 +195,68 @@ function readManifest(path: string): string[] {
   }
 }
 
+/* `dirName` is what the skill is called on disk. It is the row's name for both
+ * kinds, but a managed row derives it rather than storing it, because its
+ * `path` is null by definition — and it must be stable, so a name that is not
+ * a safe directory name falls back to the id. */
+export function skillDirName(skill: { id: string; name: string; path: string | null; source: "external" | "managed" }): string {
+  if (skill.source === "external") return basename(resolve(skill.path ?? ""));
+  const slug = skill.name.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "");
+  return slug || skill.id;
+}
+
 async function materializeSkills(skillsDir: string, skillIds: string[]): Promise<void> {
   const all = await skillLibrary.list();
-  const paths = all.filter((s) => skillIds.includes(s.id)).map((s) => s.path);
+  const linked = all.filter((s) => skillIds.includes(s.id));
   mkdirSync(skillsDir, { recursive: true });
   const manifestPath = join(skillsDir, SKILLS_MANIFEST);
   const managed = new Set(readManifest(manifestPath));
-  const known = new Set(all.map((s) => resolve(s.path)));
-  // Remove stale daedalus-managed symlinks — and only those: a symlink the
-  // user made by hand is not in the manifest and points outside the library.
+  const known = new Set(all.filter((s) => s.source === "external" && s.path).map((s) => resolve(s.path!)));
+  // Remove stale entries — and only ours: a file or symlink the user made by
+  // hand is neither in the manifest nor a dir carrying the marker.
   for (const entry of readdirSync(skillsDir)) {
     if (entry === SKILLS_MANIFEST) continue;
     const path = join(skillsDir, entry);
-    let target = "";
-    try {
-      if (!lstatSync(path).isSymbolicLink()) continue;
-      const raw = readlinkSync(path);
-      target = isAbsolute(raw) ? resolve(raw) : resolve(dirname(path), raw);
-    } catch {
-      continue; // unreadable entry — not ours to touch
+    let isOurs = managed.has(entry);
+    if (!isOurs) {
+      try {
+        if (lstatSync(path).isSymbolicLink()) {
+          const raw = readlinkSync(path);
+          isOurs = known.has(isAbsolute(raw) ? resolve(raw) : resolve(dirname(path), raw));
+        } else if (lstatSync(path).isDirectory()) {
+          isOurs = isManagedSkillDir(path);
+        }
+      } catch {
+        continue; // unreadable entry — not ours to touch
+      }
     }
-    if (managed.has(entry) || known.has(target)) rmSync(path);
+    if (isOurs) rmSync(path, { recursive: true, force: true });
   }
   const written: string[] = [];
-  for (const skillPath of paths) {
-    const target = resolve(skillPath);
-    if (!existsSync(target)) continue;
-    const link = join(skillsDir, basename(target));
+  for (const skill of linked) {
+    const dirName = skillDirName(skill);
+    const link = join(skillsDir, dirName);
     // Anything still holding this name survived the sweep, so it is the
     // user's — their entry wins, and it must not be claimed in the manifest.
     if (existsSync(link)) continue;
+    if (skill.source === "managed") {
+      // From the row, not from data/: the copy under data/ exists for the
+      // editor and for a project that has no cwd, and reading the row keeps
+      // one source of truth.
+      const full = await skillLibrary.full(skill.id);
+      if (!full?.content) continue;
+      writeManagedSkill(skillsDir, dirName, [
+        { path: "SKILL.md", content: renderSkillMd({ ...full, content: full.content, marker: MANAGED_MARKER }) },
+        ...(full.files ?? []),
+      ]);
+      written.push(dirName);
+      continue;
+    }
+    const target = resolve(skill.path!);
+    if (!existsSync(target)) continue;
     try {
       symlinkSync(target, link);
-      written.push(basename(target));
+      written.push(dirName);
     } catch {
       // e.g. a hand-made dangling symlink with this name — not ours, leave it
     }
@@ -201,9 +268,8 @@ async function materializeSkills(skillsDir: string, skillIds: string[]): Promise
 /* Command bodies live in the database, not on disk, so these are written files
    rather than symlinks — and the marker is what keeps the cleanup honest: the
    directory is shared with commands the user made by hand, and only files
-   carrying it are ours to delete. */
-const MANAGED_MARKER = "<!-- managed by daedalus-harness; edits are overwritten at spawn -->";
-
+   carrying it are ours to delete. It is `library.ts`'s, because a projected
+   skill carries the same one. */
 /* `description` is the one frontmatter key every runtime that reads commands
    out of a directory agrees on. The argument hint is not: Claude Code names it
    `argument-hint`, OpenCode's command frontmatter has no such field, so the

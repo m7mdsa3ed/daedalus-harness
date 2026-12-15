@@ -60,29 +60,34 @@ export function PullToRefresh({
   })
   const { frame, offset, refreshing, settling } = view
   if (!frame) return null
-  /* Centred in the gap the pull has opened, until the gap is as tall as the
-     control; past that it stays put and the box goes on without it. */
-  const centre = Math.min(offset, PULL_REST) / 2
+  /* **The gap is the clip.** The box is a window exactly as tall as the paper
+     the pull has vacated, and the mark sits at its bottom edge, so it is
+     *uncovered* by the gap rather than drawn over whatever is there: at a 10px
+     pull the mark is still almost entirely above the header's edge, at a 24px
+     one it has cleared it. Placing it centred in the gap instead put a full
+     24px mark over the header's translucent band at the start of every pull,
+     and — because the rest gap was measured in raw translate px, 40px of which
+     the header hides — over the first line of the transcript once it settled.
+     Past the rest height the box goes on and the mark stays put. */
+  const reveal = Math.min(offset, PULL_REST)
 
   return createPortal(
     <div
       role={refreshing ? "status" : undefined}
       aria-label={refreshing ? label : undefined}
       aria-hidden={!refreshing}
-      className="pointer-events-none fixed z-50 flex justify-center"
-      style={{ top: frame.top, left: frame.left, width: frame.width }}
+      className="pointer-events-none fixed z-50 flex items-end justify-center overflow-hidden"
+      style={{
+        top: frame.top,
+        left: frame.left,
+        width: frame.width,
+        height: reveal,
+        transition: settling ? `height ${PULL_SETTLE_MS}ms cubic-bezier(0.25, 1, 0.5, 1)` : undefined,
+      }}
     >
       <div
-        className="flex items-center justify-center"
-        style={{
-          width: SIZE,
-          height: SIZE,
-          transform: `translateY(${centre - SIZE / 2}px)`,
-          opacity: offset > 0 || refreshing ? 1 : 0,
-          transition: settling
-            ? `transform ${PULL_SETTLE_MS}ms cubic-bezier(0.25, 1, 0.5, 1), opacity ${PULL_SETTLE_MS}ms`
-            : undefined,
-        }}
+        className="flex shrink-0 items-center justify-center"
+        style={{ width: SIZE, height: SIZE, opacity: offset > 0 || refreshing ? 1 : 0 }}
       >
         {indicator(view)}
       </div>

@@ -219,13 +219,26 @@ export function startKeyboardInset(): () => void {
      it unconditionally sat the composer under the keyboard.
      ponytail: keyed on computed overflow-y; a box that scrolls itself on purpose
      must be `auto`/`scroll` (hide the bar with `no-scrollbar`), never `hidden`. */
+  /* Whether a box is one that is never meant to scroll, read once per box.
+     Reading `scrollTop` first forced a layout on every scroll event of every
+     scroller in the app — the transcript's, many times a frame while a turn
+     streams — for an answer that only matters on a `hidden`/`clip` box. */
+  const pinned = new WeakMap<Element, boolean>()
+  const isPinned = (el: Element) => {
+    let hidden = pinned.get(el)
+    if (hidden === undefined) {
+      const { overflowY } = getComputedStyle(el)
+      hidden = overflowY === "hidden" || overflowY === "clip"
+      pinned.set(el, hidden)
+    }
+    return hidden
+  }
   const unscroll = (event: Event) => {
     const target = event.target
     if (target === document) {
       if (window.scrollX || window.scrollY) scrolled.add(document)
-    } else if (target instanceof Element && target.scrollTop !== 0) {
-      const { overflowY } = getComputedStyle(target)
-      if (overflowY === "hidden" || overflowY === "clip") scrolled.add(target)
+    } else if (target instanceof Element && isPinned(target) && target.scrollTop !== 0) {
+      scrolled.add(target)
     }
     if (scrolled.size) schedule()
   }

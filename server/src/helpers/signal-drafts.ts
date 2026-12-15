@@ -28,7 +28,7 @@ export const simulationScenario: HelperDef<{ text: string }> = {
   system: [
     "You write one test scenario for simulating an automation (a graph of steps). The simulator runs it on a fake clock; every outside effect returns dummy data unless overridden per step.",
     'Answer with: name (a few words naming the case), description (one sentence: what the case checks), inputJson (a JSON object the run starts with, read by steps as input.*), overridesJson (a JSON object keyed by step id, each { "results": [...] } returned in order with the last repeating, or { "error": "..." } to fail the step; {} for none).',
-    "Override only steps with a simulate kind: tool -> the tool's result, http -> { status, body }, ai -> the step's output object, reply -> the agent's reply text or { text, object }, classify -> answers by question id. Pick values that drive the run down a meaningful path, and a case different from the existing ones.",
+    "Override only steps with a simulate kind: tool -> the tool's result, http -> { status, body }, ai -> the step's output object, reply -> the agent's reply text or { text, object }, classify -> answers by question id, event -> the payloads a Wait for event step resumes with (one per wait, in order; when they run out the wait times out), person -> an Ask step's outcome (\"approve\") or { outcome, values }. Pick values that drive the run down a meaningful path, and a case different from the existing ones.",
   ].join("\n"),
   prompt: (i) => i.text,
   /* The input and overrides travel as JSON text: free-form objects are what structured output handles worst across providers. */

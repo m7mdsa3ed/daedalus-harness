@@ -39,9 +39,15 @@ const PINCH = 24
 /** UIScrollView's rubber-band constant: the overscroll drawn for a finger
     travel `x` over a box `d` tall is `(1 - 1 / (x * C / d + 1)) * d`. */
 const RUBBER_BAND = 0.55
-/** Drawn distance at which the pull is armed. */
+/* The two distances below are **gaps the reader can see**, not translate px:
+   the box travels its own hidden top (frame.hidden) and then this much, so a
+   panel under the floating header opens exactly what is asked for instead of
+   40px less. Their values are unchanged, because the finger travel to reach one
+   is the rubber band's and not this number's — keeping the values keeps the
+   effort a thumb spends exactly where it was and only makes the gap honest. */
+/** Gap at which the pull is armed. */
 export const PULL_TRIGGER = 88
-/** How far the box stays pulled open while refreshing. */
+/** The gap the box stays pulled open by while refreshing. */
 export const PULL_REST = 60
 /** The settle back to rest or to closed. */
 export const PULL_SETTLE_MS = 350
@@ -132,22 +138,31 @@ function scrollerAtTop(target: Element): HTMLElement | null | undefined {
    measured overlap the panel already publishes (`--dock-content-overlap`,
    lib/workspace/panel-overlap.ts — inherited down to every scroller in the
    panel), and never above the safe-area inset; sideways, a landscape notch
-   narrows the column. With no box at all, the header's bottom edge. */
-function frameFor(node: HTMLElement | null): PullFrame {
+   narrows the column. With no box at all, the header's bottom edge.
+
+   **The distance the pull opens is the *visible* one, so the chrome is
+   subtracted everywhere it is measured.** `hidden` is how much of the box's own
+   top the reader cannot see: a transcript's box starts at the panel's top and
+   the header and tab band cover its first 40px, so a 60px translate opened a
+   gap the eye read as 20px, and the indicator — placed from the visible top —
+   was drawn on the first line of the transcript at rest. The box therefore
+   travels `hidden + gap`, while `offset`, `progress`, the trigger and the rest
+   are all gaps. */
+function frameFor(node: HTMLElement | null): { frame: PullFrame; hidden: number } {
   const safe = safeAreaState()
   const right = window.innerWidth - safe.right
   if (!node) {
     const header = document.querySelector<HTMLElement>("[data-app-header]")
     const top = Math.max(header?.getBoundingClientRect().bottom ?? 0, safe.top)
-    return { top, left: safe.left, width: right - safe.left }
+    return { frame: { top, left: safe.left, width: right - safe.left }, hidden: 0 }
   }
   const rect = node.getBoundingClientRect()
   const overlap = parseFloat(getComputedStyle(node).getPropertyValue(CONTENT_OVERLAP)) || 0
   const left = Math.max(rect.left, safe.left)
+  const top = Math.max(rect.top + overlap, safe.top)
   return {
-    top: Math.max(rect.top + overlap, safe.top),
-    left,
-    width: Math.max(0, Math.min(rect.right, right) - left),
+    frame: { top, left, width: Math.max(0, Math.min(rect.right, right) - left) },
+    hidden: Math.max(0, top - rect.top),
   }
 }
 
@@ -191,7 +206,11 @@ export function usePullToRefresh({ onRefresh, onError, scope, fingers = 1, enabl
     let start: Point | null = null
     let startSpread = 0
     let armed = false
+    /** The gap the reader can see, px — what every distance here means. */
     let drawn = 0
+    /** How much of the moved box's own top the chrome covers; the box travels
+        `hidden + drawn` so the gap it opens is `drawn`. */
+    let hidden = 0
     let frame: PullFrame | null = null
     let moved: Moved | null = null
     /** A settled box whose styles are still to be handed back. */
@@ -213,8 +232,9 @@ export function usePullToRefresh({ onRefresh, onError, scope, fingers = 1, enabl
       drawn = next
       publish(animate)
       if (!moved) return
+      const travel = next > 0 ? hidden + next : 0
       moved.node.style.transition = animate ? SETTLE : "none"
-      moved.node.style.transform = next > 0 ? `translateY(${next}px)` : moved.transform
+      moved.node.style.transform = travel > 0 ? `translateY(${travel}px)` : moved.transform
     }
 
     const restore = (m: Moved) => {
@@ -298,7 +318,9 @@ export function usePullToRefresh({ onRefresh, onError, scope, fingers = 1, enabl
       phase = "tracking"
       start = centroid(event.touches)
       startSpread = spread(event.touches)
-      frame = frameFor(node)
+      const measured = frameFor(node)
+      frame = measured.frame
+      hidden = measured.hidden
       moved = node ? { node, transform: node.style.transform, transition: node.style.transition } : null
     }
 

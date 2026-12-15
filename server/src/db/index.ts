@@ -166,6 +166,25 @@ pg.types.setTypeParser(pg.types.builtins.INT8, (value) => Number(value));
 export const db = drizzle(pool, { schema });
 
 /*
+ * Which connection a query belongs to: the transaction a `db.transaction`
+ * callback is running in, or the pool outside one.
+ */
+const active = new AsyncLocalStorage<Tx>();
+
+/*
+ * `db.transaction` is the one place every transaction opens (the `transaction`
+ * helper below and the many callers that spell `db.transaction(async (tx) => …)`
+ * directly). Wrap it here so the async-local store is set for ALL of them, not
+ * only the helper's: a helper that reads through `conn()` (links.ts,
+ * sessions.ts) inside a direct `db.transaction` used to see the pool instead —
+ * a read-after-write inside the same transaction came back empty. The wrapped
+ * method keeps drizzle's own signature and config argument.
+ */
+const drizzleTransaction = db.transaction.bind(db);
+db.transaction = ((fn: Parameters<typeof db.transaction>[0], config?: Parameters<typeof db.transaction>[1]) =>
+  drizzleTransaction((tx) => active.run(tx as Tx, () => fn(tx as Tx)), config)) as typeof db.transaction;
+
+/*
  * Top-level await: the schema has to exist and the SQLite import has to have
  * run before any other module's first query, and there is no synchronous
  * constructor left to hang that on. Importing `db` is therefore importing a
@@ -194,13 +213,13 @@ export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * Threading a `tx` argument through every helper of boards.ts and
  * tasks-board.ts would say the same thing at the cost of touching every
  * signature between the transaction and the query. This says it once instead:
- * `transaction()` puts the handle in async-local storage for the duration of
- * the callback, and `conn()` is what a query is built on — the transaction
- * when there is one, the pool when there is not. The rule the codebase already
- * had ("every query goes through the `db` exported here") is unchanged; this
- * is only the answer to *which connection that is right now*.
+ * `transaction()` — and `db.transaction` itself, wrapped above — puts the
+ * handle in async-local storage for the duration of the callback, and `conn()`
+ * is what a query is built on: the transaction when there is one, the pool
+ * when there is not. The rule the codebase already had ("every query goes
+ * through the `db` exported here") is unchanged; this is only the answer to
+ * *which connection that is right now*.
  */
-const active = new AsyncLocalStorage<Tx>();
 
 /** The connection the caller's queries belong to. */
 export function conn(): Tx {
@@ -216,7 +235,10 @@ export function conn(): Tx {
  */
 export function transaction<T>(fn: () => Promise<T>): Promise<T> {
   if (active.getStore()) return fn();
-  return db.transaction((tx) => active.run(tx, fn));
+  /* `db.transaction` already sets the store for the callback (wrapped above),
+     so a nested `transaction()` is refused outright and a second call the
+     caller sees is the same promise. */
+  return db.transaction(() => fn());
 }
 
 /** Close the pool — for tests and for a clean shutdown. */
@@ -229,9 +251,9 @@ export async function closeDb(): Promise<void> {
  *
  * A database that has never been pushed to (a first install, every test run)
  * is given the whole schema here by running `drizzle-kit push` once. Existing
- * databases are left alone at boot. For a schema change, `pnpm db:push` first
- * captures a full `pg_dump` under `data/backups/`, then runs Drizzle's diff;
- * the server never pushes a new schema silently on boot.
+ * databases are left alone at boot. `pnpm db:push` runs plain `drizzle-kit
+ * push` and takes **no backup first** — run `pg_dump` yourself before a schema
+ * change. The server never pushes a new schema silently on boot.
  *
  * The full-text index over the journal is the one object push does not manage
  * (drizzle.config.ts hides it), so it is created here, idempotently, on every

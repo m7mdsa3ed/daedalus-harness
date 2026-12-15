@@ -4,6 +4,14 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@shadcn/react@0.3.1':
+    hash: 8fac323695b06e1a1eebd12f8744327b9111eda5e98b36e16269cb0be10f1863
+    path: patches/@shadcn__react@0.3.1.patch
+  prosemirror-view@1.42.3:
+    hash: 6cd4387a4aead63b2487539386d0cf935973190f9d6c9fda47fa6ea9a7eaa806
+    path: patches/prosemirror-view@1.42.3.patch
+
 importers:
 
   .:
@@ -89,7 +97,7 @@ importers:
         version: 0.2.0(@typescript-eslint/parser@8.70.1(eslint@10.11.0(jiti@2.7.0))(typescript@7.0.2))(eslint@10.11.0(jiti@2.7.0))
       '@shadcn/react':
         specifier: ^0.3.1
-        version: 0.3.1(@types/react@19.3.0)(react@19.3.0)
+        version: 0.3.1(patch_hash=8fac323695b06e1a1eebd12f8744327b9111eda5e98b36e16269cb0be10f1863)(@types/react@19.3.0)(react@19.3.0)
       '@tailwindcss/typography':
         specifier: ^0.5.20
         version: 0.5.20(tailwindcss@4.3.3)
@@ -9633,7 +9641,7 @@ snapshots:
       eslint: 10.11.0(jiti@2.7.0)
       oxc-parser: 0.148.0
 
-  '@shadcn/react@0.3.1(@types/react@19.3.0)(react@19.3.0)':
+  '@shadcn/react@0.3.1(patch_hash=8fac323695b06e1a1eebd12f8744327b9111eda5e98b36e16269cb0be10f1863)(@types/react@19.3.0)(react@19.3.0)':
     optionalDependencies:
       '@types/react': 19.3.0
       react: 19.3.0
@@ -9945,7 +9953,7 @@ snapshots:
       prosemirror-state: 1.4.4
       prosemirror-tables: 1.8.5
       prosemirror-transform: 1.12.0
-      prosemirror-view: 1.42.3
+      prosemirror-view: 1.42.3(patch_hash=6cd4387a4aead63b2487539386d0cf935973190f9d6c9fda47fa6ea9a7eaa806)
 
   '@tiptap/react@3.31.3(@floating-ui/dom@1.8.0)(@tiptap/core@3.31.3(@tiptap/pm@3.31.3))(@tiptap/pm@3.31.3)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)':
     dependencies:
@@ -13418,20 +13426,20 @@ snapshots:
     dependencies:
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.0
-      prosemirror-view: 1.42.3
+      prosemirror-view: 1.42.3(patch_hash=6cd4387a4aead63b2487539386d0cf935973190f9d6c9fda47fa6ea9a7eaa806)
 
   prosemirror-gapcursor@1.4.1:
     dependencies:
       prosemirror-keymap: 1.2.3
       prosemirror-model: 1.25.11
       prosemirror-state: 1.4.4
-      prosemirror-view: 1.42.3
+      prosemirror-view: 1.42.3(patch_hash=6cd4387a4aead63b2487539386d0cf935973190f9d6c9fda47fa6ea9a7eaa806)
 
   prosemirror-history@1.5.0:
     dependencies:
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.0
-      prosemirror-view: 1.42.3
+      prosemirror-view: 1.42.3(patch_hash=6cd4387a4aead63b2487539386d0cf935973190f9d6c9fda47fa6ea9a7eaa806)
       rope-sequence: 1.3.4
 
   prosemirror-inputrules@1.5.1:
@@ -13464,7 +13472,7 @@ snapshots:
     dependencies:
       prosemirror-model: 1.25.11
       prosemirror-transform: 1.12.0
-      prosemirror-view: 1.42.3
+      prosemirror-view: 1.42.3(patch_hash=6cd4387a4aead63b2487539386d0cf935973190f9d6c9fda47fa6ea9a7eaa806)
 
   prosemirror-tables@1.8.5:
     dependencies:
@@ -13472,13 +13480,13 @@ snapshots:
       prosemirror-model: 1.25.11
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.0
-      prosemirror-view: 1.42.3
+      prosemirror-view: 1.42.3(patch_hash=6cd4387a4aead63b2487539386d0cf935973190f9d6c9fda47fa6ea9a7eaa806)
 
   prosemirror-transform@1.12.0:
     dependencies:
       prosemirror-model: 1.25.11
 
-  prosemirror-view@1.42.3:
+  prosemirror-view@1.42.3(patch_hash=6cd4387a4aead63b2487539386d0cf935973190f9d6c9fda47fa6ea9a7eaa806):
     dependencies:
       prosemirror-model: 1.25.11
       prosemirror-state: 1.4.4

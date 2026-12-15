@@ -161,6 +161,7 @@ const askNode: NodeTypeSpec = {
     "Hand an approval or a form to a person (Signals > Asks, plus a notification) and wait for the answer, however long it takes unless a timeout is set. Ports: one per outcome (approve / reject, or submit for a form) and timeout. Output: { outcome, values, by }.",
   ports: (config) => [...outcomesOf(config).map((o) => ({ id: o, label: o })), { id: "timeout", label: "timeout" }],
   optionalPorts: ["timeout"],
+  simulate: { kind: "person" },
   ui: {
     icon: "user-round-check",
     summary: "{{title}}",

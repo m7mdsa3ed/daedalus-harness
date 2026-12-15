@@ -1,7 +1,10 @@
 import type { BuiltinMcp } from "./db/schema.js";
 import { randomUUID } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
+import { DATA_DIR } from "./config.js";
 import {
   commands as commandsTable,
   db,
@@ -115,6 +118,12 @@ export const McpServerInputSchema = z.union([
        agent. Defaults to "none", which is every row written before OAuth
        existed and every server that answers unauthenticated. */
     auth: z.enum(["none", "oauth"]).default("none"),
+    /* A pre-registered OAuth client (see `mcp_servers.oauth_client_*`): for
+       authorization servers with no registration endpoint. The secret follows
+       the profile-key rule — blank/absent on update keeps the stored one, so
+       the settings form can round-trip without holding it. */
+    oauthClientId: z.string().max(500).optional(),
+    oauthClientSecret: z.string().max(500).optional(),
   }),
   z.object({
     type: z.literal("stdio").default("stdio"),
@@ -126,11 +135,39 @@ export const McpServerInputSchema = z.union([
   }),
 ]);
 
-export const SkillInputSchema = z.object({
-  name: z.string().min(1),
-  /** Directory on the server holding SKILL.md. */
-  path: z.string().min(1),
-});
+/**
+ * A skill is one of two things, and which is the `source` field's answer.
+ *
+ * `external` is a directory that already exists on the server: the harness
+ * symlinks it into a project and never writes to it (today's behaviour, and
+ * what every row written before this existed migrates to). `managed` is
+ * authored here — the row holds the text, `data/skills/<id>` is the copy of
+ * record, and a project gets files rather than a link.
+ *
+ * A discriminated union and not one object with both fields optional, because
+ * "a path with no content" and "content with no path" are the two rows, and a
+ * schema that allowed either on either would make the materialiser guess.
+ */
+export const SkillInputSchema = z.discriminatedUnion("source", [
+  z.object({
+    source: z.literal("external"),
+    name: z.string().min(1),
+    description: z.string().default(""),
+    /** Directory on the server holding SKILL.md. */
+    path: z.string().min(1),
+  }),
+  z.object({
+    source: z.literal("managed"),
+    name: z.string().min(1),
+    description: z.string().min(1, "a managed skill needs a description — it is what the agent's listing shows"),
+    /** The SKILL.md body, frontmatter excluded; `renderSkillMd` adds it back. */
+    content: z.string().min(1),
+    files: z.array(z.object({
+      path: z.string().min(1).regex(/^(?!\/)(?!.*(^|\/)\.\.(\/|$))[\w./-]+$/, "a relative path inside the skill directory"),
+      content: z.string(),
+    })).default([]),
+  }),
+]);
 
 export const CommandInputSchema = z.object({
   /** Becomes `/name` and `<name>.md` in <cwd>/.claude/commands — so it has to
@@ -154,11 +191,23 @@ export const PersonaInputSchema = z.object({
 
 export type McpServerInput = z.infer<typeof McpServerInputSchema>;
 export type SkillInput = z.infer<typeof SkillInputSchema>;
+/** A skill row as the API hands it out: `path` is null on a managed one, and
+    `content`/`files` are only ever read through the content routes — the list
+    carries them empty so a settings table is not megabytes of SKILL.md. */
+export type SkillDef = Omit<SkillInput, "content" | "files"> & {
+  id: string;
+  path: string | null;
+  /** Managed only: whether a body is stored, so a row can say so without the
+      text travelling. */
+  hasContent?: boolean;
+};
 export type CommandInput = z.infer<typeof CommandInputSchema>;
 /** `threadScoped` rides only on a `builtin` row: the ones whose server is a
     thread's own, so a caller with no session resolves them to nothing. */
-export type McpServerDef = McpServerInput & { id: string; threadScoped?: boolean };
-export type SkillDef = SkillInput & { id: string };
+/** `hasOauthClient` rides only on an `http` def: whether a pre-registered
+    OAuth client secret is stored — off the secret column, so a replaced id
+    with no secret yet reads false (the secret itself never leaves). */
+export type McpServerDef = McpServerInput & { id: string; threadScoped?: boolean; hasOauthClient?: boolean };
 export type CommandDef = CommandInput & { id: string };
 export type PersonaInput = z.infer<typeof PersonaInputSchema>;
 export type PersonaDef = PersonaInput & { id: string };
@@ -181,6 +230,12 @@ function toDef(row: McpRow): McpServerDef {
         url: row.url ?? "",
         headers: row.headers ?? [],
         auth: row.auth,
+        /* The id may travel (it is not a secret); the secret never does — the
+           boolean is what the settings form draws. */
+        oauthClientId: row.oauthClientId ?? undefined,
+        /* Whether a secret is stored — read off the secret column itself,
+           never the id's (a replaced id legitimately has none yet). */
+        hasOauthClient: Boolean(row.oauthClientSecret),
       }
     : {
         id: row.id,
@@ -194,7 +249,7 @@ function toDef(row: McpRow): McpServerDef {
 }
 
 function toRow(id: string, input: McpServerInput): typeof mcpServersTable.$inferInsert {
-  const blank = { logoUrl: null, url: null, headers: null, command: null, args: null, env: null, builtin: null, auth: "none" as const };
+  const blank = { logoUrl: null, url: null, headers: null, command: null, args: null, env: null, builtin: null, auth: "none" as const, oauthClientId: null, oauthClientSecret: null };
   if (input.type === "builtin") {
     return { ...blank, id, type: "builtin", name: input.name, builtin: input.builtin };
   }
@@ -208,6 +263,8 @@ function toRow(id: string, input: McpServerInput): typeof mcpServersTable.$infer
         url: input.url,
         headers: input.headers,
         auth: input.auth,
+        oauthClientId: input.oauthClientId?.trim() || null,
+        oauthClientSecret: input.oauthClientSecret?.trim() || null,
       }
     : {
         ...blank,
@@ -242,8 +299,24 @@ export const mcpServers = {
   },
   async update(id: string, input: McpServerInput): Promise<McpServerDef | undefined> {
     const row = toRow(id, input);
+    /* The stored-client secret follows the profile-key rule: a blank on update
+       keeps what is stored, so the settings form (which never receives the
+       secret) can save other fields without erasing it. Clearing it takes an
+       explicit empty id alongside — a new client replaces the old one whole. */
+    if (input.type === "http" && row.type === "http" && !row.oauthClientSecret && row.oauthClientId) {
+      const [stored] = await db.select({ oauthClientId: mcpServersTable.oauthClientId, oauthClientSecret: mcpServersTable.oauthClientSecret })
+        .from(mcpServersTable).where(eq(mcpServersTable.id, id)).limit(1);
+      /* Only the same client inherits its secret: a new id is a new client,
+         and pairing it with the old secret would authenticate as neither. */
+      if (stored?.oauthClientSecret && stored.oauthClientId === row.oauthClientId) row.oauthClientSecret = stored.oauthClientSecret;
+    }
     const changed = ((await db.update(mcpServersTable).set(row).where(eq(mcpServersTable.id, id))).rowCount ?? 0);
-    return changed > 0 ? toDef(row as McpRow) : undefined;
+    if (changed === 0) return undefined;
+    /* Read back rather than answering from the input row: the blank-keeps-
+       stored rule above may have kept a secret the input never carried, and
+       the def must say so (hasOauthClient) truthfully. */
+    const [stored] = await db.select().from(mcpServersTable).where(eq(mcpServersTable.id, id)).limit(1);
+    return stored ? toDef(stored) : undefined;
   },
   remove: async (id: string): Promise<boolean> =>
     ((await db.delete(mcpServersTable).where(eq(mcpServersTable.id, id))).rowCount ?? 0) > 0,
@@ -290,17 +363,142 @@ export const personas = {
     ((await db.delete(personasTable).where(eq(personasTable.id, id))).rowCount ?? 0) > 0,
 };
 
+/* ── The managed copy of record ──
+ *
+ * A managed skill's directory is derived from its id, never from its name: a
+ * rename must not move the files out from under a thread that is already
+ * running, and a name is the one field a person edits freely. `data/` is
+ * already the gitignored home of everything the harness owns on this machine,
+ * so a skill it authored belongs there rather than in a project's cwd — which
+ * is a projection that gets swept, and is shared with the user's own work.
+ */
+const MANAGED_SKILLS_DIR = join(DATA_DIR, "skills");
+
+export function managedSkillDir(id: string): string {
+  return join(MANAGED_SKILLS_DIR, id);
+}
+
+/**
+ * The SKILL.md text for a skill, frontmatter included.
+ *
+ * Both readers of a skill — `discover.ts` for an import and the Daedalus
+ * agent's `scanSkills` — parse this by hand, line by line, and both read
+ * `name` and `description`. So the frontmatter is written for them rather than
+ * left to whoever typed the body: a managed skill cannot be saved with a
+ * description its own file does not carry.
+ */
+/** The marker a projected command and a projected skill both carry: what makes
+    a file in a shared directory ours to sweep. */
+export const MANAGED_MARKER = "<!-- managed by daedalus-harness; edits are overwritten at spawn -->";
+
+export function renderSkillMd(input: {
+  name: string;
+  description: string;
+  content: string;
+  /** Written under the frontmatter. Set by a projection, never by the copy
+      under `data/` — that one is the record, and an editor saving over it must
+      not have to keep a comment it did not write. */
+  marker?: string;
+}): string {
+  return [
+    "---",
+    `name: ${JSON.stringify(input.name)}`,
+    `description: ${JSON.stringify(input.description)}`,
+    "---",
+    ...(input.marker ? [input.marker] : []),
+    "",
+    input.content.trim(),
+    "",
+  ].join("\n");
+}
+
+/** Write a managed skill's files, replacing whatever the directory held.
+    Wholesale on purpose: the row is the record, and a file the row no longer
+    lists is one that was deleted in the editor. */
+function writeManagedFiles(id: string, input: Extract<SkillInput, { source: "managed" }>): void {
+  const dir = managedSkillDir(id);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "SKILL.md"), renderSkillMd(input));
+  for (const file of input.files) {
+    const target = join(dir, file.path);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, file.content);
+  }
+}
+
+const skillColumns = {
+  id: skillsTable.id,
+  name: skillsTable.name,
+  description: skillsTable.description,
+  source: skillsTable.source,
+  path: skillsTable.path,
+  content: skillsTable.content,
+};
+
+const toSkillDef = (row: { id: string; name: string; description: string; source: "external" | "managed"; path: string | null; content: string | null }): SkillDef => ({
+  id: row.id,
+  name: row.name,
+  description: row.description,
+  source: row.source,
+  path: row.path,
+  ...(row.source === "managed" ? { hasContent: Boolean(row.content) } : {}),
+});
+
 export const skills = {
-  list: async (): Promise<SkillDef[]> => await db.select().from(skillsTable),
+  list: async (): Promise<SkillDef[]> =>
+    (await db.select(skillColumns).from(skillsTable)).map(toSkillDef),
+  get: async (id: string): Promise<SkillDef | undefined> => {
+    const [row] = await db.select(skillColumns).from(skillsTable).where(eq(skillsTable.id, id)).limit(1);
+    return row ? toSkillDef(row) : undefined;
+  },
+  /** The row with its body — the editor's load, and never the list. */
+  full: async (id: string): Promise<(SkillDef & { content: string | null; files: { path: string; content: string }[] }) | undefined> => {
+    const [row] = await db.select().from(skillsTable).where(eq(skillsTable.id, id)).limit(1);
+    return row ? { ...toSkillDef(row), content: row.content, files: row.files ?? [] } : undefined;
+  },
   async create(input: SkillInput): Promise<SkillDef> {
-    const skill: SkillDef = { id: randomUUID(), ...input };
-    await db.insert(skillsTable).values(skill);
-    return skill;
+    const id = randomUUID();
+    const row: typeof skillsTable.$inferInsert = {
+      id,
+      name: input.name,
+      description: input.description,
+      source: input.source,
+      path: input.source === "external" ? input.path : null,
+      content: input.source === "managed" ? input.content : null,
+      files: input.source === "managed" ? input.files : null,
+    };
+    await db.insert(skillsTable).values(row);
+    /* After the row, not before: a write that fails leaves a skill the editor
+       can still save again, where a directory with no row is a skill nobody
+       can see or delete. */
+    if (input.source === "managed") writeManagedFiles(id, input);
+    return (await skills.get(id))!;
   },
   async update(id: string, input: SkillInput): Promise<SkillDef | undefined> {
-    const changed = ((await db.update(skillsTable).set(input).where(eq(skillsTable.id, id))).rowCount ?? 0);
-    return changed > 0 ? { id, ...input } : undefined;
+    const row: Partial<typeof skillsTable.$inferInsert> = {
+      name: input.name,
+      description: input.description,
+      source: input.source,
+      path: input.source === "external" ? input.path : null,
+      content: input.source === "managed" ? input.content : null,
+      files: input.source === "managed" ? input.files : null,
+    };
+    const changed = ((await db.update(skillsTable).set(row).where(eq(skillsTable.id, id))).rowCount ?? 0);
+    if (changed === 0) return undefined;
+    if (input.source === "managed") writeManagedFiles(id, input);
+    /* A row that was managed and is now external gives its files back: the
+       directory under data/ is the harness's own, so leaving it would be a
+       copy of a skill that can never be linked again. */
+    else rmSync(managedSkillDir(id), { recursive: true, force: true });
+    return skills.get(id);
   },
-  remove: async (id: string): Promise<boolean> =>
-    ((await db.delete(skillsTable).where(eq(skillsTable.id, id))).rowCount ?? 0) > 0,
+  async remove(id: string): Promise<boolean> {
+    const [row] = await db.select({ source: skillsTable.source }).from(skillsTable).where(eq(skillsTable.id, id)).limit(1);
+    const changed = ((await db.delete(skillsTable).where(eq(skillsTable.id, id))).rowCount ?? 0) > 0;
+    /* Only a managed row's directory is ours to remove; an external path is
+       the user's and deleting the library row only unlinks it. */
+    if (changed && row?.source === "managed") rmSync(managedSkillDir(id), { recursive: true, force: true });
+    return changed;
+  },
 };

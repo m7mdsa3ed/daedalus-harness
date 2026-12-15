@@ -364,9 +364,13 @@ export type SimulationStep = {
   nodeType: string | null
   kind: "done" | "wait" | "end" | "error" | "retry"
   port?: string
+  /** What the step was handed: its settings with expressions resolved. Absent on an older server and for a replaced step. */
+  input?: unknown
   output?: unknown
   wait?: unknown
   error?: string
+  /** The scenario answered or replaced this step, rather than dummy data. */
+  scripted?: boolean
   toolCalls: Array<{ server: string; tool: string; args: Record<string, unknown> }>
   calls: Array<{ at: string; number: string; nodeId: string; result: Record<string, unknown> }>
   /** Messages the step sent to the customer. */
@@ -379,19 +383,22 @@ export type SimulationStep = {
   next: string | null
 }
 
-/** A saved simulation scenario: what the Simulate panel runs the draft with. */
+/** A saved simulation scenario: what the Simulate panel runs the draft with (server signals/scenarios.ts). */
 export type SavedSimulation = {
   id: string
   signalId: string
   name: string
   description: string
   input: unknown
+  /** Per-step scripts by step id (scenario.ts StepScript). */
   overrides: Record<string, unknown>
+  /** How the run starts (scenario.ts ScenarioSetup); null or absent: now, with the input. */
+  setup?: Record<string, unknown> | null
   createdAt: number
   updatedAt: number
 }
 
-export type SavedSimulationInput = { name: string; description?: string; input?: unknown; overrides?: Record<string, unknown> }
+export type SavedSimulationInput = { name: string; description?: string; input?: unknown; overrides?: Record<string, unknown>; setup?: Record<string, unknown> | null }
 
 export type SimulationResult = {
   instance: (InstanceRow & { state: Record<string, unknown>; context: { result?: unknown } }) | null

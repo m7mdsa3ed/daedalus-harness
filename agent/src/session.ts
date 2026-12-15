@@ -71,6 +71,9 @@ export class Session {
       boundary consumes it. A cancel drops it with everything else the abandoned
       turn was going to do. */
   compactRequested: boolean;
+  /** The backoff a running turn is waiting out, when one is: `retryNow()`
+      wakes it ahead of its clock. One at a time — a turn has one attempt. */
+  private retryWait: { wake: () => void } | null = null;
   /** A between-turns compaction that is still running. There is no turn to hold
       it, so the next prompt waits on it directly: without this a `session/prompt`
       arriving mid-summary pushes its message into the history the summarizer is
@@ -123,10 +126,11 @@ export class Session {
   shellJobSeq: number;
   /** `<task-notification>`s for jobs that ended and that no turn has read
       yet. Drained into the running turn with the steers; between turns they
-      go to the client when `notifyIdle`, else wait for the next turn. */
+      are journaled and said live (`flushIdleNotices`), never prompted. */
   backgroundNotices: string[];
-  /** Whether a notice between turns is handed to the client to prompt with —
-      only a harness thread (`subagents: "harness"`) has that door. */
+  /** Whether a notice between turns is said live as well as journaled — only a
+      harness thread (`subagents: "harness"`) has somebody watching. Either
+      way it is history, and never a turn of its own. */
   notifyIdle: boolean;
   /** The session closed: its jobs were killed and nothing more is said. */
   jobsClosed: boolean;
@@ -266,6 +270,34 @@ export class Session {
 
   pause(): void {
     this.paused = true;
+  }
+
+  /** Let the retry backoff through now, ahead of its clock. Answers whether
+      one was waiting — false for a thread that is not between attempts. */
+  retryNow(): boolean {
+    const wait = this.retryWait;
+    if (!wait) return false;
+    this.retryWait = null;
+    wait.wake();
+    return true;
+  }
+
+  /** Wait out a retry backoff. Resolves when the delay has passed, when
+      `retryNow()` wakes it, or when the turn's abort fires (the loop itself
+      rethrows on the aborted signal, as it always did after a sleep). */
+  waitRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || delayMs <= 0) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", done);
+        if (this.retryWait?.wake === done) this.retryWait = null;
+        resolve();
+      };
+      const timer = setTimeout(done, delayMs);
+      this.retryWait = { wake: done };
+      signal?.addEventListener("abort", done, { once: true });
+    });
   }
 
   /** Lets go of both reasons. A resume is the user saying "carry on", and they

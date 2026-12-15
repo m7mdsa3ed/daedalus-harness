@@ -12,27 +12,53 @@
  * Where the notice goes depends on whether a turn is open:
  *  - mid-turn, it joins the turn at the next step boundary, the same door a
  *    steer takes (`turn.ts` `drainSteers`);
- *  - between turns, under the harness, it is handed to the client
- *    (`BACKGROUND_NOTIFICATION` with `notice`), which sends it back as a queued
- *    prompt — ACP gives an agent no way to open a turn of its own;
+ *  - between turns it is written into the session's history, and told to the
+ *    client as an ordinary journaled `user_message_chunk`
+ *    (`flushIdleNotices`), where it *waits* for the next turn the person
+ *    opens. A job ending is news, not a reason to spend a turn of
+ *    somebody's money: the harness used to re-prompt the thread with it, which
+ *    started a turn nobody asked for, billed it, and bumped the thread's
+ *    activity as though the person had been in it;
  *  - anywhere else it waits for the next turn's first step boundary.
+ *
+ * A notice is journaled where it is said, so a reload or another device draws
+ * it in the same place and the model reads it on its next step either way:
+ * history is what carries it forward, not the turn that used to be opened.
  *
  * A job belongs to its session: closing the session kills it, and so does the
  * process exiting, because a detached group would otherwise outlive the agent.
  */
+import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import type * as acp from "./acp.js";
 import type { Session } from "./session.js";
+import type { Emitter } from "./updates.js";
 
-/** Agent → client. Absolute `running` (how many of this session's jobs are
-    still going), and a `notice` to deliver as a prompt when one finished
-    between turns. Spelled the same in the server's `acp-bridge.ts`. */
+/** Agent → client: this session's jobs still going, absolute — the count, so an
+    idle sweep never retires the process they die with, and the jobs themselves,
+    so a person can see what is running and how far it has got. Said when a job
+    starts or ends, and again as a running job prints (`noteProgress`).
+    Spelled the same in the server's `acp-bridge.ts`. A job's *end* is not said
+    here — it is a journaled `user_message_chunk` (`flushIdleNotices`). */
 export const BACKGROUND_NOTIFICATION = "_daedalus/session/background_shell";
+
+/** One running job as the harness draws it. `tail` is its newest few lines of
+    output, escape codes stripped and carriage returns resolved — the progress a
+    reader watches; absent while it has printed nothing. `toolCallId` is the
+    `bash` call that started it, so a reader can be taken to it. */
+export interface BackgroundJobInfo {
+  id: string;
+  command: string;
+  description?: string;
+  startedAt: number;
+  tail?: string;
+  toolCallId?: string;
+}
 
 export interface BackgroundNotification {
   sessionId: string;
   running: number;
-  notice?: string;
+  jobs: BackgroundJobInfo[];
 }
 
 /** What a job keeps of its output: the newest characters, for `bash_output`
@@ -40,6 +66,14 @@ export interface BackgroundNotification {
 const JOB_OUTPUT_LIMIT = 64_000;
 /** What a notice carries of the output the model has not read yet. */
 const NOTICE_OUTPUT_LIMIT = 16_000;
+/** A running job's output is re-said at most this often: a test run prints
+    thousands of lines, and the reader needs the newest, not every one. */
+const PROGRESS_MS = 2_000;
+/** How much of a job's newest output rides the notification. */
+const PROGRESS_LINES = 3;
+const PROGRESS_CHARS = 400;
+/** How far back the tail is searched for those lines. */
+const PROGRESS_SCAN = 4_000;
 
 export type JobState = "running" | "completed" | "failed" | "killed";
 
@@ -48,6 +82,8 @@ export interface ShellJob {
   id: string;
   command: string;
   description?: string;
+  /** The `bash` call that started it — where the transcript drew it. */
+  toolCallId?: string;
   child: ChildProcess;
   startedAt: number;
   endedAt: number | null;
@@ -67,7 +103,7 @@ export interface ShellJob {
   settle: () => void;
 }
 
-export function newJob(child: ChildProcess, command: string, description?: string): ShellJob {
+export function newJob(child: ChildProcess, command: string, description?: string, toolCallId?: string): ShellJob {
   let settle = () => {};
   const done = new Promise<void>((resolve) => {
     settle = resolve;
@@ -76,6 +112,7 @@ export function newJob(child: ChildProcess, command: string, description?: strin
     id: "",
     command,
     ...(description ? { description } : {}),
+    ...(toolCallId ? { toolCallId } : {}),
     child,
     startedAt: Date.now(),
     endedAt: null,
@@ -119,13 +156,14 @@ export function moveToBackground(session: Session, ctx: acp.AgentContext, job: S
   void announce(session, ctx);
 }
 
-/** The process closed. Records how, and tells the model unless it asked for
-    the kill or the session is gone. Idempotent: a spawn error can be followed
-    by a close. */
+/** The process closed. Records how, and says so unless the model asked for the
+    kill or the session is gone. Idempotent: a spawn error can be followed by a
+    close. */
 export function finishJob(
   session: Session,
   ctx: acp.AgentContext,
   job: ShellJob,
+  emit: Emitter,
   code: number | null,
   signal: string | null,
   error?: string,
@@ -140,7 +178,7 @@ export function finishJob(
   job.settle();
   if (session.jobsClosed) return;
   void announce(session, ctx);
-  if (!job.killedByModel) deliverNotice(session, ctx, notice(job));
+  if (!job.killedByModel) deliverNotice(session, emit, notice(job));
 }
 
 /** Kill a job's whole group. The close handler records it. */
@@ -155,13 +193,8 @@ export function killJob(job: ShellJob, byModel: boolean): void {
 export function closeJobs(session: Session): void {
   session.jobsClosed = true;
   session.backgroundNotices = [];
+  clearProgress(session);
   for (const job of session.shellJobs.values()) killJob(job, false);
-}
-
-export function runningJobs(session: Session): number {
-  let n = 0;
-  for (const job of session.shellJobs.values()) if (job.state === "running") n += 1;
-  return n;
 }
 
 /** How long a job has run, said the way a person reads it. */
@@ -197,43 +230,107 @@ function notice(job: ShellJob): string {
 }
 
 /** Queue a notice for the model: the running turn reads it at its next step
-    boundary; with no turn open it goes out now. */
-function deliverNotice(session: Session, ctx: acp.AgentContext, text: string): void {
+    boundary; with no turn open it is said now, as history and nothing more. */
+function deliverNotice(session: Session, emit: Emitter, text: string): void {
   session.backgroundNotices.push(text);
-  if (!session.turnActive) void flushIdleNotices(session, ctx);
+  if (!session.turnActive) flushIdleNotices(session, emit);
 }
 
 /**
- * Hand the notices nobody's turn read to the client, which prompts the session
- * with them (the harness's queued-prompt path). Called when a job ends between
- * turns and when a turn ends with notices still waiting. A client that is not
- * the harness has no such door, so there they stay for the next turn.
+ * Hand the notices nobody's turn read to the transcript, and to history, and
+ * leave them there.
+ *
+ * It is history that carries a notice, not a turn: the messages are written
+ * into the session's own log, so the model meets them at the next step
+ * boundary whenever that is, and `user_message_chunk` is journaled and said
+ * live so the client draws the same card a mid-turn notice draws — now, or
+ * from its journal after a reload. What it must never be is a prompt: an agent
+ * may be handed a notice at any hour, and a turn is somebody's money.
+ *
+ * On a client that is not the harness (`notifyIdle` false) the update is only
+ * recorded: nobody is watching that transcript, and history has it either way.
  */
-export async function flushIdleNotices(session: Session, ctx: acp.AgentContext): Promise<void> {
-  if (!session.notifyIdle || session.jobsClosed || session.turnActive) return;
+export function flushIdleNotices(session: Session, emit: Emitter): void {
+  if (session.jobsClosed || session.turnActive) return;
   const pending = session.backgroundNotices.splice(0);
+  if (pending.length === 0) return;
+  emit.appendHistory(pending.map((text) => ({ role: "user", content: text })));
   for (const text of pending) {
-    try {
-      await ctx.notify(BACKGROUND_NOTIFICATION, {
-        sessionId: session.id,
-        running: runningJobs(session),
-        notice: text,
-      } satisfies BackgroundNotification as unknown as never);
-    } catch {
-      // The connection is going away; the process exit kills the jobs.
-    }
+    const update = { sessionUpdate: "user_message_chunk", content: { type: "text", text }, messageId: randomUUID() } as const;
+    if (session.notifyIdle) void emit.update(update);
+    else emit.record(update);
   }
+}
+
+/* A progress announcement already booked, per session. A WeakMap rather than a
+   session field: it is this module's bookkeeping, and nothing else reads it. */
+const progressTimers = new WeakMap<Session, NodeJS.Timeout>();
+
+function clearProgress(session: Session): void {
+  const timer = progressTimers.get(session);
+  if (!timer) return;
+  clearTimeout(timer);
+  progressTimers.delete(session);
+}
+
+/** A job already in the background printed something: say the jobs again, at
+    most once per `PROGRESS_MS`, so the reader's view of its output keeps up
+    without a notification per chunk. */
+export function noteProgress(session: Session, ctx: acp.AgentContext): void {
+  if (!session.notifyIdle || session.jobsClosed || progressTimers.has(session)) return;
+  const timer = setTimeout(() => {
+    progressTimers.delete(session);
+    if (!session.jobsClosed) void announce(session, ctx);
+  }, PROGRESS_MS);
+  timer.unref();
+  progressTimers.set(session, timer);
+}
+
+// CSI and OSC sequences, and the two-byte escapes: what a terminal acts on and a transcript would print.
+const ESCAPES = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|\u001b[@-_]/g;
+
+/** The newest lines a job printed, as a terminal would show them: escapes
+    stripped, and a line a progress bar rewrote with `\r` read as its last
+    rewrite. */
+function progressOf(job: ShellJob): string | undefined {
+  const lines = job.tail
+    .slice(-PROGRESS_SCAN)
+    .replace(ESCAPES, "")
+    .split("\n")
+    .map((line) => {
+      const bare = line.replace(/\r+$/, "");
+      return bare.slice(bare.lastIndexOf("\r") + 1).trimEnd();
+    })
+    .filter((line) => line.trim());
+  const text = lines.slice(-PROGRESS_LINES).join("\n");
+  return text ? text.slice(-PROGRESS_CHARS) : undefined;
+}
+
+function jobInfo(job: ShellJob): BackgroundJobInfo {
+  const tail = progressOf(job);
+  return {
+    id: job.id,
+    command: job.command,
+    ...(job.description ? { description: job.description } : {}),
+    startedAt: job.startedAt,
+    ...(tail ? { tail } : {}),
+    ...(job.toolCallId ? { toolCallId: job.toolCallId } : {}),
+  };
 }
 
 /* Best-effort, like the hold and the retry: a count nobody could be told is
    still the count, and failing here would fail the tool call for the wrong
-   reason. Only the harness reads it. */
+   reason. Only the harness reads it. Says the whole state, so a progress
+   announcement still booked has nothing left to add. */
 async function announce(session: Session, ctx: acp.AgentContext): Promise<void> {
+  clearProgress(session);
   if (!session.notifyIdle) return;
+  const jobs = [...session.shellJobs.values()].filter((job) => job.state === "running").map(jobInfo);
   try {
     await ctx.notify(BACKGROUND_NOTIFICATION, {
       sessionId: session.id,
-      running: runningJobs(session),
+      running: jobs.length,
+      jobs,
     } satisfies BackgroundNotification as unknown as never);
   } catch {
     // See flushIdleNotices.

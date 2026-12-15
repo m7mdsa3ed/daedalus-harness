@@ -1142,11 +1142,11 @@
    Without labels each reading is its mark alone. Align: project at the start
    and readings at the end (split), or both at one side. */
 :is([data-slot="composer-strip-below"], [data-slot="composer-strip"]):not([data-labels]) [data-reading-label] { display: none; }
-[data-slot="composer-strip-below"][data-align="start"] > [data-slot="strip-spacer"] { display: none; }
-[data-slot="composer-strip-below"][data-align="end"] { justify-content: flex-end; }
-[data-slot="composer-strip-below"][data-align="end"] > [data-slot="strip-spacer"] { display: none; }
-/* Above, the scope row is `nav` (project path, flex-1) then the readings. */
+/* Either side, the scope row is `nav` (project path, flex-1) then the readings:
+   align moves both halves, above the card and below it alike. */
+[data-slot="composer-strip-below"][data-align="start"] nav,
 [data-slot="composer-strip"][data-align="start"] [data-strip-footer] nav { flex: none; }
+[data-slot="composer-strip-below"][data-align="end"] nav,
 [data-slot="composer-strip"][data-align="end"] [data-strip-footer] nav { flex: none; margin-inline-start: auto; }
 
 
@@ -1242,14 +1242,21 @@
   .skill-load-rail { animation: none; }
 }
 
-/* Running-turn label: a pale band sweeps through the glyphs. */
 /* The smoke (`components/ui/smoke-glow.tsx`): a band straddling a box's top
-   edge — half over what is above, half inside — holding a few blurred puffs
-   of colour. Each puff drifts on its own path, breathes (grows, thins, fades)
-   on a second, unrelated clock, and the component seeds every puff's
-   durations and phase at random, so no two waits look alike and the loops
-   never line up into a visible repeat. The band's mask fades it out above,
-   below and at both ends. Paused holds every puff where it is, dimmed. */
+   edge — half over what is above, half inside — holding a few soft puffs of
+   colour. Each puff stands at its own place along the band and breathes on
+   its own clock, and the component seeds every place, duration and phase at
+   random, so no two waits look alike and the loops never line up into a
+   visible repeat. The band's mask fades it out above, below and at both ends.
+   Paused holds every puff where it is, dimmed.
+
+   Opacity is the only thing that moves. The puffs used to drift (a translate)
+   and swell (a scale), and while any transform animates, every frame the page
+   draws for any other reason re-measures the transcript's dormancy observer
+   from scratch and restyles the animated boxes: measured at seven times the
+   cost of each such frame, which during a turn - a frame per update - was a
+   third of the main thread. A fade changes no geometry, so nothing has to be
+   re-measured, and it runs on the compositor. */
 .smoke-glow {
   position: absolute;
   inset-inline: 0;
@@ -1261,22 +1268,33 @@
   mask-composite: intersect;
   transition: opacity var(--dur-slow) var(--stream-ease);
 }
+/* Two boxes per puff: the `<i>` is a band-wide track set at the puff's place
+   (a static translate, a percentage of its own width - the band's), and the
+   puff is its `::before`, centred on the track's left edge. No
+   `filter: blur()`: the gradient's own falloff is the softness, and a blurred
+   puff under the band's mask and clip could not stay on the compositor. */
 .smoke-glow > i {
   position: absolute;
+  inset: 0;
+  translate: var(--smoke-x, 50%) 0;
+}
+.smoke-glow > i::before {
+  content: "";
+  position: absolute;
   top: 0;
+  left: 0;
   height: 100%;
   width: var(--smoke-w, 40%);
   translate: -50% 0;
   border-radius: 50%;
-  background: radial-gradient(closest-side, color-mix(in oklab, var(--smoke-c, var(--primary)) var(--smoke-strength, 16%), transparent), transparent);
-  filter: blur(var(--smoke-blur, 8px));
-  will-change: left, scale, opacity;
-  animation:
-    smoke-drift var(--smoke-drift, 7s) ease-in-out var(--smoke-delay, 0s) infinite alternate,
-    smoke-breathe var(--smoke-breathe, 3s) ease-in-out var(--smoke-delay, 0s) infinite alternate;
-}
-.smoke-glow > i:nth-child(even) {
-  animation-name: smoke-drift-b, smoke-breathe;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in oklab, var(--smoke-c, var(--primary)) var(--smoke-strength, 16%), transparent),
+    color-mix(in oklab, var(--smoke-c, var(--primary)) calc(var(--smoke-strength, 16%) * 0.45), transparent) 55%,
+    transparent
+  );
+  will-change: opacity;
+  animation: smoke-breathe var(--smoke-breathe, 3s) ease-in-out var(--smoke-delay, 0s) infinite alternate;
 }
 .smoke-glow[data-paused] {
   opacity: 0.45;
@@ -1289,31 +1307,16 @@
   --smoke-strength: 24%;
   mix-blend-mode: multiply;
 }
-.smoke-glow[data-paused] > i {
+.smoke-glow[data-paused] > i::before {
   animation-play-state: paused;
 }
-/* Two uneven paths, so puffs cross rather than march together. */
-@keyframes smoke-drift {
-  0% { left: 8%; }
-  27% { left: 46%; }
-  48% { left: 30%; }
-  76% { left: 78%; }
-  100% { left: 92%; }
-}
-@keyframes smoke-drift-b {
-  0% { left: 88%; }
-  22% { left: 60%; }
-  51% { left: 72%; }
-  79% { left: 24%; }
-  100% { left: 10%; }
-}
 @keyframes smoke-breathe {
-  0% { scale: 0.9 0.95; opacity: 0.5; }
-  45% { scale: 1.1 1.05; opacity: 0.85; }
-  100% { scale: 1 0.95; opacity: 0.65; }
+  0% { opacity: 0.3; }
+  45% { opacity: 0.9; }
+  100% { opacity: 0.55; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .smoke-glow > i { animation: none; }
+  .smoke-glow > i::before { animation: none; }
 }
 
 /* ── Composer run effects (components/composer/run-effect.tsx) ──
@@ -1498,31 +1501,20 @@
 }
 .screen-run[data-run-effect="embers"] { opacity: 0.85; }
 
+/* The app's one "working" mark on a label: the words breathe. It was a pale
+   band swept through the glyphs - a background clipped to text, which is never
+   composited, so every running tab, palette row and run card repainted on the
+   main thread for as long as anything ran, and kept every other per-frame cost
+   of the page (the dormancy observer, layerize, commit) running with it. An
+   opacity breath runs on the compositor, so a page that is only waiting does
+   no main-thread work at all. `lib/shimmer-sync.ts` still pins every breath to
+   the document timeline, so labels mounted apart breathe as one. */
 @keyframes harness-shimmer {
-  to { background-position: 0 0; }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
 }
 .harness-shimmer {
-  background-image: linear-gradient(
-    90deg,
-    currentColor 0%,
-    currentColor 40%,
-    color-mix(in oklab, currentColor 30%, transparent) 50%,
-    currentColor 60%,
-    currentColor 100%
-  );
-  background-position: 100% 0;
-  background-size: 250% 100%;
-  background-clip: text;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  /* Stepped, not linear: a background clipped to text is not composited, so
-     every frame of the sweep is a main-thread paint of each shimmering line.
-     30 steps per cycle (~16fps at 1.8s) still reads as a sweep and measured
-     ~70% less paint+raster than repainting at the display's rate, which is
-     what made a busy page lag while turns ran. The saving needs every sweep
-     to step on the same frame, so `lib/shimmer-sync.ts` pins each one to the
-     document timeline; without it, labels mounted apart repaint every frame. */
-  animation: harness-shimmer 1.8s steps(30) infinite;
+  animation: harness-shimmer 1.8s ease-in-out infinite;
 }
 
 /* A button whose click is running (`actionClass`): an arc travels its border.
@@ -1893,25 +1885,27 @@
 
 /* ── Idle glint ──
    Every ~14s the sidebar mark retraces itself: a small gap sweeps once around
-   each ring while the centre blinks, then the mark sits solid again. The
-   active window is the last ~1.7s of the cycle; the rest is a plain ring
-   (dasharray 1 0 ≡ solid, and -1 ≡ 0 under pathLength 1, so the loop seam is
-   invisible). */
+   each ring while the centre blinks, then the mark sits solid again
+   (dasharray 1 0 ≡ solid, and -1 ≡ 0 under pathLength 1, so the seam is
+   invisible). One ~2s play per glint, started by a timer (`Logo`, which sets
+   `data-glint`): a stroke animation is never composited, and as a 14s
+   infinite loop it ran the page's whole rendering pipeline on every frame of
+   the 12s the mark sat still. */
 @keyframes harness-logo-idle-ring {
-  0%, 86%, 100% { stroke-dasharray: 1 0; stroke-dashoffset: 0; }
-  88% { stroke-dasharray: 0.84 0.16; stroke-dashoffset: 0; }
-  98% { stroke-dasharray: 0.84 0.16; stroke-dashoffset: -1; }
+  0%, 100% { stroke-dasharray: 1 0; stroke-dashoffset: 0; }
+  14% { stroke-dasharray: 0.84 0.16; stroke-dashoffset: 0; }
+  86% { stroke-dasharray: 0.84 0.16; stroke-dashoffset: -1; }
 }
 @keyframes harness-logo-idle-core {
-  0%, 86%, 98%, 100% { opacity: 1; }
-  92% { opacity: 0.25; }
+  0%, 86%, 100% { opacity: 1; }
+  43% { opacity: 0.25; }
 }
-.harness-logo-idle [data-logo~="ring"] {
-  animation: harness-logo-idle-ring 14s linear infinite;
+.harness-logo-idle[data-glint] [data-logo~="ring"] {
+  animation: harness-logo-idle-ring 1.96s linear;
 }
-.harness-logo-idle [data-logo~="ring-inner"] { animation-delay: 140ms; }
-.harness-logo-idle [data-logo~="core"] {
-  animation: harness-logo-idle-core 14s ease-in-out infinite;
+.harness-logo-idle[data-glint] [data-logo~="ring-inner"] { animation-delay: 140ms; }
+.harness-logo-idle[data-glint] [data-logo~="core"] {
+  animation: harness-logo-idle-core 1.96s ease-in-out;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2793,9 +2787,7 @@ html[data-window-controls-overlay="true"] {
 }
 /* The layer is deliberately not a stacking context: each ghost takes its own
    level among the scope's children. A message flies between the dock (z-20)
-   and the inspector's sheet (z-30/40); a reading on its way to its panel
-   (`data-over`) flies over everything in the scope, the sheet and a dock's own
-   panes included. */
+   and the inspector's sheet (z-30/40). */
 .morph-ghost {
   position: absolute;
   top: 0;
@@ -2812,39 +2804,20 @@ html[data-window-controls-overlay="true"] {
     0 2px 4px -1px rgb(0 0 0 / calc(var(--morph-lift, 0) * 0.12)),
     0 18px 40px -18px rgb(0 0 0 / calc(var(--morph-lift, 0) * 0.34));
 }
-/* A panel's flight is a card in the scope's ground, never a copy of the panel. */
-.morph-ghost[data-over] {
-  z-index: 1000;
-  border-radius: 14px;
-  /* Lit from above, like the capsules it shares a corner with. */
-  background:
-    linear-gradient(180deg, color-mix(in oklab, var(--foreground) 3%, transparent), transparent 72px),
-    var(--background);
-  will-change: transform, opacity;
-  box-shadow:
-    inset 0 0 0 1px color-mix(in oklab, var(--foreground) 10%, transparent),
-    0 2px 6px -2px rgb(0 0 0 / 0.14),
-    0 24px 48px -24px rgb(0 0 0 / 0.36);
-}
 .morph-pane {
   position: absolute;
   top: 0;
   left: 0;
 }
 
-/* ── A group is a capsule ──
-   The prototypes' `.cap` (`public/prototypes/t1-capsule.html`): a group of
-   steps is one box, a pill while it is folded and the same box grown into a
-   card when it is open. It is a grid so the box can be an element of its own:
-   the pill's column is as wide as the header's line (`fit-content`), the ground
-   sits in that column under everything, and the body spans the whole row — an
-   item that crosses the flexible track is not counted when the pill's column is
-   sized, so a body on its way out keeps the card's width and is not re-wrapped
-   while it folds. `data-wide` (open, peeking, or a batch or script, whose strip
-   is part of its closed face) drops to one column, and the ground with it; the
-   growth between the two is `useCapsuleMorph` (lib/morph.ts) animating the
-   ground's width — an empty element, so nothing inside is laid out again. The
-   edge is a border, not a ring: every ancestor here clips (see group-style). */
+/* ── A workflow run is a capsule ──
+   The one framed row left in the transcript (`RunRow`, workflow-run.tsx): a
+   run is a card across the column, its ground an empty grid item of its own
+   under the header and the body (`[data-cap-ground]`). Groups of steps, work
+   folds and workers were capsules too — a pill folded, this card open — and are
+   lines of a group card now ("Steps are a timeline", below); `data-wide`, which
+   told the pill from the card, is always set on a run. The edge is a border,
+   not a ring: every ancestor here clips. */
 .run-cap {
   position: relative;
   isolation: isolate;
@@ -2878,7 +2851,7 @@ html[data-window-controls-overlay="true"] {
    moves — a gradient cannot be transitioned, and the frame's own colour still
    is — so it fades in as the pill grows and leaves with the body. Inside the
    frame's edge, because every ancestor here clips (see above). */
-:is(.run-cap > [data-cap-ground], .step-ground)::before {
+.run-cap > [data-cap-ground]::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -2894,12 +2867,10 @@ html[data-window-controls-overlay="true"] {
 .run-cap > [data-cap-ground] {
   position: relative;
 }
-:is(.run-cap[data-wide], .run-cap[data-open]) > [data-cap-ground]::before,
-[data-step-cap][data-open] > .step-ground::before {
+:is(.run-cap[data-wide], .run-cap[data-open]) > [data-cap-ground]::before {
   opacity: 1;
 }
-:is(.run-cap[data-live], .run-cap[data-tone="wait"]) > [data-cap-ground],
-[data-step-cap][data-live] > .step-ground {
+:is(.run-cap[data-live], .run-cap[data-tone="wait"]) > [data-cap-ground] {
   --cap-tint: var(--primary);
   --cap-light: 9%;
 }
@@ -2907,20 +2878,19 @@ html[data-window-controls-overlay="true"] {
   --cap-tint: var(--warning);
   --cap-light: 9%;
 }
-.run-cap[data-tone="failed"] > [data-cap-ground],
-[data-step-cap][data-failed] > .step-ground {
+.run-cap[data-tone="failed"] > [data-cap-ground] {
   --cap-tint: var(--destructive);
   --cap-light: 8%;
 }
 /* One level down the wash is dropped with the ground's: see below. */
-:is(.run-cap[data-nested], .run-cap .run-cap) > [data-cap-ground]::before {
+.run-cap .run-cap > [data-cap-ground]::before {
   display: none;
 }
-[data-motion="calm"] :is(.run-cap > [data-cap-ground], .step-ground)::before {
+[data-motion="calm"] .run-cap > [data-cap-ground]::before {
   transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  :is(.run-cap > [data-cap-ground], .step-ground)::before {
+  .run-cap > [data-cap-ground]::before {
     transition: none;
   }
 }
@@ -2928,21 +2898,10 @@ html[data-window-controls-overlay="true"] {
   border-color: color-mix(in oklab, var(--primary) 30%, transparent);
   background: color-mix(in oklab, var(--primary) 4%, transparent);
 }
-/* One level down it keeps the edge and drops the wash: two tinted grounds
-   stacked read as two surfaces. */
-.run-cap[data-nested] > [data-cap-ground] {
-  border-color: color-mix(in oklab, var(--foreground) 8%, transparent);
-  background: transparent;
-}
 .run-cap > [data-cap-head] {
   grid-column: 1;
   grid-row: 1;
 }
-/* Folded, the line hugs its words so the pill is as wide as what it says. */
-.run-cap:not([data-wide]) > [data-cap-head] > [data-cap-title] {
-  flex: 0 1 auto;
-}
-/* 10px in: the rail's trunk then drops from under the header's first mark. */
 .run-cap > [data-cap-body] {
   grid-column: 1 / -1;
   grid-row: 2;
@@ -2954,14 +2913,13 @@ html[data-window-controls-overlay="true"] {
   padding-bottom: 6px;
 }
 
-/* ── A workflow run, and a worker, are capsules too ──
-   The prototypes' `.cap-run` and worker `.cap` (`t1-capsule.html`). A run is
-   always a card across the column — its closed face is its shape, a segment a
-   step (`.run-seg`), which is a line's worth of reading whatever the run's
-   size — and opening it grows the body under that line, the segments flying to
-   the tiles they are (`useMarkMorph` with `scale`, lib/morph.ts). A worker is
-   the group capsule as it stands: a pill folded, a card open. The frame says
-   the state the way the prototypes' `--s` border does. */
+/* ── A run's closed face is its shape ──
+   The prototypes' `.cap-run` (`t1-capsule.html`). A run is always a card
+   across the column — a segment a step (`.run-seg`), which is a line's worth
+   of reading whatever the run's size — and opening it grows the body under
+   that line, the segments flying to the tiles they are (`useMarkMorph` with
+   `scale`, lib/morph.ts). The frame says the state the way the prototypes'
+   `--s` border does. */
 .run-cap[data-run] > [data-cap-body] {
   padding-inline: 12px;
 }
@@ -3031,12 +2989,68 @@ html[data-window-controls-overlay="true"] {
 .run-cap[data-where="dock"][data-still] {
   transition: none;
 }
-/* A capsule inside a capsule (a step's row in an open run, a worker's worker)
-   keeps its edge and drops its wash, as a nested group does. */
+/* A capsule inside a capsule (a run a worker launched) keeps its edge and
+   drops its wash: two tinted grounds stacked read as two surfaces. */
 .run-cap .run-cap > [data-cap-ground] {
   border-color: color-mix(in oklab, var(--foreground) 8%, transparent);
   background: transparent;
 }
+/* ── A run in the transcript is a group card ──
+   `data-outline`, set by `RunRow` for every instance that is not the composer's
+   (`workflow-run.tsx`): the run gives up its capsule and is drawn as every
+   group of steps is ("Steps are a timeline", below) - a card on the theme's
+   own edge and ground, a header row with the chevron in the glyph's slot, and
+   its body under the name. Its state is the card's edge: a soft halo of the
+   accent while it works, the attention colours when it is parked or failed.
+   The Board's tiles and the docked card keep their own frames. */
+.run-cap[data-outline] {
+  grid-template-columns: minmax(0, 1fr);
+  margin-block: 6px;
+  border-radius: var(--step-radius);
+  background: var(--card);
+  box-shadow: var(--step-card-edge);
+  transition: box-shadow var(--dur-slow) var(--ease);
+}
+.run-cap[data-outline] > [data-cap-ground] {
+  display: none;
+}
+.run-cap[data-outline][data-live],
+.run-cap[data-outline][data-tone="wait"] {
+  box-shadow: var(--step-card-live);
+}
+.run-cap[data-outline][data-tone="warn"] {
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--warning) 45%, var(--step-edge));
+}
+.run-cap[data-outline][data-tone="failed"] {
+  box-shadow: var(--step-card-failed);
+}
+/* `.step-line` stands its children at their tops; a run's head holds a glyph
+   slot, a hold and readings of three heights, so it centres them. */
+.run-cap[data-outline] > [data-cap-head] {
+  align-items: center;
+  border-radius: var(--step-radius);
+  transition: background-color var(--dur) var(--ease);
+}
+.run-cap[data-outline][data-open] > [data-cap-head] {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+  box-shadow: inset 0 -1px 0 var(--step-rule);
+}
+.run-cap[data-outline] > [data-cap-head]:hover {
+  background: var(--step-hover);
+}
+/* Under the title, like `.step-below`. */
+.run-cap[data-outline] > [data-cap-body] {
+  padding-inline: var(--step-title) var(--step-pad);
+  padding-bottom: 0;
+}
+/* And no rule under the header: the card's own rule already sits on the
+   header's bottom edge, and a body's would double it. */
+.run-cap[data-outline] > [data-cap-body] > div > div {
+  border-top: 0;
+  padding-top: 6px;
+}
+
 /* One segment per step, phases parted by a wider gap (the prototypes'
    `.ax-segs`). They shrink before they wrap: a run of thirty steps is still
    one line. */
@@ -3059,63 +3073,524 @@ html[data-window-controls-overlay="true"] {
   margin-inline-start: 4px;
 }
 
-/* ── A step is a capsule ──
-   Folded, a call is its line. Open, the same row is a card holding what the
-   call did — the group capsule's box one level down, tinted by state the way
-   the prototypes' `.cap.live` is. The frame is an empty element under the row
-   (`.step-ground`), on the row's own 4px hover bleed, so it is as tall as the
-   row at every frame of the detail's fold and nothing is laid out for it. It
-   leaves late: the detail folds into the mark first, then the frame lets go. */
-.step-ground {
-  position: absolute;
-  inset-block: 0;
-  inset-inline: -4px;
-  z-index: -1;
-  pointer-events: none;
-  border: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
-  border-radius: 14px;
-  background: color-mix(in oklab, var(--muted) 30%, transparent);
-  opacity: 0;
-  transition:
-    opacity 160ms var(--ease) 160ms,
-    border-color 300ms var(--ease),
-    background-color 300ms var(--ease);
+/* ── Steps are a timeline ──
+   A thread's steps are the record of work being done, so they read the way a
+   live process does: each step is a line - its node, its title, its readings -
+   and the node says the step's state, not its kind. Grey and still once the
+   step is done, with a ring orbiting it while the call is out, a soft amber
+   disc while it waits on the reader's approval, a red one when it failed; and
+   the moment a step lands the node takes the success colour for one beat
+   (`settleMark`, step-row.tsx) before it rests. The row says it too: a step at
+   work has a faint ground and a light travelling along its foot.
+
+   Opened, a step becomes a card of the theme's own - the card ground, the
+   border's edge, a soft shadow - lifted off the list, and what it produced
+   rises into it under its title.
+
+   A group of steps is a card the same way, its rows flush with its header as
+   a panel's rows are, and a group inside it opens as a view of its own, the
+   way a panel steps into a submenu - never as an indented tree.
+
+   Every colour is a mix of the theme's own tokens, so a studio theme moves the
+   whole design and light and dark stay one design.
+
+   One geometry for every level, on a 4px scale:
+   - `--step-pad` is the line's own inner padding, so a node never touches the
+     panel it stands in;
+   - `--step-mark` is the node's slot and `--step-gap` the room to the title;
+   - `--step-indent` (the two together) is the node's whole column;
+   - `--step-title` is where words start inside a line: a title, a note, a
+     thought, and what stays `below` its line; an opened step's detail fills
+     the card's width at `--step-pad`.
+   A node is centred on its title's 1.5rem (`leading-6`) line box, 16px down
+   from the row's top (`--step-node-y`), and takes that same height rather
+   than a `24px` literal, so it stays on the title's level at any font size the
+   reader picks. Nothing moves with depth: a nested group is a view, so every
+   line starts and ends on the same edges and the readings are one column; a
+   nested card steps in by `--step-pad` so its ground never meets its parent's
+   edge. */
+:root {
+  --step-pad: 10px;
+  --step-mark: 16px;
+  --step-gap: 8px;
+  --step-indent: calc(var(--step-mark) + var(--step-gap));
+  --step-title: calc(var(--step-pad) + var(--step-indent));
+  --step-node-y: 16px;
+  /* One row's pitch: the `leading-6` line box (1.5rem) and the line's 4px
+     above and below. In rem for the line box, like the text it holds, so the
+     ribbon's glyphs stay on the header's level when the reader's font size
+     moves (at the default 16px root this is the old 32px). */
+  --step-row: calc(1.5rem + 8px);
+  --step-radius: calc(var(--radius) * 0.9);
+  --step-rule: color-mix(in oklab, var(--foreground) 7%, transparent);
+  --step-hover: color-mix(in oklab, var(--foreground) 4%, transparent);
+  --step-edge: var(--border);
+  --step-card-edge: 0 0 0 1px var(--step-edge);
+  --step-card-lift: 0 0 0 1px var(--step-edge), 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 20px -12px rgb(0 0 0 / 0.22);
+  --step-card-live:
+    0 0 0 1px color-mix(in oklab, var(--primary) 30%, var(--step-edge)),
+    0 0 0 4px color-mix(in oklab, var(--primary) 6%, transparent);
+  --step-card-failed: 0 0 0 1px color-mix(in oklab, var(--destructive) 35%, var(--step-edge));
 }
-/* The frame mounts with the card, so its first style is no frame at all. */
-@starting-style {
-  [data-step-cap][data-open] > .step-ground {
-    opacity: 0;
+.step,
+.step-group {
+  min-width: 0;
+  border-radius: var(--step-radius);
+}
+/* No inset round a card and none round a bare step: a card's rows and a lone
+   step both put their glyph at `--step-pad` from the transcript's edge, so
+   there is nothing for a row to cancel out. */
+/* The pointer's ground answers at the pointer's speed; becoming a card and
+   folding back to a line run on the fold's clock (below). */
+.step {
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    margin var(--dur-fast) var(--ease);
+}
+/* The glyph's box: the same box a folded group's ribbon draws
+   (`run-chips.tsx`), so a fold carries a glyph to its row as a move and
+   nothing else (`useMarkMorph`, lib/morph.ts). */
+.step-mark {
+  display: grid;
+  place-items: center;
+  width: var(--step-mark);
+  height: var(--step-mark);
+  flex: none;
+}
+/* Steps are quieter than the answer they serve: a step's line - and a group's
+   header, and a worker's - reads a size under the prose (13px against the
+   transcript's 15px, 14px against a phone's 16px) and in the muted ink until it
+   is pointed at, opened or at work (`StepRow`). Scoped to the line, so what an
+   opened step shows (a diff, a command's output) keeps its own size. */
+.thread-transcript .step-line,
+[data-read-surface] .step-line {
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.5rem;
+}
+@media (width < 48rem) {
+  .thread-transcript .step-line,
+  [data-read-surface] .step-line {
+    --text-sm: 0.875rem;
   }
 }
-[data-step-cap][data-flush] > .step-ground {
-  inset-inline: 0;
+/* A step's line: the node, the title, the readings. Also a group's header. */
+.step-line {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: flex-start;
+  gap: var(--step-gap);
+  /* 4px above and below a 1.5rem line box is the row's pitch (`--step-row`):
+     one row height, stated once, so a line of text, a node and a reading all
+     land on it. */
+  padding: 4px var(--step-pad);
+  text-align: start;
+  border-radius: inherit;
+  transition: background-color var(--dur-fast) var(--ease);
 }
-[data-step-cap][data-open] > .step-ground {
+
+/* ── The node ──
+   The glyph's slot, a whole line box tall so the glyph is centred on the
+   title. Its ring is one pseudo-element under the glyph, drawn only for a
+   state worth seeing; its colour is the glyph's (`currentColor`), so the
+   kind's accent a running step wears is the ring's too. */
+.step-node {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--step-mark);
+  /* One `leading-6` line box, like the title beside it — a `24px` literal
+     stayed put while the reader's font size moved the line box, and the glyph
+     drifted off the title's level (measured: 0.8px at 15px, 1.5px at 18px). */
+  height: 1.5rem;
+  /* Its own stack, so the ring stays under the glyph and the chevron. */
+  isolation: isolate;
+  transition: color 300ms var(--ease);
+}
+.step-node::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 50%;
+  left: 50%;
+  width: var(--step-disc);
+  height: var(--step-disc);
+  translate: -50% -50%;
+  border-radius: 9999px;
+  pointer-events: none;
+  /* At rest, a soft disc of the glyph's own colour: the kind reads as a hue,
+     not only as a shape. A state below paints over it. */
   opacity: 1;
-  transition-delay: 0s;
+  background: color-mix(in oklab, currentColor 13%, transparent);
+  transition:
+    opacity var(--dur-slow) var(--ease),
+    background-color var(--dur-slow) var(--ease);
 }
-[data-step-cap][data-live] > .step-ground {
-  border-color: color-mix(in oklab, var(--primary) 30%, transparent);
-  background: color-mix(in oklab, var(--primary) 4%, transparent);
+/* ── One icon size for every step ──
+   Every glyph a step list draws - a row's mark, the chevron that stands in for
+   it, a group's chevron, the ribbon's glyphs, the trailing disclosure, a
+   thought's brain, an MCP logo - is one size, set against the step text it
+   sits beside: 14px beside 13px text (15px beside a phone's 14px), on a 20px
+   disc, with a 1.75 stroke so a smaller glyph keeps the weight of the text.
+   A 16px glyph on a 24px disc read as a bullet bigger than the line it
+   marked. Stated here rather than per call site (each drew `size-4`), so a new
+   row cannot draw a different one. The slot stays 16px wide, so titles keep
+   their column and a ribbon glyph flying to its row is still a pure move. */
+:root {
+  --step-glyph: 14px;
+  --step-disc: 20px;
 }
-[data-step-cap][data-failed] > .step-ground {
-  border-color: color-mix(in oklab, var(--destructive) 28%, transparent);
+@media (width < 48rem) {
+  :root {
+    --step-glyph: 15px;
+    --step-disc: 22px;
+  }
+}
+:is(.step-node, .step-ribbon, .thought-head) :is(svg, img),
+.step-chevron {
+  width: var(--step-glyph);
+  height: var(--step-glyph);
+  flex: none;
+}
+:is(.step-node, .step-ribbon, .thought-head) svg,
+.step-chevron {
+  stroke-width: 1.75;
+}
+
+/* ── A lone call is a card of one ──
+   A tool call outside any group wears the group card's shell - the card
+   ground, its edge, its radius, its state on the edge - so it and a group
+   beside it are one object at two sizes, their icons and titles on one column
+   (10px, 34px). Hover marks its line, not the shell; opening lifts the shell
+   as a group's card is lifted. A call inside a worker's list is a row of that
+   list and takes none of it. */
+.step[data-framed] {
+  margin-block: 6px;
+  border-radius: var(--step-radius);
+  background: var(--card);
+  box-shadow: var(--step-card-edge);
+}
+.step[data-framed]:hover {
+  background: var(--card);
+}
+.step[data-framed] > .step-line:hover {
+  background: var(--step-hover);
+}
+.step[data-framed][data-open] {
+  margin-block: 6px;
+  box-shadow: var(--step-card-lift);
+}
+.step[data-framed]:is([data-state="running"], [data-state="waiting"]) {
+  box-shadow: var(--step-card-live);
+}
+.step[data-framed][data-state="failed"] {
+  box-shadow: var(--step-card-failed);
+  background: linear-gradient(180deg, color-mix(in oklab, var(--destructive) 6%, var(--card)), var(--card) 56px);
+}
+.steps .step[data-framed] {
+  margin-block: 0;
+  border-radius: var(--step-radius);
+  background: none;
+  box-shadow: none;
+}
+/* A group header's chevron is a control, not a kind of work: it is drawn
+   bare, as the ribbon's glyphs and a nested row's trailing chevron are. A
+   chevron in a disc read as a round button set off-centre, because a ">"
+   carries its weight to the right of the circle's centre. */
+.step-group > [data-group-head] > .step-node::before {
+  display: none;
+}
+/* A grey glyph (a plan) gets a quieter disc. */
+.step-node.text-muted-foreground::before {
+  background: color-mix(in oklab, currentColor 9%, transparent);
+}
+:is(.step:hover, .step[data-open]) > .step-line .step-node:not([data-state="running"], [data-state="waiting"], [data-state="failed"], [data-settled])::before {
+  background: color-mix(in oklab, currentColor 20%, transparent);
+}
+/* At work the node keeps its disc a shade deeper; the row smokes (below). */
+.step-node[data-state="running"]::before {
+  background: color-mix(in oklab, currentColor 22%, transparent);
+}
+/* Held on the reader: amber, breathing slowly, because nothing moves until
+   somebody answers. */
+@keyframes step-node-wait {
+  50% { opacity: 0.45; }
+}
+.step-node[data-state="waiting"] {
+  color: var(--warning);
+}
+.step-node[data-state="waiting"]::before {
+  opacity: 1;
+  background: color-mix(in oklab, var(--warning) 16%, transparent);
+  animation: step-node-wait 2s ease-in-out infinite;
+}
+.step-node[data-state="failed"]::before {
+  opacity: 1;
+  background: color-mix(in oklab, var(--destructive) 13%, transparent);
+}
+/* Just landed: the success colour for one beat, eased back to grey by the
+   node's own transition when the attribute goes. */
+.step-node[data-settled] {
+  color: var(--success);
+}
+.step-node[data-settled]::before {
+  opacity: 1;
+  background: color-mix(in oklab, var(--success) 16%, transparent);
+}
+
+/* ── The row ──
+   The pointer marks the row it would act on; a row with nothing behind it
+   answers nothing, because a ground under it would promise a disclosure. */
+.step:hover {
+  background: var(--step-hover);
+}
+.step:not(:has(> .step-line > button:not(:disabled))):hover {
+  background: none;
+}
+/* At work, a row smokes: the composer's haze (`SmokeGlow`, `.smoke-glow`)
+   breathing through the line in the step's own colour - the kind's while it
+   runs, amber and still while it waits on the reader - in place of a ring
+   orbiting the glyph and a light along the foot. The line clips it and holds
+   it under the words; a folded group at work smokes its header the same way. */
+.step:is([data-state="running"], [data-state="waiting"]) > .step-line,
+.step-group > [data-group-head] {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+/* No radius of its own: the line above already clips it to its rounded box.
+   A second rounded clip on the band, under its mask and (in light mode) its
+   multiply blend, was what kept a step's smoke off the compositor - every
+   running row restyled and committed the page on every frame. */
+.step-smoke {
+  z-index: -1;
+  --smoke-strength: 30%;
+}
+:root:not(.dark) .step-smoke {
+  --smoke-strength: 34%;
+}
+/* A failure stays visible in a long list: a trace of the negative colour on
+   the row, not only on its word. */
+.step[data-state="failed"] {
   background: color-mix(in oklab, var(--destructive) 4%, transparent);
 }
-/* A card among lines keeps a breath from its neighbours. */
-[data-step-cap] {
-  transition: margin-block var(--dur) var(--ease);
+.step[data-state="failed"]:hover {
+  background: color-mix(in oklab, var(--destructive) 7%, transparent);
 }
-[data-step-cap][data-open] {
-  margin-block: 3px;
+
+/* ── Opened, a step is a card ──
+   One morph on one clock (`DISCLOSE_OPEN`/`DISCLOSE_EXIT` in step-row.tsx,
+   repeated here): the line's ground becomes the theme's card - its fill, its
+   ring, its lift - and takes its room from its neighbours while the box grows
+   round the detail, and the same happens backwards while it folds
+   (`data-closing`, held until the fold has finished), so the frame is never
+   ahead of the box or gone before it. */
+:root {
+  --step-fold-open: 340ms;
+  --step-fold-close: 260ms;
+  --step-fold-close-ease: cubic-bezier(0.4, 0, 0.2, 1);
 }
-/* The reasoning's own surface would be a card in a card. */
-[data-step-cap] .thought-surface {
-  padding: 0 0.25rem 0.25rem;
-  background: transparent;
+.step[data-open] {
+  position: relative;
+  z-index: 1;
+  margin-block: 4px;
+  background: var(--card);
+  box-shadow: var(--step-card-lift);
+  transition:
+    background-color var(--step-fold-open) var(--ease-emphasized),
+    box-shadow var(--step-fold-open) var(--ease-emphasized),
+    margin var(--step-fold-open) var(--ease-emphasized);
 }
-[data-motion="calm"] :is(.step-ground, [data-step-cap]) {
+.step[data-closing] {
+  position: relative;
+  z-index: 1;
+  transition:
+    background-color var(--step-fold-close) var(--step-fold-close-ease),
+    box-shadow var(--step-fold-close) var(--step-fold-close-ease),
+    margin var(--step-fold-close) var(--step-fold-close-ease);
+}
+.step[data-open][data-state="failed"] {
+  box-shadow: var(--step-card-failed), 0 8px 20px -12px rgb(0 0 0 / 0.22);
+}
+.step[data-open] > .step-line {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+/* What stays under a line whether or not it is open, and what it opens onto:
+   under the title, which leaves the node column to the nodes. Padding, never
+   a margin - the detail's is inside the clip that folds it. */
+.step-below {
+  padding-inline-start: var(--step-title);
+  padding-inline-end: var(--step-pad);
+}
+/* The card's lower half: a rule parts it from the header and the payload fills
+   the card's width, the same `--step-pad` its rows keep on the line — no outer
+   indent left over from the title column, which the row's own line already
+   leaves to the nodes. The rule is drawn on the detail rather than between two
+   siblings, so it leaves with the content it rules. The block-end padding is
+   the inline one, not a value of its own: a payload's last line stood 4px
+   further from the card's foot than from its sides, which read as the box
+   being cut short at the bottom. */
+.step-detail {
+  min-width: 0;
+  margin-inline: 0;
+  padding-block: 10px var(--step-pad);
+  padding-inline: var(--step-pad);
+  border-top: 1px solid var(--step-rule);
+}
+.step-detail > * + * {
+  margin-top: 8px;
+}
+
+/* ── A group is a card, and a group in it is a row ──
+   The Panel's shape (`ui/panel.tsx`): one surface with its rows standing on
+   the same columns as its header — no inset round the card itself, every row
+   the same full-width line, no row indented under another. A group
+   is the theme's card round a header and its rows; its state is the edge, a
+   soft halo of the accent while it works and the negative colour when it holds
+   a failure. A group inside it is one row of the list with a chevron on its
+   end (`StepRow`, `disclosure="end"`), and it expands in place the way a
+   tool call does: into a card whose rows fill it edge to edge
+   (`.step-detail-flush`), on the same fold clock. */
+.step-group {
+  margin-block: 6px;
+  border-radius: var(--step-radius);
+  background: var(--card);
+  box-shadow: var(--step-card-edge);
+  transition: box-shadow var(--dur-slow) var(--ease);
+}
+.step-group[data-live] {
+  box-shadow: var(--step-card-live);
+  background: linear-gradient(180deg, color-mix(in oklab, var(--primary) 7%, var(--card)), var(--card) 56px);
+}
+.step-group[data-tone="failed"] {
+  box-shadow: var(--step-card-failed);
+  background: linear-gradient(180deg, color-mix(in oklab, var(--destructive) 6%, var(--card)), var(--card) 56px);
+}
+.step-group .step-group {
+  margin-block: 2px;
+}
+.step-group > [data-group-head] {
+  border-radius: var(--step-radius);
+  transition:
+    background-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
+}
+.step-group > [data-group-head]:hover {
+  background: var(--step-hover);
+}
+/* The rule under the header only while there are rows under it: folded, the
+   card's own edge is the line. */
+.step-group[data-open] > [data-group-head] {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+  box-shadow: inset 0 -1px 0 var(--step-rule);
+}
+.step-group[data-worker] > [data-group-head] {
+  cursor: pointer;
+}
+/* A folded live group's "now": the running step, after its summary
+   (`NowLine`, thread-items/rows.tsx). */
+.step-now {
+  padding-inline-start: 2px;
+}
+/* A group inside a group, opened: its rows are its detail and fill the card
+   edge to edge, keeping the line's own geometry; its steps' glyphs and its
+   "now" are folded-only readings, so they go when the rows are there. Its
+   detail holds no inset of its own either: an opened nested card's rows stand
+   on the same columns as its header. */
+.step-detail-flush {
+  padding: 4px 0;
+}
+/* A card inside a card is a step down: a recessed ground under its own inset,
+   so each level reads as held by the one round it instead of its edges
+   running into its parent's. The inset is what makes that read — without it
+   the nested card's ground and its rows' hover wash ran out to the parent
+   card's edge, and the two edges met as one. `--step-pad` is the line's own
+   padding, so the nested card stands in exactly as far as the header above it
+   puts its glyph, and its rows keep their own columns inside it. */
+:is(.steps, .step-detail-flush) .step[data-open]:has(> div > .step-detail-flush) {
+  margin-inline: var(--step-pad);
+  background: color-mix(in oklab, var(--foreground) 3%, var(--card));
+}
+.step[data-open] > .step-line > :is(.step-ribbon, .step-now) {
+  display: none;
+}
+
+/* ── A group's rows ──
+   Flush with the header, the way a panel's rows are: the header's chevron and
+   every row's node stand in one column, and nothing is indented. */
+.steps {
+  min-width: 0;
+  /* 2px above the first row, and below the last one 6px here plus the 4px the
+     row's own line keeps under its text - 10px in all, the `--step-pad` every
+     row keeps at the card's sides, so the floor of the card stands as far from
+     its last row as its sides stand from its rows. It was 2px, which left 6px
+     against those 10px and read as the card being cut short at the bottom. */
+  padding-block: 2px 6px;
+}
+/* An opened row lifts into a card and takes 4px of room from its neighbours;
+   the last one gives that room up at the card's foot. Its detail already pads
+   by `--step-pad` under its content, which is the floor's measure, so `.steps`
+   adds nothing below it either. */
+.steps > :last-child > .step[data-open] {
+  margin-block-end: 0;
+}
+.steps:has(> :last-child > .step[data-open]) {
+  padding-block-end: 0;
+}
+/* Words among the rows - a note between two calls, a message, a rule - start
+   where the titles do. */
+.steps > [data-words] {
+  padding-inline-start: var(--step-title);
+}
+/* What a worker holds beside its rows (its brief and report): flush with them,
+   its words on their titles' column. */
+.step-body {
+  min-width: 0;
+}
+.step-body-parts > :not(.steps) {
+  padding-inline-start: var(--step-title);
+}
+/* A batch's lanes, under the titles of the calls they time and ending on the
+   rows' own end edge (`--step-pad`), not twice it. */
+.step-lanes {
+  padding-block: 4px 8px;
+  padding-inline: var(--step-title) var(--step-pad);
+}
+/* ── The ribbon ──
+   A folded group's steps, a glyph each in the order they ran - the same box,
+   at the same size, its row wears, so opening the group only has to move it
+   (`useMarkMorph`, lib/morph.ts). */
+.step-ribbon {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  height: var(--step-row);
+  margin-block: -4px;
+}
+
+/* Calm motion and the system's reduced motion keep every state and drop the
+   movement: the smoke holds still where it is, the wait stops breathing, a
+   detail and a card arrive without travelling. */
+[data-motion="calm"] .step-node::before,
+[data-motion="calm"] .step-smoke > i {
+  animation: none;
+}
+[data-motion="calm"] :is(.step, .step[data-open], .step[data-closing]) {
   transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .step-node::before {
+    animation: none;
+  }
+  :is(.step, .step[data-open], .step[data-closing]) {
+    transition: none;
+  }
 }
 
 /* A chip whose step is still out. */
@@ -3203,9 +3678,7 @@ html[data-window-controls-overlay="true"] {
   overflow: hidden;
 }
 @media (prefers-reduced-motion: reduce) {
-  .turn-pill,
-  .step-ground,
-  [data-step-cap] {
+  .turn-pill {
     transition: none;
   }
   .harness-chip-live {
@@ -3289,177 +3762,6 @@ html[data-window-controls-overlay="true"] {
   }
 }
 
-/* ── A run's rail drawing itself ──
-   The line down a group of steps is borders on two pseudo-elements, not a
-   stroke (`RAIL_ELBOW` / `RAIL_TAIL` / `RAIL_THROUGH`, thread-items) — so there
-   is no dash offset to animate and `clip-path` is the draw: an inset clipped to
-   the box's top edge, opening downward, which reveals a border in the direction
-   it was drawn in.
-
-   On the elbow that is the whole gesture and it is free. The L is one bordered
-   box: the vertical run is its left edge, the curve and the turn into the icon
-   are its bottom. Opening top-to-bottom therefore draws *down, then around*,
-   with no second keyframe and no knowledge of the radius — the rounded corner
-   simply arrives when the clip reaches it.
-
-   Both pseudos, both on the step's own `--item-i`, so the rail grows a row at a
-   time down the run instead of appearing whole. There is deliberately no extra
-   offset between a step's elbow and its tail: the elbow ends at 14px where the
-   tail begins, and the row below starts its own elbow one stagger step later —
-   the continuity is the cascade between rows, not a delay inside each one.
-   Chaining them per row would double every row's cost and turn a six-step run
-   into four seconds of drawing.
-
-   Quicker than the row it carries (320ms against 480ms): the line arrives and
-   the step settles onto it, which is the order that reads as the rail holding
-   the row rather than chasing it. `backwards` for the reason the entrance needs
-   it too — through the stagger's delay the line has to be as absent as the row
-   it is waiting for, or every rail in the run paints at full length on frame
-   one and only the steps cascade. */
-@keyframes harness-rail-draw {
-  from { clip-path: inset(0 0 100% 0); }
-  to { clip-path: inset(0 0 0 0); }
-}
-.harness-rail-draw::before,
-.harness-rail-draw::after {
-  animation: harness-rail-draw var(--dur-slow) var(--ease) backwards;
-  animation-delay: calc(min(var(--item-i, 0), 6) * 60ms);
-}
-
-/* ── A run's rail ──
-   One trunk under the header's mark column and a rounded elbow from it into
-   each step's mark — the line leaves the header, branches into every step, and
-   stops on the last. Measured, not tuned:
-   - the header's mark column is the 20px slot at its row's content edge, where
-     its avatars (or a shell run's disc) begin, so its centre is 10px in; the
-     steps are indented `ps-7` (28px), so in a step's box the trunk is at
-     10 − 28 = −18px (`--rail-x`, the 1px line on it);
-   - a step's mark is the 20px disc in an `h-6` slot under `py-0.5`: centred
-     14px down (`--rail-mark-y`), its start edge at x = 0, where the elbow
-     ends — and the disc is opaque (step-row), so the line meets it rather
-     than showing through it;
-   - rows sit `space-y-0.5` apart (`--rail-gap`), which each piece reaches
-     back over, the first child's to the top of the run's clip — which is the
-     header's own bottom edge, so the line begins there: the header draws no
-     stretch of its own, because the column its mark occupies is filled.
-   A row with no mark (a thought's card, prose) takes no elbow: the trunk
-   passes beside it (`run-rail-plain`), and ends on its top edge if it is the
-   last. Each piece is its row's own pseudo, so an opened row stretches the
-   trunk with it and the run's clip folds the line away with the rows.
-   Logical properties, so RTL mirrors it. */
-/* The line's colour is opaque: `--border` is translucent in a dark palette,
-   and the pieces meet with a pixel or two of overlap (the elbow leaving the
-   trunk, the gap both rows reach over) — stacked, those overlaps read as
-   darker ticks down the line. The same weight as a border, mixed solid
-   against the transcript's ground. */
-.run-rail {
-  --rail-color: color-mix(in oklab, var(--foreground) 14%, var(--surface, var(--background)));
-}
-.run-rail {
-  --rail-x: -18.5px;
-  --rail-mark-y: 14px;
-  --rail-gap: 2px;
-}
-.run-rail > * {
-  --rail-up: var(--rail-gap);
-}
-.run-rail-step,
-.run-rail-through {
-  position: relative;
-}
-.run-rail-step::before,
-.run-rail-tail::after,
-.run-rail-through::before {
-  content: "";
-  position: absolute;
-  pointer-events: none;
-}
-/* The elbow: down the trunk to the mark's centre line, then across into it. */
-.run-rail-step::before {
-  inset-inline-start: var(--rail-x);
-  top: calc(var(--rail-up) * -1);
-  width: calc(var(--rail-x) * -1);
-  height: calc(var(--rail-mark-y) + var(--rail-up));
-  border-inline-start: 1px solid var(--rail-color);
-  border-bottom: 1px solid var(--rail-color);
-  border-end-start-radius: 6px;
-}
-/* The trunk going on to the next row, from above the elbow's curve. */
-.run-rail-tail::after {
-  inset-inline-start: var(--rail-x);
-  top: calc(var(--rail-mark-y) - 6px);
-  bottom: calc(var(--rail-gap) * -1);
-  width: 1px;
-  background: var(--rail-color);
-}
-/* A row with no mark: the trunk alone, beside it — on to the next row, or
-   ending on its top edge when it is the last. */
-.run-rail-plain::before {
-  width: 1px;
-  height: var(--rail-up);
-  border: 0;
-  border-radius: 0;
-  background: var(--rail-color);
-}
-.run-rail-plain.run-rail-tail::before {
-  height: auto;
-  bottom: calc(var(--rail-gap) * -1);
-}
-.run-rail-plain.run-rail-tail::after {
-  content: none;
-}
-/* A row on the rail that is not a step ("N earlier steps"): the trunk passes. */
-.run-rail-through::before {
-  inset-inline-start: var(--rail-x);
-  top: calc(var(--rail-up) * -1);
-  bottom: calc(var(--rail-gap) * -1);
-  width: 1px;
-  background: var(--rail-color);
-}
-/* There is no header stretch: the line begins at the clip's top edge, which is
-   the header's own bottom, because the header's mark column is filled by its
-   avatars rather than by a chevron the trunk could leave from. */
-
-/* ── Drawing it ──
-   One pen, start to end, at one speed: each row's elbow — down the trunk, then
-   across into the mark (clip insets, so it is drawn, not faded) — then its
-   tail, then the next row. Every piece is `linear` and starts as the one above
-   it finishes (`--rail-i` is the row's
-   slot — `useRailSlots`: rows already drawn hold slot 0, new rows follow), so
-   it reads as one line drawn top to bottom. The rows' entrance is on an inner
-   box, never on the box these pseudos hang off, so the line does not slide
-   or fade with its row. Each rule is one class (0,1,1) and sits before the
-   reduced-motion and calm blocks, whose `.harness-rail-draw` rules therefore
-   still switch it off. */
-.run-rail-through::before {
-  animation: harness-rail-draw 90ms linear backwards;
-  animation-delay: 40ms;
-}
-.run-rail-step::before {
-  animation: harness-rail-elbow 60ms linear backwards;
-  animation-delay: calc(40ms + min(var(--rail-i, 0), 12) * 100ms);
-}
-.run-rail-plain::before {
-  animation-name: harness-rail-draw;
-}
-.run-rail-tail::after {
-  animation: harness-rail-draw 40ms linear backwards;
-  animation-delay: calc(100ms + min(var(--rail-i, 0), 12) * 100ms);
-}
-[dir="rtl"] .run-rail-step:not(.run-rail-plain)::before {
-  animation-name: harness-rail-elbow-rtl;
-}
-@keyframes harness-rail-elbow {
-  0% { clip-path: inset(0 calc(100% - 1px) 100% 0); }
-  45% { clip-path: inset(0 calc(100% - 1px) 0 0); }
-  100% { clip-path: inset(0 0 0 0); }
-}
-@keyframes harness-rail-elbow-rtl {
-  0% { clip-path: inset(0 0 100% calc(100% - 1px)); }
-  45% { clip-path: inset(0 0 0 calc(100% - 1px)); }
-  100% { clip-path: inset(0 0 0 0); }
-}
-
 /* ── A step assembling itself ──
    `harness-item-in` moves a whole row as one block, which is right for a
    message and wrong for a step. A step is a mark, a title, and the literal
@@ -3485,6 +3787,60 @@ html[data-window-controls-overlay="true"] {
    That is the same shape of mistake the list-index stagger made, at a twentieth
    of the size: 90ms sits under the threshold where a delay reads as lag instead
    of as sequence, and it does not buy the batch-tracking the other one needed. */
+/* ── A new step arriving ──
+   A step lands in two quick beats, so a run reads as steps arriving one after
+   another rather than a block of them appearing:
+   1. the step settles in, fading up a few pixels (`harness-row-land`);
+   2. a faint primary wash marks it as the newest and drains away
+      (`harness-row-glint`), long enough that a fast run leaves a short
+      fading trail down the rail — the order the work happened in.
+
+   There is deliberately no height animation here. Growing the row from
+   `height: 0` to `auto` leaned on `interpolate-size: allow-keywords`, which
+   only Chromium honours (elsewhere the height snapped) and which forced a
+   layout of the whole transcript on every frame of the reveal; the clip and
+   the delayed `backwards` start could also hide a row that was already there
+   when a burst arrived. The rows below move by one row-height at the moment
+   the row mounts, which is the same single step the entrance's own rise is.
+
+   The pacing between two steps is the arrival queue's (lib/arrival-queue.ts).
+   Both animations are one `animation` shorthand, so every escape below
+   (`data-rejoined`, `data-revived`, calm and reduced motion) stops them at
+   once. */
+/* Composited only, for the reason `harness-item-in` is; no scale, because a
+   wide row scaling from its centre drifts sideways. */
+@keyframes harness-row-land {
+  from { opacity: 0; transform: translateY(6px); }
+  60% { opacity: 1; }
+  to { opacity: 1; transform: none; }
+}
+/* The wash is the row's own background, so it fades in with the row's opacity
+   and needs no positioned pseudo-element (which would re-anchor anything
+   absolutely placed inside a step). One row painting a colour is cheap. */
+@keyframes harness-row-glint {
+  from { background-color: color-mix(in oklab, var(--primary) 7%, transparent); }
+  35% { background-color: color-mix(in oklab, var(--primary) 7%, transparent); }
+  to { background-color: transparent; }
+}
+.harness-row-arrive {
+  --row-at: calc(min(var(--item-i, 0), 6) * 90ms);
+  border-radius: calc(var(--radius) * 0.75);
+  animation:
+    harness-row-land 360ms var(--ease-emphasized) backwards,
+    harness-row-glint 1400ms var(--ease) backwards;
+  animation-delay: calc(var(--row-at) + 70ms), var(--row-at);
+}
+[data-rejoined].harness-row-arrive,
+[data-revived] .harness-row-arrive,
+[data-motion="calm"] .harness-row-arrive {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .harness-row-arrive {
+    animation: none;
+  }
+}
+
 /* Composited, for the reason `harness-item-in` above is: a part is the *inner*
    unit, so there are more of these on screen than there are rows, and one pixel
    of blur under a 3px rise bought nothing at all. */
@@ -3525,33 +3881,198 @@ html[data-window-controls-overlay="true"] {
   }
 }
 
-/* The foot's status and the transcript's error rows: tone is a soft tinted
-   panel (a wash and a hairline ring), never a side rule. The inline margin is
-   undone by padding so the glyph and text stay in the transcript's column; a
-   neutral or progress tone draws no panel at all. The body under the headline
-   opens with a grid-rows transition when a new family of status mounts it (no
-   measuring). A headline change inside one family keeps the same body
-   element, so nothing re-enters. */
+/* ── A status line ──
+   The foot's status and a failure in the transcript (`ThreadStatus`,
+   `ErrorRow`), drawn as a *line* and not as a card: no ground, no edge, no
+   inner well. The transcript is a column of steps, and this is one more line in
+   that column — its mark in the step glyph slot, its sentence on the titles'
+   column, its body and actions under the sentence (`STATUS_BODY`,
+   `STATUS_ACTIONS`). Wrapping it in a panel put a box inside a box beside rows
+   that have neither, and the foot changed object as a turn moved through its
+   states. Now the rung is carried entirely by ink: the sentence's colour, the
+   mark's, and the one action tinted in it.
+
+   Two readings keep a ground and they are the two that *are* interruptions —
+   `data-ground` on a failure and on "needs you", where a page of text should
+   stop a reader rather than slide past them. Nothing else draws one. */
 .harness-status {
   --status-tint: transparent;
-  margin-inline: -0.625rem;
-  padding: 0.375rem 0.625rem 0.5rem;
-  border-radius: calc(var(--radius) * 1.5);
-  background: color-mix(in oklab, var(--status-tint) 7%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--status-tint) 18%, transparent);
-  transition:
-    background-color var(--dur-slow) var(--stream-ease),
-    box-shadow var(--dur-slow) var(--stream-ease);
+  --status-ink: var(--foreground);
+  --status-figure: var(--muted-foreground);
+  transition: color var(--dur-slow) var(--stream-ease);
+}
+/* The ink says what the reading is, in the app's own words for it: the accent
+   while words are being produced, amber when something waits on a person, red
+   when it failed. On a line with no panel, the colour *is* the card. */
+.harness-status[data-tone="progress"] {
+  --status-tint: var(--primary);
+  --status-ink: var(--foreground);
 }
 .harness-status[data-tone="error"] {
   --status-tint: var(--destructive);
+  --status-ink: var(--destructive);
+  --status-figure: var(--destructive);
 }
 .harness-status[data-tone="warn"] {
   --status-tint: var(--warning);
+  --status-ink: var(--warning);
+  --status-figure: var(--warning);
+}
+.harness-status[data-tone="info"] {
+  --status-tint: var(--primary);
+}
+
+/* ── The head: one line, on the steps' own geometry ──
+   mark · reading · figures · where it stands — a step row's line, which is why
+   its left edge is the transcript's and its text starts where every title does.
+
+   The inline pad is what a bare `.step` takes (`--step-pad`), and the mark
+   inside `PhaseLine` fills `--step-mark`, so the sentence lands on the titles'
+   column with no arithmetic here. Not a button: the whole head used to be one,
+   because a press on it opened a log of past readings, which made the one
+   sentence in the transcript that needs selecting impossible to select and put
+   a disclosure on a status. The log is behind the affordance in the last
+   column, where a disclosure belongs. */
+.harness-status-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--step-gap);
+  padding: 2px var(--step-pad);
+  border-radius: var(--step-radius);
+}
+/* The two readings that *are* an interruption keep a ground, because a page of
+   text should stop a reader rather than slide past them. The wash only spans the
+   line and fades with its tone; the sentence under it is never inside a box. */
+.harness-status[data-ground] .harness-status-head {
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--status-tint) 9%, transparent),
+    color-mix(in oklab, var(--status-tint) 3%, transparent) 70%
+  );
+}
+.harness-status[data-ground] {
+  margin-block: 6px;
+}
+/* The reading is the line and the figures beside it; the words take what is
+   left and ellipsise, the figures never shrink, so the clock cannot be squeezed
+   out by a long sentence. */
+.harness-status-reading {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: var(--step-gap);
+}
+/* Where the thread stands — "Retrying", "Connection". Quiet, and the only thing
+   in the head that is allowed to be: the sentence above already says the state,
+   and this is the label a screen reader reads first. On a phone it is the first
+   thing to go, because the words are doing the work by then. */
+.harness-status-standing {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--status-figure);
+  opacity: 0.85;
+  white-space: nowrap;
+}
+@container (width < 26rem) {
+  .harness-status-standing {
+    display: none;
+  }
+}
+
+/* ── The mark's slot ──
+   A step's glyph slot exactly (`--step-mark`, one 1.5rem line box), and nothing
+   drawn in it: no well, no disc, no ring behind the glyph. The glyph is the
+   whole object, the way it is on a step row's node — a mark sitting inside a
+   tinted circle read as a second, smaller card at the head of a line that is
+   not a card at all. The slot stays reserved so the sentence lands on the
+   titles' column at every rung, and so a rung with no glyph of its own still
+   puts the app's mark where every title starts.
+
+   Colour is the only thing a reading changes here, and it is set once on the
+   line (`--status-figure`), never per glyph. */
+.harness-status-figure {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--step-mark);
+  height: 1.5rem;
+  color: var(--status-figure);
+  transition: color var(--dur-slow) var(--stream-ease);
+}
+/* ── The log ──
+   What this line has said, and a door to it. The ticks are the history at a
+   glance — one dot per reading, the newest filled in the reading's own tone —
+   and the chevron opens the list. Both are quiet until pointed at: this is
+   provenance, not news. */
+.harness-status-log-toggle {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border-radius: calc(var(--radius) - 4px);
+  color: var(--status-figure);
+  opacity: 0.55;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+.harness-status-log-toggle:hover,
+.harness-status-log-toggle:focus-visible,
+.harness-status-log-toggle[aria-expanded="true"] {
+  opacity: 1;
+  background: var(--step-hover);
+}
+.harness-status-ticks {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.harness-status-ticks > span {
+  width: 3px;
+  height: 3px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.45;
+}
+.harness-status-ticks > span[data-current] {
+  width: 5px;
+  opacity: 1;
+}
+.harness-status-log {
+  max-height: 12rem;
+  overflow: auto;
+  /* Under the words: the line's padding, then the mark's column and its gap —
+     so the log hangs off the sentence rather than the line's corner. */
+  padding: 2px calc(var(--step-pad) + var(--step-mark) + var(--step-gap)) 4px;
+  font-size: 11px;
+  line-height: 1.5rem;
+  color: var(--muted-foreground);
+}
+.harness-status .status-action {
+  border-color: color-mix(in oklab, var(--status-ink) 28%, transparent);
+  background: color-mix(in oklab, var(--status-ink) 10%, transparent);
+  color: var(--status-ink);
+}
+/* Leading the row, an outlined action's border is part of its 8px, so its
+   glyph lands on the title column as a ghost button's does. */
+.harness-status .status-action:first-child {
+  padding-inline-start: 7px;
+}
+.harness-status .status-action:hover {
+  background: color-mix(in oklab, var(--status-ink) 17%, transparent);
 }
 .harness-status-body {
   display: grid;
   grid-template-rows: 1fr;
+  /* The line's own padding only: `STATUS_BODY` puts the text on the titles'
+     column itself, so this must not add a second inset on top of it. */
+  padding-inline: var(--step-pad);
   transition:
     grid-template-rows var(--dur-slow) var(--stream-ease),
     opacity var(--dur-slow) var(--stream-ease);
@@ -3560,8 +4081,11 @@ html[data-window-controls-overlay="true"] {
   grid-template-rows: 0fr;
   opacity: 0;
 }
-/* 2px of padding undone by margin, so the clip does not eat a focus ring. */
-.harness-status-body > * {
+/* 2px of padding undone by margin, so the clip does not eat a focus ring. A
+   wrapper of its own: on the body itself (`STATUS_BODY`) this unlayered
+   padding beat Tailwind's `ps-(--step-indent)`, so the body lost the titles'
+   column and the action row's `-ms-2` pushed the pill 6px past the clip. */
+.harness-status-clip {
   min-height: 0;
   overflow: hidden;
   padding: 2px;
@@ -3580,12 +4104,8 @@ html[data-window-controls-overlay="true"] {
   .harness-part-in {
     animation: none;
   }
-  /* The working line's sweep repaints every frame, forever (a background
-     clipped to text is not composited). Calm motion stopped it; the OS
-     preference did not. Same flattening as calm motion's below. */
+  /* The working label's breath is motion too; still, the label is the words. */
   .harness-shimmer {
-    background-image: none;
-    -webkit-text-fill-color: currentColor;
     animation: none;
   }
   .skeleton-shimmer {
@@ -3606,13 +4126,6 @@ html[data-window-controls-overlay="true"] {
   .harness-status,
   .harness-status-body {
     transition: none;
-  }
-  /* Named separately from the classes above: these are the pseudo-elements'
-     animations, and `.harness-rail-draw` itself has none to cancel. Left out,
-     a reader on reduced motion still watched every rail draw. */
-  .harness-rail-draw::before,
-  .harness-rail-draw::after {
-    animation: none;
   }
   /* The sweep has no animation to cancel — its softness is a resting state,
      so it has to be flattened rather than stopped, or reduced motion would
@@ -3654,22 +4167,20 @@ html[data-window-controls-overlay="true"] {
 [data-slot="message-scroller-content"][data-motion="calm"] .harness-status-body {
   transition: none;
 }
-[data-slot="message-scroller-content"][data-motion="calm"] .harness-rail-draw::before,
-[data-slot="message-scroller-content"][data-motion="calm"] .harness-rail-draw::after {
-  animation: none;
-}
 /* A row woken from dormancy (`thread-view/dormant.tsx`) is history coming
    back into view, not news: its contents mount fresh, and every entrance they
    carry would play again. The attribute is set for the whole of that mount and
    never taken off — removing an `animation: none` is what starts one. */
-[data-revived] :is(.harness-item-in, .harness-fade-in, .harness-part-in),
-[data-revived] .harness-rail-draw::before,
-[data-revived] .harness-rail-draw::after,
-/* A rail step filled in after its rail opened (thread-items/rows.tsx,
-   `useRailFill`) carries the attribute on the step itself. */
-.harness-rail-draw[data-revived]::before,
-.harness-rail-draw[data-revived]::after {
+/* A row filled in after its list opened (thread-items/rows.tsx,
+   `useRailFill`) carries the attribute itself. */
+[data-revived] :is(.harness-item-in, .harness-fade-in, .harness-part-in, .harness-mark-in),
+.harness-item-in[data-revived] {
   animation: none;
+}
+/* Nor does its glyph grow in: a row uncovered with its list is whole from the
+   first frame, and its glyph is the one flying in from the header. */
+[data-revived] .step-glyph {
+  transition: none;
 }
 /* Belt and braces for the reveal: `resolveStreamEffect` already stops the
    attribute being written while calm motion is on, so nothing below matches in
@@ -3681,8 +4192,6 @@ html[data-window-controls-overlay="true"] {
   transition: none;
 }
 [data-slot="message-scroller-content"][data-motion="calm"] .harness-shimmer {
-  background-image: none;
-  -webkit-text-fill-color: currentColor;
   animation: none;
 }
 [data-slot="message-scroller-content"][data-motion="calm"] .harness-node-active {
@@ -3761,26 +4270,90 @@ html[data-window-controls-overlay="true"] {
 }
 
 /* ── Thinking ──
-   A thought is a card of its own (`ThoughtPreview`/`ThoughtDetail`): the clock
-   as its title line, then the reasoning in a muted well — three lines of it
-   while folded, the last fading into the well, and the whole of it on click. It
-   is never given a step's mark or gutter: what says "this is the agent
-   thinking" is the card, and the mark column belongs to the calls around it. */
+   A thought drawn as a block (`ThoughtBlock`): the clock as its title line,
+   then the reasoning - three lines of it while folded, the last fading, and
+   the whole of it on click. It wears nothing: the muted voice is the whole of
+   what says "this is the agent thinking". The tinted well it stood in was the
+   one box left in a list that draws none. */
 .thought-surface {
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--muted-foreground) 4%, transparent);
-  padding: 0.5rem 0.75rem;
+  padding-block: 2px 4px;
+  padding-inline: var(--step-title) var(--step-pad);
   color: var(--muted-foreground);
+}
+/* ── A thought read as prose ──
+   No glyph and no gutter: this shape exists for a reader who reads thinking as
+   prose, so its clock and its reading start on the transcript's own column, the
+   same edge the answer's paragraphs do, and the reading is a size under the
+   answer (the steps' 13px) with room above the next row. It reserved the icon
+   column every step uses while drawing no icon, which was indent for a mark the
+   shape does not have. */
+.thought-surface.thought-block {
+  padding-block: 0 8px;
+  padding-inline: 0;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.375rem;
+}
+@media (width < 48rem) {
+  .thought-block {
+    --text-sm: 0.875rem;
+  }
+}
+.thought-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  padding-block: 4px;
+  color: var(--muted-foreground);
+}
+/* Behind a thought drawn as a step, the reading is the step's detail, and the
+   detail is the box that pads: the thought adds nothing at all, so its prose
+   starts and ends exactly where an opened call's body does rather than on the
+   titles' column one indent further in. */
+.step-detail .thought-surface {
+  padding: 0;
 }
 
 /* A folded thought shows three lines and fades the final one as a continuation
-   cue. The box is the clip's height (three line boxes, measured from the prose
+   cue. The box is the clip's height (the bottom of the third line box, found
    in `ThoughtBlock`), so nothing here clamps text: the mask is what softens the
-   cut, and it has to fade over the third line rather than across the whole box
-   or the first two would grey out too. */
+   cut, and it fades over that one line (`--thought-fade`, its measured height)
+   rather than a share of the box - a third of a fold that holds a paragraph
+   break is more than a line, and greyed the gap and the line above it too.
+   It stops short of nothing: the line is whole now, so it is dimmed as a line
+   to be read on, where the cut one was faded out to hide where it was cut. */
 .thought-fold {
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 66%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0%, #000 66%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--thought-fade, 34%)), rgb(0 0 0 / 0.3) 100%);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--thought-fade, 34%)), rgb(0 0 0 / 0.3) 100%);
+}
+/* A folded thought still being written shows its newest three lines
+   (`ThoughtBlock`), so the cut — and the fade — is at the top. */
+.thought-fold-tail {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 var(--thought-fade, 34%), #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 var(--thought-fade, 34%), #000 100%);
+}
+/* ── A step's lines shown ("Lines shown") ──
+   A closed step-drawn thought standing a line or three of its reasoning under
+   the clock. The slot it lands in (`.step-below`) already holds the title's
+   column, so the strip adds only a line's padding and no indent of its own —
+   it starts exactly where the clock does. The box is the cut's height, written
+   by `ThoughtPeekStrip`, so nothing here clamps text. */
+.thought-peek {
+  overflow: hidden;
+  padding-block: 2px 0;
+}
+/* The line a folded thought is cut on is whole and dimmed, not faded out: it
+   says there is more, without hiding where the cut is (the block's own reading,
+   `.thought-fold`). Only while something is hidden — a peek that shows the whole
+   reading wears no mask, or its last line is greyed over nothing. */
+.thought-peek[data-cut] {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--thought-fade, 34%)), rgb(0 0 0 / 0.3) 100%);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--thought-fade, 34%)), rgb(0 0 0 / 0.3) 100%);
+}
+/* Still being written, the shown lines are the newest, so the cut and the fade
+   are at the top (`.thought-fold-tail`). */
+.thought-peek[data-cut].thought-peek-tail {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 var(--thought-fade, 34%), #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 var(--thought-fade, 34%), #000 100%);
 }
 
 /* The reasoning palette: prose owns its own colour, so it is restated as
@@ -3802,6 +4375,19 @@ html[data-window-controls-overlay="true"] {
   --tw-prose-counters: color-mix(in oklab, var(--prose-strong) 70%, var(--muted-foreground));
   font-size: 0.8125rem;
   line-height: 1.65;
+}
+/* Reasoning is short paragraphs, a sentence or two each, and the answer's
+   paragraph gap (1.14em under a 1.65 line) left a blank band between every
+   pair: in a three-line fold it read as an empty line in the well. Just over
+   a third of a line keeps the break without the hole. */
+.thought-prose.prose :where(p, ul, ol) {
+  margin-block: 0.6em;
+}
+.thought-prose.prose > :first-child {
+  margin-top: 0;
+}
+.thought-prose.prose > :last-child {
+  margin-bottom: 0;
 }
 
 /* A path, a URL or a hash in running text is a single unbreakable token, and
@@ -4840,10 +5426,10 @@ html {
    already toggles on the element that owns the width. */
 
 @media (width < 48rem) {
-  /* A horizontal swipe on the strip walks the group's tabs (`useTabSwipe`,
-     dock-surface.tsx). `pan-y` hands the horizontal half of a touch to the
-     page's pointer events instead of the strip's own overflow scroll — there
-     is nothing to scroll sideways in a strip of one tab. */
+  /* A downward drag on the strip opens the tab overview (`useTabSwipe`,
+     dock-surface.tsx) — the one gesture the strip takes. `none` hands the
+     whole touch to the page's pointer events instead of the strip's own
+     overflow scroll; a sideways one is released unanswered. */
   html .dv-tabs-and-actions-container {
     touch-action: none;
   }
@@ -5994,23 +6580,6 @@ html .dv-tab[data-pin-flash] [data-tab-action="pin"] {
   html .dv-tab[data-pin-flash] .dock-tab {
     animation: none;
     box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 55%, transparent);
-  }
-}
-
-/* A thread slid to by a swipe (`chat-panel.tsx`): enters from the side the
-   finger moved away from. */
-@keyframes tab-slide-in {
-  from {
-    transform: translateX(var(--slide-from));
-    opacity: 0;
-  }
-}
-[data-slide] {
-  animation: tab-slide-in 200ms ease-out;
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-slide] {
-    animation: none;
   }
 }
 

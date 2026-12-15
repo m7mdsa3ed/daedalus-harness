@@ -130,6 +130,21 @@ function StepBody({ review, step, definition, nameOf }: { review: SimulationRevi
         </div>
       ) : null}
 
+      {step.scripted ? <p className="text-[11px] text-[var(--wf-accent)]">Answered or set by the scenario, not dummy data.</p> : null}
+
+      {/* What the step was handed and what it gave back, side by side under two folds. */}
+      {step.input !== undefined && step.input !== null ? (
+        <Collapsible>
+          <CollapsibleTrigger asChild>
+            <Button type="button" variant="ghost" size="xs" className="h-auto p-0 text-[11px] font-normal text-[var(--wf-ink-3)] hover:bg-transparent hover:text-[var(--wf-ink)] dark:hover:bg-transparent">
+              Input
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <CodeBlock value={step.input} className="mt-1 max-h-48" />
+          </CollapsibleContent>
+        </Collapsible>
+      ) : null}
       {step.output !== undefined && step.output !== null ? (
         <Collapsible>
           <CollapsibleTrigger asChild>

@@ -31,6 +31,7 @@ import { CopyButton } from "@/components/ui/copy-button"
 import { sectionMeta } from "./sections"
 import { useSettingsPage } from "./layout"
 import { useTableFilter } from "@/lib/use-table-filter"
+import { applyPwaUpdate, checkForPwaUpdate, usePwaStatus } from "@/lib/pwa"
 import {
   checkDesktopUpdate,
   getClientSource,
@@ -276,6 +277,7 @@ function AboutStrip() {
         </Row>
         {hasDesktopUpdater() && <ClientSourceRows />}
         {hasDesktopUpdater() && <DesktopUpdateRow />}
+        <PwaUpdateRow />
         <Row title="Update the server" subtitle="Run on the server host, in the harness checkout.">
           <span className="flex min-w-0 items-center gap-1">
             <code className="min-w-0 truncate rounded-md bg-muted px-2 py-0.5 font-mono text-sm">{SERVER_UPDATE_COMMAND}</code>
@@ -353,6 +355,66 @@ function DesktopUpdateRow() {
       ) : (
         <Button variant="outline" size="sm" className="pointer-coarse:h-11" disabled={state.phase === "checking" || downloading} onClick={() => void check()}>
           {downloading ? "Downloading..." : state.phase === "checking" ? "Checking..." : "Check for updates"}
+        </Button>
+      )}
+    </Row>
+  )
+}
+
+/* The PWA's own check (lib/pwa.tsx): the service worker asks for sw.js and, if
+   a newer build installed itself, raises the same Reload offer the hourly check
+   does — nothing swaps under a running turn because this button was pressed.
+   The background check is hourly and on return to the tab, so this is the
+   person asking now. Drawn only where a worker controls the page: a desktop
+   shell updates through its own feed, and a page that came from the network has
+   no cached build to be behind. */
+type PwaUpdateState =
+  | { phase: "idle" }
+  | { phase: "checking" }
+  | { phase: "current" }
+  | { phase: "failed"; error: string }
+
+function PwaUpdateRow() {
+  const status = usePwaStatus()
+  const [state, setState] = React.useState<PwaUpdateState>({ phase: "idle" })
+  const [applying, setApplying] = React.useState(false)
+  if (!status.checkable) return null
+  const check = async () => {
+    setState({ phase: "checking" })
+    try {
+      setState({ phase: (await checkForPwaUpdate()) === "current" ? "current" : "idle" })
+    } catch (error) {
+      setState({ phase: "failed", error: errorText(error) })
+    }
+  }
+  const apply = async () => {
+    setApplying(true)
+    try {
+      await applyPwaUpdate()
+    } finally {
+      setApplying(false)
+    }
+  }
+  const subtitle =
+    state.phase === "checking" ? "Checking for a newer build..."
+    : state.phase === "current" ? "This is the newest published build."
+    : state.phase === "failed" ? state.error
+    : "Checks for a newer build now. It also checks on its own every hour and when you come back to the tab."
+  return (
+    <Row title="Web app" subtitle={subtitle}>
+      {status.ready ? (
+        <Button size="sm" className="pointer-coarse:h-11" disabled={applying} onClick={() => void apply()}>
+          {applying ? "Updating…" : "Reload to update"}
+        </Button>
+      ) : (
+        <Button
+          variant="outline"
+          size="sm"
+          className="pointer-coarse:h-11"
+          disabled={state.phase === "checking"}
+          onClick={() => void check()}
+        >
+          {state.phase === "checking" ? "Checking..." : "Check for updates"}
         </Button>
       )}
     </Row>

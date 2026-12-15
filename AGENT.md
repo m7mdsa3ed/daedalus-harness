@@ -655,6 +655,13 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   ghost is also clamped (`PROSE_MAX_LINES`/`CHAR`) because a suggestion that grows the box reflows
   the page under a thumb. Keys are taken in the capture phase and ProseMirror
   honours their `preventDefault`. "Ask about this" on a transcript selection is `ComposerHandle.quote`.
+  **A DOM node the view's desc no longer matches is guarded, not thrown on**:
+  `Selection.collapse` in `prosemirror-view` throws `IndexSizeError` when the offset runs past a
+  text node one character shorter than the state believes (`The offset N is larger than the node's
+  length`), and it took the whole selection update — the caret and the completer both — down with
+  it. `client/patches/prosemirror-view@1.42.3.patch` (wired through `client/pnpm-workspace.yaml`,
+  same mechanism as the scroller patch) clamps the offset to the node's real length and wraps the
+  call; the range fallback below it still places the selection. Re-cut on an upgrade.
 - **A reading of the thread is a 24px trigger over a popover, in the footer's end cluster** —
   the checklist's progress, the running-subagent count, what the last turn wrote, the context
   ring (`TodoIndicator`, `AgentsIndicator`, `ChangesIndicator`, `ContextIndicator`), **and the
@@ -722,8 +729,9 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   scroll-into-view is the thing `overlays-content` turned off.
 - **The phone has no bottom navigation bar**: the header's sidebar trigger opens the mobile
   thread drawer, and every bottom-anchored surface pads by `--safe-bottom` for the home
-  indicator. **A sideways swipe on the strip, never the transcript, is `cycleTab`**
-  (`useTabSwipe` in `dock-surface.tsx`). → `docs/client.md` "The phone".
+  indicator. **The strip's one gesture is a downward drag for the tab overview** (`useTabSwipe` in
+  `dock-surface.tsx`); there is no sideways swipe on the strip or on a thread, and walking the tabs
+  is `cycleTab` from the chords and the palette. → `docs/client.md` "The phone".
 - **"Mobile" is two questions: width is the panel's, the pointer is the device's.** Layout
   uses the `@panel-*` container queries; touch targets and centred surfaces stay on media
   queries.
@@ -1067,6 +1075,17 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
 - **Asks are not in `/api/pending`** (which reads `bridge.pending` and nothing else).
 - **Webhooks**: `/sg/<signal>/<trigger>`, token (hashed) or HMAC (stored, never read back);
   every refusal of identity is a 404. **Backup carries definitions, never live state.**
+- **A simulation is the real engine with only the outside replaced, and what a step's outside
+  is, is the step type's** (`NodeTypeSpec.simulate.kind`) — the simulator and the builder's
+  forms match on the kind, never on a step type. A script is per step (`results`, `error`,
+  `visits`); a waiting step's `results` do not repeat, so a list that runs out is the wait's
+  own timeout. **A scenario is `input` + `setup` + `overrides`** (`signals/scenarios.ts`;
+  `scenarioRun` is the one place it becomes a simulate call), a signal keeps as many as it
+  needs, and a template ships its own — each with a named check, or the suite fails.
+- **A flow split across signals is still generic**: a `subflow` with `state: "share"` hands
+  the child a copy of the run's state and takes it back on completion only; a template's
+  `requires` installs the parts together. Nothing in the engine knows a CRM, a dialer or the
+  SDR pack (`templates-sdr.ts`) — servers and cadences are settings.
 
 ## Tasks → `docs/tasks.md`
 

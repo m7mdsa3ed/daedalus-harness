@@ -9,11 +9,12 @@ import type { UIMessage } from "ai"
 
 import { RowView } from "@/components/thread-items/rows"
 import { Entrance } from "@/components/thread-view/thread-view"
+import { arrivesIn } from "@/lib/morph"
 import { TurnFooter } from "@/components/thread-view/turn-footer"
 import { withTurnSuggestions } from "@/components/thread-view/turn-footers"
 import { MessageScrollerItem } from "@/components/ui/message-scroller"
 import { createHelperClock, helperItems } from "@/lib/helper-transcript"
-import { useLayoutOptions, type LayoutOptions } from "@/lib/layout-options"
+import { thoughtsGroup, useLayoutOptions, type LayoutOptions } from "@/lib/layout-options"
 import type { ThreadItem } from "@/lib/store"
 import type { ThreadStatus as Status } from "@/lib/thread/status"
 import { burstMs } from "@/lib/tool-batches"
@@ -70,21 +71,26 @@ export function useHelperTranscript(opts: {
         options.answersOnly,
         options.parallelGroups ? burstMs(options.batchBurst) : undefined,
         options.groupNotes,
+        thoughtsGroup(options),
+        options.groupSimilar,
       ),
-    [items, busy, options.groupTools, options.groupShellCommands, options.expandEdits, options.answersOnly, options.parallelGroups, options.batchBurst, options.groupNotes],
+    [items, busy, options.groupSimilar, options.groupTools, options.groupShellCommands, options.expandEdits, options.answersOnly, options.parallelGroups, options.batchBurst, options.groupNotes, options.thoughtStep],
   )
   const kinds = opts.suggestKinds ?? DEFAULT_SUGGEST_KINDS
   const suggestionsAfter = React.useMemo(() => withTurnSuggestions(items, busy, kinds, NO_COMMANDS), [items, busy, kinds])
   const streamingRows = React.useMemo(
-    () => (busy ? streamingRowIds(rows, items[items.length - 1]?.id, options.groupNotes) : EMPTY_ROWS),
-    [busy, rows, items, options.groupNotes],
+    () =>
+      busy
+        ? streamingRowIds(rows, items[items.length - 1]?.id, options.groupNotes, thoughtsGroup(options))
+        : EMPTY_ROWS,
+    [busy, rows, items, options.groupNotes, options.thoughtStep, options.answersOnly],
   )
 
   /* The thread's working line: the turn's clock, and what it is doing. */
   const [turnSince, setTurnSince] = React.useState<number | null>(null)
   React.useEffect(() => setTurnSince(busy ? Date.now() : null), [busy])
   const status: Status | null = busy
-    ? { kind: "working", tone: "progress", headline: opts.status === "submitted" ? "Thinking" : "Writing", ran: turnSince ? { since: turnSince, before: 0 } : undefined }
+    ? { kind: "working", tone: "progress", headline: opts.status === "submitted" ? "Thinking" : "Writing", timing: turnSince ? { since: turnSince, settled: 0 } : undefined }
     : null
 
   return { options, items, rows, streamingRows, suggestionsAfter, status }
@@ -111,7 +117,7 @@ export function HelperRows({
   }, [])
   return rows.map((row) => (
     <MessageScrollerItem key={row.id} messageId={row.id} className="-mx-2 -my-1 px-2 py-1">
-      <Entrance animate={mounted.current}>
+      <Entrance animate={mounted.current} step={arrivesIn(row.kind)}>
         <RowView
           row={row}
           showTimestamps={options.showTimestamps}

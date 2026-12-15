@@ -653,8 +653,9 @@ export async function handlePrompt(
           ...describeHold(failure),
         });
         /* Abortable: a Stop pressed during a 30s backoff must not wait it
-           out. The loop head rethrows on the aborted signal. */
-        await meter.during("retryMs", () => sleep(delayMs, undefined, { signal: abort.signal }).catch(() => {}));
+           out — and `Retry now` wakes it the same way, without cancelling.
+           The loop head rethrows on the aborted signal. */
+        await meter.during("retryMs", () => session.waitRetry(delayMs, abort.signal));
         /* The backoff is over and the next attempt is about to run — the
            silence the notice explains is behind us. Left up until the attempt
            *finishes*, it sat over a turn that was streaming normally, for as
@@ -715,9 +716,10 @@ export async function handlePrompt(
       deps.store.appendMessages(session.id, leftover);
     }
     /* A background job that ended after the turn's last step boundary is not
-       folded in like a steer: nothing would act on it. It goes to the client to
-       be prompted with, as one ending between turns does. */
-    if (session.backgroundNotices.length) void flushIdleNotices(session, ctx);
+       folded in like a steer: nothing would act on it. It is said as history,
+       as one ending between turns is — the model reads it next turn, and this
+       one does not start to chase it. */
+    if (session.backgroundNotices.length) flushIdleNotices(session, emit);
   }
 }
 

@@ -22,15 +22,25 @@
      row that is not the one being written snap to their full text with no
      animation frame ever scheduled — a paced replay would redraw yesterday's
      thread as a typewriter.
-   • **It can lag, but only a little.** The drain is exponential (a fixed
-     fraction of the backlog per frame), so a big burst empties fast and a
-     trickle stays smooth, while a per-frame cap keeps a buffered paragraph from
-     arriving in one jump. Combined with the floor of one character per frame,
-     the buffer is guaranteed to reach the end rather than asymptotically
-     approach it. *How
-     big* that fraction is, is the reader's (`streamSpeed`, `lib/stream-pace`),
-     and `instant` bypasses the buffer outright — the rules below are what make
-     pacing safe, not an argument that everyone wants it.
+   • **It runs a little behind, at a speed that eases.** The reveal has a speed
+     of its own that follows "clear the backlog in one lag" (`paceStep`,
+     `lib/stream-pace`) rather than taking a fixed fraction of the backlog each
+     frame. A fraction's speed steps the moment a chunk lands — every burst was
+     a lurch and every lull a stall — where a speed with inertia blends a wire's
+     bursts into one even pace. A floor makes the tail finish, a ceiling keeps a
+     buffered paragraph from landing in one jump, and the position is
+     fractional, so a slow stretch advances by fractions of a character a frame
+     instead of rounding up to a stepped one. *How far behind* is the reader's
+     (`streamSpeed`), and `instant` bypasses the buffer outright — the rules
+     here are what make pacing safe, not an argument that everyone wants it.
+   • **It never snaps.** The loop is one loop for the row's whole life, its
+     frame clock in a ref: restarting it on every chunk (as it used to) reset
+     the clock each time, so a wire delivering faster than the display drew
+     advanced each frame by the time since the last *chunk* - the reveal fell
+     further and further behind - and then the row stopped being the tail and
+     the whole backlog was painted in one frame. A row that stops being written
+     now drains what it still owes at a short lag (`DRAIN_LAG_MS`) and only
+     then settles on its full text.
    • **The cut lands on a boundary.** Revealing markdown mid-token means
      `**bo` renders as literal asterisks and then reflows into bold a frame
      later, which is a worse flicker than the stutter this replaces. The visible
@@ -40,17 +50,13 @@
      length never goes backwards while the text keeps growing. */
 import * as React from "react"
 
-import { drainFor } from "@/lib/stream-pace"
+import { lagFor, paceStep, type PaceState } from "@/lib/stream-pace"
 import { useLayoutOptionsContext } from "@/lib/layout-options"
 
-/** Bound each frame's reveal so a buffered chunk cannot land as a paragraph. */
-const MAX_CHARS_PER_FRAME = 48
-
-/** Never slower than this, whatever the backlog — what makes the tail finish. */
-const MIN_CHARS_PER_FRAME = 1
-
-/** Assumed frame budget, used to keep the drain frame-rate independent. */
-const FRAME_MS = 16.7
+/** How far behind the wire a row that has stopped being written drains what
+ *  it still owes: quick, so the answer finishes promptly, and still paced, so
+ *  its last sentences do not land in one frame. */
+const DRAIN_LAG_MS = 120
 
 /** Back the cut off to the last whitespace, so a token is never split. Returns
  *  `n` unchanged when the text ends there — the last word of a settled message
@@ -67,8 +73,11 @@ function boundary(text: string, n: number): number {
  * The portion of `text` that should be painted this frame.
  *
  * `streaming` is the row's own flag (thread-view sets it on the transcript's
- * tail while the turn is active) — false means "this is finished or is
- * history", and the full text is returned with no scheduling at all.
+ * tail while the turn is active) — false on a row that was never written live
+ * means "this is history", and the full text is returned with no scheduling at
+ * all. A row that *was* being written and stops drains first (see above), so a
+ * caller that wants to know whether the reveal is still moving compares the
+ * result with `text`.
  *
  * The speed is read from the view options here rather than threaded in: this
  * hook is mounted on the one row being written and nowhere else, so it is two
@@ -77,76 +86,90 @@ function boundary(text: string, n: number): number {
  * a `useState` initialiser — see the note at the top of `lib/layout-options`.
  */
 export function useStreamedText(text: string, streaming: boolean): string {
-  const drain = drainFor(useLayoutOptionsContext().streamSpeed)
-  const [shown, setShown] = React.useState(streaming && drain !== null ? "" : text)
+  const lag = lagFor(useLayoutOptionsContext().streamSpeed)
+  const [shown, setShown] = React.useState(streaming && lag !== null ? "" : text)
+  /* Whether this row is being revealed — while it is written, and after, until
+     it has drained. History never is. */
+  const revealing = React.useRef(streaming && lag !== null)
   const wasStreaming = React.useRef(streaming)
-  /* The loop reads these: it runs per frame, far more often than React renders,
-     and a stale closure would pace a message the row has already moved past. */
-  const textRef = React.useRef(text)
-  const lenRef = React.useRef(streaming && drain !== null ? 0 : text.length)
-  if (!streaming) {
-    wasStreaming.current = false
-  } else if (!wasStreaming.current && drain !== null) {
+  const pace = React.useRef<PaceState>({ pos: revealing.current ? 0 : text.length, speed: 0 })
+  if (streaming && !wasStreaming.current && lag !== null && !revealing.current) {
     /* A row can become the live tail after it has already mounted. Reset before
        paint so the accumulated text does not flash once before being paced. */
-    wasStreaming.current = true
-    lenRef.current = 0
+    revealing.current = true
+    pace.current = { pos: 0, speed: 0 }
     setShown("")
   }
+  wasStreaming.current = streaming
+  if (lag === null) revealing.current = false
+
+  /* The loop runs per frame, far more often than React renders, so everything
+     it reads is a ref written here; the speed and the frame clock live in refs
+     too, so they carry across the chunks that re-run the effect. */
+  const textRef = React.useRef(text)
   textRef.current = text
+  const shownRef = React.useRef(shown)
+  shownRef.current = shown
+  const streamingRef = React.useRef(streaming)
+  streamingRef.current = streaming
+  const lagRef = React.useRef(lag)
+  lagRef.current = lag === null ? null : streaming ? lag : Math.min(lag, DRAIN_LAG_MS)
+  const frame = React.useRef(0)
+  const last = React.useRef(0)
 
   React.useEffect(() => {
-    /* `instant` and a settled row are the same instruction — paint what is
-       there — so they are the same branch, and no frame is ever scheduled. */
-    if (!streaming || drain === null) {
-      lenRef.current = text.length
-      setShown(text)
-      wasStreaming.current = streaming
+    /* `instant` and history are the same instruction — paint what is there —
+       so they are the same branch, and no frame is ever scheduled. */
+    if (!revealing.current || lagRef.current === null) {
+      pace.current = { pos: text.length, speed: 0 }
+      if (shownRef.current !== text) setShown(text)
       return
-    }
-    if (!wasStreaming.current) {
-      lenRef.current = 0
-      setShown("")
-      wasStreaming.current = true
     }
     /* A row that was replaced rather than appended to — a new message, a
        re-fold, an edited draft — has nothing in common with what is on screen,
        so there is no reveal to continue. */
-    if (!text.startsWith(shown)) {
-      lenRef.current = 0
+    if (!text.startsWith(shownRef.current)) {
+      pace.current = { pos: 0, speed: 0 }
       setShown("")
     }
-
-    let frame = 0
-    let last = performance.now()
+    /* Already running: the new text is in `textRef`, and the loop's clock must
+       not be reset by a chunk. */
+    if (frame.current) return
+    last.current = performance.now()
     const step = (now: number) => {
-      frame = 0
       const full = textRef.current
-      const remaining = full.length - lenRef.current
-      if (remaining <= 0) return
-      /* Scaled by elapsed time so a background tab or a 120Hz display drains at
-         the same rate per second as a 60Hz one. */
-      const frames = Math.max(1, Math.min(8, (now - last) / FRAME_MS))
-      last = now
-      const advance = Math.min(
-        MAX_CHARS_PER_FRAME * frames,
-        Math.max(MIN_CHARS_PER_FRAME * frames, remaining * drain * frames)
-      )
-      lenRef.current = Math.min(full.length, lenRef.current + Math.ceil(advance))
-      const next = full.slice(0, boundary(full, lenRef.current))
+      const pacing = lagRef.current
+      if (pacing === null || pace.current.pos >= full.length) {
+        frame.current = 0
+        pace.current = { pos: full.length, speed: 0 }
+        /* Caught up. Still being written, the loop rests until the next chunk
+           wakes it; written out, the row settles on its full text. */
+        if (!streamingRef.current) revealing.current = false
+        setShown(full)
+        return
+      }
+      /* Elapsed time, not frames: a 120Hz display and a background tab reveal
+         at the same rate per second as a 60Hz one (`paceStep` caps the step). */
+      pace.current = paceStep(pace.current, full.length, now - last.current, pacing)
+      last.current = now
+      const next = full.slice(0, boundary(full, Math.floor(pace.current.pos)))
       // Only a whole word crossed is a render: mid-word frames change nothing
       // on screen, and the tail item is the one component that runs a real
       // markdown parse.
       setShown((prev) => (next.length > prev.length ? next : prev))
-      frame = requestAnimationFrame(step)
+      frame.current = requestAnimationFrame(step)
     }
-    frame = requestAnimationFrame(step)
-    return () => cancelAnimationFrame(frame)
-    // `shown` is deliberately not a dependency beyond the identity test above:
-    // the loop advances it, and re-running per revealed word would restart the
-    // frame clock on every one of them.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [streaming, text, drain])
+    frame.current = requestAnimationFrame(step)
+  }, [streaming, text, lag])
 
-  return streaming && drain !== null ? shown : text
+  /* The loop outlives every chunk and stops only with the row. */
+  React.useEffect(
+    () => () => {
+      cancelAnimationFrame(frame.current)
+      frame.current = 0
+    },
+    []
+  )
+
+  return revealing.current ? shown : text
 }

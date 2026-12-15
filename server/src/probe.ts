@@ -203,7 +203,7 @@ async function prepareWorkspace(agentId: string, project: Project, allowlist: st
     // only — a live thread in the same cwd keeps whatever it already has, since
     // the sweep is by presence. Into the directory *this* runtime reads
     // (`AgentDef.workspaceLayout`); a runtime that reads none is written none.
-    materializeWorkspace(project.cwd, layout, emptyLinks());
+    await materializeWorkspace(project.cwd, layout, emptyLinks());
     /* And the model allowlist a thread on this profile would spawn with — the
        probe's whole job is to answer what that thread's menu would contain, and
        for an `"acp"`-live agent the menu *is* this file (see

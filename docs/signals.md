@@ -29,7 +29,8 @@ Routines (Automations) were the third way; they are removed and became signals (
 | `server/src/signals/git-watch.ts` | The one git watcher: raises `git.head_moved` (head, previous, branch, the paths written with it) for the projects a runnable signal triggers on |
 | `server/src/signals/fire-payload.ts`, `git-head.ts`, `glob.ts` | The untrusted-payload wrapper (`firePrompt`), a project's HEAD oid, path globs (the `globAny` expression) |
 | `server/src/signals/agent-door.ts` + `signals-mcp.ts` | `builtin` `signals` MCP server for an Agent turn's thread: `emit_event`, `plan_job` |
-| `server/src/signals/templates.ts` | The gallery: PR review, bug triage, inbox reply |
+| `server/src/signals/templates.ts` | The gallery: PR review, bug triage, inbox reply; `templates-sdr.ts` is the AI SDR pack (eleven signals, one flow) |
+| `server/src/signals/simulate.ts`, `scenarios.ts` | The simulator (the real engine on a fake clock and a memory store) and a saved scenario's shape; `scenarioRun` is the one place a scenario becomes a simulate call |
 | `server/src/routes/signals.ts` | `/api/signals/*` and the `/sg` webhook door |
 | `client/src/components/signals/` | The page (six tabs), the vendored builder (`mawared/`), the run page; `lib/queries/signals.ts` is the query family |
 
@@ -164,6 +165,76 @@ stores each given value in `signal_trigger_state` under the mint route's rules (
 16–512 chars, no whitespace, never echoed). An empty secret field installs without one —
 the Triggers tab mints it later. A template that asks for nothing installs exactly as before.
 
+**A template may be one part of a flow.** `requires: [slug, ...]` names the templates it runs
+as subflows; install adds the ones the workspace does not have yet (`templateClosure`,
+transitive), on the same project, under their own slugs and default settings, and answers
+them as `alongside`. **`scenarios`** are saved simulations installed with the signal
+(`signal_simulations`), so its Simulate panel has them from the first open; the gallery
+lists them and says what else arrives. `test/signals/template-scenarios.test.ts` runs every
+shipped scenario and refuses one without a named check.
+
+**The AI SDR pack** (`templates-sdr.ts`, category `sales`) is the worked example of both, and
+of a flow split by case: *lead outreach* owns the per-lead memory and the loop (wait for the
+next call time, place one call, route on the outcome), and each case is its own signal run as
+a **shared-state** subflow: *place a call*, *rang, no answer*, *busy or didn't ring*,
+*conversation outcome*, *line drop*, *wrong contact*, *handoff*, *demo booking*, plus
+*inbound call* and *missed call*, which start on their own events. Nothing in the engine is
+CRM-shaped: the CRM and the telephony are MCP servers named in settings (`settings.crmServer`,
+`settings.voiceServer`), a call is a `tool` step that starts a job (`async: { idPath }`), and
+every cadence is a setting.
+
+## Subflows and whose state it is
+
+A `subflow` step runs another signal as a child run. By default the child's state is its own
+(`state: "own"`): it reads its `input` and the parent reads its result. **`state: "share"`**
+is for a part of one flow drawn on its own canvas: the child starts with a copy of the
+parent's state, and when it **completes** its state replaces the parent's. A failed or
+cancelled child leaves the parent's state as it was. Sharing needs the parent to wait and one
+child, so validation refuses it with `wait: false` or `items`.
+
+Two expression functions exist for flows that call people: `tzOfCountry(country)` (an ISO
+code, or the English or Arabic name) and `tzOfPhone(number)` (an international number, by
+its dial code), each answering an IANA zone or null. They are `signals/timezones.ts`.
+
+## Simulation and scenarios
+
+`simulate()` runs the **real engine** on a fake clock and a memory store; only the outside is
+replaced. A step type says what its outside is (`NodeTypeSpec.simulate.kind`: `tool`, `http`,
+`classify`, `reply`, `event`, `person`), and unscripted it gets dummy data. The script is
+per step, `script.nodes[<step id>]` (`<slug>/<step id>` for a step of a subflow):
+
+- **`results`**: what the step's outside answers, in order. A step that **calls out** (tool,
+  HTTP, AI, agent turn) takes one per call and the last repeats; a tool that starts a job
+  gets a fake job id and `results` is the job's output. A step that **waits** (`wait.event`:
+  the event's payload; `ask`: the outcome, or `{ outcome, values }`) takes one per wait,
+  `afterMinutes` later (default 1), and the list does **not** repeat: when it runs out nobody
+  answers and the wait's own timeout decides.
+- **`error`**: the step fails with it (tool, AI and HTTP steps).
+- **`visits`**: one entry per visit of the step, first to last; a visit past the list, or a
+  `null`, runs as usual. `input: { state, last, event }` is set on the run right before the
+  step runs (`state` merged key by key, the other two replaced). With `port` or `output` the
+  step is **replaced**: it does not run and leaves on that port with that output. This is how
+  any step's input and output are set by hand, including one with no outside at all.
+
+Each simulated step answers what it was handed (`input`), what it left with, and `scripted`
+when the scenario answered or replaced it.
+
+**A scenario** (`signal_simulations`, `signals/scenarios.ts`) is one named run: `input`,
+`overrides` (the script's `nodes`) and **`setup`**, which is everything about a run that is
+not a step's script: `startAt` (a flow with calling hours or a cadence is only repeatable
+with one), `subject`, `state` (a part of a larger flow tried on its own), `entry`,
+`startEvent` (so the draft's event triggers decide, and `input` is unused), `maxDays` and
+timed `events`. A signal has as many as it needs. `POST /api/signals/:id/simulations/:simId/run`
+runs one against the draft, or against `{ definition, settings }` for the one on screen.
+
+In the builder the Simulate panel edits all three as forms (`mawared/scenario.ts` is the pure
+half, `ScenarioEditor.tsx` the forms): how the run starts, then each step's results, error
+and per-visit input and output, with a JSON toggle for what a form cannot say. It needs the
+server feature `signalStepScripts`, and falls back to the old JSON box without it. The
+**Outline** panel (`mawared/outline.ts`, pure) is the same draft read top to bottom: each
+trigger, the steps it reaches numbered in order, every branch named and indented under the
+step that makes it, a loop said as "back to step N", and interrupts and handlers after.
+
 ## Webhooks
 
 `POST /sg/<signal slug or id>/<trigger id>`, outside the bearer check like `/rt`. A trigger
@@ -201,14 +272,15 @@ boot recovers. `SIGNALS_ENABLED=0` turns it off.
 ## Surfaces
 
 - **HTTP**: `/api/signals` (CRUD, `/:id/validate|publish|status|start|simulate`,
-  `/:id/simulations` (saved scenarios: list, create, `:simId` patch/delete, `generate` for an
-  AI-drafted one on the builder's helper model; table `signal_simulations`, in backups),
+  `/:id/simulations` (saved scenarios: list, create, `:simId` patch/delete, `:simId/run`,
+  `generate` for an AI-drafted one on the builder's helper model; table `signal_simulations`,
+  in backups),
   `versions/:v/restore`, `triggers/:t/run|secret`), `runs`, `runs/:id/cancel|wake|goto|jobs`,
   `jobs/pending`, `asks`, `asks/:id/answer`, `events`, `events/log`,
   `operations/:id/complete`, `resources`, `node-types`, `catalog`, (notifications: the shared `/api/notifications?source=signal`)
   `edits/apply`, `templates`, `templates/:slug/install`, `health`.
-- **Harness MCP**: `signals_list|get|node_types|create|update|propose|publish|status|start|simulate|simulations|simulation_create|simulation_generate|simulation_update|simulation_delete|runs|run|cancel|emit|asks|answer`.
-- **compat**: `signals`, `signalEvents`, `signalBuilder`. `/events` sends one `signals`
+- **Harness MCP**: `signals_list|get|node_types|create|update|propose|publish|status|start|simulate|simulations|simulation_create|simulation_run|simulation_generate|simulation_update|simulation_delete|runs|run|cancel|emit|asks|answer`.
+- **compat**: `signals`, `signalEvents`, `signalBuilder`, `signalStepScripts`. `/events` sends one `signals`
   invalidate hint; every client key hangs off `signalsKey`.
 - **Client**: sidebar row and New tab destination "Signals"; `/signals?tab=` (Signals, Runs,
   Scheduled, Asks, Event log, Resources); `/signals/:id/settings` a signal's settings **outside
@@ -263,4 +335,9 @@ Every dropped or approximated field is listed in the conversion's `unsupported`.
 
 `pnpm test:signal-core|engine|nodes|triggers|time|store` (MemoryStore; the script step is `test/signals/script.test.ts` in `nodes`),
 `test:signal-pg` (store contract, concurrency, kill-and-restart on the scratch database),
-`test:signal-routes` (the HTTP surface and the webhook door). All in `pnpm test`.
+`test:signal-routes` (the HTTP surface and the webhook door). All in `pnpm test`. The simulator's
+step scripts are `test/signals/simulate-steps.test.ts` (in `engine`) and every shipped template
+scenario is `test/signals/template-scenarios.test.ts` (in `nodes`). Client: `pnpm
+test:signal-scenario` and `test:signal-outline` (the pure halves of the Simulate and Outline
+panels; the first also reads the server's step files, so a simulate kind the form cannot
+script fails it).

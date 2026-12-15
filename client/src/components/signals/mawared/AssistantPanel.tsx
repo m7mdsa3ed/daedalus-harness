@@ -384,7 +384,7 @@ function AssistantChat({
 
   return (
     <OpenuiActionsContext.Provider value={openuiActions}>
-      <MessageScrollerProvider autoScroll={options.autoScroll}>
+      <MessageScrollerProvider>
         <div
           ref={rootRef}
           data-empty={empty || undefined}

@@ -16,6 +16,8 @@ import {
   PAUSE_CAPABILITY,
   PAUSE_METHOD,
   RESUME_METHOD,
+  RETRY_NOW_CAPABILITY,
+  RETRY_NOW_METHOD,
   type PauseResponse,
 } from "./hold.js";
 import {
@@ -41,6 +43,8 @@ export {
   PAUSE_METHOD,
   PAUSED_NOTIFICATION,
   RESUME_METHOD,
+  RETRY_NOW_CAPABILITY,
+  RETRY_NOW_METHOD,
   type PauseResponse,
 } from "./hold.js";
 /* The compaction trigger is named in `compaction.ts` for the same reason —
@@ -332,6 +336,7 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
           _meta: {
             [PAUSE_CAPABILITY]: true,
             [COMPACT_CAPABILITY]: true,
+            [RETRY_NOW_CAPABILITY]: true,
             [GOAL_IN_PROMPT_CAPABILITY]: true,
             jetbrains: { air: { version: 1, capabilities: [CUSTOM_INSTRUCTIONS_CAPABILITY] } },
           },
@@ -533,6 +538,13 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
       const session = get(params.sessionId);
       session.resume();
       return { paused: false, turnActive: session.turnActive } satisfies PauseResponse;
+    })
+    /* End the retry backoff now, without cancelling anything. Answers whether
+       a backoff was waiting: a thread between attempts is a no-op, not a
+       failure, because the button is only drawn while a retry is on screen. */
+    .onRequest(RETRY_NOW_METHOD, sessionRef, ({ params }) => {
+      const session = get(params.sessionId);
+      return { woken: session.retryNow() };
     })
     /* AIR's goal control (`goal.ts`). It changes the goal and says so; it never
        runs the model. A pause or clear during a turn lands at its next step

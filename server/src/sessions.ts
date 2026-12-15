@@ -1345,7 +1345,7 @@ export class SessionManager {
       await add(other.agentId, this.effectiveLinks(other));
     }
     for (const { layout, sets } of layouts.values()) {
-      materializeWorkspace(cwd, layout, unionLinks(...sets));
+      await materializeWorkspace(cwd, layout, unionLinks(...sets));
     }
     /* The attachments materialised into `<cwd>/.daedalus/attachments/` follow
        the same rule and for the same reason: the directory is shared by every
@@ -1849,14 +1849,6 @@ export class SessionManager {
       persist: (s) => this.persist(s),
       events: this.events,
       sayHarness: (event) => this.sayHarness(event),
-      /* The workflow engine's notice rule: `prompt` queues it behind a turn
-         that is still open and starts one on an idle thread. Fire-and-forget,
-         like that notice — a lost one is logged, not thrown into the bridge. */
-      promptNotice: (s, text) => {
-        void this.prompt(s.id, text).catch((error: unknown) => {
-          console.error(`[${s.id.slice(0, 8)}] could not deliver a background job's notice`, error);
-        });
-      },
     });
   }
 
@@ -4161,8 +4153,10 @@ export class SessionManager {
    * is set, which joins the running turn (after `STEER_UNDO_MS`, or the
    * sender's `steerDelayMs`, as an editable row; at once into a held turn). The server decides, not the browser: its `turnActive` is a hint, and
    * only `bridge.promptActive` knows whether the turn is still open. A
-   * workflow's end-of-run notice gets the same rule for free — one that lands
-   * mid-turn waits its turn instead of steering it.
+   * workflow's end-of-run notice asks to steer (`WorkflowEngine.deliver`): it is
+   * news the caller is waiting on, so it joins the running turn at its next step
+   * boundary rather than sitting behind the whole turn. A held turn still queues
+   * it — there the turn is waiting for a person, not for work.
    */
   async prompt(
     id: string,

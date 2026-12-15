@@ -40,13 +40,14 @@ import { toSignalRecord } from "../signals/pgStore.js";
 import { signalSlugsUsed } from "../signals/references.js";
 import { newId, type SignalService } from "../signals/service.js";
 import { schemaProblems, validateSettings } from "../signals/settingsSchema.js";
-import { simulate } from "../signals/simulate.js";
+import { simulate, type NodeScript } from "../signals/simulate.js";
+import { scenarioRun, scenarioSetupSchema, type Scenario } from "../signals/scenarios.js";
 import { SignalThreads } from "../signals/threads.js";
 import { DEFINITION_SCHEMA_VERSION, readDefinition, type SignalDefinition } from "../signals/types.js";
 import { validateDefinition } from "../signals/validate.js";
 import { handleWebhook, hashToken, WebhookError, WEBHOOK_MAX_BYTES } from "../signals/webhooks.js";
 import { serverEvents } from "../server-events.js";
-import { SIGNAL_TEMPLATES, templateSteps } from "../signals/templates.js";
+import { SIGNAL_TEMPLATES, templateClosure, templateSteps, type SignalTemplate } from "../signals/templates.js";
 import { signalCatalog, subflowDrafts } from "../signals/catalog.js";
 
 const definitionSchema = z.object({
@@ -152,6 +153,7 @@ const simulateSchema = z.object({
   settings: z.record(z.string(), z.unknown()).optional(),
   subject: subjectSchema.default({ type: "test", id: "1" }),
   input: z.unknown().optional(),
+  state: z.record(z.string(), z.unknown()).optional(),
   startAt: z.string().optional(),
   maxDays: z.number().positive().max(120).optional(),
   script: z.record(z.string(), z.unknown()).default({}),
@@ -159,11 +161,12 @@ const simulateSchema = z.object({
   startEvent: z.object({ name: z.string().min(1), key: z.string().nullish(), subject: subjectSchema.nullish(), payload: z.unknown().optional() }).optional(),
 });
 
-/** A saved simulation scenario: the Simulate panel's input and step overrides. */
+/** A saved simulation scenario: the Simulate panel's input, run setup and per-step scripts (signals/scenarios.ts). */
 const simulationSchema = z.object({
   name: z.string().trim().min(1).max(120),
   description: z.string().max(1000).optional(),
   input: z.unknown().optional(),
+  setup: scenarioSetupSchema.nullish(),
   overrides: z.record(z.string(), z.unknown()).optional(),
 });
 
@@ -227,11 +230,46 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
           }),
           trigger: definition.triggers[0]?.type ?? "manual",
           steps: templateSteps(t),
+          // The scenarios travel as names: the gallery says what can be tried, install writes them.
+          scenarios: (t.scenarios ?? []).map((s) => ({ name: s.name, description: s.description ?? "" })),
+          requires: templateClosure(t.slug).slice(1).map((r) => ({ slug: r.slug, name: r.name })),
           existing: existing.find((e) => e.slug === t.slug)?.id ?? null,
         };
       }),
     });
   });
+
+  /** One template as a draft signal with its scenarios. The caller has checked the slug is free. */
+  async function insertTemplate(template: SignalTemplate, slug: string, projectId: string, settings: Record<string, unknown>, now: number): Promise<string> {
+    const id = newId("sg");
+    await db.insert(signalsTable).values({
+      id,
+      slug,
+      name: template.name,
+      description: template.description,
+      details: template.details,
+      draft: template.definition as unknown as Record<string, unknown>,
+      settings,
+      projectId,
+      autonomy: ASK_EVERYTHING,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const scenarios = (template.scenarios ?? []).map((s, i) => ({
+      id: newId("sim"),
+      signalId: id,
+      name: s.name,
+      description: s.description ?? "",
+      input: s.input ?? null,
+      overrides: (s.overrides ?? {}) as Record<string, unknown>,
+      setup: (s.setup ?? null) as Record<string, unknown> | null,
+      // Listed oldest first: keep the template's order.
+      createdAt: now + i,
+      updatedAt: now + i,
+    }));
+    if (scenarios.length > 0) await db.insert(signalSimulations).values(scenarios);
+    return id;
+  }
 
   /**
    * Install a template as a draft signal on the given owner. A slug that exists
@@ -239,7 +277,10 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
    * needs — `settings` against its settingsSchema, and `triggerSecrets`
    * ({triggerId: secret}) for the triggers it listed in askSecrets; each given
    * secret is stored exactly as the mint route stores a supplied one (hmac
-   * only, 16–512 chars, no whitespace) and never echoed back.
+   * only, 16–512 chars, no whitespace) and never echoed back. The template's
+   * scenarios are saved with it, and the templates it `requires` (the signals
+   * it runs as subflows) are installed beside it under their own slugs when the
+   * workspace has none by that slug — one already there is left as it is.
    */
   app.post("/api/signals/templates/:slug/install", async (c) => {
     const template = SIGNAL_TEMPLATES.find((t) => t.slug === c.req.param("slug"));
@@ -269,20 +310,14 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
     const [exists] = await db.select({ id: signalsTable.id }).from(signalsTable).where(eq(signalsTable.slug, slug)).limit(1);
     if (exists) return json(c, 409, `A signal "${slug}" already exists`, { id: exists.id });
     const now = Date.now();
-    const id = newId("sg");
-    await db.insert(signalsTable).values({
-      id,
-      slug,
-      name: template.name,
-      description: template.description,
-      details: template.details,
-      draft: template.definition as unknown as Record<string, unknown>,
-      settings,
-      projectId: parsed.data.projectId,
-      autonomy: ASK_EVERYTHING,
-      createdAt: now,
-      updatedAt: now,
-    });
+    const id = await insertTemplate(template, slug, parsed.data.projectId, settings, now);
+    // A required template keeps its own slug: that is the name the subflow steps call it by.
+    const alongside: Array<{ id: string; slug: string; name: string }> = [];
+    for (const required of templateClosure(template.slug).slice(1)) {
+      const [there] = await db.select({ id: signalsTable.id }).from(signalsTable).where(eq(signalsTable.slug, required.slug)).limit(1);
+      if (there) continue;
+      alongside.push({ id: await insertTemplate(required, required.slug, parsed.data.projectId, { ...(required.settings ?? {}) }, now), slug: required.slug, name: required.name });
+    }
     for (const { triggerId, secret } of secrets) {
       await db
         .insert(signalTriggerState)
@@ -291,7 +326,7 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
     }
     changed();
     const [row] = await db.select().from(signalsTable).where(eq(signalsTable.id, id)).limit(1);
-    return c.json({ signal: await signalView(row!) }, 201);
+    return c.json({ signal: await signalView(row!), alongside }, 201);
   });
 
   // ─── Runs ──────────────────────────────────────────────────────────────────
@@ -994,6 +1029,7 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
         subflows: await subflowDrafts(definition),
         subject: parsed.data.subject,
         input: parsed.data.input ?? null,
+        ...(parsed.data.state ? { state: parsed.data.state } : {}),
         startAt: parsed.data.startAt ?? new Date().toISOString(),
         maxDays: parsed.data.maxDays,
         script: parsed.data.script as never,
@@ -1015,7 +1051,7 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
   async function insertSimulation(signalId: string, d: z.infer<typeof simulationSchema>) {
     const now = Date.now();
     const id = newId("sim");
-    await db.insert(signalSimulations).values({ id, signalId, name: d.name, description: d.description ?? "", input: d.input ?? null, overrides: d.overrides ?? {}, createdAt: now, updatedAt: now });
+    await db.insert(signalSimulations).values({ id, signalId, name: d.name, description: d.description ?? "", input: d.input ?? null, overrides: d.overrides ?? {}, setup: d.setup ?? null, createdAt: now, updatedAt: now });
     return (await simulationById(signalId, id))!;
   }
 
@@ -1040,7 +1076,7 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
     const parsed = simulationSchema.partial().safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return json(c, 400, "Invalid simulation", parsed.error.issues);
     if (!(await simulationById(row.id, c.req.param("simId")))) return json(c, 404, "Simulation not found");
-    const { name, description, input, overrides } = parsed.data;
+    const { name, description, input, overrides, setup } = parsed.data;
     await db
       .update(signalSimulations)
       .set({
@@ -1048,6 +1084,8 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
         ...(description !== undefined ? { description } : {}),
         ...(input !== undefined ? { input } : {}),
         ...(overrides !== undefined ? { overrides } : {}),
+        // null clears it (the run starts now, with the input); absent keeps it.
+        ...(setup !== undefined ? { setup } : {}),
         updatedAt: Date.now(),
       })
       .where(and(eq(signalSimulations.signalId, row.id), eq(signalSimulations.id, c.req.param("simId"))));
@@ -1063,6 +1101,36 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
       .returning({ id: signalSimulations.id });
     if (deleted.length === 0) return json(c, 404, "Simulation not found");
     return c.json({ deleted: true });
+  });
+
+  /**
+   * Run a saved scenario against the draft (or a given definition and
+   * settings): the scenario decides the start, the input and every step's
+   * script; nothing real is called.
+   */
+  app.post("/api/signals/:id/simulations/:simId/run", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const scenario = await simulationById(row.id, c.req.param("simId"));
+    if (!scenario) return json(c, 404, "Simulation not found");
+    const parsed = z.object({ definition: definitionSchema.optional(), settings: z.record(z.string(), z.unknown()).optional() }).safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    const definition = parsed.data.definition ? readDefinition(parsed.data.definition) : readDefinition(row.draft);
+    const errors = validateDefinition(definition).filter((i) => i.level === "error");
+    if (errors.length > 0) return json(c, 422, "Fix the errors before simulating", errors);
+    const setup = scenarioSetupSchema.safeParse(scenario.setup ?? {});
+    if (!setup.success) return json(c, 422, "The scenario's setup is not valid", setup.error.issues);
+    try {
+      const result = await simulate({
+        definition,
+        settings: parsed.data.settings ?? row.settings,
+        subflows: await subflowDrafts(definition),
+        ...scenarioRun({ input: scenario.input, setup: setup.data, overrides: scenario.overrides as Record<string, NodeScript> }),
+      });
+      return c.json(result);
+    } catch (err) {
+      return json(c, 422, err instanceof Error ? err.message : String(err));
+    }
   });
 
   /**

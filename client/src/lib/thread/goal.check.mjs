@@ -86,8 +86,23 @@ test("caught_up hands over the goal, background and goalActions; absent is none"
   socket.handle({ ev: "caught_up", cursor: 4, promptActive: false, goal, background: true, goalActions: ["set", "clear"] })
   socket.handle({ ev: "caught_up", cursor: 4, promptActive: false })
   const [first, second] = named(calls, "onCaughtUp")
-  assert.deepStrictEqual(first.slice(-4), [true, goal, ["set", "clear"], null])
-  assert.deepStrictEqual(second.slice(-4), [false, null, [], null])
+  assert.deepStrictEqual(first.slice(-5, -1), [true, goal, ["set", "clear"], null])
+  assert.deepStrictEqual(second.slice(-5, -1), [false, null, [], null])
+})
+
+/* Not a goal, but handed over beside one: the background shell jobs, so a peer
+   attaching mid-run sees what the thread is busy with. */
+test("caught_up hands over the background shells, absent as none; the shells event reaches onShells", () => {
+  const { calls, callbacks } = recorder()
+  const socket = socketWith(callbacks)
+  const shells = [{ id: "shell-1", command: "pnpm test", startedAt: 1, tail: "12 passed", toolCallId: "call-1" }]
+  socket.handle({ ev: "caught_up", cursor: 4, promptActive: false, background: true, shells })
+  socket.handle({ ev: "caught_up", cursor: 4, promptActive: false })
+  const [first, second] = named(calls, "onCaughtUp")
+  assert.deepStrictEqual(first.at(-1), shells)
+  assert.deepStrictEqual(second.at(-1), [])
+  socket.handle({ ev: "shells", shells: [] })
+  assert.deepStrictEqual(named(calls, "onShells"), [[[]]])
 })
 
 test("session_config passes goalActions through, absent as undefined", () => {

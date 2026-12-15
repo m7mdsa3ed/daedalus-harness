@@ -73,8 +73,9 @@ const SCREENCAST = { format: "jpeg", quality: 60, everyNthFrame: 2 } as const;
 const VIEWPORT_DEBOUNCE_MS = 150;
 const TABS_WRITE_DEBOUNCE_MS = 500;
 const TABS_BROADCAST_DEBOUNCE_MS = 50;
-/** Used until a viewer says how big it is. */
-const DEFAULT_VIEWPORT = { width: 1280, height: 800, dpr: 1 };
+/** Used until a viewer says how big it is: the same 16:9 a panel declares, so
+    the first frame is not a different shape from the one that follows it. */
+const DEFAULT_VIEWPORT = { width: 1280, height: 720, dpr: 1 };
 /** What a driving agent's page is sized at until it emulates one of its own:
     16:9, the shape a screenshot, a recording and a review all want. */
 export const AGENT_VIEWPORT = { width: 1280, height: 720, dpr: 1 };

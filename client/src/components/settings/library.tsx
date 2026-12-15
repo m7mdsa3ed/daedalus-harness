@@ -274,7 +274,7 @@ export function LibrarySection<T extends { id: string; name: string }>({
   )
 }
 
-type FoundItem = { id: string; name: string; source: string } & Record<string, unknown>
+type FoundItem = { id: string; name: string; foundIn: string } & Record<string, unknown>
 
 /**
  * Pick from what the agents on the server already have configured
@@ -328,7 +328,9 @@ export function LibraryImportPage({
       for (const id of selected) {
         const item = found?.find((f) => f.id === id)
         if (!item) continue
-        const { id: _id, source: _source, ...payload } = item
+        /* `foundIn` is the discovery label and is not part of any row: the
+           payload is what the library stores. */
+        const { id: _id, foundIn: _foundIn, ...payload } = item
         await api(settings, endpoint, { method: "POST", body: JSON.stringify(payload) })
       }
       await refresh()
@@ -358,7 +360,7 @@ export function LibraryImportPage({
         header: "Found in",
         cell: ({ row }) => (
           <Badge variant="secondary" className="max-w-full">
-            <span className="truncate">{row.original.source}</span>
+            <span className="truncate">{row.original.foundIn}</span>
           </Badge>
         ),
       },
@@ -379,9 +381,9 @@ export function LibraryImportPage({
     []
   )
   const f = useTableFilter(found ?? [], {
-    text: (i) => `${i.name} ${i.source} ${String(i.url ?? i.path ?? i.command ?? i.description ?? "")}`,
+    text: (i) => `${i.name} ${i.foundIn} ${String(i.url ?? i.path ?? i.command ?? i.description ?? "")}`,
     placeholder: `Search ${noun}s…`,
-    fields: [{ id: "source", label: "Found in", of: (i) => i.source }],
+    fields: [{ id: "foundIn", label: "Found in", of: (i) => i.foundIn }],
   })
 
   return (

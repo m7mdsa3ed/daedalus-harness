@@ -81,6 +81,8 @@ export type StartInput = {
   exclusive?: boolean;
   /** Start a dry run (also when the signal is active). Runs of dry_run signals and children of dry runs are always dry. */
   dryRun?: boolean;
+  /** What the run's state starts as (copied): a subflow sharing its parent's state, a simulation's starting state. Default empty. */
+  state?: Record<string, unknown>;
 };
 
 export type EmitResult = {

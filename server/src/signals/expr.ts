@@ -10,7 +10,7 @@ import {
   type SlotDef,
   type WindowDef,
 } from "./calendar.js";
-import { resolveTimezone } from "./timezones.js";
+import { resolveTimezone, timezoneOfCountry, timezoneOfPhone } from "./timezones.js";
 import { matchesAnyGlob } from "./glob.js";
 
 /**
@@ -567,6 +567,8 @@ const FUNCTIONS: Record<string, Fn> = {
   latest: (args) => iso(Math.max(...args.flatMap((a) => arr(a)).map((x) => toMs(x)).filter((x): x is number => x !== null))),
   // local time
   tzFor: ([tz]) => resolveTimezone(tz == null ? null : stringify(tz)),
+  tzOfCountry: ([country]) => timezoneOfCountry(country),
+  tzOfPhone: ([phone]) => timezoneOfPhone(phone),
   localDate: ([t, tz]) => localParts(toMs(t) ?? 0, String(tz)).dateKey,
   localTime: ([t, tz]) => minutesToHm(localParts(toMs(t) ?? 0, String(tz)).minutes),
   localHour: ([t, tz]) => Math.floor(localParts(toMs(t) ?? 0, String(tz)).minutes / 60),

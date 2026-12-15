@@ -18,6 +18,7 @@ import type {
   AttachmentRef,
   AutoAnswer,
   AutonomyAnswer,
+  BackgroundShell,
   CallsVia,
   CompactReply,
   GoalAction,
@@ -547,11 +548,21 @@ export const PAUSED_NOTIFICATION = "_daedalus/session/paused";
    work the user never learns anything happened at all. Absolute and live-only
    for the same reasons the hold is — a retry that succeeded is not history. */
 export const RETRY_NOTIFICATION = "_daedalus/session/retry";
+/* Ask for the retry backoff a turn is waiting out to end now, ahead of its
+   Retry-After clock. Advertised beside the pause capability and offered through
+   `session_config.canRetryNow`. */
+const RETRY_NOW_METHOD = "_daedalus/session/retry_now";
+const RETRY_NOW_CAPABILITY = "daedalus/retry-now";
 /* A shell command the agent moved to the background when it outlived its wait
-   (`agent/src/background.ts`). `running` is absolute — how many are still
-   going, which is background work on this thread — and `notice` is a
-   `<task-notification>` for one that ended between turns: ACP gives an agent
-   no way to open a turn, so the harness sends it back as a queued prompt. */
+   (`agent/src/background.ts`). Absolute: `running` — how many are still going,
+   which is background work on this thread — and `jobs`, those same jobs with
+   their newest output, said again as they print (`BackgroundShell`). A job's
+   *end* does not come through here. It is a journaled `user_message_chunk`
+   saying so: the client draws a card, and the model reads it next turn. The
+   harness used to be handed the notice here and re-prompt the thread with it,
+   and ACP giving an agent no way to open a turn of its own was the only thing
+   making that look necessary — the cost was a turn, billed to the person,
+   that nobody asked for. */
 export const BACKGROUND_SHELL_NOTIFICATION = "_daedalus/session/background_shell";
 
 /* The harness's own compaction trigger, spelled the same in
@@ -582,11 +593,33 @@ export const parsePausedParams = (params: unknown): PausedParams => (params ?? {
 export interface BackgroundShellParams {
   sessionId?: string;
   running?: number;
-  notice?: string;
+  /** Absent from an agent that predates the list: that says nothing about
+      which jobs run, never that none do. */
+  jobs?: unknown;
 }
 
 export const parseBackgroundShellParams = (params: unknown): BackgroundShellParams =>
   (params ?? {}) as BackgroundShellParams;
+
+/** The agent's job list, kept to the fields the wire promises: a row without an
+    id, a command or a start is dropped rather than drawn half-made. */
+export function readBackgroundShells(jobs: unknown): BackgroundShell[] | null {
+  if (!Array.isArray(jobs)) return null;
+  return jobs.flatMap((raw): BackgroundShell[] => {
+    if (!raw || typeof raw !== "object") return [];
+    const job = raw as Record<string, unknown>;
+    if (typeof job.id !== "string" || typeof job.command !== "string") return [];
+    if (typeof job.startedAt !== "number" || !Number.isFinite(job.startedAt)) return [];
+    return [{
+      id: job.id,
+      command: job.command,
+      ...(typeof job.description === "string" && job.description.trim() ? { description: job.description } : {}),
+      startedAt: job.startedAt,
+      ...(typeof job.tail === "string" && job.tail ? { tail: job.tail } : {}),
+      ...(typeof job.toolCallId === "string" && job.toolCallId ? { toolCallId: job.toolCallId } : {}),
+    }];
+  });
+}
 
 export interface RetryParams {
   sessionId?: string;
@@ -857,9 +890,6 @@ export interface BridgeHost {
   onElicitationRequest(): void;
   /** Apply an agent-authored session title to the thread row. */
   onSessionTitle(title: string): void;
-  /** A background job's end, said by the agent with no turn open: prompt the
-      thread with it, through the same door a finished run's notice takes. */
-  onBackgroundNotice(text: string): void;
   /** How this session answers a permission or an elicitation for the user, or
       null for the ordinary park-and-wait (`autonomy.ts`).
 
@@ -1079,6 +1109,11 @@ export class AcpBridge implements ConnectionRoute {
       the process — idle-retiring it would kill them — and, like the rest of
       this, it dies with the process. */
   private shellJobs = 0;
+  /** Those jobs as the agent last listed them, with their newest output — what
+      the `shells` event says, so a reader sees *what* is running and how far it
+      has got rather than only that something is. Dies with the process. */
+  private shells: BackgroundShell[] = [];
+  private shellsSaid = "[]";
 
   private readonly host: BridgeHost;
   /** What the running turn's output speed is measured on (decode-clock.ts). */
@@ -2890,6 +2925,24 @@ export class AcpBridge implements ConnectionRoute {
    * rather than being told about it separately. The reply is the command's one
    * `reply` and nothing more.
    */
+  /** Whether the runtime can be asked to end a retry backoff now
+      (`_meta["daedalus/retry-now"]`). Absent on anything older, so the button
+      is not drawn there. */
+  get canRetryNow(): boolean {
+    const meta = this.agentCapabilities._meta as Record<string, unknown> | null | undefined;
+    return Boolean(meta?.[RETRY_NOW_CAPABILITY]);
+  }
+
+  /** End the backoff the turn is waiting out now, without cancelling it.
+      Answers whether a backoff was waiting; nothing is journaled — the retry
+      notice clears itself when the attempt starts, as it always does. */
+  async retryNow(): Promise<{ woken: boolean }> {
+    if (!this.canRetryNow) throw new Error("this agent cannot retry sooner — it has no backoff to skip");
+    const sessionId = this.requireSession();
+    const reply = await this.connection.agent.request<{ woken?: boolean }>(RETRY_NOW_METHOD, { sessionId });
+    return { woken: reply?.woken ?? false };
+  }
+
   async compact(): Promise<CompactReply> {
     if (!this.canCompact) throw new Error("this agent decides for itself when to compact");
     const sessionId = this.requireSession();
@@ -3065,15 +3118,31 @@ export class AcpBridge implements ConnectionRoute {
   private goalStopped = false;
 
   /** The agent's word on its backgrounded shell commands: how many still run,
-      and the notice for one that ended with no turn open, which goes back to
-      the thread as a queued prompt. Live-only, like the rest of `background`;
-      the notice is journaled by the prompt it becomes. */
+      and which. Live-only, like the rest of `background`, and absolute — a
+      job's end is the agent's journaled notice, not this. The list goes out
+      before the count, so a line that turns busy already knows what with. */
   onAgentBackgroundShell(params: BackgroundShellParams): void {
+    const shells = readBackgroundShells(params.jobs);
+    if (shells) this.setShells(shells);
     if (typeof params.running === "number" && Number.isFinite(params.running)) {
       this.shellJobs = Math.max(0, Math.floor(params.running));
       this.sayBackground();
     }
-    if (typeof params.notice === "string" && params.notice.trim()) this.host.onBackgroundNotice(params.notice);
+  }
+
+  /** The background shell jobs as the agent last listed them (`caught_up.shells`). */
+  get backgroundShells(): readonly BackgroundShell[] {
+    return this.shells;
+  }
+
+  /* Absolute and said on change only: a progress beat whose tail did not move
+     re-renders nothing on any device. */
+  private setShells(shells: BackgroundShell[]): void {
+    const said = JSON.stringify(shells);
+    this.shells = shells;
+    if (said === this.shellsSaid) return;
+    this.shellsSaid = said;
+    this.host.emit({ ev: "shells", shells });
   }
 
   /** The runner's word on whether this thread has live asks/workflow runs. */
@@ -3318,6 +3387,10 @@ export class AcpBridge implements ConnectionRoute {
   close(reason?: unknown): void {
     if (this.closed) return;
     this.closed = true;
+    /* Nor is a shell job: the agent's exit takes its jobs' groups with it, and a
+       closed session kills them (`closeJobs`). */
+    this.setShells([]);
+    this.shellJobs = 0;
     // A goal on a process that is gone is no longer work (`goalWorking`).
     this.sayBackground();
     /* Nothing is held by a process that is gone. Said before the turn below is
@@ -3471,6 +3544,7 @@ export class AcpBridge implements ConnectionRoute {
         ...(this.canPause ? { canPause: true } : {}),
         ...(this.goalActionsOffered.length > 0 ? { goalActions: [...this.goalActionsOffered] } : {}),
         ...(this.canCompact ? { canCompact: true } : {}),
+        ...(this.canRetryNow ? { canRetryNow: true } : {}),
         ...(this.canFork ? { canRewind: true } : {}),
         ...(this.callsVia ? { callsVia: this.callsVia } : {}),
       },

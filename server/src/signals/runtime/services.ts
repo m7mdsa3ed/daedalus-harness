@@ -126,8 +126,8 @@ export abstract class RuntimeServices extends RuntimeBase {
           { kind: "signal", origin: `${inst.signalSlug}/${inst.currentNode ?? "?"}`, signalId: inst.signalId, instanceId: inst.id, ...(dryRun ? { dryRun: true } : {}) },
         );
       },
-      startChild: async ({ signal: slug, subject, input, parent, nodeId, detach }) => {
-        const child = await self.start({ signal: slug, subject, input, parent: { id: parent.id, nodeId, detach }, runNow: false, dryRun });
+      startChild: async ({ signal: slug, subject, input, parent, nodeId, detach, state }) => {
+        const child = await self.start({ signal: slug, subject, input, parent: { id: parent.id, nodeId, detach }, runNow: false, dryRun, ...(state ? { state } : {}) });
         return child.id;
       },
       counters: {

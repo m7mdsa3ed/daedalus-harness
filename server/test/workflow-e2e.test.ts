@@ -50,6 +50,22 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         const t = setInterval(() => { if (readFileSync(gate, "utf8") === "open") { clearInterval(t); finish(); } }, 20);
         return;
       }
+      /* "tool:" holds a TOOL CALL open rather than the whole turn, which is the one
+         step boundary ACP announces mid-flight: the turn stays open after the call
+         settles, so a held message is released into it rather than at its end. */
+      if (first.startsWith("tool:")) {
+        const toolCallId = "call-" + Math.random().toString(36).slice(2, 8);
+        out({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call", toolCallId, title: "slow", kind: "execute", status: "in_progress" } } });
+        const t = setInterval(() => {
+          if (readFileSync(gate, "utf8") !== "open") return;
+          clearInterval(t);
+          out({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call_update", toolCallId, status: "completed" } } });
+          // Deliberately not finish() yet: the turn stays open for a moment so the
+          // step boundary is what releases a held message, not the turn's end.
+          setTimeout(finish, 150);
+        }, 20);
+        return;
+      }
       return finish();
     }
     default: return out({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "no " + msg.method } });
@@ -67,6 +83,7 @@ const { createProfile } = await import("../src/profiles.js");
 const { createProject } = await import("../src/projects.js");
 const { WorkflowEngine } = await import("../src/workflows/engine.js");
 const { Journal } = await import("../src/workflows/journal.js");
+const { queueItems } = await import("../src/session-queue.js");
 
 const profile: Profile = await createProfile({ name: "test", agents: { stub: {} }, baseUrl: "", apiKey: "k", models: [], defaultModel: "", smallModel: "", logoUrl: "" } as never);
 const project = await createProject({ name: "ws", cwd, description: null } as never);
@@ -186,6 +203,53 @@ return choice`,
   const done = await engine.wait(view.id, 30_000);
   assert.equal(done?.status, "completed", done?.error ?? "");
   assert.equal(done.result, "yes");
+});
+
+await test("a run finishing while the parent is mid-tool steers into that turn instead of queueing behind it", async () => {
+  /* The parent sits inside a TOOL CALL of its own turn, and a workflow it launched
+     finishes while it waits. The notice must join that turn at its next step boundary
+     — the tool call settling — proved by it landing inside the turn the parent opened
+     rather than as a turn of its own, and never as an editable queue row on the way,
+     because nobody typed it. */
+  writeFileSync(gatePath, "closed");
+  await manager.prompt(parent.id, "tool:parent");
+  await waitFor(() => prompts().includes("tool:parent"), "the parent's turn to reach the agent");
+
+  const view = await engine.start(parent, {
+    script: `export const meta = { name: 'e2e-steer', description: 's' }\nreturn await agent('quick', { label: 'q' })`,
+    notify: true,
+  });
+  /* Read the run's end THROUGH the engine, never `wait`: a waiter suppresses the
+     notification on purpose, and the notification is the thing under test here. */
+  await waitFor(async () => (await engine.status(view.id))?.status === "completed", "the run to finish");
+  await waitFor(() => parent.bridge!.heldSteers().length > 0, "the notice to be held for the step boundary");
+  /* It is a HELD STEER, not a row waiting for the turn to end: the queue shows only
+     a `steer` entry (`queueItems` prepends the bridge's held ones), and nothing is
+     waiting behind the turn. */
+  const waiting = async () => (await queueItems(parent)).filter((item) => !item.steer);
+  assert.deepEqual(await waiting(), [], "the notice does not wait behind the turn as a plain queue row");
+
+  /* Release the tool call: the held notice goes out at that boundary, while the
+     parent's own prompt is still unanswered. */
+  writeFileSync(gatePath, "open");
+  await waitFor(() => parent.bridge!.heldSteers().length === 0, "the notice to be released");
+  await waitFor(() => parent.bridge!.promptActive === false, "the parent's turn to end");
+  assert.deepEqual(await waiting(), [], "and it never became a plain queue row either");
+
+  /* One turn, not two: the notice is journaled as a `turn_started` carrying the
+     SAME turn id the parent opened, which is what a steer is. */
+  const { SessionJournal } = await import("../src/session-journal.js");
+  const events = await new SessionJournal().eventsFrom(parent.id, 0);
+  const started = events.filter((e) => e.ev === "turn_started");
+  const notice = started.find((e) => e.ev === "turn_started" && e.text.includes("<task-notification>"));
+  assert.ok(notice, "the notice is journaled on a turn_started, as a steer is");
+  const opening = started.filter((e) => e.ev === "turn_started" && !e.text.includes("<task-notification>"));
+  assert.equal(opening.length, 1, "the parent opened exactly one turn");
+  assert.equal(
+    notice!.turnId,
+    opening[0]!.turnId,
+    "the notice joined the parent's turn — one turn id, not a second turn",
+  );
 });
 
 await test("a restart resumes a run mid-flight and does NOT re-run the completed step", async () => {

@@ -338,7 +338,6 @@ export function ContextIndicator({
           <Button
             variant="ghost"
             size={size}
-            data-reading="details trace"
             className={cn(
               /* A reading, not a button: the dial is the mark, and the panel's
                  own width decides whether it also gets words. Deliberately

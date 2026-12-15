@@ -15,6 +15,7 @@ import { loadSettings, type SessionMeta } from "@/lib/settings"
 import { sessionServerIdOf } from "@/lib/server-map"
 import { useStoreSelect, type LiveStatus, type State, type ThreadState } from "@/lib/store"
 import { IDLE_PHASE, isOpening, markFor, type ThreadActivity } from "@/lib/thread/phase"
+import { agentStateOf, settle, type AgentState, type Reading } from "@/lib/thread/state"
 import { isActiveState } from "@/lib/thread/thread-graph"
 
 /* ── Three sources, one order ──
@@ -154,16 +155,48 @@ export function threadStatus(
   thread: ThreadState | undefined,
   live: LiveThreadStatus | undefined
 ): ThreadActivity {
-  const asks = !!thread && (thread.permissions.length > 0 || thread.elicitations.length > 0)
-  const waiting =
-    thread?.phase.kind === "live" ? asks : asks || (live ? live.waiting : !!session.waiting)
+  const reading = readingIn(session, thread, live)
   return markFor(
-    thread?.phase ?? IDLE_PHASE,
-    turnActiveOf(session, thread, live),
-    waiting,
-    !!session.lastTurnError,
-    backgroundOf(session, thread, live)
+    reading.phase,
+    reading.turnActive,
+    !!reading.asking,
+    !!reading.lastTurnFailed,
+    !!reading.background
   )
+}
+
+/**
+ * The three sources, resolved — and the last place that knows about them.
+ *
+ * Everything downstream (the transcript's foot, the lists, the dashboard) asks
+ * this for a `Reading` and hands it to the one precedence table, so belief order
+ * lives here once instead of being re-stated by each surface.
+ *
+ * The order, outermost first: a live socket is the truth and the only source
+ * that moves on every event; the events socket's record is absolute but arrives
+ * per thread; the row is a snapshot of the last list refresh. "Waiting on you"
+ * is the one reading that is not overlaid wholesale — a live connection answers
+ * it from the cards this device holds, and only a thread without a socket falls
+ * back to the server's word.
+ */
+export function readingIn(
+  session: SessionMeta,
+  thread: ThreadState | undefined,
+  live: LiveThreadStatus | undefined
+): Reading {
+  const asks = !!thread && (thread.permissions.length > 0 || thread.elicitations.length > 0)
+  return {
+    phase: thread?.phase ?? IDLE_PHASE,
+    turnActive: turnActiveOf(session, thread, live),
+    asking: thread?.phase.kind === "live" ? asks : asks || (live ? live.waiting : !!session.waiting),
+    hold: heldOf(session, thread, live) ? "failure" : "none",
+    retrying: thread?.retry ?? null,
+    sending: false,
+    background: backgroundOf(session, thread, live),
+    lastError: null,
+    lastTurnFailed: !!session.lastTurnError,
+    exited: live ? live.exited : session.exited,
+  }
 }
 
 /* A native workflow (Claude Code's Workflow tool) is a background task that
@@ -221,22 +254,18 @@ export function backgroundRunning(items: ThreadState["items"]): boolean {
     person scanning every thread asks, plus the two things it does not say — a
     turn *held* at a failure (which `markFor` reads as running, because a held
     turn is still `turnActive`) and a thread with no agent process behind it. */
-export type AgentState = "waiting" | "held" | "running" | "failed" | "idle" | "archived"
+export type { AgentState } from "@/lib/thread/state"
 
+/** The dashboard's word, from the same settled reading as every other surface:
+    `agentStateOf` in `lib/thread/state.ts` is the whole of it now, so a held turn
+    and a dead process cannot be read differently here than in a list row. */
 export function agentState(
   session: SessionMeta,
   thread: ThreadState | undefined,
   live: LiveThreadStatus | undefined
 ): AgentState {
-  const status = threadStatus(session, thread, live)
-  if (status === "waiting") return "waiting"
-  if (heldOf(session, thread, live)) return "held"
-  if (status === "running") return "running"
-  if (status === "failed") return "failed"
-  const attached = thread?.phase.kind === "live"
-  const exited = live ? live.exited : session.exited
-  if (status === "stopped" || (!attached && exited)) return "archived"
-  return "idle"
+  const reading = readingIn(session, thread, live)
+  return agentStateOf(settle(reading), reading)
 }
 
 /** `agentState` for one row of a whole `State` — the graph's and the count's. */

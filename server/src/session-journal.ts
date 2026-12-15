@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gt, gte, inArray, lt, or, sql, type SQL } from "drizzle-orm";
-import { db as defaultDb, scrubJson, sessionEvents as eventsTable } from "./db/index.js";
-import { deleteSearchIndex, indexEventRow } from "./search.js";
+import { db as defaultDb, scrubJson, sessionEvents as eventsTable, type Tx } from "./db/index.js";
+import { deleteSearchIndex, indexEventRow, indexEventRows } from "./search.js";
 import {
   REPLAY_CHUNK_BYTES,
   REPLAY_CHUNK_SIZE,
@@ -123,12 +123,13 @@ export class SessionJournal {
     this.pendingWrites = [];
     try {
       await this.db.transaction(async (tx) => {
-        for (const row of rows) {
-          await tx.insert(eventsTable).values(row);
-          // The search index rides the same commit: a streaming turn indexes
-          // at the flush cadence, and a rolled-back event indexes nothing.
-          await indexEventRow(tx, row);
-        }
+        /* One multi-row insert for the batch and one for its prose. A turn is
+           thousands of events buffered across a few flushes, and one INSERT
+           each was a round trip each — the whole reason the buffer exists. */
+        await tx.insert(eventsTable).values(rows);
+        // The search index rides the same commit: a streaming turn indexes
+        // at the flush cadence, and a rolled-back event indexes nothing.
+        await indexEventRows(tx, rows);
       });
     } catch {
       /* One bad row must not cost every other thread its tick. A batch is a
@@ -521,7 +522,11 @@ export class SessionJournal {
             eq(eventsTable.kind, "turn_started"),
             and(
               eq(eventsTable.kind, "update"),
-              sql`${eventsTable.payload}::text like '%agent_message_chunk%'`,
+              /* The jsonb extraction, not a `payload::text` cast: the cast
+                 serialised every row of the thread just to substring-match it.
+                 Spelled to match `session_events_agent_chunks`' predicate so
+                 the planner can use the partial index. */
+              sql`${eventsTable.payload}->'update'->>'sessionUpdate' = 'agent_message_chunk'`,
             ),
           ),
         ),
@@ -575,7 +580,18 @@ export class SessionJournal {
     const rows = await this.db
       .select({ payload: eventsTable.payload })
       .from(eventsTable)
-      .where(and(eq(eventsTable.sessionId, sessionId), eq(eventsTable.kind, "update"), gt(eventsTable.seq, start?.seq ?? -1), lt(eventsTable.seq, end.seq)))
+      .where(and(
+        eq(eventsTable.sessionId, sessionId),
+        eq(eventsTable.kind, "update"),
+        gt(eventsTable.seq, start?.seq ?? -1),
+        lt(eventsTable.seq, end.seq),
+        /* The same narrowing `turnTicks` does: only an own agent message chunk
+           with text can contribute to the answer, and most rows of a long turn
+           are tool calls and diffs. Decided in Postgres so they never reach V8. */
+        sql`${eventsTable.payload}->'update'->>'sessionUpdate' = 'agent_message_chunk'`,
+        sql`${eventsTable.payload}->'update'->'content'->>'type' = 'text'`,
+        sql`${eventsTable.payload}->>'sessionId' is null`,
+      ))
       .orderBy(asc(eventsTable.seq));
     let text = "";
     for (const { payload } of rows) {
@@ -864,11 +880,11 @@ export class SessionJournal {
     sessionId: string,
     turnId: string,
     endSeq: number,
-  ): Promise<{ runs: number; removed: number } | "busy"> {
+  ): Promise<{ runs: number; removed: number; stripped: number } | "busy"> {
     await this.flush();
     return this.exclusive(sessionId, () =>
       this.db.transaction(async (tx) => {
-        const none = { runs: 0, removed: 0 };
+        const none = { runs: 0, removed: 0, stripped: 0 };
         const [ended] = await tx
           .select({ kind: eventsTable.kind, payload: eventsTable.payload })
           .from(eventsTable)
@@ -884,8 +900,26 @@ export class SessionJournal {
           ))
           .orderBy(desc(eventsTable.seq))
           .limit(1);
-        const floor = started?.seq ?? -1;
-        // The same boundaries `coalescedPage` draws, over the turn alone.
+        /* Start at the PREVIOUS turn's end, not at this turn's start: a
+           workflow step mirrors its child's updates onto the parent's log with
+           nothing wrapping them (no turn boundaries — a child's turn would cut
+           the parent's windows), so they land after the last `turn_ended` and
+           before the next `turn_started`, where a floor at `started.seq` never
+           looked. They are the parent's largest rows (1.1M mirrored step rows,
+           ~500 MB measured). A `turn_started` row is not a chunk, so `lag(sig)`
+           is null across it and no run merges from the gap into the turn. */
+        const [prevEnded] = await tx
+          .select({ seq: eventsTable.seq })
+          .from(eventsTable)
+          .where(and(
+            eq(eventsTable.sessionId, sessionId),
+            eq(eventsTable.kind, "turn_ended"),
+            lt(eventsTable.seq, started?.seq ?? endSeq),
+          ))
+          .orderBy(desc(eventsTable.seq))
+          .limit(1);
+        const floor = prevEnded?.seq ?? -1;
+        // The same boundaries `coalescedPage` draws, over the turn and the gap before it.
         const rows = await tx.execute<{ seq: number; at: string | null; written: string; txt: string | null; body: string | null }>(sql`
           select seq, at, written, txt,
                  case when sig is not null and sig is distinct from lag(sig) over (order by seq)
@@ -901,8 +935,18 @@ export class SessionJournal {
             ) chunks
            order by seq
         `);
+        /* Superseded tool-call bodies: a runtime streams a `tool_call_update` per
+           edit step and the client's fold takes `content` and `rawOutput` from
+           the LATEST update for a call (`content: update.content ?? i.content`),
+           so every earlier update's body is dead weight — 22.8k rows and ~1.8 GB
+           on the install this was measured on. Only the kind's content-bearing
+           key is dropped, and only when a LATER update of the same call in this
+           turn carries the same key; a call's terminal update is untouched.
+           Reported as `stripped` and done in the same transaction as the chunk
+           pass; a turn with chunks only takes this path when pieces is empty. */
+        const stripped = await this.stripSupersededToolBodies(tx, sessionId, floor, endSeq);
         const pieces = compactionPieces(rows.rows);
-        if (pieces.length === 0) return none;
+        if (pieces.length === 0) return { runs: 0, removed: 0, stripped };
         let removed = 0;
         /* Batched by count to keep one statement bounded: a piece is up to
            `REPLAY_CHUNK_BYTES` of text, so twenty is a few MB at worst. */
@@ -944,9 +988,68 @@ export class SessionJournal {
             });
           }
         }
-        return { runs: pieces.length, removed };
+        return { runs: pieces.length, removed, stripped };
       }),
     );
+  }
+
+  /**
+   * Drop the body a superseded `tool_call_update` carries.
+   *
+   * The wire shape is a delta: the client's reducer takes `content`, `rawOutput`,
+   * `status`, `title` and the rest from an update and keeps them (`content:
+   * update.content ?? i.content`), so an update followed by another for the same
+   * `toolCallId` that carries `content` has had its content replaced. The
+   * earlier row's body is therefore never read again, and a build turn that
+   * rewrites one 1.2 MB locale file fifteen times was journalled fifteen times.
+   *
+   * Only `content` and `rawOutput` are removed — the two keys that are large and
+   * are wholesale replacements in the fold — and only from a row that has a
+   * later `tool_call_update` for the same `toolCallId` in the SAME turn that
+   * carries the same key (so a final `status: completed` row without `content`
+   * does not blank the diff before it). `title`, `status`, `locations` and
+   * `_meta` stay on every row: they are small, and a client that folds only some
+   * of them still sees the same sequence. Returns how many rows were stripped.
+   */
+  private async stripSupersededToolBodies(tx: Tx, sessionId: string, floor: number, endSeq: number): Promise<number> {
+    const result = await tx.execute<{ stripped: number }>(sql`
+      with updates as (
+        select seq,
+               payload->'update'->>'toolCallId' as cid,
+               payload->'update' ? 'content' as has_content,
+               payload->'update' ? 'rawOutput' as has_raw_output
+          from session_events
+         where session_id = ${sessionId}
+           and seq > ${floor} and seq < ${endSeq}
+           and kind = 'update'
+           and payload->'update'->>'sessionUpdate' = 'tool_call_update'
+           and payload->'update'->>'toolCallId' is not null
+      ), flagged as (
+        select seq,
+               has_content and exists (
+                 select 1 from updates o where o.cid = u.cid and o.seq > u.seq and o.has_content
+               ) as drop_content,
+               has_raw_output and exists (
+                 select 1 from updates o where o.cid = u.cid and o.seq > u.seq and o.has_raw_output
+               ) as drop_raw_output
+          from updates u
+      ), changed as (
+        update session_events e
+           set payload = jsonb_set(
+                 e.payload,
+                 '{update}',
+                 ((e.payload->'update') - 'content' - 'rawOutput')
+                   || case when f.drop_content then '{}'::jsonb else jsonb_build_object('content', e.payload->'update'->'content') end
+                   || case when f.drop_raw_output then '{}'::jsonb else jsonb_build_object('rawOutput', e.payload->'update'->'rawOutput') end
+               )
+          from flagged f
+         where e.session_id = ${sessionId} and e.seq = f.seq
+           and (f.drop_content or f.drop_raw_output)
+        returning 1
+      )
+      select count(*)::int as stripped from changed
+    `);
+    return Number(result.rows[0]?.stripped ?? 0);
   }
 
   /**

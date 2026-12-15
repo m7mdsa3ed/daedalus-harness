@@ -136,7 +136,8 @@ export function SuggestionGroup({
 function Caption({ caption, icon: Icon }: { caption: string; icon: LucideIcon }) {
   return (
     <span className={cn(LABEL, "flex items-center gap-1.5")}>
-      <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground/70" />
+      {/* The readings line's icon size, so the turn's foot is one column. */}
+      <Icon aria-hidden className="size-3 shrink-0 text-muted-foreground/70" />
       {caption}
     </span>
   )

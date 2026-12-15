@@ -114,16 +114,11 @@ import { ChoiceTiles, Group, Row, Segmented, Toolbar } from "@/components/settin
 import { cn } from "@/lib/utils"
 import {
   SUBAGENT_PEEKS,
-  TOOL_LAYOUTS,
   resetLayoutOptions,
   setLayoutOption,
   useLayoutOptions,
   LAYOUT_DEFAULTS,
   type SubagentPeek,
-  type ToolLayout,
-  type ToolVariant,
-  TOOL_VARIANTS,
-  toolVariantOf,
   type LayoutOptions,
   type ShellLayout,
   type ComposerLayout,
@@ -151,7 +146,7 @@ type SwitchItem = {
   key: BooleanOption
   icon: LucideIcon
   title: string
-  description: string
+  description: string | ((options: LayoutOptions) => string)
   /** Drawn only while this holds (a layout's own switch, under its pick). */
   when?: (options: LayoutOptions) => boolean
   /** Drawn indented under this switch; dimmed and inert while it is off. */
@@ -195,21 +190,6 @@ const SUBAGENT_PEEK_COPY: Record<SubagentPeek, { label: string; description: str
   off: { label: "Off", description: "A subagent is one line until you open it." },
   live: { label: "While running", description: "A working subagent shows its latest steps under its line." },
   always: { label: "Always", description: "Every subagent shows its latest steps, finished or not." },
-}
-
-const TOOL_LAYOUT_COPY: Record<ToolLayout, { label: string; description: string }> = {
-  timeline: { label: "Timeline", description: "Flowing steps" },
-  rail: { label: "Accent rail", description: "Indented sequence" },
-  branch: { label: "Branch", description: "Git graph, parallel calls fork" },
-}
-
-const TOOL_VARIANT_COPY: Record<ToolVariant, string> = {
-  default: "Default",
-  compact: "Compact",
-  minimal: "Minimal",
-  commits: "Commits",
-  fork: "Fork (connected)",
-  hollow: "Hollow",
 }
 
 const COMPOSER_LAYOUT_LIST: { id: ComposerLayout; label: string; hint: string }[] = [
@@ -352,7 +332,20 @@ const TRANSCRIPT_GROUPS: Omit<Category, "scope">[] = [
         icon: Brain,
         title: "Thinking as a step",
         description:
-          "Draw a thought the way a tool call is drawn — its own mark, the clock as the title, the reasoning one click behind it. Off, thinking keeps its block: the duration over three lines of excerpt.",
+          "Draw a thought the way a tool call is drawn — its own mark, the clock as the title, the reasoning one click behind it, and the card a lone call wears. It also groups with the calls around it, which it cannot do as a block. Off, thinking keeps its block: the duration over three lines of excerpt - except inside a group, where a thought is always a step, so with Answers only on every thought is one.",
+        children: [
+          {
+            key: "thoughtPeek",
+            icon: Rows3,
+            title: "Lines shown",
+            description: "How much of the reasoning stands under a closed thought's clock. Off, the row is its clock until it is clicked.",
+            options: [
+              { value: "off", label: "None" },
+              { value: "one", label: "One line" },
+              { value: "three", label: "Three lines" },
+            ],
+          },
+        ],
       },
       {
         key: "showThinking",
@@ -373,34 +366,8 @@ const TRANSCRIPT_GROUPS: Omit<Category, "scope">[] = [
   {
     id: "tool-steps",
     label: "Tool steps",
-    hint: "What a step row shows, and how the steps are laid out.",
+    hint: "What a step row shows.",
     items: [
-      {
-        key: "toolLayout",
-        icon: Wrench,
-        title: "Tool call layout",
-        description: "Pick the visual style for tool steps.",
-        tiles: true,
-        options: (options) =>
-          TOOL_LAYOUTS.map((layout) => ({
-            value: layout,
-            label: TOOL_LAYOUT_COPY[layout].label,
-            hint: TOOL_LAYOUT_COPY[layout].description,
-            preview: () => <ToolLayoutPreview layout={layout} variant={toolVariantOf(layout, options.toolVariant)} />,
-          })),
-        children: [
-          {
-            key: "toolVariant",
-            icon: Wrench,
-            title: "Variant",
-            description: (options) => `Ways to draw the ${TOOL_LAYOUT_COPY[options.toolLayout].label.toLowerCase()} layout.`,
-            when: (options) => TOOL_VARIANTS[options.toolLayout].length > 1,
-            value: (options) => toolVariantOf(options.toolLayout, options.toolVariant),
-            options: (options) =>
-              TOOL_VARIANTS[options.toolLayout].map((variant) => ({ value: variant, label: TOOL_VARIANT_COPY[variant] })),
-          },
-        ],
-      },
       {
         key: "showToolCommand",
         icon: TerminalIcon,
@@ -443,11 +410,20 @@ const TRANSCRIPT_GROUPS: Omit<Category, "scope">[] = [
     hint: "How runs of steps, parallel calls and subagents fold.",
     items: [
       {
+        key: "groupSimilar",
+        icon: Layers2,
+        title: "Group similar steps",
+        description: (options) =>
+          options.groupTools
+            ? "Folds similar steps inside a script's calls. Everywhere else, \"Group the agent's steps\" already folds them inside each of its groups."
+            : "Consecutive steps of one kind - reading several files, a few searches, calls to one integration - fold into one row you can open, at the top level and inside a script's calls. Different steps stay their own rows.",
+      },
+      {
         key: "groupTools",
         icon: Wrench,
         title: "Group the agent's steps",
         description:
-          "Fold consecutive tool calls into one expandable group, so a run of calls reads as one line you can open. The thinking around the calls is part of the group from the moment it starts; the answer always stands outside.",
+          "Fold consecutive tool calls into one expandable group, so a run of calls reads as one line you can open. The thinking around the calls is part of the group when it is drawn as a step; the answer always stands outside.",
         children: [
           {
             key: "groupNotes",
@@ -1119,53 +1095,7 @@ function filterItems(items: Item[], options: LayoutOptions, matches: (...values:
   })
 }
 
-function ToolLayoutPreview({ layout, variant }: { layout: ToolLayout; variant: ToolVariant }) {
-  const line = "h-1 rounded-full bg-muted-foreground/35"
-  const node = "size-1.5 shrink-0 rounded-full"
-  const rows = [["w-3/4"], ["w-1/2"], ["w-2/3"]]
-  return (
-    <span aria-hidden className="flex h-12 flex-col justify-center gap-1.5 overflow-hidden rounded-md bg-background p-1.5">
-      {layout === "rail" ? (
-        <span className="flex flex-col gap-1 border-l-2 border-primary/40 pl-1.5">
-          <span className={cn(line, "w-3/4")} /><span className={cn(line, "w-1/2")} />
-        </span>
-      ) : layout === "branch" ? (
-        <svg viewBox="0 0 60 36" className="h-full w-full" fill="none" strokeWidth={1.5}>
-          {variant === "fork" ? (
-            <>
-              <path d="M5 0V36" className="stroke-primary/70" />
-              <path d="M5 4V6Q5 10 9 10H12M5 22V24Q5 28 9 28H12" className="stroke-primary/70" />
-              <circle cx="14" cy="10" r="2.5" className="fill-primary stroke-none" />
-              <circle cx="14" cy="28" r="2.5" className="fill-primary stroke-none" />
-              <path d="M20 10H44M20 28H36" className="stroke-muted-foreground/35" />
-            </>
-          ) : (
-            <>
-              <path d="M5 2V34" className="stroke-primary/70" />
-              <path d="M5 14C5 18 13 16 13 22V34" className="stroke-success/70" />
-              <path d="M13 26C13 30 5 28 5 34" className="stroke-success/70" />
-              <circle cx="5" cy="6" r="2.5" className="fill-primary stroke-none" />
-              <circle cx="13" cy="22" r="2.5" className={variant === "hollow" ? "fill-background stroke-success" : "fill-success stroke-none"} />
-              <circle cx="5" cy="32" r="2.5" className="fill-primary stroke-none" />
-              <path d="M22 6H44M22 22H36M22 32H40" className="stroke-muted-foreground/35" />
-            </>
-          )}
-        </svg>
-      ) : (
-        <span className={cn("flex flex-col border-l pl-1.5", variant === "default" ? "gap-1" : variant === "compact" ? "gap-0.5" : "gap-1")}>
-          {rows.slice(0, variant === "default" ? 2 : 3).map(([w], i) => (
-            <span key={i} className="flex items-center gap-1">
-              {variant !== "minimal" && <span className={cn(node, "bg-primary/60")} />}
-              <span className={cn(line, w)} />
-            </span>
-          ))}
-        </span>
-      )}
-    </span>
-  )
-}
-
-/** A thumbnail of each shell frame, in the tool-layout tiles' vocabulary: the
+/** A thumbnail of each shell frame, in the option tiles' vocabulary: the
     navigation in the muted ground, the dock's strip as a hairline row, the
     work as the background card, and what a layout leads with in primary. */
 /** A sample line drawn with the real effect: the same `data-stream` and
@@ -1366,7 +1296,10 @@ function SwitchRow({
   disabled: boolean
   depth: number
 }) {
-  const { icon, key, title, description } = item
+  const { icon, key, title } = item
+  /* A switch's line may read the other options ("Covered by ... while it is
+     on"), as a choice's does. */
+  const description = describe(item, useLayoutOptions())
   return (
     /* The whole row is the target — a switch is a small thing to hit on a
        phone. Not a <label>: the Switch is a button, which is not labelable, so

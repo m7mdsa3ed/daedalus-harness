@@ -436,6 +436,36 @@ await test("the legacy transport's endpoint event comes back through the proxy",
   assert.ok(text.includes(`data: ${proxied}/mcp/messages?sessionId=s9`), text);
 });
 
+await test("a stored OAuth client secret never leaves the server, and a blank update keeps it", async () => {
+  const created = await mcpLibrary.create({
+    type: "http", name: "stored-client", url: "https://stored.example/mcp", headers: [], auth: "oauth",
+    oauthClientId: "stored-client-id", oauthClientSecret: "stored-secret",
+  });
+  assert.equal((created as { oauthClientId?: string }).oauthClientId, "stored-client-id", "the id is configuration and travels");
+  assert.equal(created.hasOauthClient, true);
+  assert.equal((created as { oauthClientSecret?: string }).oauthClientSecret, undefined, "the secret never leaves");
+
+  /* Saving other fields (the settings form never holds the secret) must not
+     erase it — the profile-key rule. */
+  const renamed = await mcpLibrary.update(created.id, {
+    type: "http", name: "stored-client-renamed", url: "https://stored.example/mcp", headers: [], auth: "oauth",
+    oauthClientId: "stored-client-id",
+  });
+  assert.equal(renamed?.hasOauthClient, true, "blank secret kept the stored one");
+
+  /* Replacing the id without a secret drops the old secret with it: a new
+     client replaces the old one whole. */
+  const replaced = await mcpLibrary.update(created.id, {
+    type: "http", name: "stored-client-renamed", url: "https://stored.example/mcp", headers: [], auth: "oauth",
+    oauthClientId: "other-client-id",
+  });
+  assert.equal(replaced?.hasOauthClient, false, "a new client id starts secretless");
+  const relisted = await mcpLibrary.list();
+  const storedRow = relisted.find((s) => s.id === created.id);
+  assert.equal(storedRow?.hasOauthClient, false, "the stored row agrees: no secret under the new id");
+  await mcpLibrary.remove(created.id);
+});
+
 await test("disconnecting revokes what it can and always forgets locally", async () => {
   revoked = [];
   const result = await disconnectServer(rowId);

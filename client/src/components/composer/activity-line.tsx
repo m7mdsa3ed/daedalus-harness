@@ -156,13 +156,14 @@ export function PhaseLine({
   tone = "normal",
   label,
   mark,
+  markKey,
   trail,
 }: {
   text: string
   /** Nothing is moving — a held turn or a stopped connection. */
   still?: boolean
   /** A connection failure uses the same transcript line with destructive color. */
-  tone?: "normal" | "warn" | "error"
+  tone?: "normal" | "warn" | "error" | "progress"
   label: string
   /** What the line wears at its head, in place of the app's own mark. The
       caller that knows what the sentence means owns this: the foot of a
@@ -171,6 +172,13 @@ export function PhaseLine({
       sentence is read. Absent keeps the Daedalus mark, which is the honest
       answer for "the harness itself is doing this". */
   mark?: ReactNode
+  /** What `mark` *is*, so a change of mark is a swap rather than a blink.
+      Until the foot began swapping glyphs per reading this could be left out:
+      the mark was the app's own and never changed between two sentences. It
+      does now — [waiting] to [working] used to cut, with the sentence beside it
+      easing in, which read as the glyph being the one thing that had
+      already happened. Keyed like the text, so both cross-fade on one clock. */
+  markKey?: string
   /** Quiet text after the sentence, outside its swap (a clock that ticks
       must not re-key the sentence and replay its fade every second). */
   trail?: ReactNode
@@ -193,10 +201,20 @@ export function PhaseLine({
       )}
       role="status"
     >
-      {/* The step row's mark slot (20 wide, one 24px line box), so the mark
-          stands in the column every step's mark does. */}
-      <span className="flex h-6 w-5 shrink-0 items-center justify-center">
-        {mark ?? <Logo working={!still && tone === "normal"} className="size-4" />}
+      {/* The figure's well (index.css, "The figure"): one round slot the width of
+          a step's glyph, tinted in the reading's tone, so the sentence starts on
+          the same column at every rung. It used to be a bare 20x16 box that the
+          app's mark sat inside and the rung's glyph was dropped into, which put
+          the words at a different offset depending on which one you got. */}
+      <span className="harness-status-figure">
+        {/* Keyed on what the mark is, not on the sentence: the two are swapped
+            together, so a rung change reads as one line changing rather than
+            as a glyph appearing under words that were already there.
+            `harness-phase-swap` supplies the from-state on the mounting frame,
+            the same way it does for the sentence. */}
+        <span key={markKey ?? "own"} className="harness-phase-swap flex items-center justify-center">
+          {mark ?? <Logo working={!still && tone === "normal"} className="size-4" />}
+        </span>
       </span>
       {/* The app's one busy sweep (`harness-shimmer`, an animation) beside the
           sentence swap (`harness-phase-swap`, a transition) — the two never

@@ -2,7 +2,10 @@ import { MemoryStore } from "./memoryStore.js";
 import { SignalRuntime, type EffectCaller, type RuntimeAdapters } from "./runtime.js";
 import type { AgentTurnCompleted, StartAgentTurnInput, StartAgentTurnResult } from "./capabilities.js";
 import type { ClassifyAnswer, ClassifyQuestion, ClassifyResult } from "./classify.js";
-import type { EngineEvent, Instance, SubjectRef, SignalDefinition, SignalEventRecord } from "./types.js";
+import { portsOf } from "./nodes/registry.js";
+import { toolAsyncSpec } from "./nodes/integration.js";
+import type { NodeResult, Resume } from "./nodes/types.js";
+import type { EngineEvent, Instance, NodeDef, SubjectRef, SignalDefinition, SignalEventRecord, SignalRecord, SignalVersionRecord } from "./types.js";
 
 /**
  * Run signals against a fake clock with dummy outside effects. Uses the
@@ -10,6 +13,18 @@ import type { EngineEvent, Instance, SubjectRef, SignalDefinition, SignalEventRe
  * what production does. Every effect answers with DUMMY unless the script says
  * otherwise (globally or per node). Exposed in the builder ("Simulate") and
  * used by the tests to replay the spec's cadence tables.
+ *
+ * A step is scripted three ways, all under `script.nodes[<step id>]`:
+ * - `results`: what the world answers it. For a step that calls out (tool,
+ *   HTTP, AI, classify, agent turn, and a tool that starts a job, whose result
+ *   is the job's output) each call takes the next one and the last repeats.
+ *   For a step that waits on the world (Wait for event, Ask a person) each
+ *   wait takes the next one as what it resumes with, and when the list runs
+ *   out the wait is left to its own timeout: nobody answers for ever.
+ * - `visits[n].input`: what the step reads on its n-th visit (state, last,
+ *   event), set on the run right before it runs.
+ * - `visits[n].port` / `.output`: the step does not run on that visit; it
+ *   leaves on that port with that output. Any step can be replaced this way.
  */
 
 /**
@@ -59,13 +74,35 @@ export type ScriptedReply = string | { text?: string; object?: unknown; skipped?
 
 export type NodeScript = {
   /**
-   * Successive results of this step; the last repeats. Tool steps take the
-   * tool's result, AI steps the output, HTTP steps { status, body }, agent
-   * steps a ScriptedReply.
+   * Successive results of this step. A step that calls out takes one per call
+   * and the last repeats: tool steps the tool's result (the job's output for a
+   * tool that starts a job), AI steps the output, HTTP steps { status, body },
+   * agent steps a ScriptedReply. A step that waits on the world takes one per
+   * wait and the list does not repeat: Wait for event the event's payload, Ask
+   * a person the outcome (or { outcome, values }).
    */
   results?: unknown[];
   /** Fail the step with this error instead (tool, AI and HTTP steps). */
   error?: string;
+  /** Simulated minutes before a waiting step's result arrives (default 1). */
+  afterMinutes?: number;
+  /** Per visit of the step, first to last. A visit past the list, or a null, runs as usual. */
+  visits?: Array<StepVisitScript | null>;
+};
+
+/** One visit of one step, scripted: what it reads, and optionally what it leaves with instead of running. */
+export type StepVisitScript = {
+  /**
+   * Set on the run right before the step runs: `state` is merged over the
+   * run's state (objects key by key, anything else replaced), `last` and
+   * `event` replace what the step reads as the previous output and the event.
+   */
+  input?: { state?: Record<string, unknown>; last?: unknown; event?: unknown };
+  /** With `port` or `output` the step is replaced: it leaves on this port (default: its first) without running. */
+  port?: string;
+  output?: unknown;
+  /** A replaced step: simulated minutes it takes. */
+  afterMinutes?: number;
 };
 
 export type SimulationInput = {
@@ -75,6 +112,8 @@ export type SimulationInput = {
   subflows?: Array<{ slug: string; definition: SignalDefinition; settings?: Record<string, unknown> }>;
   subject: SubjectRef;
   input?: unknown;
+  /** What the run's state starts as (a part of a larger flow simulated on its own). Ignored when the run starts from an event. */
+  state?: Record<string, unknown>;
   startAt: string;
   /** Stop after this much simulated time. */
   maxDays?: number;
@@ -107,9 +146,13 @@ export type SimulationStep = {
   /** done: moved on through `port`; wait: parked; end: finished the run; error / retry: failed. */
   kind: "done" | "wait" | "end" | "error" | "retry";
   port?: string;
+  /** What the step was handed: its settings with expressions resolved (absent for a replaced step). */
+  input?: unknown;
   output?: unknown;
   wait?: unknown;
   error?: string;
+  /** The scenario answered or replaced this step (a result, an input, a port), rather than dummy data. */
+  scripted?: boolean;
   toolCalls: Array<{ server: string; tool: string; args: Record<string, unknown> }>;
   /** Agent turns the step asked for. */
   turns: SimulationTurn[];
@@ -140,6 +183,38 @@ export const DUMMY = {
   reply: "(simulated reply)" as ScriptedReply,
 };
 
+/** Completion of a job a tool step started, as POST /signals/operations/:id/complete reports it. */
+const OPERATION_EVENT = "operation.completed";
+const ASK_EVENT = "ask.answered";
+/** Answered by startTurn below, not by a step's results. */
+const TURN_EVENT = "turn.completed";
+/** Marks the timer a replaced step parks on for its afterMinutes. */
+const REPLACED = "simReplaced";
+
+/** `patch` over `target`: plain objects key by key, everything else replaced. */
+function mergeInto(target: Record<string, unknown>, patch: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(patch)) {
+    const current = target[key];
+    if (value && typeof value === "object" && !Array.isArray(value) && current && typeof current === "object" && !Array.isArray(current)) {
+      mergeInto(current as Record<string, unknown>, value as Record<string, unknown>);
+    } else {
+      target[key] = structuredClone(value);
+    }
+  }
+}
+
+/** `{ a: { b: value } }` for the path "a.b": a started job's answer with its id where the step looks for it. */
+function atPath(path: string, value: unknown): Record<string, unknown> {
+  return path.split(".").reduceRight<unknown>((inner, key) => ({ [key]: inner }), value) as Record<string, unknown>;
+}
+
+/** A scripted result as the payload its wait resumes with. */
+function waitPayload(event: string, key: string | null, value: unknown): unknown {
+  if (event === OPERATION_EVENT) return { operationId: key, status: "completed", output: value ?? null, error: null };
+  if (event === ASK_EVENT) return typeof value === "string" ? { askId: key, outcome: value, by: "simulation" } : { askId: key, by: "simulation", ...((value ?? {}) as Record<string, unknown>) };
+  return value ?? null;
+}
+
 function stepKind(type: string): SimulationStep["kind"] | null {
   if (type === "node.done") return "done";
   if (type === "node.end") return "end";
@@ -148,6 +223,7 @@ function stepKind(type: string): SimulationStep["kind"] | null {
   if (type.startsWith("wait.")) return "wait";
   return null;
 }
+
 
 export async function simulate(input: SimulationInput): Promise<SimulationResult> {
   let now = Date.parse(input.startAt);
@@ -181,15 +257,28 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
     slugById.set(idOf(i), s.slug);
     defById.set(idOf(i), s.definition);
   });
+  const script = input.script;
+  /** A step's key in script.nodes: its id, or `slug/id` for a subflow's step. */
+  const scriptKey = (signalId: string, nodeId: string) => (signalId === ROOT ? nodeId : `${slugById.get(signalId)}/${nodeId}`);
+  const scriptOf = (signalId: string, nodeId: string | null): NodeScript | null => (nodeId ? (script.nodes?.[scriptKey(signalId, nodeId)] ?? null) : null);
+
   const steps: SimulationStep[] = [];
   // The run loop saves an instance only when it parks or ends, so the store
   // lags behind; timeline() sees the live instance, so take state from there.
   const liveState = new Map<string, Record<string, unknown>>();
+  // What each step was handed on its current visit (node.start), and whether the scenario answered or replaced it.
+  const stepInput = new Map<string, unknown>();
+  const scriptedSteps = new Set<string>();
+  const stepId = (instanceId: string, nodeId: string | null) => `${instanceId}:${nodeId ?? ""}`;
   let pendingTools: SimulationStep["toolCalls"] = [];
   let pendingTurns: SimulationTurn[] = [];
   const appendEvent = store.appendEvent.bind(store);
   store.appendEvent = async (event: SignalEventRecord) => {
     await appendEvent(event);
+    if (event.type === "node.start" && event.nodeId) {
+      stepInput.set(stepId(event.instanceId, event.nodeId), (event.data as { config?: unknown } | null)?.config ?? null);
+      return;
+    }
     const kind = stepKind(event.type);
     if (!kind || !event.nodeId) return;
     const def = defById.get(event.signalId);
@@ -199,6 +288,8 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
     const next = port ? (def?.edges.find((e) => e.source === event.nodeId && (e.sourcePort ?? "out") === port)?.target ?? null) : null;
     // The live (unsaved) instance the runtime just logged for; see SimRuntime.
     const live = liveState.get(event.instanceId);
+    const id = stepId(event.instanceId, event.nodeId);
+    const handed = stepInput.get(id);
     steps.push({
       index: steps.length,
       at: new Date(event.at).toISOString(),
@@ -212,39 +303,56 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
       ...(kind === "end" ? { port: String(data.status ?? "completed"), output: data.output ?? null } : {}),
       ...(kind === "wait" ? { port: event.type.slice(5), wait: data } : {}),
       ...(kind === "error" || kind === "retry" ? { error: String(data.error ?? "") } : {}),
+      ...(handed !== undefined && handed !== null ? { input: handed } : {}),
+      ...(scriptedSteps.has(id) ? { scripted: true } : {}),
       toolCalls: pendingTools,
       turns: pendingTurns,
       state: structuredClone(live ?? {}),
       next,
     });
+    // A parked step is the same visit when it resumes: keep what it was handed until it leaves.
+    if (kind !== "wait" && kind !== "retry") {
+      stepInput.delete(id);
+      scriptedSteps.delete(id);
+    }
     pendingTools = [];
     pendingTurns = [];
   };
-  // Agent replies that arrive later on the fake clock.
+  // Results that arrive later on the fake clock: agent replies, and what waiting steps resume with.
   const pendingCallEnds: Array<{ at: number; event: EngineEvent }> = [];
-  const script = input.script;
   let aiN = 0;
   let replyN = 0;
+  let operationN = 0;
 
   // Per-step scripts: each scripted node walks its own results list.
   const nodeVisits = new Map<string, number>();
   const fromNode = (caller: EffectCaller | undefined): { found: true; value: unknown } | { found: false } => {
     if (!caller?.nodeId) return { found: false };
-    const key = caller.signalId === ROOT ? caller.nodeId : `${slugById.get(caller.signalId)}/${caller.nodeId}`;
+    const key = scriptKey(caller.signalId, caller.nodeId);
     const entry = script.nodes?.[key];
     if (!entry) return { found: false };
     if (entry.error) throw new Error(entry.error);
     if (!entry.results?.length) return { found: false };
     const n = nodeVisits.get(key) ?? 0;
     nodeVisits.set(key, n + 1);
+    scriptedSteps.add(stepId(caller.instanceId, caller.nodeId));
     return { found: true, value: entry.results[Math.min(n, entry.results.length - 1)] };
   };
+  const nodeOf = (caller: EffectCaller | undefined): NodeDef | null => (caller?.nodeId ? (defById.get(caller.signalId)?.nodes.find((n) => n.id === caller.nodeId) ?? null) : null);
 
   const adapters: RuntimeAdapters = {
     async callTool(server, tool, args, caller) {
       // Recorded before the scripted tool runs, so a tool that throws still shows as called.
       toolCalls.push({ at: new Date(now).toISOString(), server, tool, args });
       pendingTools.push({ server, tool, args });
+      // A tool that starts a job answers with the job's id now; the job's output is the step's
+      // result, delivered when the step is parked on it (answerWaits), so the list is not spent here.
+      const job = toolAsyncSpec(nodeOf(caller)?.config?.async);
+      if (job) {
+        const failing = scriptOf(caller!.signalId, caller!.nodeId)?.error;
+        if (failing) throw new Error(failing);
+        return JSON.stringify(atPath(job.idPath, `sim-job-${++operationN}`));
+      }
       const own = fromNode(caller);
       const entry = script.tools?.[`${server}.${tool}`];
       const value = (own.found ? own.value : typeof entry === "function" ? (entry as (a: Record<string, unknown>) => unknown)(args) : entry) ?? DUMMY.tool;
@@ -289,7 +397,7 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
       error: reply.error ?? null,
     };
     const at = now + (reply.durationSeconds ?? 5) * 1000;
-    pendingCallEnds.push({ at, event: { name: "turn.completed", key: turnId, instanceId: turn.instanceId, payload } });
+    pendingCallEnds.push({ at, event: { name: TURN_EVENT, key: turnId, instanceId: turn.instanceId, payload } });
     return { turnId, sessionId };
   };
   let recordN = 0;
@@ -304,9 +412,68 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
       liveState.set(inst.id, inst.state);
       return super.timeline(inst, nodeId, type, data);
     }
+
+    /** The scenario's say on this visit of the step: what it reads, and whether it runs at all. */
+    protected override async executeNode(inst: Instance, signal: SignalRecord, version: SignalVersionRecord, node: NodeDef, resume: Resume | null): Promise<NodeResult> {
+      const visit = (inst.context.visits[node.id] ?? 1) - 1;
+      const scripted = scriptOf(inst.signalId, node.id)?.visits?.[visit] ?? null;
+      if (!scripted) return super.executeNode(inst, signal, version, node, resume);
+      const id = stepId(inst.id, node.id);
+      if (resume === null && scripted.input) {
+        const given = scripted.input;
+        if (given.state && typeof given.state === "object" && !Array.isArray(given.state)) mergeInto(inst.state, given.state);
+        if ("last" in given) inst.context.last = structuredClone(given.last ?? null);
+        if ("event" in given) inst.context.event = structuredClone(given.event ?? null);
+        scriptedSteps.add(id);
+      }
+      if (!("port" in scripted) && !("output" in scripted)) return super.executeNode(inst, signal, version, node, resume);
+      scriptedSteps.add(id);
+      const leave: NodeResult = { kind: "next", port: scripted.port ?? portsOf(node.type, node.config ?? {})[0]?.id ?? "out", output: structuredClone(scripted.output ?? null) };
+      if (resume?.kind === "timer" && resume.data?.[REPLACED] === true) return leave;
+      const minutes = Number(scripted.afterMinutes ?? 0);
+      if (minutes > 0) return { kind: "wait.timer", until: this.now() + minutes * 60_000, data: { [REPLACED]: true } };
+      return leave;
+    }
   }
   const runtime = new SimRuntime(store, adapters, clock);
   const scheduled = (script.events ?? []).map((e) => ({ at: Date.parse(e.at), event: e.event })).sort((a, b) => a.at - b.at);
+
+  // Steps parked on an event take their script's next result as what they resume with, each wait once.
+  const waitCursor = new Map<string, number>();
+  const answered = new Map<string, string>();
+  const answerWaits = () => {
+    for (const inst of store.instances.values()) {
+      const wait = inst.status === "waiting" ? inst.wait : null;
+      if (!wait || wait.kind !== "event") {
+        answered.delete(inst.id);
+        continue;
+      }
+      if (wait.event === TURN_EVENT) continue;
+      const identity = `${wait.node}:${inst.context.visits[wait.node] ?? 0}:${wait.event}:${wait.key ?? ""}`;
+      if (answered.get(inst.id) === identity) continue;
+      const key = scriptKey(inst.signalId, wait.node);
+      const entry = script.nodes?.[key];
+      const n = waitCursor.get(key) ?? 0;
+      let value: unknown;
+      if (wait.event === OPERATION_EVENT) {
+        // A job is a call that answers late: its results repeat like any call's, and an unscripted one finishes with dummy output.
+        value = entry?.results?.length ? entry.results[Math.min(n, entry.results.length - 1)] : DUMMY.tool;
+        waitCursor.set(key, n + 1);
+        if (entry?.results?.length) scriptedSteps.add(stepId(inst.id, wait.node));
+      } else if (entry?.results && n < entry.results.length) {
+        value = entry.results[n];
+        waitCursor.set(key, n + 1);
+        scriptedSteps.add(stepId(inst.id, wait.node));
+      } else {
+        // Nobody answers: the wait's own timeout decides, or the simulation ends with the run parked.
+        answered.set(inst.id, identity);
+        continue;
+      }
+      answered.set(inst.id, identity);
+      const minutes = Number(entry?.afterMinutes ?? 1);
+      pendingCallEnds.push({ at: now + (minutes > 0 ? minutes : 0) * 60_000, event: { name: wait.event, key: wait.key ?? null, instanceId: inst.id, payload: waitPayload(wait.event, wait.key ?? null, value) } });
+    }
+  };
 
   let root: Instance | null = null;
   let notStarted: string | undefined;
@@ -320,7 +487,7 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
       }
       root = started;
     } else {
-      root = await runtime.start({ signal: "simulated", subject: input.subject, input: input.input ?? null, entry: input.entry });
+      root = await runtime.start({ signal: "simulated", subject: input.subject, input: input.input ?? null, entry: input.entry, ...(input.state ? { state: input.state } : {}) });
     }
     const deadline = now + (input.maxDays ?? 30) * 86_400_000;
     const maxSteps = input.maxSteps ?? 5000;
@@ -329,6 +496,7 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
       await runtime.dispatchResources();
       const inst = await store.getInstance(root.id);
       if (!inst || !["running", "waiting"].includes(inst.status)) break;
+      answerWaits();
 
       // Next thing that happens: a timer, a turn result, an injected event, or a resource window opening.
       const candidates: number[] = [];

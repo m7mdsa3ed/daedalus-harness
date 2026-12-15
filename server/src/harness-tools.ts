@@ -340,7 +340,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     name: "library_create",
     title: "Add a library row",
     description:
-      "Create a row: an MCP server ({type:\"stdio\"|\"http\"|\"builtin\", name, ...}), a skill ({name, path}), a command ({name, description, content, argumentHint?}), a persona ({name, prompt, description?, sortOrder?}), or a model prompt.",
+      "Create a row: an MCP server ({type:\"stdio\"|\"http\"|\"builtin\", name, ...}), a skill ({source:\"external\", name, path, description?} for a directory that already exists on the server, or {source:\"managed\", name, description, content, files?} to author one here), a command ({name, description, content, argumentHint?}), a persona ({name, prompt, description?, sortOrder?}), or a model prompt.",
     method: "POST",
     path: "/api/:resource",
     params: resource,
@@ -886,7 +886,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
   {
     name: "signals_simulate",
     title: "Simulate a signal",
-    description: "Run the draft (or {definition}) on a fake clock: {subject?, input?, script?, startEvent?, entry?, maxDays?}. Every outside effect returns dummy data unless script.nodes[<nodeId>] gives {results} or {error}. Nothing real happens.",
+    description: "Run the draft (or {definition}) on a fake clock: {subject?, input?, state?, startAt?, script?, startEvent?, entry?, maxDays?}. Every outside effect returns dummy data unless script.nodes[<nodeId>] says otherwise: {results} (what a calling step is answered, last repeating; what a waiting step - Wait for event, Ask a person - resumes with, in order), {error}, or {visits: [{input: {state, last, event}, port, output, afterMinutes}]} to set what a step reads on its n-th visit or replace it with a port and output. Each step in the answer carries its input and output. Nothing real happens.",
     method: "POST",
     path: "/api/signals/:id/simulate",
     params: id,
@@ -895,7 +895,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
   {
     name: "signals_simulations",
     title: "List a signal's saved simulations",
-    description: "The signal's saved simulation scenarios, oldest first: {id, name, description, input, overrides}. Run one with signals_simulate, passing its input as `input` and its overrides as `script.nodes`.",
+    description: "The signal's saved simulation scenarios, oldest first: {id, name, description, input, setup, overrides}. Run one with signals_simulation_run.",
     method: "GET",
     path: "/api/signals/:id/simulations",
     params: id,
@@ -904,10 +904,19 @@ export const HARNESS_TOOLS: HarnessTool[] = [
   {
     name: "signals_simulation_create",
     title: "Save a simulation scenario",
-    description: "Save a scenario the builder's Simulate panel can pick: {name, description?, input?, overrides?}. `overrides` is keyed by node id (`slug/nodeId` for a subflow's step), each {results: [...]} in order with the last repeating, or {error}.",
+    description: "Save a scenario the builder's Simulate panel can pick: {name, description?, input?, setup?, overrides?}. `setup` is how the run starts: {startAt? (ISO; set it for anything with hours or a cadence), subject?, state?, entry?, startEvent? ({name, payload} through the draft's event triggers), maxDays?, events? ([{at, event}])}. `overrides` is keyed by node id (`slug/nodeId` for a subflow's step), each {results: [...]}, {error} or {visits: [...]} as signals_simulate's script.nodes.",
     method: "POST",
     path: "/api/signals/:id/simulations",
     params: id,
+    data: true,
+  },
+  {
+    name: "signals_simulation_run",
+    title: "Run a saved simulation scenario",
+    description: "Run one saved scenario against the draft (or {definition, settings}) on the fake clock and answer the run: its steps with each one's input, output and port, tool calls, notifications and the final status. Nothing real happens.",
+    method: "POST",
+    path: "/api/signals/:id/simulations/:simId/run",
+    params: { ...id, simId: z.string().min(1).describe("The scenario's id (from signals_simulations).") },
     data: true,
   },
   {
@@ -922,7 +931,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
   {
     name: "signals_simulation_update",
     title: "Update a saved simulation scenario",
-    description: "Change a saved scenario: any of {name, description, input, overrides}. A field left out is kept; `overrides` replaces the whole map.",
+    description: "Change a saved scenario: any of {name, description, input, setup, overrides}. A field left out is kept; `overrides` and `setup` replace the whole value (setup: null clears it).",
     method: "PATCH",
     path: "/api/signals/:id/simulations/:simId",
     params: { ...id, simId: z.string().min(1).describe("The scenario's id (from signals_simulations).") },

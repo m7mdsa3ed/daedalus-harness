@@ -144,6 +144,41 @@ export function readableEvent(event: unknown): string | null {
   return `the "${event}" event`
 }
 
+/** A value that is only a setting (`{{settings.crmServer}}`, `=settings.line`) said as that setting: "the crm server setting". */
+function settingName(v: unknown): string | null {
+  if (typeof v !== "string") return null
+  const m = /^(?:\{\{\s*settings\.([\w.]+)\s*\}\}|=?\s*settings\.([\w.]+))$/.exec(v.trim())
+  const path = m?.[1] ?? m?.[2]
+  return path ? `the ${words(path.split(".").pop() ?? path)} setting` : null
+}
+
+/** A time rule (calendar.ts TimeRule) in words; null when it is an expression or a kind this does not know. */
+function readableRule(rule: unknown): string | null {
+  if (!rule || typeof rule !== "object") return null
+  const r = rule as Record<string, unknown>
+  const days = typeof r.dayOffset === "number" && r.dayOffset > 0 ? `${r.dayOffset} day${r.dayOffset === 1 ? "" : "s"} later, ` : ""
+  switch (r.kind) {
+    case "offset": {
+      const parts = [r.days && `${r.days} d`, r.hours && `${r.hours} h`, r.minutes && `${r.minutes} min`].filter(Boolean)
+      return parts.length ? `${parts.join(" ")} later` : "at once"
+    }
+    case "window":
+      return "when the window next opens"
+    case "slot":
+      return `${days}in ${r.slot === "next" ? "the next part of the day" : r.slot === "same" ? "the same part of the day" : r.slot === "first" ? "the first part of the day" : r.slot === "unused" ? "a part of the day not used yet" : `the ${words(String(r.slotId ?? "named"))} slot`}`
+    case "sameDayRetry":
+      return `later the same day (about ${Math.round(Number(r.preferredMinutes) / 60) || 1} h, at least ${r.minMinutes} min)`
+    case "prefer": {
+      const first = Array.isArray(r.rules) ? readableRule(r.rules[0]) : null
+      return first ? `${first}, if that is still today` : null
+    }
+    default:
+      return null
+  }
+}
+
+const PICKS: Record<string, string> = { first: "the first", random: "one at random", leastUsed: "the least used, ties at random", min: "the lowest", max: "the highest" }
+
 /** `{{subject.id}}: {{last.error}}` -> "‹id›: ‹error›", so a template reads as text. */
 function readableTemplate(t: unknown): string {
   if (typeof t !== "string") return ""
@@ -399,8 +434,10 @@ export function readableStep(node: WorkflowNode, info?: NodeTypeInfo): string | 
       return cond ? `If ${cond}` : null
     }
     case "switch": {
-      const v = readableExpr(c.value) ?? readablePath(str(c.value))
       const n = Array.isArray(c.cases) ? c.cases.length : 0
+      // No value: each case carries its own condition, and the first that holds wins.
+      if (!str(c.value)) return n ? `Takes the first of ${n} condition${n === 1 ? "" : "s"} that holds, else the default` : null
+      const v = readableExpr(c.value) ?? readablePath(str(c.value))
       return v ? `Branches on ${v}${n ? ` (${n} case${n === 1 ? "" : "s"} + default)` : ""}` : null
     }
     case "wait.event": {
@@ -441,7 +478,10 @@ export function readableStep(node: WorkflowNode, info?: NodeTypeInfo): string | 
     }
     case "tool": {
       const args = dataKeys(c.args)
-      return c.tool ? `Calls ${str(c.tool)}${c.server ? ` on ${valueLabel(info, "server", c.server)}` : ""}${args.length ? ` with ${fieldList(args)}` : ""}` : null
+      const server = c.server ? (settingName(c.server) ?? valueLabel(info, "server", c.server)) : ""
+      // A tool that starts a job: the step waits for the job, not just the call.
+      const waits = c.async && typeof c.async === "object" ? ", then waits for it to finish" : ""
+      return c.tool ? `Calls ${str(c.tool)}${server ? ` on ${server}` : ""}${args.length ? ` with ${fieldList(args)}` : ""}${waits}` : null
     }
     case "emit": {
       const sent = dataKeys(c.payload)
@@ -460,13 +500,57 @@ export function readableStep(node: WorkflowNode, info?: NodeTypeInfo): string | 
     case "ask":
       return `Asks ${str(c.assignee) || "a person"}${c.title ? `: ${readableTemplate(c.title)}` : ""}`
     case "subflow":
-      return c.signal ? `Runs signal ${valueLabel(info, "signal", c.signal)}${c.wait === false ? " without waiting" : ""}` : null
-    case "resource.acquire":
-      return c.resource ? `Takes a slot of ${str(c.resource)}` : null
+      return c.signal ? `Runs signal ${valueLabel(info, "signal", c.signal)}${c.wait === false ? " without waiting" : ""}${c.state === "share" ? ", sharing this run's state" : ""}` : null
+    case "resource.acquire": {
+      if (!c.resource) return null
+      const how = [c.priority ? "by priority" : "", c.window ? "only inside its time window" : ""].filter(Boolean).join(", ")
+      return `${c.onBusy === "skip" ? "Takes" : "Queues for"} ${settingName(c.resource) ?? str(c.resource)}${how ? `, ${how}` : ""}`
+    }
     case "resource.release":
-      return c.resource ? `Gives back ${str(c.resource)}` : null
+      return c.resource ? `Gives back ${settingName(c.resource) ?? str(c.resource)}` : null
+    case "resource.pause":
+      return c.resource ? `${c.paused === false ? "Resumes" : "Pauses"} ${settingName(c.resource) ?? str(c.resource)}` : null
     case "respond":
-      return "Answers the webhook"
+      return "Answers whoever is waiting on the trigger"
+    case "cadence.record":
+      return c.key ? `Counts this attempt on the ${words(str(c.key))} cadence and works out the next one` : null
+    case "cadence.plan":
+      return c.key ? `Plans the next ${words(str(c.action) || "job")} from the ${words(str(c.key))} cadence, unless one is already planned` : null
+    case "cadence.reset":
+      return c.key ? `Starts the ${words(str(c.key))} cadence over` : null
+    case "time.next": {
+      const rule = readableRule(c.rule) ?? (settingName(c.rule) ? `by ${settingName(c.rule)}` : null)
+      const from = c.base ? readablePath(str(c.base)) : null
+      return rule ? `Works out a time: ${rule}${from ? `, counted from ${from}` : ""}` : null
+    }
+    case "schedule.add": {
+      if (!c.action) return null
+      const when = c.in !== undefined && c.in !== null && c.in !== "" ? ` in ${str(c.in)} min` : c.at ? ` at ${readablePath(str(c.at)) ?? "a set time"}` : ""
+      return `Plans "${words(str(c.action))}"${when}${c.key ? ", replacing the one already planned" : ""}`
+    }
+    case "schedule.cancel":
+      return c.all === true ? "Cancels every planned job of this run" : `Cancels the planned ${words(str(c.action) || str(c.key) || "job")}`
+    case "schedule.next":
+      return `Looks up the next planned ${words(str(c.action) || "job")}`
+    case "schedule.done":
+      return c.error ? "Marks the job as failed" : "Marks the job as handled"
+    case "select": {
+      const items = readablePath(str(c.items))
+      const pick = PICKS[str(c.strategy) || "first"] ?? str(c.strategy)
+      return items ? `Picks ${pick} of ${items}${c.filter ? " that pass a filter" : ""}${c.increment === true ? ", and counts the pick" : ""}` : null
+    }
+    case "counter": {
+      const what = settingName(c.key) ?? readableTemplate(c.key)
+      return what ? `${c.op === "inc" ? "Adds to" : c.op === "reset" ? "Resets" : "Reads"} the counter ${what}` : null
+    }
+    case "ai.classify": {
+      const ids = Array.isArray(c.questions) ? c.questions.map((q) => (q && typeof q === "object" ? str((q as Record<string, unknown>).id) : "")).filter(Boolean) : []
+      return ids.length ? `Has the decision model answer ${list(ids.map(words))}` : null
+    }
+    case "knowledge.add":
+      return c.title ? `Saves "${readableTemplate(c.title)}" to the knowledge base` : null
+    case "task.create":
+      return c.title ? `Puts "${readableTemplate(c.title)}" on the task board` : null
     default:
       void info
       return null

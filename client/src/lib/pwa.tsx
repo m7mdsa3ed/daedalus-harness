@@ -10,7 +10,7 @@
  * The worker needs nothing from us at runtime: it holds no Firebase config
  * (see src/sw.ts for why), so there is no channel to keep open.
  */
-import type { ReactNode } from "react"
+import { useSyncExternalStore, type ReactNode } from "react"
 import { toast } from "@/lib/toast"
 import { registerSW } from "virtual:pwa-register"
 import { isNativeApp } from "@/lib/native"
@@ -20,6 +20,16 @@ import { isNativeApp } from "@/lib/native"
     enough to pick one up in a day's use and cheap enough to be invisible: the
     check is one conditional request for sw.js. */
 const UPDATE_INTERVAL_MS = 60 * 60 * 1000
+
+/** Browsers throttle a hidden tab's timers, so that hourly tick can be hours
+    late for a tab left in the background across a deploy. Coming back to the
+    page checks too — but only past this gap, since every return would otherwise
+    be one more request for sw.js. */
+const RETURN_CHECK_GAP_MS = 5 * 60 * 1000
+
+/** When the worker last looked for a newer build — the visibility check's clock,
+    written by the hourly tick and by a manual check alike. */
+let lastCheckAt = 0
 
 /** How long to wait for a worker to become active before giving up on push. */
 const READY_TIMEOUT_MS = 10_000
@@ -150,31 +160,84 @@ export const pwaUpdateReady = (): boolean => applyUpdate !== null
     before registration lands. */
 let registration: ServiceWorkerRegistration | null = null
 
+/** What the reader can be told about the update check, as one value a surface
+    can subscribe to: whether this page has a worker to ask at all, and whether
+    the last ask found something newer (for Settings › General's row after the
+    offer toast has been dismissed). */
+export interface PwaStatus {
+  /** A worker controls this page, so there is something to ask. */
+  checkable: boolean
+  /** An installed, waiting worker — the offer's offer. */
+  ready: boolean
+}
+
+// A new object per change: `useSyncExternalStore` compares snapshots by
+// identity, so mutating one in place would never re-render.
+let pwaStatus: PwaStatus = { checkable: false, ready: false }
+const statusListeners = new Set<() => void>()
+
+function publishStatus(next: Partial<PwaStatus>): void {
+  if (
+    (next.checkable === undefined || next.checkable === pwaStatus.checkable) &&
+    (next.ready === undefined || next.ready === pwaStatus.ready)
+  ) {
+    return
+  }
+  pwaStatus = { ...pwaStatus, ...next }
+  for (const listener of statusListeners) listener()
+}
+
+/** Subscribe to the update-check reading (a settings row). */
+export function usePwaStatus(): PwaStatus {
+  return useSyncExternalStore(
+    (listener) => {
+      statusListeners.add(listener)
+      return () => {
+        statusListeners.delete(listener)
+      }
+    },
+    () => pwaStatus,
+    () => pwaStatus
+  )
+}
+
 /** Does a worker control this page — the PWA's own update door
     (lib/client-update.ts)? A page with no controller came from the network,
     so a plain reload already fetches the newest build. */
-export const hasPwaWorker = (): boolean => registration !== null && !!navigator.serviceWorker?.controller
+export const hasPwaWorker = (): boolean => pwaStatus.checkable
 
 /** Called by `onNeedRefresh`, once `applyUpdate` is set, for a check waiting on it. */
 let onUpdateReady: (() => void) | null = null
 
+/** How a check found the build. */
+export type PwaCheck =
+  /** Nothing newer is published: this page is the newest build. */
+  | "current"
+  /** An update installed itself and is waiting; it is offered, not taken. */
+  | "ready"
+
 /**
- * Find a newer build now and apply it — the compatibility gate's Update
- * (lib/client-update.ts). That press is the person saying yes, so this is the
- * prompt-mode offer answered early, not a worker reloading the page on its
- * own. Resolves false when nothing newer is published.
+ * Find a newer build now — Settings › General's "Check for updates", and the
+ * compatibility gate's Update (lib/client-update.ts), which applies it after.
+ *
+ * It never hands over by itself: an update is a whole precache, so the person
+ * who pressed the button gets an offer with the Reload on it, exactly as the
+ * hourly check's does. A first install has no old version to swap out, so that
+ * one is answered `current` rather than as an update.
  */
-export async function checkForPwaUpdate(): Promise<boolean> {
-  if (applyUpdate) {
-    await reloadIntoUpdate()
-    return true
+export async function checkForPwaUpdate(): Promise<PwaCheck> {
+  if (applyUpdate) return "ready"
+  if (!registration || !navigator.serviceWorker.controller) return "current"
+  try {
+    await registration.update()
+  } catch {
+    // Offline: the worker cannot even ask, and no news is not the same as "no
+    // newer build" — say so, so a surface does not report a stale page as new.
+    throw new Error("Couldn't check for an update. This device looks offline.")
   }
-  if (!registration) return false
-  await registration.update()
+  lastCheckAt = Date.now()
   const worker = registration.installing ?? registration.waiting
-  // No controller means this page came from the network, not the precache:
-  // there is no old version to swap out, and `onNeedRefresh` never fires.
-  if (!worker || !navigator.serviceWorker.controller) return false
+  if (!worker) return "current"
   // The install is a download (watchInstalling draws it); `onNeedRefresh` is
   // its end, and the one place that knows how to hand over.
   const ready = await new Promise<boolean>((resolve) => {
@@ -193,18 +256,21 @@ export async function checkForPwaUpdate(): Promise<boolean> {
   })
   onUpdateReady = null
   if (!ready) throw new Error("The new app build failed to install.")
-  if (applyUpdate) await reloadIntoUpdate()
-  else handOverDirectly()
-  return true
-}
-
-/** The hand-over `onNeedRefresh` would have wired, done by hand: the worker
-    (sw.ts) skips waiting on this message, and the new controller is the cue. */
-function handOverDirectly(): void {
-  navigator.serviceWorker.addEventListener("controllerchange", () => window.location.reload(), { once: true })
-  const waiting = registration?.waiting
-  if (waiting) waiting.postMessage({ type: "SKIP_WAITING" })
-  else window.location.reload()
+  // workbox-window stops narrating workers past its first external one, so an
+  // update found here can have no `onNeedRefresh` behind it: `applyUpdate` is
+  // still null and the offer was never raised. Wire both here, by hand — the
+  // worker (sw.ts) skips waiting on this message, and the new controller is the
+  // cue. It is still an offer, never a reload the button's press caused.
+  if (!applyUpdate) {
+    applyUpdate = async () => {
+      navigator.serviceWorker.addEventListener("controllerchange", () => window.location.reload(), { once: true })
+      const waiting = registration?.waiting
+      if (waiting) waiting.postMessage({ type: "SKIP_WAITING" })
+      else window.location.reload()
+    }
+    offerUpdate()
+  }
+  return "ready"
 }
 
 function announceInstalling(): void {
@@ -259,6 +325,7 @@ async function reloadIntoUpdate(): Promise<void> {
 function offerUpdate(): void {
   installing = false
   progress = null
+  publishStatus({ ready: true })
   toast("A new version of Daedalus is ready", {
     id: UPDATE_TOAST_ID,
     description: "Reload to pick it up — drafts are kept, and a running turn carries on.",
@@ -299,6 +366,9 @@ function watchInstalling(worker: ServiceWorker | null): void {
       progress = null
       toast.dismiss(UPDATE_TOAST_ID)
     }
+    // The offer comes from `onNeedRefresh`; this is only the settings row's
+    // reading, so it says what the worker is doing even when no toast is up.
+    if (worker.state === "installed" || worker.state === "activated") publishStatus({ ready: true })
   })
 }
 
@@ -329,6 +399,14 @@ function registerAppWorker(): void {
     onRegisteredSW(_swUrl, registered) {
       if (!registered) return
       registration = registered
+      /* A controller is the whole test for "there is something to ask": a page
+         that came from the network has no old build to compare itself with, so
+         a settings row would offer a check that can never answer anything. The
+         first install flips it, hence the listener rather than one reading. */
+      const publish = () =>
+        publishStatus({ checkable: !!navigator.serviceWorker.controller, ready: applyUpdate !== null })
+      publish()
+      navigator.serviceWorker.addEventListener("controllerchange", publish)
       // An update found by this very registration can beat the callback that
       // hands us the registration, so the worker already in flight is checked
       // as well as the ones announced later.
@@ -336,11 +414,23 @@ function registerAppWorker(): void {
       registered.addEventListener("updatefound", () => {
         watchInstalling(registered.installing)
       })
-      setInterval(() => {
+      const check = () => {
+        lastCheckAt = Date.now()
         // Offline, `update()` rejects — there is nothing to do about that but
         // wait for the next tick.
         void registered.update().catch(() => undefined)
-      }, UPDATE_INTERVAL_MS)
+      }
+      setInterval(check, UPDATE_INTERVAL_MS)
+      /* The other half of that interval. A browser throttles a hidden tab's
+         timers, so a tab left in the background across a deploy can sit an
+         afternoon on the old build; coming back to the page is when it is
+         looked at. Not on every return — that is one request for sw.js per
+         glance — and never over a check that just happened. */
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState !== "visible") return
+        if (Date.now() - lastCheckAt < RETURN_CHECK_GAP_MS) return
+        check()
+      })
     },
     onRegisterError(error) {
       // No worker means no offline shell and no push. Everything else still

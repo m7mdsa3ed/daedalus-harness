@@ -271,6 +271,7 @@ const waitEventNode: NodeTypeSpec = {
   type: "wait.event",
   optionalPorts: (config) => ["timeout", ...(config.schedule === true ? [] : ["due"])],
   eventsUsed: (config) => (typeof config.event === "string" && !config.event.startsWith("=") ? [{ name: config.event, kind: "wait" as const }] : []),
+  simulate: { kind: "event" },
   ui: { icon: "radio", summary: "{{event}}" },
   category: "flow",
   label: "Wait for event",
@@ -392,15 +393,33 @@ const pauseNode: NodeTypeSpec = {
   },
 };
 
-/** subflow: run another signal for a subject, waiting for it or not. */
+/** Whether a subflow step shares this run's state with its child: it must wait for the one child it starts. */
+function sharesState(config: Record<string, unknown>): boolean {
+  return config.state === "share";
+}
+
+/**
+ * subflow: run another signal for a subject, waiting for it or not. With
+ * State "shared" the child is a part of this flow drawn on its own canvas: it
+ * starts with a copy of this run's state and, when it completes, its state
+ * replaces this run's. The parent is parked meanwhile, so nothing else writes
+ * the state the child took; a child that fails or is cancelled leaves it as
+ * it was.
+ */
 const subflowNode: NodeTypeSpec = {
   type: "subflow",
   lazy: ["subject", "input", "items"],
   signalsUsed: (config) => (typeof config.signal === "string" && config.signal && !config.signal.startsWith("=") ? [config.signal] : []),
+  validate: (node) => {
+    const c = node.config ?? {};
+    if (!sharesState(c)) return [];
+    const hasItems = c.items !== undefined && c.items !== null && c.items !== "";
+    return c.wait === false || hasItems ? [{ level: "error", message: "Shared state needs Wait for it on and no For each item: the state comes back when the one child completes" }] : [];
+  },
   ui: { icon: "signal", summary: "{{signal}}" },
   category: "flow",
   label: "Run signal",
-  description: "Start another signal (handoff, book demo...). Wait for it to finish (out / error) or fire and forget. With `items`, starts one per item and never waits.",
+  description: "Start another signal (handoff, book demo...). Wait for it to finish (out / error) or fire and forget. With `items`, starts one per item and never waits. With State shared, the child reads and writes this run's state: one long flow split into parts.",
   ports: [
     { id: "out", label: "completed" },
     { id: "error", label: "failed" },
@@ -411,6 +430,17 @@ const subflowNode: NodeTypeSpec = {
     { key: "input", label: "Input", kind: "json", editor: "subflowInput" },
     { key: "wait", label: "Wait for it", kind: "boolean" },
     { key: "items", label: "For each item", kind: "expression" },
+    {
+      key: "state",
+      label: "State",
+      kind: "select",
+      section: "Advanced",
+      help: "Shared: the child starts with a copy of this run's state (state.*) and its changes come back when it completes. Needs Wait for it.",
+      options: [
+        { value: "own", label: "Its own (default)", description: "The child starts with an empty state; only its output comes back" },
+        { value: "share", label: "Shared with this run", description: "A part of this flow on its own canvas: it reads this run's state and what it changes comes back when it completes" },
+      ],
+    },
     {
       key: "onParentEnd",
       label: "If this run ends first",
@@ -424,7 +454,14 @@ const subflowNode: NodeTypeSpec = {
   ],
   async execute(ctx) {
     if (ctx.resume?.kind === "child") {
-      return { kind: "next", port: ctx.resume.status === "completed" ? "out" : "error", output: ctx.resume.result };
+      const completed = ctx.resume.status === "completed";
+      if (completed && sharesState(ctx.config) && ctx.resume.state) {
+        // Replace, not merge: a key the child removed is removed here too.
+        const state = ctx.instance.state;
+        for (const key of Object.keys(state)) delete state[key];
+        Object.assign(state, structuredClone(ctx.resume.state));
+      }
+      return { kind: "next", port: completed ? "out" : "error", output: ctx.resume.result };
     }
     const slug = String(ctx.config.signal);
     const defaultSubject = { type: ctx.instance.subjectType, id: ctx.instance.subjectId };
@@ -439,7 +476,8 @@ const subflowNode: NodeTypeSpec = {
       return { kind: "next", port: "out", output: { started } };
     }
     const subject = (ctx.evaluate(ctx.rawConfig.subject ?? null) as { type: string; id: string } | null) ?? defaultSubject;
-    const childId = await ctx.services.startChild({ signal: slug, subject: { type: subject.type, id: String(subject.id) }, input: ctx.evaluate(ctx.rawConfig.input ?? null), parent: ctx.instance, nodeId: ctx.node.id, detach: ctx.config.onParentEnd === "detach" });
+    const shared = sharesState(ctx.config) && ctx.config.wait !== false;
+    const childId = await ctx.services.startChild({ signal: slug, subject: { type: subject.type, id: String(subject.id) }, input: ctx.evaluate(ctx.rawConfig.input ?? null), parent: ctx.instance, nodeId: ctx.node.id, detach: ctx.config.onParentEnd === "detach", ...(shared ? { state: ctx.instance.state } : {}) });
     if (ctx.config.wait === false) return { kind: "next", port: "out", output: { childId } };
     return { kind: "wait.child", childId };
   },

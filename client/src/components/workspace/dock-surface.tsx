@@ -14,7 +14,7 @@ import {
 } from "dockview-react"
 import "dockview-react/dist/styles/dockview.css"
 
-import { ChatPanel, markSwipe, peeks, type Peek } from "@/components/workspace/chat-panel"
+import { ChatPanel } from "@/components/workspace/chat-panel"
 import {
   DockContext,
   DockOpenersContext,
@@ -154,33 +154,30 @@ export function DockSurface({
   )
 }
 
-/* How far a finger travels before the gesture is read at all, and how far it
-   must go sideways for a tab change. The lock is the first: a touch that has
-   moved mostly vertically by then is a scroll and is let go for good. */
+/* How far a finger travels before the gesture is read at all. The lock is
+   that distance: a touch that has moved mostly sideways by then is not this
+   gesture and is let go for good. */
 const SWIPE_LOCK_PX = 10
-const SWIPE_COMMIT_PX = 56
 
 /**
- * ── Swipe the strip to walk the tabs, on a phone ──
+ * ── Drag the strip down for the tab overview, on a phone ──
  * The one-stack rule leaves a phone one tab in view and the rest in a list, so
- * a sideways swipe *on the strip* is the thumb's way to the neighbour — left
- * for the next tab, right for the previous, wrapping like Alt+↓/↑, through the
- * same `cycleTab` the chords and palette rows call. Only the strip: on the
- * transcript a sideways drag is a text selection or a code block's own
- * horizontal scroll, and both have to keep working.
+ * a downward drag *on the strip* is the thumb's way to all of them. It is the
+ * only gesture the strip still takes: a **sideways** swipe used to walk the
+ * tabs a page at a time, dragging the live panel and its neighbour across the
+ * screen on every touchmove, and a transcript laid out twice per frame is the
+ * cost this removes. Walking the tabs is the chords, the palette rows and the
+ * overview's own list, all of which are one render and no drag.
  *
  * Native pointer events on the document (a strip is created and destroyed by
  * dockview, and a nested group has its own), touch only. The strip carries
- * `touch-action: pan-y` below `md` (`index.css`) so the browser hands us the
- * horizontal half instead of scrolling the strip.
+ * `touch-action: none` below `md` (`index.css`) so the browser hands us the
+ * vertical half instead of scrolling the strip.
  */
 function useTabSwipe(
   enabled: boolean,
-  cycle: (delta: number) => void,
   getApi: () => DockviewApi | undefined
 ) {
-  const cycleRef = React.useRef(cycle)
-  cycleRef.current = cycle
   const apiRef = React.useRef(getApi)
   apiRef.current = getApi
   React.useEffect(() => {
@@ -189,51 +186,22 @@ function useTabSwipe(
       id: number
       x: number
       y: number
-      axis: "x" | "y" | null
+      locked: boolean
       /* A downward drag drives the tab overview (`tab-overview.tsx`) with
          the finger: the group it opens for and the strip it grows from. */
       grid?: { group: string; origin: OverviewOrigin | null }
-      /* The pager, as the composer's swipe drives it (`chat-panel.tsx`): the
-         thread in front follows the finger and the neighbour is dragged in
-         beside it. Absent when either is not a thread — the swipe then
-         changes tab on release, as it always did. */
-      dir: number
-      w: number
-      me?: Peek
-      nb?: Peek
-      px: number
       /* The last vertical sample, for the overview's release velocity. */
       py?: number
       pt: number
       v: number
     } | null = null
     let strip: Element | null = null
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let release: (() => void) | undefined
-    /* Hands the overlays back to dockview once they have settled. */
-    const hold = (a: Peek | undefined, b: Peek | undefined, ms: number) => {
-      release?.()
-      const done = () => {
-        clearTimeout(timer)
-        release = undefined
-        a?.release()
-        b?.release()
-      }
-      timer = setTimeout(done, ms)
-      release = done
-    }
-    const home = (s: NonNullable<typeof start>) => {
-      s.me?.settle(0, true)
-      s.nb?.settle(s.dir * s.w, true)
-      hold(s.me, s.nb, 300)
-    }
     const down = (e: PointerEvent) => {
       if (e.pointerType !== "touch" || !e.isPrimary) return
       const target = e.target as Element | null
-      /* The thread dock's own strip scrolls sideways; a swipe there is not a tab switch. */
+      /* Only the workspace strip: the thread dock's own strip scrolls sideways. */
       if (!target?.closest(".dv-tabs-and-actions-container") || target.closest(".dock-nested")) return
-      release?.()
-      start = { id: e.pointerId, x: e.clientX, y: e.clientY, axis: null, dir: 0, w: 0, px: e.clientX, pt: e.timeStamp, v: 0 }
+      start = { id: e.pointerId, x: e.clientX, y: e.clientY, locked: false, pt: e.timeStamp, v: 0 }
       strip = target.closest(".dv-tabs-and-actions-container")
     }
     const move = (e: PointerEvent) => {
@@ -241,33 +209,20 @@ function useTabSwipe(
       const dxs = e.clientX - start.x
       const dx = Math.abs(dxs)
       const dy = Math.abs(e.clientY - start.y)
-      if (!start.axis) {
+      if (!start.locked) {
         if (Math.max(dx, dy) < SWIPE_LOCK_PX) return
-        start.axis = dx > dy * 1.5 ? "x" : "y"
-        if (start.axis === "y") {
-          const group = apiRef.current()?.activeGroup
-          /* Only downwards: an upward drag on the strip is nothing. */
-          if (group && e.clientY > start.y) start.grid = { group: group.id, origin: originOf(strip) }
-          start.py = e.clientY
-          start.pt = e.timeStamp
+        /* Sideways is not a gesture here: the strip has none, and a touch
+           that went across is let go rather than read as a vertical drag. */
+        if (dx > dy) {
+          start = null
+          return
         }
-        if (start.axis === "x") {
-          start.dir = dxs < 0 ? 1 : -1
-          const group = apiRef.current()?.activeGroup
-          const panels = group?.panels ?? []
-          const i = group?.activePanel ? panels.indexOf(group.activePanel) : -1
-          const next = i >= 0 && panels.length > 1 ? panels[(i + start.dir + panels.length) % panels.length] : undefined
-          start.me = group?.activePanel ? peeks.get(group.activePanel.id) : undefined
-          start.nb = next ? peeks.get(next.id) : undefined
-          const mine = start.me?.el()
-          if (!mine || !start.nb) start.me = start.nb = undefined
-          else {
-            start.w = mine.offsetWidth
-            const theirs = start.nb.el()
-            /* A panel nobody has looked at since a resize holds stale geometry. */
-            if (theirs) for (const k of ["left", "top", "width", "height"] as const) theirs.style[k] = mine.style[k]
-          }
-        }
+        start.locked = true
+        const group = apiRef.current()?.activeGroup
+        /* Only downwards: an upward drag on the strip is nothing. */
+        if (group && e.clientY > start.y) start.grid = { group: group.id, origin: originOf(strip) }
+        start.py = e.clientY
+        start.pt = e.timeStamp
       }
       /* Dragging the tab down grows the overview out of the strip, as on
          Chrome: it follows the finger and is decided on release. */
@@ -281,52 +236,24 @@ function useTabSwipe(
         const travel = Math.max(0, e.clientY - start.y - SWIPE_LOCK_PX)
         dragTabOverview(start.grid.group, travel / OVERVIEW_DRAG_PX, start.grid.origin)
       }
-      if (start.axis === "x" && start.me && start.nb) {
-        const dt = e.timeStamp - start.pt
-        if (dt >= 50) {
-          start.v = (e.clientX - start.px) / dt
-          start.px = e.clientX
-          start.pt = e.timeStamp
-        }
-        /* Dragging back past the start never reveals what is behind. */
-        const x = -start.dir * Math.max(0, -start.dir * dxs)
-        start.me.place(x)
-        start.nb.place(x + start.dir * start.w)
-      }
     }
     const up = (e: PointerEvent) => {
       if (!start || e.pointerId !== start.id) return
       const s = start
-      const dx = e.clientX - s.x
-      const horizontal = s.axis === "x"
       start = null
-      if (s.grid) return void releaseTabOverview(s.v)
-      const flick = Math.abs(dx) >= 24 && Math.abs(s.v) > 0.5 && s.v * dx > 0
-      const commit = horizontal && dx * s.dir < 0 && (Math.abs(dx) >= SWIPE_COMMIT_PX || flick)
-      if (!commit) return horizontal ? home(s) : undefined
-      markSwipe(s.dir, !!s.nb)
-      cycleRef.current(s.dir)
-      if (s.me && s.nb) {
-        /* Dockview hides the outgoing overlay as the tab changes; hold it up
-           while it slides out and the neighbour lands. */
-        s.me.settle(-s.dir * s.w)
-        s.nb.settle(0)
-        hold(s.me, s.nb, 240)
-      }
+      if (s.grid) releaseTabOverview(s.v)
     }
     const cancel = () => {
       const s = start
       start = null
       /* The system took the touch: a half-pulled overview goes back. */
       if (s?.grid) releaseTabOverview(-Infinity)
-      if (s?.axis === "x") home(s)
     }
     document.addEventListener("pointerdown", down, true)
     document.addEventListener("pointermove", move, true)
     document.addEventListener("pointerup", up, true)
     document.addEventListener("pointercancel", cancel, true)
     return () => {
-      clearTimeout(timer)
       document.removeEventListener("pointerdown", down, true)
       document.removeEventListener("pointermove", move, true)
       document.removeEventListener("pointerup", up, true)
@@ -364,7 +291,7 @@ export function WorkspaceDock({
     document.documentElement.dataset.workspaceTabs = hideWorkspaceTabs ? "hidden" : "shown"
     if (apiRef.current) syncHeaderOverlap(apiRef.current)
   }, [hideWorkspaceTabs])
-  useTabSwipe(isMobile, dock.cycleTab, () => apiRef.current)
+  useTabSwipe(isMobile, () => apiRef.current)
   /* Every kind gets an entry, including the ones this build has not written
      yet: Dockview throws on an unknown component name, so a layout saved by a
      newer build would take the whole dock down instead of showing one panel it

@@ -273,7 +273,31 @@ export interface DataTableMobile<TData extends RowData> {
   listClassName?: string;
 }
 
+/** How a wide table is drawn. `table` is the stock grid: a bold sticky header
+ *  and actions revealed on hover. `list` is the settings pages' compact list
+ *  (the MCP page's rows): a quiet header, one tight line per row, a 32px mark,
+ *  muted trailing cells, the row's actions always visible (one inline, the rest
+ *  in its menu) and a chevron for a row that opens. The same <table> either way,
+ *  so sorting, selection, grouping and footers are unchanged. Narrow widths
+ *  keep the phone list in both. */
+export type DataTableVariant = "table" | "list";
+
+/** The variant a surface asks every table inside it for (the settings layout
+ *  provides `list`), so a page does not restate it per table. A table's own
+ *  `variant` prop still wins. */
+export const DataTableVariantContext = React.createContext<DataTableVariant>("table");
+
 export interface DataTableProps<TData extends RowData, TValue> {
+  /** Overrides `DataTableVariantContext`. */
+  variant?: DataTableVariant;
+  /** What a row says under itself while it is closed, without being opened:
+   *  the fix for a broken row, a warning. Falsy for the rows with nothing to
+   *  say. An expanded row's detail takes its place, so the detail should
+   *  carry the same content. Drawn by the wide table and the narrow list. */
+  below?: (row: TData) => ReactNode;
+  /** `false` drops the column header row, for a list whose one column needs
+   *  no name. */
+  header?: boolean;
   columns: ColumnDef<TData, TValue>[];
   data: TData[];
   /** Stable row id (defaults to the row index). Required for controlled selection. */
@@ -428,13 +452,14 @@ export function TitleCell({
 
 /** Up to two inline icon buttons; the rest — destructive ones last — fold into
  *  a menu. Two or fewer are never folded. */
-function splitActions<TData>(actions: TableAction<TData>[]) {
-  if (actions.length <= 2) return { inline: actions, overflow: [] };
+function splitActions<TData>(actions: TableAction<TData>[], max = 2, dangerInMenu = false) {
+  if (actions.length <= max && !(dangerInMenu && actions.some((a) => a.tone === "danger")))
+    return { inline: actions, overflow: [] };
   const calm = actions.filter((a) => a.tone !== "danger");
   const danger = actions.filter((a) => a.tone === "danger");
   return {
-    inline: calm.slice(0, 2),
-    overflow: [...calm.slice(2), ...danger],
+    inline: calm.slice(0, max),
+    overflow: [...calm.slice(max), ...danger],
   };
 }
 
@@ -534,6 +559,8 @@ interface DesktopRowProps<TData extends RowData> {
   renderExpandedRow?: (row: TData) => React.ReactNode;
   expandLoading?: (row: TData) => boolean;
   renderActionsColumn: (row: TData) => React.ReactNode;
+  list: boolean;
+  below?: (row: TData) => ReactNode;
 }
 
 /* `React.memo` erases a generic component's type parameter — it returns a
@@ -558,6 +585,8 @@ const DesktopRow = React.memo(function DesktopRow<TData extends RowData>({
   renderExpandedRow,
   expandLoading,
   renderActionsColumn,
+  list,
+  below,
 }: DesktopRowProps<TData>) {
   const activate = () => {
     if (hasExpandableRows) onToggleExpanded(row.id);
@@ -566,7 +595,9 @@ const DesktopRow = React.memo(function DesktopRow<TData extends RowData>({
   const interactive = Boolean(onRowClick || hasExpandableRows);
   return (
     <Subscribe selector={rowFlagsSelector(row.id)}>
-      {({ sel, exp }) => (
+      {({ sel, exp }) => {
+        const under = !exp ? below?.(row.original) : null;
+        return (
         <>
           <TableRow
             data-state={sel ? "selected" : undefined}
@@ -586,8 +617,10 @@ const DesktopRow = React.memo(function DesktopRow<TData extends RowData>({
                 : undefined
             }
             className={cn(
-              "group/row h-14 outline-none hover:bg-muted/50 data-[state=selected]:bg-primary/5 data-[state=selected]:hover:bg-primary/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring/70",
+              list ? "group/row outline-none hover:bg-muted/40" : "group/row h-14 outline-none hover:bg-muted/50",
+              "data-[state=selected]:bg-primary/5 data-[state=selected]:hover:bg-primary/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring/70",
               interactive && "cursor-pointer",
+              under && "border-b-0",
               rowClassName?.(row.original, index),
             )}
           >
@@ -619,8 +652,9 @@ const DesktopRow = React.memo(function DesktopRow<TData extends RowData>({
                 <TableCell
                   key={cell.id}
                   className={cn(
-                    "px-3 py-3",
+                    list ? "px-3 py-2" : "px-3 py-3",
                     isTitle && "min-w-48 max-w-[28rem] text-sm font-medium",
+                    list && !isTitle && "text-[13px] text-muted-foreground",
                     first && !hasSelection && ["ps-4", SELECT_BAR],
                     meta.align === "end" && "text-end tabular-nums",
                     meta.className,
@@ -628,7 +662,7 @@ const DesktopRow = React.memo(function DesktopRow<TData extends RowData>({
                 >
                   {isTitle && mark ? (
                     <div className="flex min-w-0 items-center gap-3">
-                      <div className={cn(MARK_BOX, "size-9 rounded-lg")}>{mark(row.original)}</div>
+                      <div className={cn(MARK_BOX, list ? "size-8 rounded-lg" : "size-9 rounded-lg")}>{mark(row.original)}</div>
                       <div className="min-w-0 flex-1">{content}</div>
                     </div>
                   ) : (
@@ -639,20 +673,71 @@ const DesktopRow = React.memo(function DesktopRow<TData extends RowData>({
             })}
             {hasActions && (
               <TableCell
-                className="w-px py-3 ps-1 pe-3 text-end"
+                className={cn("w-px ps-1 pe-3 text-end", list ? "py-2" : "py-3")}
                 onClick={(e) => e.stopPropagation()}
               >
-                {renderActionsColumn(row.original)}
+                {list ? (
+                  <div className="flex items-center justify-end gap-1">
+                    {renderActionsColumn(row.original)}
+                    {hasExpandableRows && (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        tabIndex={-1}
+                        aria-hidden
+                        className="pointer-coarse:size-11 text-muted-foreground/70 group-hover/row:text-foreground"
+                        onClick={() => onToggleExpanded(row.id)}
+                      >
+                        <ChevronRight
+                          className={cn(
+                            "size-4 transition-transform duration-200 motion-reduce:transition-none rtl:rotate-180",
+                            exp && "rotate-90 rtl:rotate-90",
+                          )}
+                        />
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  renderActionsColumn(row.original)
+                )}
               </TableCell>
             )}
           </TableRow>
+          {under && (
+            <TableRow className="hover:bg-transparent">
+              <TableCell
+                colSpan={expandColSpan}
+                className={cn(
+                  "max-w-0 whitespace-normal pt-0 pb-3 pe-4",
+                  mark && !hasSelection ? "ps-[3.75rem]" : "ps-4",
+                )}
+              >
+                {under}
+              </TableCell>
+            </TableRow>
+          )}
           {/* Only built when open — previously `render` ran for every collapsed
               row on every render. */}
           {exp && hasExpandableRows && (
-            <TableRow className="border-b-0 bg-muted/50 hover:bg-muted/50">
+            <TableRow
+              className={cn(
+                "border-b-0",
+                list
+                  ? "border-t border-dashed bg-muted/20 hover:bg-muted/20 animate-in fade-in-0 duration-200 motion-reduce:animate-none"
+                  : "bg-muted/50 hover:bg-muted/50",
+              )}
+            >
               {/* A detail panel is prose and grids, not a cell value: it wraps
-                  to the table's width instead of inheriting the cells' nowrap. */}
-              <TableCell colSpan={expandColSpan} className="max-w-0 whitespace-normal">
+                  to the table's width instead of inheriting the cells' nowrap.
+                  A list indents it under the row's name, past the mark. */}
+              <TableCell
+                colSpan={expandColSpan}
+                className={cn(
+                  "max-w-0 whitespace-normal",
+                  list && "py-3 pe-4",
+                  list && mark && !hasSelection && "ps-[3.75rem]",
+                )}
+              >
                 {expandLoading?.(row.original) ? (
                   <ExpandedRowSkeleton />
                 ) : (
@@ -662,7 +747,8 @@ const DesktopRow = React.memo(function DesktopRow<TData extends RowData>({
             </TableRow>
           )}
         </>
-      )}
+        );
+      }}
     </Subscribe>
   );
 }) as <TData extends RowData>(props: DesktopRowProps<TData>) => React.ReactElement;
@@ -709,6 +795,7 @@ interface MobileCardProps<TData extends RowData> {
   neighborMotion: SwipeNeighborMotion;
   neighborIndex: number;
   neighborScope: string;
+  below?: (row: TData) => ReactNode;
 }
 
 const LONG_PRESS_MS = 450;
@@ -737,6 +824,7 @@ const MobileCard = React.memo(function MobileCard<TData extends RowData>({
   neighborMotion,
   neighborIndex,
   neighborScope,
+  below,
 }: MobileCardProps<TData>) {
   const helpers = helpersFor(row);
   const content = renderMobileRow(row.original, helpers);
@@ -929,6 +1017,15 @@ const MobileCard = React.memo(function MobileCard<TData extends RowData>({
             {card}
           </SwipeableRow>
         );
+        const under = !(expands && exp) ? below?.(row.original) : null;
+        if (under) {
+          return (
+            <div key={row.id}>
+              {swipeable}
+              <div className="min-w-0 px-4 pb-3">{under}</div>
+            </div>
+          );
+        }
         if (!expands || !exp || !renderExpandedRow) return swipeable;
         return (
           <div key={row.id}>
@@ -967,6 +1064,9 @@ export function DataTable<TData extends RowData, TValue>({
   selection,
   mobile,
   viewToggle = true,
+  variant: variantProp,
+  below,
+  header = true,
   className,
   footer,
   mark,
@@ -1281,7 +1381,11 @@ export function DataTable<TData extends RowData, TValue>({
 
   const groupedMobile = Boolean(groupBy && renderMobileGroupHeader);
 
-  const hasActions = Boolean(actions && actions.length);
+  const contextVariant = React.useContext(DataTableVariantContext);
+  const list = (variantProp ?? contextVariant) === "list";
+  /* A list row's chevron lives in the actions column, so an expandable list
+     has that column even when it has no actions. */
+  const hasActions = Boolean(actions && actions.length) || (list && Boolean(renderExpandedRow));
   const hasSelection = Boolean(
     (bulkActions && bulkActions.length) || selectionControlled,
   );
@@ -1335,7 +1439,11 @@ export function DataTable<TData extends RowData, TValue>({
     (row: TData) => {
       const rowActions = actionsFor(row, "desktop");
       if (!rowActions.length) return null;
-      const { inline, overflow } = splitActions(rowActions);
+      // A list shows one action and its menu, always; a table two, on hover.
+      /* A list keeps a destructive action behind the menu, never one click
+         away on the line. */
+      const { inline, overflow } = splitActions(rowActions, list ? 1 : 2, list);
+      const reveal = list ? undefined : REVEAL;
       return (
         <div className="flex items-center justify-end gap-1">
           {inline.map((a) => (
@@ -1348,7 +1456,7 @@ export function DataTable<TData extends RowData, TValue>({
               disabled={a.disabled?.(row)}
               className={cn(
                 "pointer-coarse:size-11",
-                REVEAL,
+                reveal,
                 a.tone && a.tone !== "neutral"
                   ? ACTION_TONE_TEXT[a.tone]
                   : "text-muted-foreground hover:text-foreground",
@@ -1365,13 +1473,13 @@ export function DataTable<TData extends RowData, TValue>({
             <ActionMenu
               actions={overflow}
               row={row}
-              className={cn("pointer-coarse:size-11", REVEAL)}
+              className={cn("pointer-coarse:size-11", reveal)}
             />
           )}
         </div>
       );
     },
-    [actionsFor],
+    [actionsFor, list],
   );
 
   // Untracked read — only ever called from event handlers, which run after render.
@@ -1467,6 +1575,7 @@ export function DataTable<TData extends RowData, TValue>({
         neighborMotion={neighborMotion}
         neighborIndex={rowIndex}
         neighborScope={neighborScope}
+        below={below}
       />
     );
   };
@@ -1884,7 +1993,10 @@ export function DataTable<TData extends RowData, TValue>({
             : undefined
         }
         className={cn(
-          "group/head sticky top-0 z-10 h-10 px-3 text-start text-sm font-medium whitespace-nowrap text-foreground",
+          "group/head sticky top-0 z-10 px-3 text-start whitespace-nowrap",
+          list
+            ? "h-8 text-[11px] font-medium tracking-wide text-muted-foreground uppercase"
+            : "h-10 text-sm font-medium text-foreground",
           HEAD_BG,
           leadPad && "ps-4",
           nativeSort && "p-0",
@@ -1897,7 +2009,9 @@ export function DataTable<TData extends RowData, TValue>({
             type="button"
             onClick={() => h.column.toggleSorting(sorted === "asc")}
             className={cn(
-              "flex h-10 w-full items-center gap-1 px-3 outline-none hover:text-foreground focus-visible:text-foreground focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-ring/50",
+              "flex w-full items-center gap-1 px-3 outline-none",
+              list ? "h-8" : "h-10",
+              " hover:text-foreground focus-visible:text-foreground focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-ring/50",
               leadPad && "ps-4",
               meta.align === "end" && "justify-end",
               sorted && "text-foreground",
@@ -1924,13 +2038,14 @@ export function DataTable<TData extends RowData, TValue>({
         style={maxHeight !== undefined ? { maxHeight } : undefined}
       >
         <table data-slot="table" className="w-max min-w-full caption-bottom text-sm">
-          <TableHeader className="[&_tr]:border-b-0">
+          <TableHeader className={cn("[&_tr]:border-b-0", !header && "sr-only")}>
             {table.getHeaderGroups().map((hg) => (
               <TableRow key={hg.id} className="hover:bg-transparent">
                 {hasSelection && (
                   <TableHead
                     className={cn(
-                      "sticky top-0 z-10 h-10 w-12 ps-4 pe-0",
+                      "sticky top-0 z-10 w-12 ps-4 pe-0",
+                      list ? "h-8" : "h-10",
                       HEAD_BG,
                     )}
                   >
@@ -1953,7 +2068,7 @@ export function DataTable<TData extends RowData, TValue>({
                 )}
                 {hg.headers.map(headCell)}
                 {hasActions && (
-                  <TableHead className={cn("sticky top-0 z-10 h-10 w-px px-3", HEAD_BG)}>
+                  <TableHead className={cn("sticky top-0 z-10 w-px px-3", list ? "h-8" : "h-10", HEAD_BG)}>
                     <span className="sr-only">{"Actions"}</span>
                   </TableHead>
                 )}
@@ -1963,7 +2078,7 @@ export function DataTable<TData extends RowData, TValue>({
           <TableBody>
             {isLoading ? (
               Array.from({ length: skeletonRows }).map((_, i) => (
-                <TableRow key={`skeleton-${i}`} className="h-14 hover:bg-transparent">
+                <TableRow key={`skeleton-${i}`} className={cn("hover:bg-transparent", list ? "h-12" : "h-14")}>
                   {hasSelection && (
                     <TableCell className="w-12 ps-4 pe-0">
                       <Skeleton className="size-4 rounded" />
@@ -1973,7 +2088,7 @@ export function DataTable<TData extends RowData, TValue>({
                     <TableCell key={j} className="px-3 py-3">
                       {j === 0 && mark ? (
                         <div className="flex items-center gap-3">
-                          <Skeleton className="size-9 shrink-0 rounded-lg" />
+                          <Skeleton className={cn("shrink-0 rounded-lg", list ? "size-8" : "size-9")} />
                           <Skeleton className="h-4 w-full max-w-40" />
                         </div>
                       ) : (
@@ -2042,6 +2157,8 @@ export function DataTable<TData extends RowData, TValue>({
                       hasSelection={hasSelection}
                       hasExpandableRows={hasExpandableRows}
                       hasActions={hasActions}
+                      list={list}
+                      below={below}
                       expandColSpan={totalColSpan}
                       titleColumnId={titleColumnId}
                       mark={mark}

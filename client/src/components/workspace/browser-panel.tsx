@@ -49,12 +49,14 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Logo } from "@/components/ui/logo"
 import { PanelToolbar } from "@/components/workspace/primitives"
+import { PageFitMenu, STREAM_FITS } from "@/components/workspace/page-fit-menu"
 import { NativeBrowserPanel, useNativeBrowser } from "@/components/workspace/native-browser-panel"
 import { useCoarsePointer } from "@/hooks/use-device"
 import type { Actions } from "@/lib/actions"
 import { reportError } from "@/lib/errors"
 import { useKeybindings } from "@/lib/keybindings"
 import { useBrowserStatus } from "@/lib/queries/browser"
+import { browserPrefs, setBrowserPrefs } from "@/lib/workspace/browser-prefs"
 import { useAgents, useProjects } from "@/lib/queries/catalog"
 import { serverName } from "@/lib/settings"
 import { serverForProject } from "@/lib/server-map"
@@ -73,7 +75,9 @@ import {
   letterbox,
   mouseButton,
   nextClick,
+  fitPage,
   pageToElement,
+  panelViewport,
   touchGesture,
   TOUCH,
   wheelCommand,
@@ -290,18 +294,46 @@ function BrowserSurface({
   viewportRef.current = viewport
   const viewerIdRef = React.useRef(state.viewerId)
   viewerIdRef.current = state.viewerId
+  /* How this reader lays the page in a panel: browserPrefs, device-local. */
+  const { fit } = browserPrefs.use()
+  const fitRef = React.useRef(fit)
+  fitRef.current = fit
 
   const sendViewport = React.useCallback(
     (force: boolean) => {
       const { width, height } = sizeRef.current
       if (width < 1 || height < 1) return
       if (!force && agentOwnsRef.current) return
-      // `force` is Reset: the size is taken even when it is the one already on
-      // the tab, which is how an agent's size is given back.
-      send({ type: "viewport", width: Math.round(width), height: Math.round(height), dpr: window.devicePixelRatio || 1, force })
+      /* The panel declares a page size, not its own box: `fitPage` decides
+         which (the 16:9 fit by default), so a sash drag bars the panel rather
+         than re-laying the page out to the split's shape. The canvas still fills
+         the panel — it is the *page's* size that is chosen, and `letterbox` is
+         what places it. `free` declares nothing at all, which is the one fit
+         that leaves the page's own size alone. */
+      /* `force` is Reset: the size is taken even when it is the one already on
+         the tab, which is how an agent's size is given back. It lands a size
+         even on `free`, because the button's whole job is to fit the page to
+         the panel and "declare nothing" is exactly the case where nothing would
+         happen. The stored fit is untouched, so the next resize is free again. */
+      const page = fitPage(fitRef.current, width, height) ?? (force ? panelViewport(width, height) : null)
+      if (!page) return
+      send({ type: "viewport", ...page, dpr: window.devicePixelRatio || 1, force })
     },
     [send]
   )
+  /* A different fit is the reader sizing this panel, so it lands like a
+     resize — forced, which is also what takes a size back from an agent. The
+     first run is the mount, which must stay unforced: opening a panel is not
+     disagreeing with an agent's size. */
+  const fitLanded = React.useRef(false)
+  React.useEffect(() => {
+    fitRef.current = fit
+    if (!fitLanded.current) {
+      fitLanded.current = true
+      return
+    }
+    sendViewport(true)
+  }, [fit, sendViewport])
   /* Before input: take the viewport back from another *panel*, never from an agent. */
   const claimViewport = React.useCallback(() => {
     const current = viewportRef.current
@@ -731,6 +763,12 @@ function BrowserSurface({
             <span className="text-foreground">Reset</span>
           </Button>
         )}
+        <PageFitMenu
+          value={fit}
+          onValueChange={(next) => setBrowserPrefs({ fit: next })}
+          fits={STREAM_FITS}
+          disabled={!front}
+        />
         {coarse && (
           <Button
             size="icon-xs"

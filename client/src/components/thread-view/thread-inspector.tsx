@@ -29,7 +29,6 @@ import {
   INSPECTOR_MAX,
   INSPECTOR_MIN,
   inspectorPrefs,
-  readingMark,
   setInspectorPref,
   type InspectorTab,
 } from "@/lib/inspector"
@@ -48,7 +47,7 @@ import {
   type StepRowComponent,
 } from "@/components/workflow-run"
 import { SubagentStep } from "@/components/thread-items/rows"
-import { useLayoutOptions, LayoutOptionsContext } from "@/lib/layout-options"
+import { thoughtsGroup, useLayoutOptions, LayoutOptionsContext } from "@/lib/layout-options"
 import type { SessionMeta } from "@/lib/settings"
 import { workLive, type ThreadItem, type ThreadState } from "@/lib/store"
 import { formatDuration, formatTokens, formatTps, promptTokens, sumUsage } from "@/lib/tokens"
@@ -62,7 +61,6 @@ import { buildRows, type Row, type SubagentGroup, type WorkflowGroup } from "@/l
 import { extractSubagent, formatMcpName, loadedTools, parseMcpToolName, toolHeading, type LoadedTool } from "@/lib/tools"
 import { useAgents, useProfiles, useAllProjects } from "@/lib/queries/catalog"
 import { useFeature } from "@/lib/queries/surfaces"
-import { landSoon, morphOut } from "@/lib/morph"
 
 function workflowProgress(workflow: WorkflowGroup) {
   const total = workflow.plan?.reduce((sum, phase) => sum + phase.steps.length, 0) ?? workflow.steps.length
@@ -173,9 +171,24 @@ function AgentsTab({ thread, groups, onJump }: { thread: ThreadState; groups: Su
         options.groupTools,
         workLive(thread),
         false,
-        !options.expandEdits
+        !options.expandEdits,
+        false,
+        undefined,
+        options.groupNotes,
+        thoughtsGroup(options),
+        options.groupSimilar
       ).filter(isAgentRow),
-    [thread.items, thread.turnActive, thread.background, options.groupTools, options.expandEdits]
+    [
+      thread.items,
+      thread.turnActive,
+      thread.background,
+      options.groupTools,
+      options.expandEdits,
+      options.groupNotes,
+      options.thoughtStep,
+      options.answersOnly,
+      options.groupSimilar,
+    ]
   )
   const entries = React.useMemo(
     () =>
@@ -571,18 +584,6 @@ export function ThreadInspector({
       root.style.removeProperty("--inspector-w")
     }
   }, [mode, width])
-
-  /* ── A reading and its panel are one thing (lib/morph.ts) ──
-     Opened from one of the composer's readings, the column grows out of that
-     reading; hidden, it folds back into the reading its tab belongs to. A
-     column that was simply already open lands nothing. */
-  React.useLayoutEffect(() => {
-    const el = asideRef.current
-    const root = el?.parentElement
-    if (!el || !root) return
-    landSoon(`ind-${inspectorPrefs.get().tab}`, el)
-    return () => morphOut(el, () => readingMark(root, inspectorPrefs.get().tab), true)
-  }, [])
 
   return (
     <aside

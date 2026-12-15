@@ -339,7 +339,6 @@ async function liveBridge(answers: Record<string, (params: any) => unknown> = {}
     onPermissionRequest: () => {},
     onElicitationRequest: () => {},
     onSessionTitle: () => {},
-    onBackgroundNotice: () => {},
     autonomy: () => null,
     deliveryContext: async () => ({ modalities: undefined, hasCatalog: false }),
     onAutonomyBlocked: () => {},
@@ -442,6 +441,32 @@ await test("the goal term is ORed with an async task, never clobbering it", asyn
   agent.update(SID, { sessionUpdate: "async_task_state_update", asyncTaskId: "w1", state: "completed" });
   await settle();
   assert.equal(bridge.background, false);
+});
+
+/* Not a goal, but the same reading: the Daedalus agent's backgrounded shell
+   commands are background work too, and the list says *which* — so the line a
+   reader sees names the test suite it is waiting on, not a workflow. */
+await test("background shells are listed before the count, re-said on change only, and cleared on close", async () => {
+  const { bridge, events, backgrounds } = await liveBridge();
+  const shells = () => events.flatMap((e) => (e.ev === "shells" ? [e.shells] : []));
+  const job = { id: "shell-1", command: "pnpm test", description: "Run the suite", startedAt: 1_000, toolCallId: "call-7" };
+  bridge.onAgentBackgroundShell({ running: 1, jobs: [job, { id: "shell-2" }, "junk"] });
+  assert.deepEqual(shells(), [[job]], "a row missing its command or start is dropped; the call that started it is kept");
+  assert.equal(bridge.background, true);
+  const order = events.flatMap((e) => (e.ev === "shells" || e.ev === "background" ? [e.ev] : []));
+  assert.deepEqual(order, ["shells", "background"], "the line turns busy already knowing what with");
+  bridge.onAgentBackgroundShell({ running: 1, jobs: [job] });
+  assert.equal(shells().length, 1, "an unchanged list says nothing");
+  bridge.onAgentBackgroundShell({ running: 1, jobs: [{ ...job, tail: "12 passed" }] });
+  assert.equal(shells().at(-1)?.[0]?.tail, "12 passed", "new output is progress, said again");
+  bridge.onAgentBackgroundShell({ running: 1 });
+  assert.equal(shells().length, 2, "an agent that predates the list leaves it alone");
+  bridge.onAgentBackgroundShell({ running: 1, jobs: [{ ...job, toolCallId: 7 }] });
+  assert.equal(shells().at(-1)?.[0]?.toolCallId, undefined, "a call id that is not a string is not passed on");
+  bridge.close(new Error("retired"));
+  assert.deepEqual(shells().at(-1), [], "the jobs die with the process");
+  assert.equal(bridge.background, false);
+  assert.deepEqual(backgrounds(), [true, false]);
 });
 
 await test("a closed process takes background back, and says so", async () => {

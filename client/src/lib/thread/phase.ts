@@ -29,6 +29,8 @@
  * whole reason `settle: false` exists — so `turnActive` stays its own field and
  * the reading a list row shows is composed from both (`markFor`).
  */
+import { activityOf, settle, type ThreadActivity } from "./state"
+
 export type ConnPhase =
   /** Never opened on this device: a draft, or a row nothing has asked for. */
   | { kind: "idle" }
@@ -160,17 +162,16 @@ export const RECONNECT_MAX_ATTEMPTS = 5
     rungs at the ladder's 8 s ceiling is about 70 s. */
 export const RECONNECT_MAX_ATTEMPTS_RESTARTING = 12
 
-/** Phases that mean "on its way to being live" — the ones a surface draws as a
-    wait rather than as a state. */
-export function isOpening(phase: ConnPhase): boolean {
-  return (
-    phase.kind === "starting" ||
-    phase.kind === "reviving" ||
-    phase.kind === "loading" ||
-    phase.kind === "replaying" ||
-    phase.kind === "attaching"
-  )
-}
+/* `isOpening` and `ThreadActivity` are declared in `./state.ts` — both are "what
+   a thread is doing", the same subject as the precedence table, and the table
+   needs `isOpening` at runtime — so they live there and are re-exported here so
+   every existing importer still resolves them from this file.
+
+   The edge runs one way, state -> phase, and only for `ConnPhase`, as a type.
+   Nothing in `state.ts` may import a *value* from here: that would close the
+   cycle this move exists to avoid. `markFor` below is the one function in this
+   file that calls into the table. */
+export { isOpening, type ThreadActivity } from "./state"
 
 /**
  * The transition table, total and pure.
@@ -499,38 +500,16 @@ export function bannerFor(phase: ConnPhase): ConnBanner | null {
   }
 }
 
-/**
- * The one reading a list row, a dock tab or a project card shows.
- *
- * There used to be two unrelated types called `ThreadStatus` — this connection
- * status, and an activity reading (`idle | running | waiting`) declared in
- * `components/sidebar/thread-row.tsx` and derived from `turnActive` alone. The
- * second could not see the first at all, so a thread whose socket had died
- * thirty seconds ago and was mid-backoff read "Idle" in every list on screen.
- */
-export type ThreadActivity =
-  | "idle"
-  | "running"
-  | "waiting"
-  | "failed"
-  | "connecting"
-  | "reconnecting"
-  | "offline"
-  | "stopped"
-  | "gone"
 
 /**
- * Precedence, most interrupting first: a question the user has to answer beats
- * everything, a thread that is gone beats a thread that is merely stopped, and a
- * turn that is running beats the transient phases — because a reconnect during a
- * turn is still, to the reader, a turn.
+ * The word a list shows — kept as the positional call every list already makes,
+ * but no longer a second ladder. The precedence is `PRECEDENCE` in
+ * `./state.ts`, shared with the transcript's foot, so a reorder is one edit and
+ * the two cannot disagree about a thread any more.
  *
- * `failed` is the last turn's verdict rather than a state of the connection, so
- * it is read *after* every phase and after `turnActive`: a thread already
- * working again is running, whatever the turn before it did, and a thread whose
- * process has died says the louder of the two things wrong with it. It still
- * outranks `connecting`, because opening a thread is not news about it and the
- * failure is the reason someone is opening it.
+ * A question outranks even a dead connection here, and that is deliberate: it is
+ * the one place the list and the transcript are allowed to part company, and
+ * `activityOf` says why.
  */
 export function markFor(
   phase: ConnPhase,
@@ -539,16 +518,8 @@ export function markFor(
   failed = false,
   background = false
 ): ThreadActivity {
-  if (waiting) return "waiting"
-  if (phase.kind === "deleted") return "gone"
-  if (phase.kind === "failed") return "stopped"
-  if (phase.kind === "parked") return "offline"
-  if (phase.kind === "reconnecting") return "reconnecting"
-  if (turnActive || background) return "running"
-  if (failed) return "failed"
-  if (isOpening(phase)) return "connecting"
-  if (phase.kind === "archived") return "stopped"
-  return "idle"
+  const reading = { phase, turnActive, asking: waiting, lastTurnFailed: failed, background }
+  return activityOf(settle(reading), reading)
 }
 
 /**

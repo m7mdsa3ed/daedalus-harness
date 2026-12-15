@@ -443,6 +443,49 @@ async function waitFor(ready: () => boolean, what: string, timeoutMs = 5_000): P
   console.log("turn: a 429 is retried, not held ok");
 }
 
+// --- a retry-now request ends the backoff without waiting it out ---
+{
+  const rateLimited = new APICallError({
+    message: "rate limit exceeded, retry after a long wait",
+    url: "http://provider/chat/completions",
+    requestBodyValues: {},
+    statusCode: 429,
+    responseHeaders: { "retry-after": "60" },
+  });
+  const agent = buildAgentApp({
+    env: testEnv({ holdOnError: true }),
+    makeModel: scriptedModel([
+      [
+        { type: "stream-start", warnings: [] },
+        { type: "error", error: rateLimited },
+        { type: "finish", finishReason: { unified: "error", raw: "error" } as never, usage: usage(1, 0) },
+      ],
+      textScript("after the retry now "),
+    ]),
+  });
+  const { app: client, harness } = makeClient();
+  await connectPair(agent, client, async (ctx) => {
+    const init = await initialize(ctx);
+    assert.equal(
+      (init.agentCapabilities?._meta as Record<string, unknown> | undefined)?.["daedalus/retry-now"],
+      true,
+      "the runtime advertises that it can skip a backoff",
+    );
+    const { sessionId } = await ctx.request("session/new", { cwd, mcpServers: [] });
+    const startedAt = Date.now();
+    const turn = ctx.request("session/prompt", { sessionId, prompt: promptOf("go") }) as Promise<acp.PromptResponse>;
+    await waitFor(() => harness.retries.some((r) => r.attempt === 1), "the 60s backoff to be announced");
+    const woken = await ctx.request<{ woken: boolean }>("_daedalus/session/retry_now", { sessionId });
+    assert.equal(woken.woken, true, "a turn between attempts answers that it was woken");
+    const response = await turn;
+    assert.equal(response.stopReason, "end_turn");
+    assert.ok(Date.now() - startedAt < 10_000, "the 60s Retry-After did not have to be waited out");
+    const again = await ctx.request<{ woken: boolean }>("_daedalus/session/retry_now", { sessionId });
+    assert.equal(again.woken, false, "a thread with no backoff waiting answers false");
+  });
+  console.log("turn: retry now skips the backoff ok");
+}
+
 // --- a wall that will not move is held at once, not retried into ---
 {
   const capped = new APICallError({

@@ -20,11 +20,14 @@ import {
   extractSubagent,
   isSubagentLaunch,
   mcpServerKey,
+  parseTaskNotification,
   subagentItemId,
+  toolIdentity,
   toolKindOf,
+  toolOutputText,
   toolViewOf,
 } from "./tools"
-import type { WorkflowPlanPhase } from "./tools"
+import type { ToolView, WorkflowPlanPhase } from "./tools"
 import { batchSpanOf, layoutBatches } from "./tool-batches"
 import type { WorkflowProgressEntry } from "@daedalus/protocol"
 
@@ -33,14 +36,15 @@ import type { WorkflowProgressEntry } from "@daedalus/protocol"
 export type NoticeItem = TextItem & { kind: "notice" }
 
 /** A thought: the reasoning that produced the calls it leads, sits between or
- *  follows. It rides inside their run from the moment it arrives, so the group
- *  is the thinking and the work it explains. */
+ *  follows. It rides inside their run only when it is drawn as a step
+ *  (`thoughtStep`, the reader's "Thinking as a step"); drawn as a block it
+ *  stands outside the run, because a fold cannot hold a card. */
 export type ThoughtItem = TextItem & { kind: "thought" }
 
 /** A note: prose the agent wrote between two calls of one stretch ("Reading the
  *  config next."). It narrates the work, so it rides inside the group when
- *  "Notes inside groups" is on (`groupNotes`). Prose nothing follows is the
- *  answer and never one. */
+ *  "Notes inside groups" is turned on (`groupNotes`, off by default). Prose
+ *  nothing follows is the answer and never one. */
 export type NoteItem = TextItem & { kind: "agent" }
 
 /** What a run may hold — a call, the reasoning around the calls, a note between
@@ -212,7 +216,10 @@ export interface ScriptGroup {
   /** The script's own tool call id. */
   id: string
   head: ToolItem
-  /** The calls, folded by kind like any run when grouping is on. */
+  /** The calls, in the order the script made them. With "Group similar steps"
+      on, consecutive calls of one kind fold into a run (`foldScriptCalls`) —
+      except when every call is one kind: then the fold would only say the
+      header's own sentence again one level down. */
   children: ToolGroup["children"]
 }
 
@@ -258,10 +265,12 @@ export function rowTailId(row: Row): string {
  * when the call after it arrived. That is the transcript rewriting itself
  * mid-read, at the one moment a reader is watching it.
  *
- * So a thought standing at the tail is live, and so is the group directly above
- * it — the fold it is being written for. Prose is deliberately not: a reply
- * already on screen does not become unfinished because the agent has started
- * thinking again after it.
+ * So a thought standing at the tail is live, and — when it is drawn as a step
+ * and rides the run (`thoughts`) — so is the group directly above it, the fold
+ * it is being written for. A thought drawn as a block (`thoughtStep` off) never
+ * joins a run, so it is live alone and the group above it folds as it would.
+ * Prose is deliberately not: a reply already on screen does not become
+ * unfinished because the agent has started thinking again after it.
  *
  * **A short note at the tail does not close the group above it either**
  * (`notes`, the reader's "Notes inside groups"). Prose after a run is a note
@@ -276,7 +285,12 @@ export function rowTailId(row: Row): string {
  * works on a fold's own children (a work fold is a row like any other, and the
  * group inside it folds for the same reason).
  */
-export function streamingRowIds(rows: Row[], last: string | undefined, notes = false): ReadonlySet<string> {
+export function streamingRowIds(
+  rows: Row[],
+  last: string | undefined,
+  notes = false,
+  thoughts = true
+): ReadonlySet<string> {
   const live = new Set<string>()
   if (last === undefined || rows.length === 0) return live
   /* Only the row that ends these rows can be the one being written: a newer
@@ -292,8 +306,12 @@ export function streamingRowIds(rows: Row[], last: string | undefined, notes = f
   let pastNote = false
   while (index >= 0) {
     const row = rows[index]
-    if (row.kind === "thought") {
+    if (row.kind === "thought" && thoughts) {
       if (!pastNote) live.add(row.id)
+    } else if (row.kind === "thought") {
+      /* Drawn as a block, a thought joins no run: it is live as the newest row
+         and nothing more, so the group above it folds as it would. */
+      break
     } else if (notes && row.kind === "agent" && row.text.length <= NOTE_LIMIT) {
       if (index === lastIndex) live.add(row.id)
       pastNote = true
@@ -338,6 +356,14 @@ export function tailShape(rows: Row[], depth = 3): string {
         return `group:${row.id}[${row.children.map(part).join(",")}]`
       case "tool":
         return `${row.id}:${row.status}`
+      /* A script, a work fold and a `!` run hold rows that regroup too: a call
+         joining a script, a run joining a fold, is a change of shape. */
+      case "script":
+        return `script:${row.id}[${[row.head, ...row.children].map(part).join(",")}]`
+      case "work-fold":
+        return `fold:${row.id}[${row.rows.map(part).join(",")}]`
+      case "shell-run":
+        return `shell:${row.id}[${row.items.length}]`
       default:
         return `${row.kind}:${row.id}`
     }
@@ -412,20 +438,43 @@ export function buildRows(
   parallelBurstMs?: number,
   /** Prose between two calls of one stretch rides inside their group
       (`groupToolRuns`, the reader's "Notes inside groups"). */
-  groupNotes = false
+  groupNotes = false,
+  /** Reasoning rides inside the run it explains (`groupToolRuns`). The reader's
+      "Thinking as a step" (`thoughtStep`): a thought drawn as a step is a step
+      of the run, and one drawn as a block stands outside it. */
+  groupThoughts = false,
+  /** Fold consecutive steps of one kind into one row (`groupSimilarRuns`, the
+      reader's "Group similar steps"). At the top level only read with
+      `groupTools` off, since the larger fold already does this inside each
+      stretch; inside a script it is read either way (`foldScriptCalls`). */
+  groupSimilar = false
 ): Row[] {
+  const similar = !groupTools && groupSimilar
+  linkBackgroundCalls(items)
   const nested = mergeSubagentBatches(
     mergeWorkflowRuns(
       nestScriptCalls(
-        nestSubagents(withoutAsyncTasks(items), groupTools, turnActive, groupEdits, parallelBurstMs, groupNotes),
-        groupTools,
-        groupEdits,
-        parallelBurstMs
+        nestSubagents(
+          withoutAsyncTasks(items),
+          groupTools,
+          turnActive,
+          groupEdits,
+          parallelBurstMs,
+          groupNotes,
+          groupThoughts,
+          similar
+        ),
+        groupSimilar,
+        groupEdits
       )
     )
   )
   const placed = placeNativeWorkflows(nested, items)
-  const grouped = groupTools ? groupToolRuns(placed, groupEdits, parallelBurstMs, groupNotes, turnActive) : placed
+  const grouped = groupTools
+    ? groupToolRuns(placed, groupEdits, parallelBurstMs, groupNotes, groupThoughts)
+    : similar
+      ? groupSimilarRuns(placed, groupEdits, groupThoughts)
+      : placed
   const shelled = groupShells ? groupShellRuns(grouped) : grouped
   return answersOnly ? foldWork(shelled) : shelled
 }
@@ -439,7 +488,7 @@ const SCRIPT_CALL_ID = /^(.+):(\d+)$/
  * merely contain a colon is left alone. Top level only: a subagent loop is
  * never given `repl`.
  */
-function nestScriptCalls(rows: Row[], groupTools: boolean, groupEdits: boolean, parallelBurstMs?: number): Row[] {
+function nestScriptCalls(rows: Row[], foldSimilar = false, groupEdits = false): Row[] {
   const scripts = new Set<string>()
   for (const row of rows) if (row.kind === "tool" && toolViewOf(row) === "code") scripts.add(row.id)
   if (scripts.size === 0) return rows
@@ -460,16 +509,46 @@ function nestScriptCalls(rows: Row[], groupTools: boolean, groupEdits: boolean, 
       out.push(row)
       continue
     }
-    const children = calls.get(row.id) ?? []
+    const made = calls.get(row.id) ?? []
+    const children = foldSimilar ? foldScriptCalls(made, groupEdits) : made
     out.push({
       kind: "script",
       id: row.id,
       head: row,
-      /* Only calls go in, so only calls and their folds come out. */
-      children: groupTools ? (groupToolRuns(children, groupEdits, parallelBurstMs) as ToolGroup["children"]) : children,
+      children,
     })
   }
   return out
+}
+
+/**
+ * A script's calls with each consecutive run of one kind folded into a row
+ * ("Read 4 files"), by the same key and the same exceptions as the transcript's
+ * own similar fold (`similarKeyOf`: a card, an edit drawn open and a call of
+ * another kind each stand alone). Order is never changed. A script whose calls
+ * are all one run is left flat: its header already says that sentence.
+ */
+function foldScriptCalls(calls: ToolItem[], groupEdits: boolean): ToolGroup["children"] {
+  const out: ToolGroup["children"] = []
+  let run: ToolItem[] = []
+  let runKey: string | null = null
+  const flush = () => {
+    if (run.length > 1) out.push({ kind: "run", id: run[0].id, items: run })
+    else out.push(...run)
+    run = []
+    runKey = null
+  }
+  for (const call of calls) {
+    const key = similarKeyOf(call, groupEdits)
+    if (key === null || key !== runKey) flush()
+    if (key === null) out.push(call)
+    else {
+      run.push(call)
+      runKey = key
+    }
+  }
+  flush()
+  return out.length === 1 && out[0].kind === "run" ? calls : out
 }
 
 /* An async-task item is a record, not a row: it is read into a `WorkflowGroup`
@@ -923,7 +1002,9 @@ function nestSubagents(
   turnActive: boolean,
   groupEdits: boolean,
   parallelBurstMs?: number,
-  groupNotes = false
+  groupNotes = false,
+  groupThoughts = false,
+  groupSimilar = false
 ): Row[] {
   const heads = new Set<string>()
   for (const item of items) {
@@ -987,10 +1068,11 @@ function nestSubagents(
         head,
         ...(launch ? { launch } : {}),
         active: subagentActive(head, kids, children, items, indexOf, turnActive),
-        /* `turnActive`, not the child's own state: all it buys is a thought
-           waiting in its group while a short tail may still be a note, and a
-           finished child in an open turn settles when the turn does. */
-        children: groupTools ? groupToolRuns(children, groupEdits, parallelBurstMs, groupNotes, turnActive) : children,
+        children: groupTools
+          ? groupToolRuns(children, groupEdits, parallelBurstMs, groupNotes, groupThoughts)
+          : groupSimilar
+            ? groupSimilarRuns(children, groupEdits, groupThoughts)
+            : children,
       })
     }
     return rows
@@ -1166,6 +1248,57 @@ function groupCodexLifecycle(
 /** A setting the person changed mid-turn: the server's `config_notice`, kept as
     a `notice` row flagged `config` (store/items.ts) so a view option can hide
     it. Not a break in the conversation — a line about the run it landed in. */
+/* ── A background job's report, joined to the call that started it ──
+   A command that outlives its call (`bash` past its wait, `run_in_background`)
+   answers with the job's id, and its end arrives later as a
+   `<task-notification>` carrying that same id. The id is the only thing the
+   two share, and it is the runtime's own (`shell-2`, a Claude Code shell id),
+   so the join is read off it and nothing else: the newest call before the
+   report whose output names that id as a whole token and says it went to the
+   background. No tool name is spelled, so a new runtime's jobs join too. */
+const BACKGROUND_RE = /\bbackground\b/i
+const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+/* Per report: the call it was joined to and how many calls there were when it
+   was asked. A miss is asked again only once more calls have arrived, so a
+   report with no call (a workflow's) is not rescanned on every streamed chunk. */
+const BACKGROUND_LINK = new WeakMap<object, { calls: number; call: ToolItem | null }>()
+
+function linkBackgroundCalls(items: ReadonlyArray<ThreadItem>): void {
+  const calls: ToolItem[] = []
+  for (const item of items) {
+    if (item.kind === "tool") {
+      calls.push(item)
+      continue
+    }
+    if (item.kind !== "notice" || item.config) continue
+    const cached = BACKGROUND_LINK.get(item)
+    if (cached && (cached.call || cached.calls === calls.length)) {
+      /* The call object is replaced as it updates; keep the newest one. */
+      if (cached.call) cached.call = calls.find((call) => call.id === cached.call!.id) ?? cached.call
+      continue
+    }
+    const taskId = parseTaskNotification(item.text)?.taskId
+    let found: ToolItem | null = null
+    if (taskId) {
+      const token = new RegExp(`(^|[^\\w-])${escapeRe(taskId)}([^\\w-]|$)`)
+      for (let i = calls.length - 1; i >= 0 && !found; i--) {
+        const { text } = toolOutputText(calls[i], 4000)
+        if (token.test(text) && BACKGROUND_RE.test(text)) found = calls[i]
+      }
+    }
+    BACKGROUND_LINK.set(item, { calls: calls.length, call: found })
+  }
+}
+
+/** The call a background job's report belongs to, once `buildRows` has read
+    the transcript it stands in; null for any other notice. */
+export function backgroundCallOf(item: Row): ToolItem | null {
+  return item.kind === "notice" ? (BACKGROUND_LINK.get(item)?.call ?? null) : null
+}
+
+const isBackgroundReport = (row: Row): row is NoticeItem => row.kind === "notice" && backgroundCallOf(row) !== null
+
 const isThought = (row: Row): row is ThoughtItem => row.kind === "thought"
 const isConfigNotice = (row: Row): row is NoticeItem => row.kind === "notice" && row.config === true
 const isNote = (row: Row): row is NoteItem => row.kind === "agent"
@@ -1179,39 +1312,35 @@ const isNote = (row: Row): row is NoteItem => row.kind === "agent"
  * have joined. A call on its own remains ungrouped, including while a turn is
  * active.
  *
- * **A thought rides inside the run it explains, from the moment it arrives.**
- * The reasoning that leads a run, sits between two of its calls or follows the
- * last of them is part of the work. A trailing one used to stand outside until
- * the next call proved it was "between two": so every thought of a live turn
- * was drawn twice — as a row under the group, then, a moment later, as a step
- * inside it — and the transcript rewrote itself at the one place a reader was
- * watching. Nothing about a thought needs that proof: it is the agent's work
- * whatever comes next, the group it joins is the live one and stays open around
- * it (`streamingRowIds`), and settled, `read, read, think` is still one stretch
- * of work before the answer. The exception is a thought behind something that
- * is itself still waiting (a note, a setting change): it waits with it, so the
- * order they arrived in holds. The counting line still counts calls only. What
- * a group cannot be is a group of one call: that is still a step, not a fold.
+ * **A thought rides inside the run it explains only when it is drawn as a step**
+ * (`groupThoughts`, the reader's "Thinking as a step"). Then the reasoning that
+ * leads a run, sits between two of its calls or follows the last of them is a
+ * `RunItem`: a trailing one joins at once rather than waiting for the next call
+ * to prove it was "between two", because a thought drawn twice — as a row under
+ * the group, then as a step inside it — rewrote the transcript at the one place
+ * a reader was watching. The exception is a thought behind something that is
+ * itself still waiting (a note, a setting change): it waits with it, so the
+ * order they arrived in holds. **Drawn as a block (`thoughtStep` off) it never
+ * joins a run**: a fold of step rows has no room for a card, so the thought is
+ * a break and the group ends above it. The counting line still counts calls
+ * only. What a group cannot be is a group of one call: that is still a step,
+ * not a fold.
  *
- * **The thought before the answer stands outside** (`answering`). Reasoning
- * that led to a call is the work; reasoning that led to the reply is how the
- * reply was reached, and folded behind "read 12 files" it is the one thought a
- * reader would look for and not find. So thoughts after a stretch's last call
- * come back out when what follows them is the answer. Whether prose IS the
- * answer is known for certain only afterwards - a call following it makes it a
- * note, the turn ending on it makes it the answer - and nothing on the wire
- * says which while it is being written. So: settled rows are read as they
- * ended; `live` rows keep the thought in its group while the prose at their
- * end is still note-sized, and move it out once the prose outgrows a note.
- * One move at most, and `useRegroupTravel` carries the row through it.
+ * **The thought before the answer stays in the group too.** It used to be
+ * taken back out once the prose after it turned out to be the answer, which
+ * left the final message with a lone thinking row above it, and moved that row
+ * out of a group the reader was watching the moment the answer outgrew a note.
+ * Every thought of a stretch is now its work, wherever the stretch ends, so a
+ * row never changes place because of what came after it.
  *
- * **A note rides inside too** (`groupNotes`). Prose between two calls of one
- * stretch narrates the work — "Reading the config next." — and as a break it
- * cut one stretch into a group per sentence. Unlike a thought it does wait for
- * the call after it: prose nothing follows is the answer, and an answer folded
- * into a counting line is an answer that never came. Prose before a stretch's
- * first call is a break as it always was — it says what the work is about to
- * be, and the group starts under it.
+ * **A note rides inside too, when asked** (`groupNotes`, "Notes inside
+ * groups", off by default). Prose between two calls of one stretch narrates the
+ * work — "Reading the config next." — and as a break it cuts one stretch into a
+ * group per sentence. Unlike a thought it waits for the call after it: prose
+ * nothing follows is the answer, and an answer folded into a counting line is an
+ * answer that never came. Prose before a stretch's first call is a break as it
+ * always was — it says what the work is about to be, and the group starts under
+ * it.
  *
  * **A script is one step of the run.** A `repl` row (`ScriptGroup`) already
  * holds the calls it made; between two other calls, or beside another script,
@@ -1233,9 +1362,7 @@ export function groupToolRuns(
   groupEdits = false,
   parallelBurstMs?: number,
   groupNotes = false,
-  /** These rows are still being written: prose at their end may yet turn out
-      to be a note (see "The thought before the answer" above). */
-  live = false
+  groupThoughts = false
 ): Row[] {
   const out: Row[] = []
   let items: StretchItem[] = []
@@ -1271,15 +1398,6 @@ export function groupToolRuns(
     return waiting
   }
 
-  /* The thoughts after the stretch's last call, taken back out of it: they led
-     to the answer, not to a call. Called before the flush, so a stretch left
-     with one call is still handed back as plain rows in the same order. */
-  const answering = (): ThoughtItem[] => {
-    let from = items.length
-    while (from > 0 && isThought(items[from - 1] as Row)) from--
-    return items.splice(from) as ThoughtItem[]
-  }
-
   for (const row of rows) {
     if ((row.kind === "tool" && (groupEdits || toolViewOf(row) !== "edit")) || row.kind === "script") {
       /* Held before a run's first step, a notice is a break rather than a line
@@ -1291,33 +1409,29 @@ export function groupToolRuns(
       items.push(...held, row)
       held = []
       stepped = true
-    } else if (isThought(row) && held.length === 0) {
-      /* Reasoning joins the stretch where it arrives: leading it, between two
-         calls, or after the last one. Without a second call the flush hands
-         everything back as plain rows, in the same order. */
+    } else if (isBackgroundReport(row) && stepped && held.length === 0) {
+      /* A job's report is the end of a step that already ran: inside a
+         stretch it is one of its rows, where it arrived. Before any call of
+         one it stands on its own, as a lone step does. */
       items.push(row)
-    } else if (isConfigNotice(row) || isThought(row) || (groupNotes && stepped && isNote(row))) {
+    } else if (groupThoughts && isThought(row) && held.length === 0) {
+      /* Reasoning drawn as a step joins the stretch where it arrives: leading
+         it, between two calls, or after the last one. Without a second call
+         the flush hands everything back as plain rows, in the same order. */
+      items.push(row)
+    } else if (isConfigNotice(row) || (groupThoughts && isThought(row)) || (groupNotes && stepped && isNote(row))) {
       held.push(row)
     } else {
       /* Prose, a plan, a subagent — everything that is not a call or the
          thinking around one — ends the run and is drawn where it arrived. */
       const outside = settle()
-      /* Prose ending the stretch - this row, or a note that waited for a call
-         and got a break instead - is the answer. */
-      const before = isNote(row) || outside.some(isNote) ? answering() : []
       flush()
-      out.push(...before, ...outside, row)
+      out.push(...outside, row)
     }
   }
   const outside = settle()
-  /* Prose the rows end on. Settled, it is the answer. Live, it is one only
-     once it has outgrown a note (`NOTE_LIMIT`): until then the next call may
-     still claim it, and the thought stays where it is. */
-  const notes = outside.filter(isNote)
-  const answered = notes.length > 0 && !(live && notes.every((note) => note.text.length <= NOTE_LIMIT))
-  const before = answered ? answering() : []
   flush()
-  out.push(...before, ...outside)
+  out.push(...outside)
   return out
 }
 
@@ -1347,7 +1461,14 @@ function runKeyOf(item: ToolItem): string {
   if (cache !== undefined) return cache
   const view = toolViewOf(item)
   const call = view === "mcp" ? extractMcpCall(item) : null
-  const key = call ? `mcp:${mcpServerKey(call.server)}` : view
+  /* A tool nobody taught the views about is `generic`, and two different ones
+     are not "the same step twice": they fold only under the same name. With no
+     name to compare, the call is a key of its own — never folded on a guess. */
+  const key = call
+    ? `mcp:${mcpServerKey(call.server)}`
+    : view === "generic"
+      ? `generic:${toolIdentity(item) ?? item.id}`
+      : view
   RUN_KEY_CACHE.set(item, key)
   return key
 }
@@ -1428,6 +1549,80 @@ function groupSameViewRuns(items: StretchItem[]): Array<RunItem | ToolRunGroup |
   return out
 }
 
+/** Views that are a card the reader stops at, not a step to skim past: a
+    plan, a todo list, a question, a subagent. Each stands on its own row and
+    breaks a run of similar steps rather than being counted into one. */
+const STANDALONE_VIEWS: ReadonlySet<ToolView> = new Set<ToolView>([
+  "todos",
+  "plan",
+  "questions",
+  "findings",
+  "subagent",
+  "message",
+])
+
+/** What a call would fold with its neighbours under, or null when it never
+    folds: not a call, a standalone card, or an edit whose diff is drawn open. */
+function similarKeyOf(row: Row, groupEdits: boolean): string | null {
+  if (row.kind !== "tool") return null
+  const view = toolViewOf(row)
+  if (STANDALONE_VIEWS.has(view) || (view === "edit" && !groupEdits)) return null
+  return runKeyOf(row)
+}
+
+/**
+ * The lighter fold, for a reader who wants steps as rows but not a run of six
+ * reads as six of them: consecutive calls that are the same step — one
+ * `runKeyOf` (the resolved view; for an MCP call its server; for an unknown
+ * tool its name) — become one `run` row ("Read 4 files"), and everything else
+ * stays where it arrived. It is `groupSameViewRuns` applied to the whole
+ * transcript instead of inside one stretch, which is why it is only read with
+ * `groupTools` off.
+ *
+ * What may sit between two similar calls without breaking them is what rides
+ * inside a run elsewhere: a setting changed mid-run, and a thought when it is
+ * drawn as a step (`groupThoughts`). Each is *held* until the next call says
+ * whether it was between two of the same (it goes inside) or the run's end
+ * (it is drawn after the run, where it arrived). Prose, a card, a subagent, a
+ * script and a call of another kind all end the run. A run of one is a step.
+ */
+export function groupSimilarRuns(rows: Row[], groupEdits = false, groupThoughts = false): Row[] {
+  const out: Row[] = []
+  let run: RunItem[] = []
+  let runKey: string | null = null
+  let held: (NoticeItem | ThoughtItem)[] = []
+
+  const flush = () => {
+    if (run.filter((item) => item.kind === "tool").length > 1) out.push({ kind: "run", id: run[0].id, items: run })
+    else out.push(...run)
+    out.push(...held)
+    run = []
+    runKey = null
+    held = []
+  }
+
+  for (const row of rows) {
+    const key = similarKeyOf(row, groupEdits)
+    if (key !== null) {
+      if (key === runKey) {
+        run.push(...held, row as ToolItem)
+        held = []
+      } else {
+        flush()
+        run = [row as ToolItem]
+        runKey = key
+      }
+    } else if (runKey !== null && (isConfigNotice(row) || (groupThoughts && isThought(row)))) {
+      held.push(row)
+    } else {
+      flush()
+      out.push(row)
+    }
+  }
+  flush()
+  return out
+}
+
 /**
  * The same fold for the reader's own `!` commands: a run of two or more
  * consecutive shell blocks becomes one row, and a lone one is left alone.
@@ -1480,7 +1675,8 @@ function isWorkRow(row: Row): boolean {
     case "work-fold":
       return false
     default:
-      return !isAnswerItem(row)
+      /* A job's report is the work's own end, not something said. */
+      return isBackgroundReport(row) || !isAnswerItem(row)
   }
 }
 

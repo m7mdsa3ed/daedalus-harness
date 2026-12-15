@@ -432,6 +432,18 @@ export function sendActions(
         summarizes at its next step boundary, which can be a whole tool call
         away, and until then a button that visibly did nothing is a button the
         user presses again. That gets the toast; the other cases do not. */
+    /** End the retry backoff now, ahead of its clock. Only on a runtime whose
+        `session_config` said `canRetryNow`; nothing is dispatched, because the
+        retry state clears itself when the next attempt starts. */
+    async retryNow(sessionId: string) {
+      try {
+        await requireLive(sessionId).retryNow()
+      } catch (error) {
+        recordError(sessionId, error, "Couldn't retry now")
+        throw error
+      }
+    },
+
     async compact(sessionId: string) {
       try {
         const reply = await requireLive(sessionId).compact()

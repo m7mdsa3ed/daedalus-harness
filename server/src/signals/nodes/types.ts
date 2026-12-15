@@ -52,7 +52,7 @@ export type Resume =
   | { kind: "event"; payload: unknown; data?: Record<string, unknown>; name?: string; key?: string | null }
   | { kind: "timeout"; data?: Record<string, unknown>; forced?: boolean }
   | { kind: "resource"; data?: Record<string, unknown> }
-  | { kind: "child"; status: string; result: unknown; /** Every child of a multi-child wait, in start order. */ children?: Array<{ id: string; status: string; result: unknown }>; data?: Record<string, unknown> };
+  | { kind: "child"; status: string; result: unknown; /** Every child of a multi-child wait, in start order. */ children?: Array<{ id: string; status: string; result: unknown }>; /** A lone child's state as it ended (a subflow sharing state reads it back). */ state?: Record<string, unknown>; data?: Record<string, unknown> };
 
 /** Services nodes can use. Implemented by the runtime; faked in simulations. */
 export type NodeServices = {
@@ -96,7 +96,7 @@ export type NodeServices = {
    * Create a child run parked at its entry; the runtime runs it after the
    * parent parks. `detach`: the child keeps running when the parent ends.
    */
-  startChild(input: { signal: string; subject: { type: string; id: string }; input: unknown; parent: Instance; nodeId: string; detach?: boolean }): Promise<string>;
+  startChild(input: { signal: string; subject: { type: string; id: string }; input: unknown; parent: Instance; nodeId: string; detach?: boolean; /** The child's starting state (copied); default empty. */ state?: Record<string, unknown> }): Promise<string>;
   counters: {
     get(keys: string[]): Promise<Record<string, number>>;
     increment(key: string, by: number): Promise<number>;
@@ -280,8 +280,12 @@ export type NodeTypeSpec = {
   /** Event names the step listens for or raises (event catalog). */
   eventsUsed?: (config: Record<string, unknown>) => Array<{ name: string; kind: "wait" | "emit" }>;
   /**
-   * How the simulator asks for this step's outside effect in a driven run.
-   * `as`: a different kind when the config matches.
+   * What a simulation scripts for this step: the kind of answer its `results`
+   * are read as. tool / http / ai / classify / reply: what the outside call
+   * returns. event: the payload a wait resumes with. person: an ask's answer
+   * (an outcome, or { outcome, values }). `as`: a different kind when the
+   * config matches. A step with none has no outside answer; a simulation can
+   * still replace it (simulate.ts, StepVisitScript).
    */
   simulate?: { kind: string; as?: Array<{ kind: string; when: Record<string, unknown> }> };
   ui?: NodeUi;

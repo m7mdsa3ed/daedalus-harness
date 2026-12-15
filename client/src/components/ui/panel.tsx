@@ -34,8 +34,7 @@ import { useCoarsePointer } from "@/hooks/use-device"
 import { useReveal } from "@/hooks/use-reveal"
 import { SIZE_MOTION, SURFACE_MOTION, VIEW_MOTION } from "@/lib/surface-motion"
 import { cn } from "@/lib/utils"
-
-const ROOT = "root"
+import { VIEW_ROOT as ROOT, useViewStack, viewLayerMotion, type ViewStack } from "@/lib/view-stack"
 
 /* ── Keyboard: the pure half ──
    The panel's key handling is written as decisions over plain values so it can
@@ -116,25 +115,13 @@ export function typeaheadBuffer(current: string, key: string, lastAt: number, no
 
 /* ── State ── */
 
-type PanelRootState = {
+/* The view stack is `lib/view-stack.ts`'s, shared with the thread's step
+   groups; a panel adds where a right-click opened it and its close. */
+type PanelRootState = ViewStack & {
   /** Where a right-click opened it; the content anchors there. */
   point: { x: number; y: number } | null
   openAt: (x: number, y: number) => void
-  stack: string[]
-  top: string
-  depth: number
-  /** Which way the last move went; 0 until the first one since opening. */
-  motion: 0 | 1 | -1
-  push: (id: string) => void
-  back: () => void
-  /** Take `id` and every view above it off the stack. */
-  popTo: (id: string) => void
   close: () => void
-  inStack: (id: string) => boolean
-  titleOf: (id: string) => string
-  openerOf: (id: string) => HTMLElement | undefined
-  target: (id: string) => HTMLElement | undefined
-  layerRef: (id: string) => (el: HTMLDivElement | null) => void
 }
 
 const PanelContext = React.createContext<PanelRootState | null>(null)
@@ -180,84 +167,20 @@ export function Panel({
   )
 
   const [point, setPoint] = React.useState<{ x: number; y: number } | null>(null)
-  const [stack, setStack] = React.useState<string[]>([ROOT])
-  const [motion, setMotion] = React.useState<0 | 1 | -1>(0)
-  const [targets, setTargets] = React.useState<Record<string, HTMLElement>>({})
-  /* The row that opened each view: going back puts the caret on it, and its
-     label is the view's heading. */
-  const openers = React.useRef(new Map<string, HTMLElement>())
-  const titles = React.useRef(new Map<string, string>())
-  /* One stable ref callback per layer: a fresh one each render would detach
-     and reattach, and each of those is a state update. */
-  const layerRefs = React.useRef(new Map<string, (el: HTMLDivElement | null) => void>())
-
-  const push = React.useCallback((id: string) => {
-    const active = document.activeElement
-    if (active instanceof HTMLElement) {
-      openers.current.set(id, active)
-      const label = active.querySelector("[data-panel-label]")?.textContent ?? active.textContent ?? ""
-      titles.current.set(id, label.trim())
-    }
-    setMotion(1)
-    setStack((current) => (current.includes(id) ? current : [...current, id]))
-  }, [])
-  const back = React.useCallback(() => {
-    setMotion(-1)
-    setStack((current) => (current.length > 1 ? current.slice(0, -1) : current))
-  }, [])
-  const popTo = React.useCallback((id: string) => {
-    setStack((current) => {
-      const at = current.indexOf(id)
-      if (at <= 0) return current
-      setMotion(-1)
-      return current.slice(0, at)
-    })
-  }, [])
+  const views = useViewStack()
+  const { stack, back, reset } = views
   const close = React.useCallback(() => setOpen(false), [setOpen])
   const openAt = React.useCallback(
     (x: number, y: number) => {
       setPoint({ x, y })
       /* A second right-click elsewhere re-anchors an open panel at the root. */
-      setStack([ROOT])
-      setMotion(0)
+      reset()
       setOpen(true)
     },
-    [setOpen]
+    [reset, setOpen]
   )
 
-  const state = React.useMemo<PanelRootState>(
-    () => ({
-      point,
-      openAt,
-      stack,
-      top: stack[stack.length - 1],
-      depth: stack.length - 1,
-      motion,
-      push,
-      back,
-      popTo,
-      close,
-      inStack: (id) => stack.includes(id),
-      titleOf: (id) => titles.current.get(id) ?? "",
-      openerOf: (id) => openers.current.get(id),
-      target: (id) => targets[id],
-      layerRef: (id) => {
-        let ref = layerRefs.current.get(id)
-        if (!ref) {
-          ref = (el) =>
-            setTargets((current) => {
-              if (el) return current[id] === el ? current : { ...current, [id]: el }
-              if (!(id in current)) return current
-              const { [id]: _gone, ...rest } = current
-              return rest
-            })
-          layerRefs.current.set(id, ref)
-        }
-        return ref
-      },
-    }),
-    [point, openAt, stack, motion, push, back, popTo, close, targets]
-  )
+  const state = React.useMemo<PanelRootState>(() => ({ ...views, point, openAt, close }), [views, point, openAt, close])
 
   return (
     <PanelContext.Provider value={state}>
@@ -278,10 +201,7 @@ export function Panel({
           /* After the exit animation, so the root does not flash in as it fades. */
           if (!next) {
             setPoint(null)
-            setStack([ROOT])
-            setMotion(0)
-            openers.current.clear()
-            titles.current.clear()
+            reset()
           }
           onOpenChangeComplete?.(next)
         }}
@@ -607,7 +527,7 @@ const FOCUSABLE = '[data-panel-row]:not(:disabled):not([data-disabled]):not([tab
  * the content is clipped only while it moves — at rest a focus ring may reach
  * into the padding.
  */
-function AutoHeight({ children }: { children: React.ReactNode }) {
+export function AutoHeight({ children }: { children: React.ReactNode }) {
   const inner = React.useRef<HTMLDivElement>(null)
   const [size, setSize] = React.useState<{ height: number; animate: boolean } | null>(null)
   const [moving, setMoving] = React.useState(false)
@@ -644,14 +564,7 @@ function AutoHeight({ children }: { children: React.ReactNode }) {
   )
 }
 
-const layerMotion = (state: PanelRootState, id: string) =>
-  cn(
-    id === state.top &&
-      state.motion !== 0 &&
-      VIEW_MOTION,
-    id === state.top && state.motion === 1 && "slide-in-from-end-4",
-    id === state.top && state.motion === -1 && "slide-in-from-start-4"
-  )
+const layerMotion = viewLayerMotion
 
 export function PanelContent({
   className,

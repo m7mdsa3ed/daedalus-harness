@@ -1064,9 +1064,20 @@ export class WorkflowEngine {
     this.heldNotices.push({ sessionId: row.parentSessionId, text });
   }
 
-  /** Send one prompt to a thread, reviving its process first if it has no live one. A
-      prompt that lands mid-turn is queued behind it (see SessionManager.prompt). Never
-      throws: the notice is fire-and-forget. */
+  /** Send one prompt to a thread, reviving its process first if it has no live one. Never
+      throws: the notice is fire-and-forget.
+   *
+   * A turn that is RUNNING takes the notice as a steer, at its next step boundary —
+   * the caller is still working, and the news it asked for is the reason the run was
+   * started. Queued instead, the notice waited for the whole turn to end, so a run
+   * finishing during a long step reported to nobody until that step and everything
+   * after it was done. A HELD turn is the exception and queues as it always did: the
+   * turn is stopped waiting for a person, and a notice that walked in front of that
+   * answer would be answered by it.
+   *
+   * `steerDelayMs: 0` skips the composer's undo window deliberately — nobody typed
+   * this and there is nothing to take back, so it must not appear as an editable row
+   * in the queue. */
   private async deliver(sessionId: string, text: string): Promise<void> {
     try {
       const session = this.manager.get(sessionId);
@@ -1081,7 +1092,8 @@ export class WorkflowEngine {
       if (!live?.bridge || live.exited) throw new Error("the thread could not be revived");
       // A live bridge may still be booting; `ready` is the handshake's own promise.
       await live.bridge.ready;
-      await this.manager.prompt(sessionId, text);
+      const steer = live.bridge.promptActive && !live.bridge.paused;
+      await this.manager.prompt(sessionId, text, undefined, steer ? { steer: true, steerDelayMs: 0 } : {});
     } catch (error) {
       console.error(`[workflows] failed to deliver to ${sessionId}`, error);
     }

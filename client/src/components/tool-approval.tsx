@@ -43,11 +43,21 @@ import {
   AgentRequestHeader,
   AgentRequestWell,
 } from "./agent-request"
-import { CHIP, DISCLOSURE, FileBadge, JSON_INPUT_PREVIEW, JsonView, LABEL, PlanFullscreen } from "./tool-parts"
+import {
+  CHIP,
+  DISCLOSURE,
+  FileBadge,
+  JSON_INPUT_PREVIEW,
+  JsonView,
+  LABEL,
+  PlanFullscreen,
+  ShellPane,
+} from "./tool-parts"
 import { Prose } from "@/components/prose"
 import { KIND_ICONS, KIND_LABELS, ToolCallContent } from "@/components/tool-parts"
 import type { PendingPermission, ToolItem } from "@/lib/store"
 import { isTypingTarget } from "@/lib/shortcuts"
+import { formatDuration } from "@/lib/tokens"
 import {
   extractMcpCall,
   extractPlanProposalFromPermission,
@@ -90,6 +100,91 @@ function CodeBlock({ value }: { value: string }) {
     <pre className="max-h-56 overflow-auto font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-foreground">
       {value}
     </pre>
+  )
+}
+
+/** The shell command a call's arguments carry, when they carry one. */
+function commandOf(rawInput: unknown): string | null {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return null
+  const command = (rawInput as Record<string, unknown>).command
+  return typeof command === "string" && command.trim() ? command : null
+}
+
+/* Keys the command card already says elsewhere: the command is the pane, and
+   the description is the heading (Details repeats it when it is not). */
+const SAID_ELSEWHERE = new Set(["command", "description"])
+const MS_KEY = /(?:_ms|Ms)$/
+
+/**
+ * The rest of a command's arguments as short facts: `timeout_ms: 10000` reads
+ * "timeout 10s", a `true` flag reads as its own name, a `false` one is not
+ * said. Read off the shape of the key, never a list of one tool's fields, so
+ * any runtime's shell call gets the same row.
+ */
+function argumentFacts(input: Record<string, unknown>): { label: string; value?: string }[] {
+  return Object.entries(input).flatMap(([key, value]) => {
+    if (SAID_ELSEWHERE.has(key) || value === null || value === undefined || value === false) return []
+    const label = key
+      .replace(MS_KEY, "")
+      .replace(/([a-z])([A-Z])/g, "$1 $2")
+      .replace(/[_-]+/g, " ")
+      .toLowerCase()
+    if (value === true) return [{ label }]
+    if (typeof value === "number" && MS_KEY.test(key)) {
+      return [{ label, value: value <= 0 ? "0s" : formatDuration(value) }]
+    }
+    if (typeof value === "string" || typeof value === "number") return [{ label, value: String(value) }]
+    return [{ label, value: JSON.stringify(value) }]
+  })
+}
+
+/**
+ * What a call with no content of its own is asking to do. A shell command is
+ * drawn as the command it is — the `$` pane every shell run in the app uses,
+ * with its other arguments as chips under it — rather than as an escaped
+ * string inside a JSON tree. Anything else is JSON in every spelling, and the
+ * tree reads it as the shape it is.
+ */
+function CallArguments({ input, text }: { input: unknown; text: string }) {
+  const command = commandOf(input)
+  if (!command) return <JsonView value={input} text={text} preview={JSON_INPUT_PREVIEW} />
+  const facts = argumentFacts(input as Record<string, unknown>)
+  return (
+    <div className="space-y-2">
+      <ShellPane command={command} output="" />
+      {facts.length > 0 && (
+        <ul className="flex flex-wrap gap-1" aria-label="Arguments">
+          {facts.map((fact) => (
+            <li
+              key={fact.label}
+              title={fact.value ? `${fact.label}: ${fact.value}` : fact.label}
+              className={cn(CHIP, "max-w-full px-1.5 text-muted-foreground")}
+            >
+              <span className="shrink-0">{fact.label}</span>
+              {fact.value && <span className="min-w-0 truncate text-foreground">{fact.value}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+/** The files and lines a call acts on, as chips under its evidence. */
+function LocationChips({ locations }: { locations: acp.ToolCallLocation[] }) {
+  return (
+    <ul className="flex flex-wrap gap-1">
+      {locations.map((location, index) => (
+        <li
+          key={`${location.path}-${index}`}
+          title={location.path}
+          className={cn(CHIP, "block max-w-full truncate text-muted-foreground")}
+        >
+          {location.path}
+          {location.line != null && <span className="pl-1 text-muted-foreground">:{location.line}</span>}
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -510,34 +605,12 @@ export function InlineApproval({
             <ToolCallContent content={content} />
           ) : (
             /* A card with no content of its own is showing a call's
-               *arguments*, and they are JSON in every spelling — the tree
-               reads them as the shape they are, with the band's own scroll
-               around it (`AgentRequestWell` clips, the tree scrolls). */
+               *arguments* (`CallArguments`: a command as a shell pane,
+               anything else as a JSON tree). */
             call.rawInput !== null &&
-            call.rawInput !== undefined && (
-              <JsonView
-                value={call.rawInput}
-                text={input ?? ""}
-                preview={JSON_INPUT_PREVIEW}
-              />
-            )
+            call.rawInput !== undefined && <CallArguments input={call.rawInput} text={input ?? ""} />
           )}
-          {locations.length > 0 && (
-            <ul className="flex flex-wrap gap-1">
-              {locations.map((location, index) => (
-                <li
-                  key={`${location.path}-${index}`}
-                  title={location.path}
-                  className={cn(CHIP, "block max-w-full truncate text-muted-foreground")}
-                >
-                  {location.path}
-                  {location.line != null && (
-                    <span className="pl-1 text-muted-foreground">:{location.line}</span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
+          {locations.length > 0 && <LocationChips locations={locations} />}
         </div>
 
         <EvidenceFold open={open} onOpenChange={setOpen} label="Details">
@@ -557,7 +630,9 @@ export function InlineApproval({
               </AgentRequestWell>
             </section>
           )}
-          {content.length > 0 && input && (
+          {/* The verbatim arguments, wherever the evidence above is not
+              already the JSON tree of them. */}
+          {(content.length > 0 || commandOf(call.rawInput) !== null) && input && (
             <section className="space-y-1">
               <h3 className={LABEL}>Raw input</h3>
               <AgentRequestWell>
@@ -578,8 +653,13 @@ export function InlineApproval({
    identical frames, every one with its own four-button bar, the thing being
    approved pushed a screen apart from its neighbours. They are one decision —
    "the agent wants to do these N things" — so they are one card: a row per
-   call with the act and a clamped preview of what it runs, an Allow and a
-   Reject on the row, and the whole batch answered from the foot.
+   call with the act and its evidence, an Allow and a Reject on the row, and
+   the whole batch answered from the foot.
+
+   A row arrives open, showing what the single card shows (the content, or
+   the command's pane and its argument chips, and the locations), because
+   grouping is about the frame and the answers, not about hiding what is
+   being approved. Its chevron folds it down to a two-line preview once read.
 
    The hotkeys still answer the oldest request (`useThreadKeys`), so the row
    that is next carries the digits; the rest wait their turn. A plan is a
@@ -610,11 +690,12 @@ function PermissionRow({
   askedBy?: React.ReactNode
 }) {
   const { request, resolve } = permission
-  const [open, setOpen] = React.useState(false)
+  const [open, setOpen] = React.useState(true)
   const call = permissionToolCall(request.toolCall, item)
   const { KindIcon, heading, caption, h } = readRequest(call)
   const preview = call.content?.length ? null : toolPrimaryText({ rawInput: call.rawInput })
   const content = call.content ?? []
+  const locations = call.locations ?? []
   const allowId = firstOfKind(request.options, "allow")
   const rejectId = firstOfKind(request.options, "reject")
   const allow = request.options.find((o) => o.optionId === allowId)
@@ -664,13 +745,10 @@ function PermissionRow({
             ) : (
               call.rawInput !== null &&
               call.rawInput !== undefined && (
-                <JsonView
-                  value={call.rawInput}
-                  text={prettyJson(call.rawInput) ?? ""}
-                  preview={JSON_INPUT_PREVIEW}
-                />
+                <CallArguments input={call.rawInput} text={prettyJson(call.rawInput) ?? ""} />
               )
             )}
+            {locations.length > 0 && <LocationChips locations={locations} />}
           </div>
         </CollapsibleContent>
       </Collapsible>

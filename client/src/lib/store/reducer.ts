@@ -1,6 +1,7 @@
 import type * as acp from "@daedalus/acp"
 import type {
   AttachmentRef,
+  BackgroundShell,
   CallsVia,
   ConfigNoticeChange,
   GoalAction,
@@ -25,7 +26,7 @@ import { mintItemId } from "./items"
 import type { ErrorItem, PendingElicitation, PendingPermission, TextItem, ThreadItem } from "./items"
 import { emptyThread } from "./thread"
 import type { ServerStatus, State, ThreadState } from "./thread"
-import { applyMetaUpdate, settleTools } from "./session-update"
+import { applyMetaUpdate, beginBatch, settleTools } from "./session-update"
 import { addTps } from "@daedalus/tps"
 import { addUsage, pushUserMessage } from "./messages"
 
@@ -137,6 +138,9 @@ export type Action =
       Absolute, from the `background` event and the `background` field of
       `caught_up`. */
   | { type: "background"; id: string; active: boolean }
+  /** The agent's background shell commands, with their newest output.
+      Absolute, from the `shells` event and the `shells` field of `caught_up`. */
+  | { type: "shells"; id: string; shells: BackgroundShell[] }
   /** The session's goal, or none (`goal: null`). Absolute, from the `goal`
       event and the `goal` field of `caught_up`. */
   | { type: "goal"; id: string; goal: ThreadGoal | null }
@@ -257,6 +261,7 @@ export type Action =
       promptCapabilities?: acp.PromptCapabilities
       canPause?: boolean
       canCompact?: boolean
+      canRetryNow?: boolean
       callsVia?: CallsVia
       /** Not the hole above: absent means no goal controls. */
       goalActions?: GoalAction[]
@@ -360,8 +365,19 @@ function sumWindows(windows: Record<string, { ids: string[]; total: number }>): 
 
 export function reducer(state: State, action: Action): State {
   switch (action.type) {
-    case "batch":
-      return action.actions.reduce(reducer, state)
+    case "batch": {
+      /* One reduce, and the arrays it builds are nobody else's until it
+         returns: `beginBatch` is what lets the item appends inside it amend
+         their array instead of copying it per event (`session-update.ts`).
+         Closed in a `finally` so a throw mid-batch cannot leave a later
+         update mutating a committed transcript. */
+      const close = beginBatch()
+      try {
+        return action.actions.reduce(reducer, state)
+      } finally {
+        close()
+      }
+    }
     case "session-page": {
       /* The list is a window now (the sidebar pages it), so a page either
          extends it or — on a `reset` — replaces the window the server just
@@ -852,6 +868,7 @@ export function reducer(state: State, action: Action): State {
           action.promptCapabilities ?? thread(state, action.id).promptCapabilities,
         canPause: action.canPause ?? thread(state, action.id).canPause,
         canCompact: action.canCompact ?? thread(state, action.id).canCompact,
+        canRetryNow: action.canRetryNow ?? thread(state, action.id).canRetryNow,
         callsVia: action.callsVia ?? thread(state, action.id).callsVia,
         goalActions: action.goalActions ?? [],
       })
@@ -870,6 +887,14 @@ export function reducer(state: State, action: Action): State {
       /* No-op when unchanged: the event is only sent on a transition, but a
          `caught_up` says it every attach. */
       return t.background === action.active ? state : withThread(state, action.id, { background: action.active })
+    }
+    case "shells": {
+      const t = thread(state, action.id)
+      /* No-op when there were none and still are: `caught_up` says it on
+         every attach. */
+      return t.shells.length === 0 && action.shells.length === 0
+        ? state
+        : withThread(state, action.id, { shells: action.shells })
     }
     case "goal": {
       const t = thread(state, action.id)

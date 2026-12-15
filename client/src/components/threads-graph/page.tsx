@@ -198,16 +198,23 @@ export function ThreadsGraphPage({ actions, loading }: { actions: Actions; loadi
       ) : null}
 
       <CanvasTopBar className="top-[var(--app-header-h)] flex-wrap @panel-sm:flex-nowrap">
-        <CanvasIsland className="max-w-full pe-3 @panel-sm:max-w-[min(24rem,40%)]">
-          <span className="grid size-8 shrink-0 place-items-center text-muted-foreground" aria-hidden>
-            <NetworkIcon className="size-4" />
-          </span>
-          <div className="min-w-0">
-            <h1 className="truncate text-sm font-semibold tracking-tight">Thread graph</h1>
-            <p className="hidden truncate font-mono text-[10.5px] leading-tight text-muted-foreground @panel-sm:block">
-              {graph.nodes.length} nodes · {counts.active} active · {counts.needsYou} need you
-            </p>
-          </div>
+        {/* One line at the island's own height, as the signals builder's title
+            is: a second line of caption inside a 32px pill was squeezed against
+            both edges. The counts sit beside the name as quiet figures, and
+            "need you" takes the warning ink only when something does. */}
+        <CanvasIsland className="max-w-full gap-1.5 ps-2 pe-2.5 @panel-sm:max-w-[min(28rem,45%)]">
+          <NetworkIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          <h1 className="shrink-0 text-[13px] font-semibold tracking-tight">Thread graph</h1>
+          <CanvasIslandSeparator className="hidden @panel-sm:block" />
+          <p className="hidden min-w-0 truncate text-xs text-muted-foreground tabular-nums @panel-sm:block">
+            {graph.nodes.length} {graph.nodes.length === 1 ? "node" : "nodes"}
+            <span aria-hidden> · </span>
+            {counts.active} active
+            <span aria-hidden> · </span>
+            <span className={counts.needsYou > 0 ? "font-medium text-warning" : undefined}>
+              {counts.needsYou} {counts.needsYou === 1 ? "needs" : "need"} you
+            </span>
+          </p>
         </CanvasIsland>
 
         <div role="toolbar" aria-label="Thread graph filters" className="pointer-events-none flex min-w-0 flex-wrap items-start justify-end gap-2 @panel-sm:ms-auto">

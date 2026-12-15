@@ -1,6 +1,9 @@
 import { and, eq, getTableColumns, inArray, isNull, ne, sql, type SQL } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { managedSkillDir, renderSkillMd } from "./library.js";
 import { commandFromPrompt } from "./legacy-prompts.js";
 import {
   agentOptions as agentOptionsTable,
@@ -224,6 +227,11 @@ const McpServerRow = z.object({
   builtin: z.enum(["web-search", "knowledge", "workflow", "agents", "harness", "browser"]).nullish(),
   /** Absent in a bundle written before OAuth existed, which read as "none". */
   auth: z.enum(["none", "oauth"]).default("none"),
+  /** A pre-registered OAuth client (see mcp_servers.oauth_client_*). The id
+      is configuration and travels; the secret follows the profile-key rule:
+      blanked under secrets=0, and a blank on import keeps the stored one. */
+  oauthClientId: optStr,
+  oauthClientSecret: optStr,
   url: optStr,
   headers: nameValues.nullish(),
   command: optStr,
@@ -255,7 +263,19 @@ const McpOauthRow = z.object({
   updatedAt: int,
 });
 
-const SkillRow = z.object({ id: str.min(1), name: str, path: str });
+/* A skill is either a directory the user owns (`external`, and every row a
+   bundle written before managed skills carries) or text this install authored
+   (`managed`, where `path` is null and the body travels in the bundle — a
+   backup that dropped it would restore a skill with nothing in it). */
+const SkillRow = z.object({
+  id: str.min(1),
+  name: str,
+  description: str.default(""),
+  source: z.enum(["external", "managed"]).default("external"),
+  path: str.nullish(),
+  content: str.nullish(),
+  files: z.array(z.object({ path: str, content: str })).nullish(),
+});
 
 const CommandRow = z.object({
   id: str.min(1),
@@ -725,6 +745,8 @@ const SignalSimulationRow = z.object({
   description: str.default(""),
   input: z.unknown().optional(),
   overrides: z.record(str, z.unknown()).default({}),
+  /** Absent in a bundle from before scenarios carried their run setup. */
+  setup: z.record(str, z.unknown()).nullish(),
   createdAt: int,
   updatedAt: int,
 });
@@ -1097,7 +1119,7 @@ export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
     }),
     mcpServers: opts.includeSecrets
       ? mcpServers
-      : mcpServers.map((s) => ({ ...s, headers: blankValues(s.headers), env: blankValues(s.env) })),
+      : mcpServers.map((s) => ({ ...s, headers: blankValues(s.headers), env: blankValues(s.env), oauthClientSecret: "" })),
     /* The tokens are the second kind of credential in the library and are
        blanked with the first. What is left — the registration and the
        discovered metadata — is configuration, and a connection stripped of its
@@ -1476,6 +1498,8 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
           args: s.args ?? null,
           headers: keepPairs(s.headers, was?.headers),
           env: keepPairs(s.env, was?.env),
+          /* A blank secret keeps the install's own — the profile-key rule. */
+          oauthClientSecret: s.oauthClientSecret || was?.oauthClientSecret || null,
         }];
       }),
     );
@@ -1509,8 +1533,33 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
     );
     summary.mcpOauth = oauth.length;
 
-    upsertChunked(tx, skillsTable, "id", bundle.skills);
-    summary.skills = bundle.skills.length;
+    /* A managed skill's files are the row's, so the bundle carries them and the
+       restore writes the directory the row names — the copy under `data/skills`
+       is derived state, and a restored install that skipped it would have a
+       skill whose editor shows text and whose spawn writes nothing. */
+    const skillRows = bundle.skills.map((s) => ({
+      ...s,
+      path: s.source === "external" ? (s.path ?? "") : null,
+      content: s.source === "managed" ? (s.content ?? null) : null,
+      files: s.source === "managed" ? (s.files ?? []) : null,
+    }));
+    upsertChunked(tx, skillsTable, "id", skillRows);
+    summary.skills = skillRows.length;
+    for (const row of skillRows) {
+      if (row.source !== "managed" || !row.content) continue;
+      const dir = managedSkillDir(row.id);
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, "SKILL.md"),
+        renderSkillMd({ name: row.name, description: row.description, content: row.content }),
+      );
+      for (const file of row.files ?? []) {
+        const target = join(dir, file.path);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, file.content);
+      }
+    }
     /* A legacy saved prompt arrives as a command; a name another command holds
        (here or in the bundle) is suffixed, not refused. */
     const legacy = bundle.prompts ?? [];
@@ -1800,7 +1849,7 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
     for (let i = 0; i < ownSignals.length; i += CHUNK) {
       await tx.delete(signalSimulationsTable).where(inArray(signalSimulationsTable.signalId, ownSignals.slice(i, i + CHUNK)));
     }
-    const simulations = bundle.signalSimulations.filter((s) => signalIds.has(s.signalId)).map((s) => ({ ...s, input: s.input ?? null }));
+    const simulations = bundle.signalSimulations.filter((s) => signalIds.has(s.signalId)).map((s) => ({ ...s, input: s.input ?? null, setup: s.setup ?? null }));
     summary.orphaned += bundle.signalSimulations.length - simulations.length;
     await insertChunked(tx, signalSimulationsTable, simulations);
     summary.signalSimulations = simulations.length;

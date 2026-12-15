@@ -74,6 +74,8 @@ const DOCS: Record<string, Omit<FunctionDoc, "name">> = {
   latest: { group: "time", signature: "latest(a, b, ...)", description: "Latest valid time (lists flattened), as ISO." },
   // local time
   tzFor: { group: "local time", signature: "tzFor(tz?)", description: "The zone given when it is a valid IANA name, else SIGNAL_DEFAULT_TZ (the server zone)." },
+  tzOfCountry: { group: "local time", signature: "tzOfCountry(country)", description: "The zone of a country said as a code (\"EG\") or a name in English or Arabic; null when unknown. Several zones: the most populous one." },
+  tzOfPhone: { group: "local time", signature: "tzOfPhone(phone)", description: "The zone of an international number's country code (+20..., 0020...); null for a local number. Use coalesce(tzOfCountry(c), tzOfPhone(p)) and wrap it in tzFor for a default." },
   localDate: { group: "local time", signature: "localDate(time, tz)", description: "Local calendar day \"YYYY-MM-DD\" in tz." },
   localTime: { group: "local time", signature: "localTime(time, tz)", description: "Local clock time \"HH:MM\" in tz." },
   localHour: { group: "local time", signature: "localHour(time, tz)", description: "Local hour 0-23 in tz." },

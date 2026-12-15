@@ -1,6 +1,6 @@
 import { WebSocket } from "ws";
 import type * as acp from "./acp.js";
-import type { CancelReply, GoalAction, PromptReply, StagedConfig, ThreadCommand, ThreadEvent, ThreadGoal, ThreadHold, ThreadRetry, TpsStats, WireError } from "./protocol.js";
+import type { BackgroundShell, CancelReply, GoalAction, PromptReply, StagedConfig, ThreadCommand, ThreadEvent, ThreadGoal, ThreadHold, ThreadRetry, TpsStats, WireError } from "./protocol.js";
 import { toWireError } from "./acp-bridge.js";
 import { queueItems } from "./session-queue.js";
 import type { SessionJournal } from "./session-journal.js";
@@ -72,8 +72,15 @@ function goalFields(session: Session): { goal?: ThreadGoal; goalActions?: GoalAc
     steps are their own threads and report onto this one with its process gone,
     so reading this off the bridge alone said "nothing going" for exactly the
     thread whose run was busiest. */
-function backgroundFields(session: Session, host: SocketHost): { background?: true } {
-  return session.bridge?.background || host.runsLive(session.id) ? { background: true } : {};
+function backgroundFields(session: Session, host: SocketHost): { background?: true; shells?: BackgroundShell[] } {
+  /* And what the agent's own background shell jobs are, with their newest
+     output: the bridge's live list, so a peer attaching mid-run sees the test
+     suite it is waiting on, not only that something runs. */
+  const shells = session.bridge?.backgroundShells ?? [];
+  return {
+    ...(session.bridge?.background || host.runsLive(session.id) ? { background: true as const } : {}),
+    ...(shells.length > 0 ? { shells: [...shells] } : {}),
+  };
 }
 
 /**
@@ -564,6 +571,9 @@ export class SessionSocket {
         return;
       case "compact":
         this.run(session, peer, command.id, () => bridge.compact());
+        return;
+      case "retry_now":
+        this.run(session, peer, command.id, () => bridge.retryNow());
         return;
       case "set_mode":
         this.run(session, peer, command.id, () => bridge.setMode(command.modeId, peer));

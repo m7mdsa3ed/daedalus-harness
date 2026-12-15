@@ -24,7 +24,7 @@ import {
 import type { Actions } from "@/lib/actions"
 import { KEYBOARD_CENTER_FLOW, KEYBOARD_LIFT, KEYBOARD_LIFT_FOCUSED } from "@/lib/keyboard-inset"
 import { holdOf } from "@/lib/thread/hold"
-import { glide, HEIGHT_ANIMATION_ID, takeoff, useRegroupTravel } from "@/lib/morph"
+import { glide, glidesOwnRows, arrivesIn, HEIGHT_ANIMATION_ID, useGrowGlide, useRegroupTravel } from "@/lib/morph"
 import { isOpening } from "@/lib/thread/phase"
 import { currentThreadId, navigateTo, threadPath } from "@/lib/router"
 import { openInNewTab } from "@/lib/workspace/open-threads"
@@ -37,7 +37,8 @@ import type { AskLaunch } from "@/components/suggestion-ask"
 import { DEFAULT_SUGGEST_KINDS, type SuggestGroup } from "@/lib/suggestions"
 import { HOME_PROJECT_ID } from "@/lib/workspace/panels"
 import { Link, useLocation } from "react-router"
-import { useLayoutOptions, LayoutOptionsContext } from "@/lib/layout-options"
+import { thoughtsGroup, useLayoutOptions, LayoutOptionsContext } from "@/lib/layout-options"
+import { useArrivalQueue } from "@/hooks/use-arrival-queue"
 import { useFollowStream } from "@/hooks/use-follow-stream"
 import { cn, stagger } from "@/lib/utils"
 import { burstMs } from "@/lib/tool-batches"
@@ -50,7 +51,7 @@ import { InlineApproval, InlinePermissionGroup, isPlanPermission } from "@/compo
 import { InlineHeldTurn } from "@/components/held-turn"
 import { ThreadStatus } from "@/components/thread-view/thread-status"
 import { PendingSettings } from "@/components/thread-view/pending-settings"
-import { useThreadStatus } from "@/lib/thread/status"
+import { useThreadStatusLine } from "@/lib/thread/status"
 import { RowView, RunDock } from "@/components/thread-items/rows"
 import { RunDockContext } from "@/components/workflow-run"
 import type { TurnSources } from "@/lib/sources"
@@ -77,7 +78,6 @@ import {
   InspectorContext,
   ThreadJumpContext,
   inspectorPrefs,
-  readingMark,
   setInspectorPref,
   type InspectorTab,
 } from "@/lib/inspector"
@@ -184,23 +184,56 @@ type RowHandlers = {
   dismiss: () => void
 }
 
+/** The transcript's newest row and every item at its foot are laid out
+    whatever the scroll position. `MessageScrollerItem` skips an off-screen
+    item (`content-visibility: auto`) and stands it as a 10rem placeholder until
+    it has been rendered once - and an item mounting at the tail is off screen
+    for the frame before the follow scroll reaches it. So every arrival was
+    drawn 160px tall and collapsed to its real height a frame later: a sent
+    message's row and its "Sending" line together dropped ~200px under the
+    flight landing on them, and each new call at the tail snapped the same way.
+    Only these few items opt out; history keeps skipping layout. */
+const AT_TAIL = "[content-visibility:visible]"
+
 /** A row's entrance, decided once, when it mounts. Toggling the class on a
     mounted row would start the animation there and then, so a thread that
     finished replaying would rise in whole a second time. */
 export function Entrance({
   animate,
   place,
+  step = false,
+  fade = false,
+  live = false,
   children,
 }: {
   animate: boolean
+  /** Fade in where it stands rather than rising: for a row something lands
+      on (a morph's ghost), which must not move under it. */
+  fade?: boolean
+  /** Arrive as a step, taking the newest-row wash (`harness-row-arrive`). For
+      work rows only: a user message lands through its own morph, and the
+      answer grows as it streams. */
+  step?: boolean
+  /** This row is still being written, so its own height can change while it
+      stands — a call's title filling in, a result landing under it, an answer
+      still streaming. Glided by `useGrowGlide`; a settled row takes its height
+      as it is. */
+  live?: boolean
   /** The item this row IS, when it is one item and not a group of them: where
       the regroup travel finds it (`useRegroupTravel`, lib/morph.ts). */
   place?: string
   children: React.ReactNode
 }) {
   const [on] = React.useState(animate)
+  const ref = React.useRef<HTMLDivElement>(null)
+  useGrowGlide(ref, live)
   return (
-    <div data-place={place} className={on ? "harness-item-in" : undefined} style={on ? stagger(0) : undefined}>
+    <div
+      ref={ref}
+      data-place={place}
+      className={on ? (fade ? "harness-fade-in" : cn("harness-item-in", step && "harness-row-arrive")) : undefined}
+      style={on ? stagger(0) : undefined}
+    >
       {children}
     </div>
   )
@@ -307,7 +340,7 @@ export function ThreadView({
      trashed or archive-only thread. It is the card at the head of the tail, and
      it *suppresses* the wait below — `reconnecting` is the one phase both would
      speak to, and saying it twice on one screen is the bug this gate closes. */
-  const status = useThreadStatus(sessionId, waitShown)
+  const status = useThreadStatusLine(sessionId, waitShown)
   /* An interrupt is resumable only while it is the last thing that happened:
      the turn is over, the agent is still there, and nothing has been said
      since. Anything older is history, and history does not get a button. */
@@ -371,6 +404,11 @@ export function ThreadView({
       ),
     [thread.items, options.showShellCommands, options.showConfigNotices]
   )
+  /* Calls that land together in a live turn are let in a beat apart, so each
+     row gets its own entrance (`lib/arrival-queue.ts`); history, calm and
+     reduced motion get them all at once. Queued here, on the flat items, so a
+     call joining a group regroups as it is let in. */
+  const arrived = useArrivalQueue(visible, thread.turnActive, options.calmMotion, sessionId)
   /* Nesting folds a subagent's work under its step; grouping folds a *run*
      of steps into one row; `answersOnly` folds the work between the answers
      into one expandable line. All are computed here, not in the reducer: they
@@ -389,25 +427,29 @@ export function ThreadView({
       (prevRows.current = shareRows(
         prevRows.current,
         buildRows(
-          visible,
+          arrived,
           options.groupTools,
           working,
           options.groupShellCommands,
           !options.expandEdits,
           options.answersOnly,
           options.parallelGroups ? burstMs(options.batchBurst) : undefined,
-          options.groupNotes
+          options.groupNotes,
+          thoughtsGroup(options),
+          options.groupSimilar
         )
       )),
     [
       options.answersOnly,
+      options.groupSimilar,
       options.batchBurst,
       options.expandEdits,
       options.groupNotes,
+      options.thoughtStep,
       options.groupTools,
       options.groupShellCommands,
       options.parallelGroups,
-      visible,
+      arrived,
       working,
     ]
   )
@@ -547,8 +589,11 @@ export function ThreadView({
      (`streamingRowIds`): either may be about to join it, and a group that
      folded shut for the length of one sentence rewrote the transcript twice. */
   const streamingRows = React.useMemo(
-    () => (thread.turnActive ? streamingRowIds(rows, last?.id, options.groupNotes) : EMPTY_ROWS),
-    [rows, last?.id, thread.turnActive, options.groupNotes]
+    () =>
+      thread.turnActive
+        ? streamingRowIds(rows, last?.id, options.groupNotes, thoughtsGroup(options))
+        : EMPTY_ROWS,
+    [rows, last?.id, thread.turnActive, options.groupNotes, options.thoughtStep]
   )
   /* A row that changes wrappers while the turn is written — a note joining the
      group above it, a lone call becoming a run's first step — travels to where
@@ -559,7 +604,20 @@ export function ThreadView({
     () => (thread.turnActive ? `${tailShape(rows)}/${[...streamingRows].join(",")}` : ""),
     [rows, streamingRows, thread.turnActive]
   )
-  useRegroupTravel(follow.viewport, travelShape)
+  /* The options that decide what is grouped: changing one carries the rows on
+     screen into (or out of) their groups instead of re-laying them out in a cut. */
+  const groupingLayout = [
+    options.groupTools,
+    options.groupShellCommands,
+    options.expandEdits,
+    options.answersOnly,
+    options.parallelGroups,
+    options.batchBurst,
+    options.groupNotes,
+    options.thoughtStep,
+    options.groupSimilar,
+  ].join("/")
+  useRegroupTravel(follow.viewport, travelShape, groupingLayout)
   /* A turn the agent's process ended under is resumable the same way: its row
      is the last thing that happened, and sending "Continue." revives the agent
      first (`ready`). Unlike an interrupt it stays offered beside a `failed`
@@ -853,9 +911,6 @@ export function ThreadView({
   const sheet = !docked && !wide && sheetOpen && !!meta
   const openInspector = React.useCallback(
     (tab?: InspectorTab) => {
-      /* The reading it was asked from becomes the panel (lib/morph.ts): taken
-         off here, landed by the inspector when it mounts. */
-      if (tab) takeoff(`ind-${tab}`, readingMark(rootRef.current, tab))
       if (tab) setInspectorPref("tab", tab)
       if (wide) setInspectorPref("open", true)
       else setSheetOpen(true)
@@ -958,7 +1013,7 @@ export function ThreadView({
        for minmax(auto,1fr), whose auto minimum lets a long transcript push the
        row taller than the thread and scroll the whole pane. */
     <OpenuiActionsContext.Provider value={openuiActions}>
-    <MessageScrollerProvider autoScroll={options.autoScroll}>
+    <MessageScrollerProvider>
     {/* The Provider sits at the grid root rather than around the transcript:
         the turn rail needs the scroller's `scrollToMessage`/`currentAnchorId`
         as much as the transcript does. The provider renders no DOM of its own
@@ -1003,13 +1058,14 @@ export function ThreadView({
           />
         </>
       )}
-      {/* `autoScroll` defaults to FALSE — without it the transcript never follows
-           the stream. Every direct child of Content must be an Item with a
-           `messageId`: the visibility/preservation scanner skips elements without
-           one, so unkeyed items are invisible to the scroller.
-           The primitive's own follow is kept (it is what hides the
-           scroll-to-bottom button while following) but it is not trusted on its
-           own — `useFollowStream` owns the pin. See hooks/use-follow-stream. */}
+      {/* Following the stream is entirely `useFollowStream`'s: the primitive's
+           `autoScroll` is deliberately off here because its own follow mode
+           re-engages on any non-bottom scroll and calls `scrollToEnd` on every
+           streamed token — the two pins fought and the transcript snapped back
+           down while the reader scrolled up. See hooks/use-follow-stream.
+           Every direct child of Content must be an Item with a `messageId`: the
+           visibility/preservation scanner skips elements without one, so unkeyed
+           items are invisible to the scroller. */}
         {/* Two fingers, anywhere in the transcript: a long thread has no top to
             pull from. One finger at the top is still the shell's refresh. */}
         <PullToRefresh
@@ -1123,7 +1179,11 @@ export function ThreadView({
                     vertically: a group frame fills its row's full height, so
                     its outset ring (and a focus ring) was cut off top and
                     bottom. Net zero, so the transcript's spacing is unchanged. */
-                <MessageScrollerItem key={row.id} messageId={row.id} className="-mx-2 -my-1 px-2 py-1">
+                <MessageScrollerItem
+                  key={row.id}
+                  messageId={row.id}
+                  className={cn("-mx-2 -my-1 px-2 py-1", i === rows.length - 1 && AT_TAIL)}
+                >
                   {/* Everything the row draws sits in one box that can go
                       dormant once the row is settled history — see dormant.tsx.
                       The item itself stays, in flow, at its height. */}
@@ -1148,7 +1208,16 @@ export function ThreadView({
                       one mount. Both used to land as a single block. */}
                   <Entrance
                     animate={animateEntrance && i >= freshFrom}
+                    /* The user's message is landed by the composer's flight
+                       (`SentBubble`): a wrapper that also rose would move the
+                       target under the ghost landing on it. */
+                    fade={row.kind === "user"}
                     place={row.kind === "tool" || row.kind === "thought" || row.kind === "agent" ? row.id : undefined}
+                    step={arrivesIn(row.kind)}
+                    /* The last row of a live turn is the one still being
+                       written: a call's title filling in, a result landing
+                       under it, the answer still streaming. */
+                    live={thread.turnActive && i === rows.length - 1 && !glidesOwnRows(row.kind)}
                   >
                     <RowView
                       row={row}
@@ -1203,24 +1272,26 @@ export function ThreadView({
                   next thing happens: a replay arrives oldest-first and the
                   scroller is pinned to the bottom. The failure-held card, the
                   approvals and the queue below keep their own rows. */}
-              {/* `-ms-3 ps-3` on the status item: `.harness-status` hangs its
-                  tinted panel 10px past its box, and the item's paint
-                  containment would clip it. No `mt-auto`: the line is the
+              {/* No `mt-auto`: the line is the
                   newest of the thread's events and follows them, rather than
                   resting on the composer with blank paper above it. */}
               {status && (
-                <MessageScrollerItem messageId="status" className="-mx-3 px-3">
+                <MessageScrollerItem messageId="status" className={AT_TAIL}>
                   <div
                     className={status.tone === "progress" && status.opening ? undefined : "harness-item-in"}
                     style={stagger(0)}
                   >
-                    <div className="py-1">
+                    {/* `py-0.5`, a step row's own rhythm: the line is drawn as one
+                        of the transcript's lines now, so its neighbours in the
+                        column are what set its distance, not a card's margin. */}
+                    <div className="py-0.5">
                       <ThreadStatus
                         status={status}
                         sessionId={sessionId}
                         actions={actions}
                         onAction={onStatusAction}
                         canRetryAsPaths={failedRow ? wentInline(failedRow, delivery) : false}
+                        locate={locate}
                       />
                     </div>
                   </div>
@@ -1234,7 +1305,7 @@ export function ThreadView({
                   whatever the agent got as far as saying is above the thing it
                   stopped on. */}
               {hold.byError && (
-                <MessageScrollerItem messageId="held">
+                <MessageScrollerItem messageId="held" className={AT_TAIL}>
                   <div className="harness-item-in" style={stagger(3)}>
                     <div className="py-1">
                       <InlineHeldTurn sessionId={sessionId} actions={actions} thread={thread} />
@@ -1247,6 +1318,7 @@ export function ThreadView({
                   <MessageScrollerItem
                     key={card.key}
                     messageId={`permission:${card.key}`}
+                    className={AT_TAIL}
                   >
                     <div className="harness-item-in" style={stagger(4 + card.index)}>
                       <div className="py-1">
@@ -1263,6 +1335,7 @@ export function ThreadView({
                   <MessageScrollerItem
                     key={card.permission.requestId}
                     messageId={`permission:${card.permission.requestId}`}
+                    className={AT_TAIL}
                   >
                     {/* Continuing the foot's count rather than restarting it:
                         a plan beside other asks is its own row, so they
@@ -1293,7 +1366,7 @@ export function ThreadView({
                 <MessageScrollerItem
                   key={pending.requestId}
                   messageId={`elicitation:${pending.requestId}`}
-                  className={KEYBOARD_LIFT_FOCUSED}
+                  className={cn(KEYBOARD_LIFT_FOCUSED, AT_TAIL)}
                 >
                   <div className="harness-item-in">
                     <div className="py-1">
@@ -1320,14 +1393,14 @@ export function ThreadView({
                   they will be sent in. Gated outside the item, which renders
                   nothing yet still reserves `contain-intrinsic-size`. */}
               {(thread.pendingConfig || thread.stagedConfig) && (
-                <MessageScrollerItem messageId="pending-settings">
+                <MessageScrollerItem messageId="pending-settings" className={AT_TAIL}>
                   <div className="py-1">
                     <PendingSettings thread={thread} sessionId={sessionId} actions={actions} animate={animateEntrance} />
                   </div>
                 </MessageScrollerItem>
               )}
               {thread.queue.length > 0 && (
-                <MessageScrollerItem messageId="queue" className="-mx-1 px-1">
+                <MessageScrollerItem messageId="queue" className={cn("-mx-1 px-1", AT_TAIL)}>
                   {/* Faded, not risen: a row lands here by morph, and a wrapper
                       that also travelled would move its target under it. */}
                   <div className="harness-fade-in py-1">

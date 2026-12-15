@@ -27,6 +27,7 @@ import { Outlet, useLocation, useNavigate, useOutletContext } from "react-router
 import { ErrorBoundary } from "@/components/error-boundary"
 import { PageFrame } from "@/components/page-primitives"
 import { Button } from "@/components/ui/button"
+import { DataTableVariantContext } from "@/components/ui/data-table"
 import { useSidebar } from "@/components/ui/sidebar"
 import { SettingsSectionSkeleton } from "@/components/ui/skeletons"
 import { settingsSectionFor } from "@/components/sidebar/settings-nav"
@@ -94,7 +95,11 @@ export function SettingsLayout({
     <SettingsSectionSkeleton />
   ) : (
     <ErrorBoundary name="settings" resetKeys={[location.pathname]}>
-      <Outlet context={{ settings, actions, onAddServer } satisfies SettingsPageContext} />
+      {/* Every table in settings is drawn as the compact list the MCP page's
+          rows are, so the pages read as one family (`DataTableVariant`). */}
+      <DataTableVariantContext.Provider value="list">
+        <Outlet context={{ settings, actions, onAddServer } satisfies SettingsPageContext} />
+      </DataTableVariantContext.Provider>
     </ErrorBoundary>
   )
 

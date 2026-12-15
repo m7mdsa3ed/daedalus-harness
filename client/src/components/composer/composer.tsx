@@ -372,6 +372,9 @@ export const Composer = React.memo(function Composer({
   const stripLayout = composerLayout === "strip"
   const keepsStrip = stripLayout && view.stripPosition === "above"
   const readingsBelow = stripLayout && view.stripPosition === "below"
+  /* Strip: which half of the band this thread gets. `keepsStrip` is the scope
+     row above the card and `readingsBelow` the same band under it (see
+     `scopeAbove`, decided once `draft` is known). */
   // Rebindable in Settings › Keyboard, so it is read rather than named here.
   const steerChords = useChords("steer")
   /* The voice note: the install's transcription model when one is chosen, else
@@ -392,6 +395,12 @@ export const Composer = React.memo(function Composer({
      thread is opening — which is what stops a second Enter on a draft from
      POSTing the same session id twice. */
   const draft = meta?.draft === true
+  /* Where the scope row is drawn. A started thread keeps it above the card only
+     when the strip was asked to sit there (`keepsStrip`) — its readings are the
+     band's other half. A draft has that row either way (the project is still a
+     choice), so the position alone decides, and a draft on a Strip below draws
+     it under the card exactly where the thread it becomes will. */
+  const scopeAbove = draft ? !readingsBelow : keepsStrip
   /* Voice mode, beside dictation: offered once a backend is set up. A draft may
      start one — the call buffers its lines until the first send makes the row. */
   const voiceBackend = defaultVoice(useVoiceProviders().data)
@@ -1189,7 +1198,7 @@ export const Composer = React.memo(function Composer({
            instead (`readings`), and the shelf is left to what is about the
            message being typed. */
         footer={
-          meta && (draft || keepsStrip) && (
+          meta && scopeAbove && (draft || keepsStrip) && (
             <DraftScopeRow
               meta={meta}
               actions={actions}
@@ -1439,7 +1448,6 @@ export const Composer = React.memo(function Composer({
                     <Button
                       variant="ghost"
                       size={iconSize}
-                      data-reading-more=""
                       className="text-muted-foreground @panel-sm:hidden"
                       title="Thread readings"
                       aria-label="Thread readings"
@@ -1637,8 +1645,10 @@ export const Composer = React.memo(function Composer({
       </div>
       {/* Strip, below the card: the project and the thread's readings on the
           shelf's own surface, mirroring the strip above — tucked up behind the
-          card when joined, a separate band when not. */}
-      {readingsBelow && !draft && meta && (
+          card when joined, a separate band when not. The same scope row either
+          side of the card: a draft's project is still a choice, and it travels
+          under the box with the readings exactly as a started thread's does. */}
+      {readingsBelow && meta && (
         <div
           data-slot="composer-strip-below"
           data-labels={view.stripLabels || undefined}
@@ -1646,19 +1656,15 @@ export const Composer = React.memo(function Composer({
           data-join={view.stripAttached ? "joined" : "separate"}
           aria-hidden={away || undefined}
           inert={away || undefined}
-          className="mx-auto flex w-full min-w-0 items-center gap-1 bg-shelf px-2 text-xs text-muted-foreground"
+          className="mx-auto w-full min-w-0 bg-shelf text-xs text-muted-foreground"
         >
-          {threadProject && (
-            <span
-              title={threadProject.cwd ? `${threadProject.name} - ${threadProject.cwd}` : threadProject.name}
-              className="flex min-w-0 max-w-48 shrink items-center gap-1 px-1"
-            >
-              <ProjectIcon project={threadProject} className="size-3.5 shrink-0" />
-              <span className="min-w-0 truncate">{threadProject.name}</span>
-            </span>
-          )}
-          <span data-slot="strip-spacer" className="flex-1" />
-          <div className="flex shrink-0 items-center gap-0.5">{readings}</div>
+          <DraftScopeRow
+            meta={meta}
+            actions={actions}
+            editable={draft}
+            keys={routed || autoFocus}
+            trailing={readings}
+          />
         </div>
       )}
     </div>

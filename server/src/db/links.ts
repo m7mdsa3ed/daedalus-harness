@@ -2,7 +2,7 @@ import { eq, inArray } from "drizzle-orm";
 import type { AnyPgColumn, PgTable } from "drizzle-orm/pg-core";
 import {
   commands as commandsTable,
-  db,
+  conn,
   mcpServers as mcpServersTable,
   sessionCommands,
   sessionMcpServers,
@@ -11,6 +11,7 @@ import {
   signalMcpServers,
   signalSkills,
   skills as skillsTable,
+  type Tx,
 } from "./index.js";
 
 /**
@@ -63,14 +64,15 @@ export const SIGNAL_LINKS: LinkTables = {
   command: { table: signalCommands, owner: signalCommands.signalId, target: signalCommands.commandId, ownerKey: "signalId", targetKey: "commandId" },
 };
 
-/** The database handle inside `db.transaction` — the same query surface, minus
-    the driver escape hatch, so helpers can take either. */
-export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type { Tx };
 
 async function readOne(link: LinkTable, ownerIds: string[]): Promise<Map<string, string[]>> {
   const out = new Map<string, string[]>();
   if (ownerIds.length === 0) return out;
-  const rows = (await db
+  /* Through `conn()` rather than the pool: a link read inside a transaction
+     must see the links that transaction just wrote (writeLinks runs first, then
+     the caller reads back through linksOf). */
+  const rows = (await conn()
     .select({ owner: link.owner, target: link.target })
     .from(link.table)
     .where(inArray(link.owner, ownerIds))) as { owner: string; target: string }[];
@@ -127,13 +129,13 @@ async function existing(
 
 async function writeOne(tx: Tx, link: LinkTable, ownerId: string, ids: string[]): Promise<void> {
   await tx.delete(link.table).where(eq(link.owner, ownerId));
-  for (const id of ids) {
-    // The descriptor names the two columns; the table type is erased above,
-    // so the row is built by key rather than typed per table.
-    await tx
-      .insert(link.table)
-      .values({ [link.ownerKey]: ownerId, [link.targetKey]: id } as Record<string, string>);
-  }
+  if (ids.length === 0) return;
+  // The descriptor names the two columns; the table type is erased above, so
+  // the rows are built by key rather than typed per table. One statement for
+  // the whole selection — a loop was one round trip per id.
+  await tx
+    .insert(link.table)
+    .values(ids.map((id) => ({ [link.ownerKey]: ownerId, [link.targetKey]: id }) as Record<string, string>));
 }
 
 /** Replace an owner's links wholesale. Inside the caller's transaction. */

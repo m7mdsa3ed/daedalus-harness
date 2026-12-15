@@ -1,5 +1,5 @@
 import * as React from "react"
-import { BugPlayIcon, CheckIcon, ChevronRightIcon, Loader2Icon, SaveIcon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react"
+import { BugPlayIcon, CheckIcon, Loader2Icon, SaveIcon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react"
 import { toast } from "@/lib/toast"
 import { useFeature } from "@/lib/queries/surfaces"
 import { Badge } from "@/components/ui/badge"
@@ -9,22 +9,26 @@ import { Switch } from "@/components/ui/switch"
 import { Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Tooltip, TooltipContent, TooltipTrigger } from "./ui-compat"
 import { CodeBlock, CodeEditor } from "./CodeEditor"
 import { IssueList, PanelSection } from "./panels"
-import { fmtStepTime, stepOutcome, type SimulationReview } from "./simulation"
-import { quietButtonClass, textButtonClass } from "./styles"
+import { fmtStepTime, stepOutcome, timeJump, type SimulationReview } from "./simulation"
+import { quietButtonClass } from "./styles"
 import { useSavedSimulations, useSimulationAction } from "./hooks"
 import { useMcpServerName } from "./option-hooks"
-import { WorkflowApiError, workflowsApi, type SavedSimulation, type ValidationIssue, type WorkflowDefinition } from "./workflows-api"
+import { RunSetup, StepScriptsEditor } from "./ScenarioEditor"
+import { readScripts, readSetup, simulateBody, tidyScripts, tidySetup, type ScenarioSetup, type StepScripts } from "./scenario"
+import { WorkflowApiError, workflowsApi, type NodeTypeInfo, type SavedSimulation, type SimulationStep, type ValidationIssue, type WorkflowDefinition } from "./workflows-api"
 import { cn } from "@/lib/utils"
 
 /*
  * Simulate runs the draft once on a fake clock. Every outside effect (tool,
- * HTTP, AI, classification, agent reply) answers with dummy data
- * unless a step override says otherwise, so a run needs nothing but an input.
- * The steps are then confirmed one by one on the canvas (StepReviewCard).
+ * HTTP, AI, classification, agent reply) answers with dummy data unless the
+ * scenario says otherwise, so a run needs nothing but an input. A scenario is
+ * three things, each with its own section: how the run starts (Start), what
+ * each step is handed and gives back (Steps), and a name to save them under
+ * (Scenarios). The steps are then confirmed one by one on the canvas
+ * (StepReviewCard), or read as a path here.
  */
 
 const DEFAULT_INPUT = '{\n  "id": 1\n}'
-const OVERRIDES_HINT = '{\n  "<nodeId>": { "results": [{ "ok": true }] }\n}'
 
 /** Parse a JSON field, naming it in the error. Empty means `fallback`. */
 function parseField(label: string, text: string, fallback: unknown): unknown {
@@ -68,8 +72,8 @@ function ScenarioPicker({
   settings: Record<string, unknown>
   selected: string | null
   onPick: (s: SavedSimulation | null) => void
-  /** The editors as a scenario's input and overrides; throws on bad JSON. */
-  read: () => { input: unknown; overrides: Record<string, unknown> }
+  /** The editors as a scenario's input, run setup and step scripts; throws on bad JSON. */
+  read: () => { input: unknown; overrides: Record<string, unknown>; setup?: Record<string, unknown> | null }
 }) {
   const { data: scenarios = [], isLoading } = useSavedSimulations(workflowId)
   const action = useSimulationAction(workflowId)
@@ -115,7 +119,7 @@ function ScenarioPicker({
 
   const busy = action.isPending
   return (
-    <PanelSection title="Scenarios" hint="Saved inputs and step overrides for this signal. Pick one to load it, then Run.">
+    <PanelSection title="Scenarios" hint="Saved ways to run this signal: a start, an input and each step's input and output. Pick one to load it, then Run.">
       {isLoading ? <Loader2Icon className="size-3.5 animate-spin text-[var(--wf-ink-3)]" /> : null}
       {!isLoading && scenarios.length === 0 ? <p className="text-xs text-[var(--wf-ink-3)]">No scenarios yet. Save the editors as one, or draft one with AI.</p> : null}
       {scenarios.length > 0 ? (
@@ -134,7 +138,8 @@ function ScenarioPicker({
               >
                 <span className="grid min-w-0">
                   <span className="truncate">{s.name}</span>
-                  {s.description ? <span className="truncate text-[11px] text-[var(--wf-ink-3)]">{s.description}</span> : null}
+                  {/* The picked one says in full what it shows; the rest stay one line. */}
+                  {s.description ? <span className={cn("text-[11px] font-normal text-[var(--wf-ink-3)]", s.id === selected ? "whitespace-normal text-[var(--wf-ink-2)]" : "truncate")}>{s.description}</span> : null}
                 </span>
               </Button>
               <Button type="button" variant="ghost" size="xs" aria-label={`Delete ${s.name}`} disabled={busy} onClick={() => remove(s)} className={cn(quietButtonClass, "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")}>
@@ -179,27 +184,53 @@ function ScenarioPicker({
   )
 }
 
+/** One row of a run's path: when, which step, how it left. Time is said only when it moved. */
+function PathRow({ step, steps, children, className }: { step: SimulationStep; steps: SimulationStep[]; children?: React.ReactNode; className?: string }) {
+  const moved = step.index === 0 || timeJump(steps, step.index) !== null
+  return (
+    <span className={cn("grid min-w-0 flex-1", className)}>
+      {moved ? <span className="truncate text-[10.5px] text-[var(--wf-ink-3)] tabular-nums">{fmtStepTime(step.at)}</span> : null}
+      <span className="flex min-w-0 items-center gap-2">
+        {children}
+        <span className="min-w-0 flex-1 truncate">
+          {step.nodeName ?? step.nodeId}
+          {step.workflow !== "simulated" ? <span className="text-[var(--wf-ink-3)]"> · {step.workflow}</span> : null}
+        </span>
+        {step.scripted ? <span aria-label="Answered by the scenario" title="Answered or set by the scenario" className="size-1.5 shrink-0 rounded-full bg-[var(--wf-accent)]" /> : null}
+        <span className="shrink-0 text-[var(--wf-ink-3)]">{stepOutcome(step)}</span>
+      </span>
+    </span>
+  )
+}
+
 export function SimulatePanel({
   workflowId,
   definition,
   settings,
+  nodeInfo,
   review,
   onSelectNode,
 }: {
   workflowId: string
   definition: WorkflowDefinition
   settings: Record<string, unknown>
+  /** Step types by name: which steps have an outside answer, and their ports. */
+  nodeInfo: Map<string, NodeTypeInfo>
   review: SimulationReview
   /** Selects a step on the canvas, for an issue that names one. */
   onSelectNode: (id: string) => void
 }) {
   const [refusal, setRefusal] = React.useState<Refusal | null>(null)
   const [input, setInput] = React.useState(DEFAULT_INPUT)
-  const [overrides, setOverrides] = React.useState("")
-  const [overridesOpen, setOverridesOpen] = React.useState(false)
+  const [setup, setSetup] = React.useState<ScenarioSetup>({})
+  const [scripts, setScripts] = React.useState<StepScripts>({})
+  // Bumped when a scenario is loaded: the JSON boxes below hold their own text and take the new values on remount.
+  const [loaded, setLoaded] = React.useState(0)
   const [scenario, setScenario] = React.useState<string | null>(null)
   const [running, setRunning] = React.useState(false)
   const scenarios = useFeature("signalSimulations")
+  // An older server reads only results and errors, and a scenario there has no setup: the step map stays a JSON box.
+  const stepScripts = useFeature("signalStepScripts")
   const serverName = useMcpServerName()
   const { result, steps, cursor, verdicts, reviewing, stepwise } = review
 
@@ -207,30 +238,23 @@ export function SimulatePanel({
     setScenario(s?.id ?? null)
     if (!s) return
     setInput(toField(s.input))
-    setOverrides(toField(s.overrides))
-    if (toField(s.overrides)) setOverridesOpen(true)
+    setSetup(readSetup(s.setup))
+    setScripts(readScripts(s.overrides))
+    setLoaded((n) => n + 1)
   }
 
-  const readEditors = () => {
-    const nodes = parseField("Step overrides", overrides, {})
-    if (!nodes || typeof nodes !== "object" || Array.isArray(nodes)) throw new Error("Step overrides must be a JSON object")
-    return { input: parseField("Input", input, {}), overrides: nodes as Record<string, unknown> }
-  }
+  const readEditors = () => ({
+    input: parseField("Input", input, {}),
+    overrides: tidyScripts(scripts) as Record<string, unknown>,
+    // null clears a saved setup; an older server is never sent one.
+    ...(stepScripts ? { setup: tidySetup(setup) as Record<string, unknown> | null } : {}),
+  })
 
   const run = async () => {
     setRunning(true)
     setRefusal(null)
     try {
-      const nodes = parseField("Step overrides", overrides, {})
-      review.load(
-        await workflowsApi.simulate(workflowId, {
-          definition,
-          settings,
-          input: parseField("Input", input, {}),
-          script: { nodes },
-          subject: { type: "test", id: "1" },
-        }),
-      )
+      review.load(await workflowsApi.simulate(workflowId, simulateBody({ definition, settings, input: parseField("Input", input, {}), setup: stepScripts ? setup : {}, scripts })))
     } catch (err) {
       // A refusal from the server is drawn in the panel, where its issues can be clicked; only a local fault (bad JSON) is a toast.
       if (err instanceof WorkflowApiError) setRefusal({ message: err.message, issues: isIssueList(err.details) ? err.details : [] })
@@ -250,20 +274,17 @@ export function SimulatePanel({
   return (
     <div>
       {scenarios ? <ScenarioPicker workflowId={workflowId} definition={definition} settings={settings} selected={scenario} onPick={pick} read={readEditors} /> : null}
-      <PanelSection title="Simulate" hint="Runs the current draft on a fake clock with dummy data for every tool, HTTP, AI and agent step. Nothing real is called.">
-        <span className="text-xs text-[var(--wf-ink-3)]">Input (becomes input.*)</span>
-        <CodeEditor value={input} onChange={setInput} minLines={3} maxHeight={220} />
-        <Collapsible className="group/overrides" open={overridesOpen} onOpenChange={setOverridesOpen}>
-          <CollapsibleTrigger asChild>
-            <Button type="button" variant="ghost" size="xs" className={cn(textButtonClass, "gap-1")}>
-              <ChevronRightIcon className="size-3 transition-transform group-data-[open]/overrides:rotate-90 group-data-[state=open]/overrides:rotate-90" /> Step overrides (optional)
-            </Button>
-          </CollapsibleTrigger>
-          <CollapsibleContent className="mt-2 grid gap-1.5">
-            <span className="text-xs text-[var(--wf-ink-3)]">By node id: {"{ results: [...] }"} returns those in order (the last repeats); {'{ error: "..." }'} fails the step.</span>
-            <CodeEditor value={overrides} onChange={setOverrides} placeholder={OVERRIDES_HINT} minLines={4} maxHeight={260} />
-          </CollapsibleContent>
-        </Collapsible>
+      {stepScripts ? (
+        <RunSetup setup={setup} onChange={setSetup} definition={definition} resetKey={loaded}>
+          <CodeEditor value={input} onChange={setInput} minLines={3} maxHeight={220} aria-label="Input" />
+        </RunSetup>
+      ) : (
+        <PanelSection title="Input" hint="What the run starts with (input.*).">
+          <CodeEditor value={input} onChange={setInput} minLines={3} maxHeight={220} aria-label="Input" />
+        </PanelSection>
+      )}
+      <StepScriptsEditor definition={definition} nodeInfo={nodeInfo} scripts={scripts} onChange={setScripts} resetKey={loaded} onSelectNode={onSelectNode} formless={!stepScripts} />
+      <PanelSection title="Simulate" hint="Runs the current draft on a fake clock. Nothing real is called: every tool, HTTP, AI and agent step answers what the steps above say, or dummy data.">
         <Label className="items-start gap-2 text-xs leading-normal font-normal text-[var(--wf-ink-2)]">
           <Switch checked={stepwise} onCheckedChange={review.setStepwise} className="mt-0.5" />
           <span>
@@ -337,13 +358,10 @@ export function SimulatePanel({
                       s.index === cursor && reviewing ? "bg-[var(--wf-accent-soft)] font-medium hover:bg-[var(--wf-accent-soft)]" : quietButtonClass.replace("text-[var(--wf-ink-3)] ", ""),
                     )}
                   >
-                    <span className="wf-mono w-6 text-right text-[var(--wf-ink-3)] tabular-nums">{s.index + 1}</span>
-                    {v?.verdict === "ok" ? <CheckIcon className="size-3.5 text-[var(--wf-ok)]" /> : v?.verdict === "wrong" ? <XIcon className="size-3.5 text-[var(--wf-bad)]" /> : <span className="size-3.5" />}
-                    <span className="min-w-0 flex-1 truncate">
-                      {s.nodeName ?? s.nodeId}
-                      {s.workflow !== "simulated" ? <span className="text-[var(--wf-ink-3)]"> · {s.workflow}</span> : null}
-                    </span>
-                    <span className="shrink-0 text-[var(--wf-ink-3)]">{stepOutcome(s)}</span>
+                    <span className="wf-mono w-6 shrink-0 self-end text-right text-[var(--wf-ink-3)] tabular-nums">{s.index + 1}</span>
+                    <PathRow step={s} steps={steps}>
+                      {v?.verdict === "ok" ? <CheckIcon className="size-3.5 shrink-0 text-[var(--wf-ok)]" /> : v?.verdict === "wrong" ? <XIcon className="size-3.5 shrink-0 text-[var(--wf-bad)]" /> : <span className="size-3.5 shrink-0" />}
+                    </PathRow>
                   </Button>
                 </li>
               )
@@ -385,6 +403,27 @@ export function SimulatePanel({
             {result.instance?.error ? <p className="text-xs text-[var(--wf-bad)]">{result.instance.error}</p> : null}
             <CodeBlock value={result.instance?.context.result ?? null} />
           </PanelSection>
+          {!stepwise && steps.length > 0 ? (
+            <PanelSection title={`Path · ${steps.length} steps`} hint="Every step the run took, in order, with the time whenever the clock moved. A dot marks a step the scenario answered. Click one to find it on the canvas.">
+              <ol className="grid max-h-96 gap-0.5 overflow-y-auto">
+                {steps.map((s) => (
+                  <li key={s.index}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      disabled={s.workflow !== "simulated"}
+                      onClick={() => onSelectNode(s.nodeId)}
+                      className={cn("h-auto w-full min-w-0 justify-start gap-2 rounded px-1.5 py-1 text-left font-normal disabled:opacity-100", quietButtonClass.replace("text-[var(--wf-ink-3)] ", ""))}
+                    >
+                      <span className="wf-mono w-6 shrink-0 self-end text-right text-[var(--wf-ink-3)] tabular-nums">{s.index + 1}</span>
+                      <PathRow step={s} steps={steps} />
+                    </Button>
+                  </li>
+                ))}
+              </ol>
+            </PanelSection>
+          ) : null}
           <PanelSection title={`Tool calls · ${result.toolCalls.length}`}>
             <div className="grid gap-1.5">
               {result.toolCalls.slice(0, 60).map((t, i) => (

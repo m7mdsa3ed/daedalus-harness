@@ -630,7 +630,7 @@ function ListView({ phases, staged, stepRow: StepView, showTimestamps }: ViewPro
         </React.Fragment>
       ) : (
         <div key={`${p}:${i}`} className="flex h-6 items-center gap-2 text-sm text-muted-foreground">
-          <span className="flex h-6 w-5 shrink-0 items-center justify-center">
+          <span className="flex h-6 w-4 shrink-0 items-center justify-center">
             {step.extra ? (
               <StateMark state={step.extra} />
             ) : (
@@ -959,15 +959,23 @@ function RunHead({
       onClick={onToggle}
       className="group/run flex min-h-7 min-w-0 flex-1 items-center gap-2 rounded-lg text-start outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
     >
-      {/* The tile every step and chip wears (step-row.tsx, run-chips.tsx). */}
+      {/* The slot every step's glyph stands in (step-row.tsx, run-chips.tsx),
+          in the run's own state rather than a kind: grey at rest, the accent
+          while it runs, the attention colours when it is parked. */}
       <span
         aria-hidden
         className={cn(
-          "grid size-5 shrink-0 place-items-center rounded-[6px]",
-          tint ? EXTRA_BADGE[tint] : live ? "bg-primary/12 text-primary" : "bg-foreground/[0.06] text-muted-foreground"
+          "step-mark shrink-0",
+          tint
+            ? tint === "sleeping" || tint === "waiting_signal"
+              ? "text-primary"
+              : "text-warning"
+            : live
+              ? "text-primary"
+              : "text-muted-foreground"
         )}
       >
-        <Icon className="size-3" />
+        <Icon className="size-4" />
       </span>
       <span className="min-w-0 shrink truncate text-sm font-medium leading-6">{name}</span>
       <Badge variant="secondary" className={cn("shrink-0", badge[1])}>
@@ -1548,6 +1556,10 @@ function RunRow({
       data-open={open ? "" : undefined}
       data-live={active && !paused && !tone ? "" : undefined}
       data-tone={tone}
+      /* A run in the transcript is a group card, like a group of steps
+         (`data-outline`, index.css): banded header, body inside the card under
+         the name. On the composer it keeps its capsule. */
+      data-outline={docked ? undefined : ""}
       className={cn("run-cap", !docked && "my-2")}
     >
       <span aria-hidden data-cap-ground="" />
@@ -1558,10 +1570,13 @@ function RunRow({
       <div
         data-cap-head=""
         className={cn(
-          "flex min-w-0 items-center gap-x-2 px-2.5",
+          "flex min-w-0 items-center gap-x-2",
           /* Docked, it is one line whatever the width: the slot it stands in
              is a line tall, and the readings step aside on a narrow panel. */
-          docked ? "py-1" : "flex-wrap gap-y-0.5 py-1.5 @panel-sm:flex-nowrap"
+          /* In the transcript the head is a group's header line wearing the
+             run's tone as a band (index.css, "A run in the transcript"); on the
+             composer it is the capsule's head, inset as it has always been. */
+          docked ? "px-2.5 py-1" : "step-line group/run flex-wrap gap-y-0.5 @panel-sm:flex-nowrap"
         )}
       >
         <RunHead
@@ -1589,9 +1604,11 @@ function RunRow({
           tabIndex={-1}
           aria-hidden
           onClick={toggle}
-          className="grid h-6 w-4 shrink-0 place-items-center text-muted-foreground/70 hover:text-foreground @panel-sm:order-last"
+          className="grid size-4 shrink-0 place-items-center text-muted-foreground transition-colors hover:text-foreground @panel-sm:order-last"
         >
-          <ChevronRightIcon className={cn("size-3.5 transition-transform duration-300", open && "rotate-90")} />
+          {/* The chevron a group's header wears (`GroupChevron`): a run's head
+              is the same kind of line, so the mark is bare and the same size. */}
+          <ChevronRightIcon className={cn("size-4 transition-transform duration-300", open && "rotate-90")} />
         </button>
         <div
           className={cn(
@@ -1634,7 +1651,7 @@ function RunRow({
               }}
               className={cn("overflow-hidden", docked && "max-h-[min(60dvh,30rem)] overscroll-contain")}
             >
-              <div className="flex min-w-0 flex-col gap-3 border-t pt-3 pb-1.5">{steps}</div>
+              <div className={cn("flex min-w-0 flex-col gap-3 pt-3 pb-1.5", docked && "border-t")}>{steps}</div>
             </m.div>
           )}
         </AnimatePresence>

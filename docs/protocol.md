@@ -1152,6 +1152,14 @@ browser and events traffic into one multiplexed socket was considered and refuse
   mid-backoff and never gets to. Out of retries, the notice is taken back *before* the
   `paused` goes out: it is the same failure one step later, and two live states describing one
   turn is one of them drawn over the other.
+- **A backoff can be skipped, and the button for it is the runtime's to offer.** A Retry-After
+  of a minute is a wait that reads as the thread sitting still, so a runtime that owns its
+  loop answers `_daedalus/session/retry_now` (advertised `_meta["daedalus/retry-now"]`,
+  offered as `session_config.canRetryNow`): it wakes the wait the turn is in
+  (`Session.waitRetry`) without aborting anything, answers `{woken}` (`false` for a thread
+  between no attempts), and the next attempt runs at once. The status line's retrying rung
+  draws "Retry now" beside the countdown only where `canRetryNow` said so, and the `retry`
+  notice clears itself when the attempt starts — nothing new is journaled.
 - **The count is the harness's retries, not the provider's.** The AI SDK does its own
   (`maxRetries`, 3 attempts by default) *inside* one `streamText` call, with no callback to
   hang a notice on — they surface only inside the final message ("Failed after 3 attempts").
@@ -1161,21 +1169,41 @@ browser and events traffic into one multiplexed socket was considered and refuse
   inside six seconds, then a `RetryError` whose name the classifier did not match, so a 429
   that said "retry after a brief wait" went straight to a hold. `unwrapRetry` reads the
   inner error wherever a failure is read, in case the SDK ever wraps one again.
-- **A shell command that outlives its wait is background work, and its end is a notice in
-  the user's role** (`agent/src/background.ts`, `_daedalus/session/background_shell`).
+- **A shell command that outlives its wait is background work, and being kept running is
+  its own approval** (`agent/src/background.ts`, `agent/src/tools/bash.ts`).
   `bash` waits `DAEDALUS_AGENT_BACKGROUND_AFTER_MS` (10s; the model may ask for any wait
   within `_MIN_MS`..`_MAX_MS`, and the wait is in the permission request it is approved
-  with), then answers with what the command printed so far and a job id while the process
-  runs on in its own group. Its end is a `<task-notification>` — the shape Claude Code and
-  our own runs use, drawn as a card — and never an assistant message: the model reads its
-  own turns as things it said, and a trailing assistant message is a prefill. Mid-turn it
-  joins at the next step boundary (`drainSteers`, sent live and journaled because nobody
-  drew it); between turns, or after the turn's last boundary, the agent sends it as
-  `notice` on the notification and the bridge prompts the thread with it
-  (`onBackgroundNotice` → `SessionManager.prompt`, queued behind an open turn). The same
-  notification's absolute `running` counts as `background`, so an idle sweep never retires
-  the process the jobs die with. A step child or an ask (`subagents: "off"`) and an
-  in-process subagent never background: their turn ending is the answer.
+  with), then — with the wait actually gone, and the person shown what it printed so far —
+  asks a second, **one-time** question (`ONE_TIME_OPTIONS`: Keep it running / Stop it, never
+  a standing answer) and answers the call either way. Kept, the process runs on in its own
+  group and the call returns a job id; stopped, the call answers as a kill at the timeout
+  always did. `run_in_background` asks the same question at once. Its end is a
+  `<task-notification>` — the shape Claude Code and our own runs use, drawn as a card — and
+  never an assistant message: the model reads its own turns as things it said, and a
+  trailing assistant message is a prefill. Mid-turn it joins at the next step boundary
+  (`drainSteers`, sent live and journaled). Between turns, or after the turn's last
+  boundary, it is written into the session's own history and said as a journaled
+  `user_message_chunk` — **history, never a prompt**: the harness used to be handed it as
+  `notice` on the notification and re-prompt the thread with it, which opened a turn nobody
+  asked for and billed it. The model reads it at the next step boundary of whatever turn a
+  person starts; the count on that notification is absolute (`running`), which is what makes
+  an idle sweep skip the process the jobs die with. A step child or an ask
+  (`subagents: "off"`) and an in-process subagent never background: their turn ending is
+  the answer.
+- **A background job is drawn, not just counted.** The same notification carries `jobs` —
+  each running job's id, command, description, start, `toolCallId` (the `bash` call that
+  started it) and `tail`, its newest three lines
+  with escape codes stripped and a `\r` rewrite read as its last state — re-said as a job
+  prints, at most every 2s (`noteProgress`). The bridge keeps the list
+  (`readBackgroundShells` drops a row missing its id, command or start) and says it as the
+  absolute live-only `shells` event, on change only, before the `background` it explains;
+  `caught_up.shells` hands it to a late peer, and `close()` says `[]` because the jobs die
+  with the process. The transcript's foot reads it (`backgroundStatus`, `work: "commands"`)
+  and draws each job with its clock and output — its name a button to the call that started
+  it, through the same `locate` + `useTranscriptJump` the Agents panel jumps with, only
+  where the line is inside a transcript — which is what stopped a thread running its
+  test suite from saying "A workflow is still running": that sentence was the fallback for
+  any `background` nothing else named, and is now said only where a workflow is.
 - **One wait, two reasons.** `Session.held` is `paused || errorHold !== null` and `gate()`
   loops on it, so a new reason to hold never needs a new gate. `holdError()` **resolves**
   with `"released" | "cancelled"` and never throws — a throw would reach the turn's outer

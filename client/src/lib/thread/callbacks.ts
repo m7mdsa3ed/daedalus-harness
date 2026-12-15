@@ -173,13 +173,14 @@ export function makeThreadCallbacks(
     /* The session's whole settings state, from wherever it changed: the
        handshake, this device, or another one. It is absolute, so applying it
        twice is the same as applying it once. */
-    onSessionConfig: (modes, modeId, configOptions, promptCapabilities, canPause, canCompact, callsVia, goalActions) => {
+    onSessionConfig: (modes, modeId, configOptions, promptCapabilities, canPause, canCompact, canRetryNow, callsVia, goalActions) => {
       if (
         modes !== undefined ||
         configOptions !== undefined ||
         promptCapabilities !== undefined ||
         canPause !== undefined ||
         canCompact !== undefined ||
+        canRetryNow !== undefined ||
         callsVia !== undefined ||
         goalActions !== undefined
       ) {
@@ -195,6 +196,7 @@ export function makeThreadCallbacks(
           promptCapabilities,
           canPause,
           canCompact,
+          canRetryNow,
           callsVia,
           goalActions,
         })
@@ -423,6 +425,9 @@ export function makeThreadCallbacks(
     },
     onBackground: (active) => {
       send({ type: "background", id, active })
+    },
+    onShells: (shells) => {
+      send({ type: "shells", id, shells })
     },
     onGoal: (goal) => {
       send({ type: "goal", id, goal })

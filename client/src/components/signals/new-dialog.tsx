@@ -10,18 +10,29 @@ import {
   BookOpenIcon,
   BotIcon,
   BugIcon,
+  CalendarCheckIcon,
   CalendarDaysIcon,
   ClockIcon,
   FileIcon,
   FlaskConicalIcon,
   GitPullRequestIcon,
   HandIcon,
+  HandshakeIcon,
   InboxIcon,
   KanbanIcon,
+  MessagesSquareIcon,
   PackageIcon,
+  PhoneCallIcon,
+  PhoneForwardedIcon,
+  PhoneIncomingIcon,
+  PhoneMissedIcon,
+  PhoneOffIcon,
+  PhoneOutgoingIcon,
   RadioIcon,
   ScrollTextIcon,
   SearchIcon,
+  UnplugIcon,
+  UserXIcon,
   WebcamIcon,
   WebhookIcon,
   type LucideIcon,
@@ -65,6 +76,17 @@ const ICONS: Record<string, LucideIcon> = {
   "zoom-team-chat": WebcamIcon,
   "docs-drift": BookOpenIcon,
   "research-brief": SearchIcon,
+  "sdr-lead-outreach": PhoneOutgoingIcon,
+  "sdr-call-attempt": PhoneCallIcon,
+  "sdr-no-answer": PhoneOffIcon,
+  "sdr-busy-retry": PhoneForwardedIcon,
+  "sdr-conversation": MessagesSquareIcon,
+  "sdr-line-drop": UnplugIcon,
+  "sdr-wrong-contact": UserXIcon,
+  "sdr-handoff": HandshakeIcon,
+  "sdr-demo-booking": CalendarCheckIcon,
+  "sdr-inbound-call": PhoneIncomingIcon,
+  "sdr-missed-call": PhoneMissedIcon,
 }
 
 const CATEGORIES: Array<{ id: SignalTemplateCategory | "all"; label: string }> = [
@@ -75,6 +97,7 @@ const CATEGORIES: Array<{ id: SignalTemplateCategory | "all"; label: string }> =
   { id: "ops", label: "Ops" },
   { id: "inbox", label: "Inbox" },
   { id: "personal", label: "Personal" },
+  { id: "sales", label: "Sales" },
 ]
 
 const TRIGGER_LABEL: Record<string, string> = { manual: "Started by hand", webhook: "Webhook", event: "On an event", schedule: "On a schedule", poll: "Polls a source" }
@@ -143,11 +166,18 @@ export function NewSignalDialog({ open, onOpenChange }: { open: boolean; onOpenC
       const owner = { projectId }
       const settings = Object.fromEntries(requiredSettings.map((f) => [f, (valuesFor[f] ?? prefilled(f)).trim()]))
       const triggerSecrets = Object.fromEntries(askedSecrets.map((s) => [s.triggerId, secretsFor[s.triggerId] ?? ""].filter(([, v]) => v.length > 0)))
-      const res = chosen
-        ? await writes.install.mutateAsync({ slug: chosen.slug, ...owner, settings, triggerSecrets })
-        : await writes.create.mutateAsync({ slug, name: name.trim(), ...owner })
+      let id: string
+      if (chosen) {
+        const res = await writes.install.mutateAsync({ slug: chosen.slug, ...owner, settings, triggerSecrets })
+        id = res.signal.id
+        // An older server installs the one template and says nothing of the rest.
+        const alongside = res.alongside ?? []
+        if (alongside.length > 0) toast.success(`Also installed: ${alongside.map((a) => a.name).join(", ")}`)
+      } else {
+        id = (await writes.create.mutateAsync({ slug, name: name.trim(), ...owner })).signal.id
+      }
       onOpenChange(false)
-      void navigate(signalPath(res.signal.id))
+      void navigate(signalPath(id))
     } catch (err) {
       toast.error(reportError(err, "new signal").title)
     }
@@ -242,7 +272,9 @@ export function NewSignalDialog({ open, onOpenChange }: { open: boolean; onOpenC
                     {/* An older server sends neither field: say nothing rather than "0 steps". */}
                     {t.trigger || t.steps?.length ? (
                       <span className="mt-1 block text-[11px] text-muted-foreground/80">
-                        {[t.trigger ? (TRIGGER_LABEL[t.trigger] ?? t.trigger) : null, t.steps?.length ? `${t.steps.length} steps` : null].filter(Boolean).join(" · ")}
+                        {[t.trigger ? (TRIGGER_LABEL[t.trigger] ?? t.trigger) : null, t.steps?.length ? `${t.steps.length} steps` : null, t.scenarios?.length ? `${t.scenarios.length} ${t.scenarios.length === 1 ? "scenario" : "scenarios"}` : null]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </span>
                     ) : null}
                   </span>
@@ -266,6 +298,30 @@ export function NewSignalDialog({ open, onOpenChange }: { open: boolean; onOpenC
                 ))}
               </ol>
               {chosen.setup.length > 0 && <p className="text-[11px] text-muted-foreground">Needs: {chosen.setup.join("; ")}</p>}
+            </div>
+          )}
+          {chosen && ((chosen.requires?.length ?? 0) > 0 || (chosen.scenarios?.length ?? 0) > 0) && (
+            <div className={cn("grid gap-2 p-3", INSET)}>
+              {chosen.requires && chosen.requires.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  <span className="font-medium text-foreground">Also installs</span> the signals it runs as subflows, where the project does not have them yet:{" "}
+                  {chosen.requires.map((r) => r.name).join(", ")}.
+                </p>
+              )}
+              {chosen.scenarios && chosen.scenarios.length > 0 && (
+                <>
+                  <div className="text-xs font-medium text-foreground">Scenarios it comes with</div>
+                  <ul className="grid gap-1">
+                    {chosen.scenarios.map((sc) => (
+                      <li key={sc.name} className="text-xs">
+                        <span className="font-medium text-foreground">{sc.name}</span>
+                        {sc.description && <span className="text-muted-foreground"> {sc.description}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="text-[11px] text-muted-foreground">Each is a saved simulation: open Simulate in the builder to run or change one.</p>
+                </>
+              )}
             </div>
           )}
           {chosen && (requiredSettings.length > 0 || askedSecrets.length > 0) && (

@@ -25,6 +25,9 @@ installed (port 4001), else prints `pnpm --dir server serve`. The schema is crea
 server itself on its first boot. Flags: `--local` binds to 127.0.0.1 only, `--port <n>`,
 `--no-start`.
 
+Or with Docker, nothing else installed: `docker compose up -d --build`, then
+`docker compose run --rm server token` for the token — see `docs/docker.md`.
+
 Open the link it prints — it carries the server URL and the access token, which the client
 verifies and then strips from the address bar. From there the app's first-run wizard walks
 through the rest: install and log in an agent (Claude Code, Codex, … — logins run on the server,

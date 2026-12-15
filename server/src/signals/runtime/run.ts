@@ -49,7 +49,7 @@ export abstract class RuntimeRun extends RuntimeServices {
       subjectId: String(input.subject.id),
       status: "waiting",
       currentNode: entry,
-      state: {},
+      state: input.state ? structuredClone(input.state) : {},
       context: {
         input: input.input ?? null,
         outputs: {},
@@ -253,13 +253,16 @@ export abstract class RuntimeRun extends RuntimeServices {
       case "child": {
         const ids = wait.childIds ?? [wait.childId];
         const children: Array<{ id: string; status: string; result: unknown }> = [];
+        // A lone child's state travels back with its result, for a step that shares state with it (subflow).
+        let state: Record<string, unknown> | null = null;
         for (const id of ids) {
           const child = await this.store.getInstance(id);
           if (child && ACTIVE.has(child.status)) return undefined;
           children.push({ id, status: child?.status ?? "failed", result: child?.context.result ?? null });
+          if (!wait.childIds && child) state = child.state;
         }
         const failed = children.find((c) => c.status !== "completed");
-        return { kind: "child", status: failed ? failed.status : "completed", result: children.length === 1 ? children[0].result : null, ...(wait.childIds ? { children } : {}), ...(wait.data ? { data: wait.data } : {}) };
+        return { kind: "child", status: failed ? failed.status : "completed", result: children.length === 1 ? children[0].result : null, ...(wait.childIds ? { children } : {}), ...(state ? { state } : {}), ...(wait.data ? { data: wait.data } : {}) };
       }
     }
   }

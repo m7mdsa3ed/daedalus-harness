@@ -190,7 +190,7 @@ export async function loadThread(id: string): Promise<RecapThread | null> {
           eq(sessionEvents.kind, "turn_started"),
           and(
             eq(sessionEvents.kind, "update"),
-            sql`(${sessionEvents.payload}::text like '%agent_message_chunk%' or ${sessionEvents.payload}::text like '%user_message_chunk%')`,
+            sql`${sessionEvents.payload}->'update'->>'sessionUpdate' in ('agent_message_chunk', 'user_message_chunk')`,
           ),
         ),
       ),

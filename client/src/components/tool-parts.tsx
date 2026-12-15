@@ -38,7 +38,6 @@ import { PrettyButton, usePretty } from "@/components/ui/pretty-button"
 import { canPrettify, fencedBlock } from "@/lib/pretty"
 import { DiffView } from "@/components/ui/diff-view"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { ToolCallSkeleton } from "@/components/ui/skeletons"
 import { isPlainClick, useThreadLinks } from "@/lib/workspace/thread-links"
 import {
   fileRangeOf,
@@ -1103,9 +1102,27 @@ function parseJsonDocument(text: string): { value: unknown } | null {
 /** ShellPane's rows, shared with the terminal-channel run (`TerminalDetail`)
     so the two panes are one geometry. */
 export const SHELL_COMMAND = "flex items-start gap-2 px-3 py-2 font-mono text-xs leading-relaxed"
-export const SHELL_SKELETON = "border-t border-inherit px-3 py-2"
 /** A pane's footer row — a failed run's exit line. */
 export const SHELL_FOOTER = "flex items-center gap-2 border-t border-inherit px-3 py-1 font-mono text-xs"
+
+/**
+ * A run that has printed nothing yet: one line in the footer's geometry, a
+ * live dot and the words, shimmering like a running step's title. It replaced
+ * a skeleton whose bars were `bg-muted` on the pane's own `bg-muted` - an
+ * invisible placeholder, so a long command drew a tall empty box under its
+ * command line for as long as it ran.
+ */
+export function ShellWaiting() {
+  return (
+    <div role="status" className={cn(SHELL_FOOTER, "py-1.5 text-muted-foreground")}>
+      <span aria-hidden className="relative flex size-1.5 shrink-0">
+        <span className="absolute inset-0 animate-ping rounded-full bg-primary/60 motion-reduce:animate-none" />
+        <span className="relative size-1.5 rounded-full bg-primary" />
+      </span>
+      <span className="harness-shimmer">Waiting for output…</span>
+    </div>
+  )
+}
 
 export function ShellPane({
   command,
@@ -1140,8 +1157,8 @@ export function ShellPane({
           footer={over ? <ShowAll onClick={showAll} /> : null}
         />
       )}
-      {/* Running with nothing printed yet: breathing lines, not an empty pane. */}
-      {!out.trim() && running && <ToolCallSkeleton className={SHELL_SKELETON} />}
+      {/* Running with nothing printed yet: said, not an empty pane. */}
+      {!out.trim() && running && <ShellWaiting />}
       {!out.trim() && !running && emptyNote && (
         <p className="border-t border-inherit px-3 py-2 font-mono text-xs text-muted-foreground">
           {emptyNote}
@@ -1184,7 +1201,8 @@ export function FileBadge({
     <>
       <FileTextIcon aria-hidden className="size-3 shrink-0 opacity-70" />
       <span className="min-w-0 truncate">{file}</span>
-      {range && <span className="min-w-0 truncate opacity-60">:{formatRange(range)}</span>}
+      {/* The range is the part the row is about, so the name gives way first. */}
+      {range && <span className="shrink-0 opacity-60">:{formatRange(range)}</span>}
     </>
   )
   /* The chip carries the row's own entrance (`harness-part-in`, index.css)
@@ -1198,8 +1216,10 @@ export function FileBadge({
   const cls =
     /* `min-w-0` and shrinkable, never `shrink-0`: on a phone the readings
        take the row's end, and a chip that could not give way overflowed the
-       title column and drew its range under the clock beside it. */
-    cn(CHIP, "harness-part-in min-w-0 max-w-[45%] shrink text-muted-foreground")
+       title column and drew its range under the clock beside it. Capped by
+       width rather than a share of the row, which cut a short title's chip
+       off while half the line stood empty. */
+    cn(CHIP, "harness-part-in min-w-0 max-w-[min(75%,24rem)] shrink text-muted-foreground")
   if (!ctx || !target) return <span className={cls} title={filePath ?? file}>{inner}</span>
   return (
     <span
