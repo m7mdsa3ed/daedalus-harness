@@ -17,6 +17,7 @@ import {
   PowerOffIcon,
   RotateCwIcon,
   SettingsIcon,
+  SquareIcon,
   SquareTerminalIcon,
   TargetIcon,
   Trash2Icon,
@@ -186,14 +187,25 @@ function useWaitClock(waiting: boolean, cancellable: boolean) {
  * button to that call in the transcript; the output under it stays text, so it
  * can still be selected and copied.
  */
-function BackgroundJobs({
+export function BackgroundJobs({
   jobs,
   onReveal,
+  onCancel,
 }: {
   jobs: NonNullable<Status["jobs"]>
   onReveal?: (toolCallId: string) => void
+  /** Stop one running job, where the runtime takes a per-job stop. */
+  onCancel?: (jobId: string) => void | Promise<unknown>
 }) {
   const now = useNow(true)
+  const [stopping, setStopping] = React.useState<string | null>(null)
+  const cancel = (jobId: string) => {
+    if (!onCancel) return
+    setStopping(jobId)
+    Promise.resolve(onCancel(jobId))
+      .catch(() => {})
+      .finally(() => setStopping((id) => (id === jobId ? null : id)))
+  }
   return (
     <ul className="harness-part-in [--part-i:2] space-y-1.5 pt-0.5" aria-label="Background commands">
       {jobs.map((job) => {
@@ -218,18 +230,34 @@ function BackgroundJobs({
         const toolCallId = job.toolCallId
         return (
           <li key={job.id} className="min-w-0">
-            {onReveal && toolCallId ? (
-              <button
-                type="button"
-                className="group/job flex max-w-full min-w-0 items-baseline gap-2 rounded-sm text-start text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                aria-label={`Show ${name} in the transcript`}
-                onClick={() => onReveal(toolCallId)}
-              >
-                {head}
-              </button>
-            ) : (
-              <div className="flex min-w-0 items-baseline gap-2 text-xs">{head}</div>
-            )}
+            <div className="flex min-w-0 items-center gap-1">
+              <div className="min-w-0 flex-1">
+                {onReveal && toolCallId ? (
+                  <button
+                    type="button"
+                    className="group/job flex max-w-full min-w-0 items-baseline gap-2 rounded-sm text-start text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    aria-label={`Show ${name} in the transcript`}
+                    onClick={() => onReveal(toolCallId)}
+                  >
+                    {head}
+                  </button>
+                ) : (
+                  <div className="flex min-w-0 items-baseline gap-2 text-xs">{head}</div>
+                )}
+              </div>
+              {onCancel && (
+                <button
+                  type="button"
+                  disabled={stopping === job.id}
+                  title="Stop this background command"
+                  aria-label={`Stop ${name}`}
+                  onClick={() => cancel(job.id)}
+                  className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-40"
+                >
+                  <SquareIcon aria-hidden className="size-3" />
+                </button>
+              )}
+            </div>
             {job.tail && (
               <pre className="mt-0.5 max-h-12 overflow-hidden font-mono text-[11px] leading-4 break-all whitespace-pre-wrap text-muted-foreground select-text">
                 {job.tail}
@@ -247,12 +275,14 @@ function BackgroundJobs({
     the scroll is the same one the Agents panel's jump makes. Its own component
     because the scroller's hook only answers inside a transcript, and this line
     is also drawn where there is none (the assistant panel). */
-function JumpableJobs({
+export function JumpableJobs({
   jobs,
   locate,
+  onCancel,
 }: {
   jobs: NonNullable<Status["jobs"]>
   locate: (id: string) => string | undefined
+  onCancel?: (jobId: string) => void | Promise<unknown>
 }) {
   const jump = useTranscriptJump()
   const onReveal = React.useCallback(
@@ -262,7 +292,7 @@ function JumpableJobs({
     },
     [locate, jump]
   )
-  return <BackgroundJobs jobs={jobs} onReveal={onReveal} />
+  return <BackgroundJobs jobs={jobs} onReveal={onReveal} onCancel={onCancel} />
 }
 
 /** What the line has said, per thread, newest last. Module-level so a remount keeps it.
@@ -271,13 +301,17 @@ const LOG_MAX = 50
 const logs = new Map<string, { at: number; text: string }[]>()
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour12: false })
 
-export function ThreadStatus({
+/* Memoized: it sits at the transcript's foot, and the view above re-renders
+   on every streamed chunk while every prop here holds (`status` is the
+   store's stable reading, the handlers are one identity per view). */
+export const ThreadStatus = React.memo(function ThreadStatus({
   status,
   sessionId,
   actions,
   onAction,
   canRetryAsPaths = false,
   locate,
+  onCancelJob,
 }: {
   status: Status
   sessionId: string
@@ -289,6 +323,8 @@ export function ThreadStatus({
   /** The transcript row an item is drawn in, when this line is inside a
       transcript: what makes a background job a jump to the call that started it. */
   locate?: (id: string) => string | undefined
+  /** Stop one background shell job, where the runtime takes a per-job stop. */
+  onCancelJob?: (jobId: string) => void | Promise<unknown>
 }) {
   const navigate = useNavigate()
   const [busy, setBusy] = React.useState(false)
@@ -433,7 +469,11 @@ export function ThreadStatus({
           {/* Not a description, so the detail switch does not take it: the
               jobs and their output are the progress itself. */}
           {status.jobs && status.jobs.length > 0 &&
-            (locate ? <JumpableJobs jobs={status.jobs} locate={locate} /> : <BackgroundJobs jobs={status.jobs} />)}
+            (locate ? (
+              <JumpableJobs jobs={status.jobs} locate={locate} onCancel={onCancelJob} />
+            ) : (
+              <BackgroundJobs jobs={status.jobs} onCancel={onCancelJob} />
+            ))}
           {status.install && (
             <code className="harness-part-in [--part-i:2] block w-fit max-w-full rounded-md bg-muted px-2 py-1 font-mono text-xs break-all text-foreground select-text">
               {status.install}
@@ -499,7 +539,7 @@ export function ThreadStatus({
   }
 
   return (
-    /* No padding of its own: the foot gives every item one `py-1` wrapper
+    /* No padding of its own: the foot gives every item one `py-(--transcript-air)` wrapper
        (thread-view), this one included. */
     /* A question and a failure keep the one wash this design allows — a page of
        text should stop a reader rather than slide past them. A working line, a
@@ -572,4 +612,4 @@ export function ThreadStatus({
       )}
     </div>
   )
-}
+})

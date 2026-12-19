@@ -213,9 +213,11 @@ export function routineToSignal(routine: RoutineLike, triggers: RoutineTriggerLi
       unsupported.push(`${routine.name}: onFinish chain to routine ${action.routineId} is dropped`);
     }
     if (!node) return;
-    add({ ...node, onError: "continue" });
+    // A finish action that fails is reported (the run's step.error handlers) and the next one still runs;
+    // the last one failing no longer fails a run whose turn already settled.
+    add({ ...node, onError: "ignore" });
     for (const [s, p] of tails) link(s, id, p);
-    tails = [[id, undefined], [id, "error"]];
+    tails = [[id, undefined]];
   });
 
   out.definition = { schemaVersion: DEFINITION_SCHEMA_VERSION, nodes, edges, triggers: defTriggers };

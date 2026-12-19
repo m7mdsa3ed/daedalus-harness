@@ -43,6 +43,7 @@
 import { toolSearch, type ModelMessage, type ToolSet } from "ai";
 import type { ToolMeta } from "./context.js";
 import { inputOf } from "./context.js";
+import { HARNESS_PLAN_PREFIX } from "./plan.js";
 import { norm } from "./repair.js";
 
 export const SEARCH_TOOL = "search_tools";
@@ -75,7 +76,10 @@ export interface Deferral {
  * there is no MCP tool to defer.
  */
 export function deferMcpTools(tools: ToolSet, messages: ModelMessage[]): Deferral | null {
-  const mcp = Object.keys(tools).filter((name) => name.startsWith("mcp__"));
+  /* The plan tools are the one family kept in the request: they are how the
+     thread plans, and a model that has to search for its planning tool plans
+     less (or reaches for a list of its own). Four small schemas. */
+  const mcp = Object.keys(tools).filter((name) => name.startsWith("mcp__") && !name.startsWith(HARNESS_PLAN_PREFIX));
   if (mcp.length === 0) return null;
   const deferred = new Set(mcp);
   const loaded = new Set(loadedIn(messages, deferred));

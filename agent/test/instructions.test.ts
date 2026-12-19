@@ -155,6 +155,25 @@ process.env.HOME = home;
   console.log("instructions: prompt names the live tool set ok");
 }
 
+/* --- the Planning section names the list the thread actually has ---
+
+   With the harness's `plan` server the plan is on the task board and
+   `write_todos` is not built; the prompt must say the one it can call. */
+{
+  const env = testEnv({ projectInstructions: false });
+  const session = new Session("plan-3", pkg, env);
+  const base = ["read_file", "glob", "grep", "bash"];
+  const local = systemPrompt(session, env, { toolNames: [...base, "write_todos"] });
+  assert.ok(local.includes("You have write_todos"), "without the server it is write_todos");
+  assert.ok(!local.includes("mcp__plan__plan_set"));
+  const onBoard = systemPrompt(session, env, { toolNames: [...base, "mcp__plan__plan_set"] });
+  assert.ok(onBoard.includes("You have mcp__plan__plan_set"), "with the server it is the board's");
+  assert.ok(onBoard.includes("instead of any todo list of your own"));
+  assert.ok(onBoard.includes("rewrite it with mcp__plan__plan_set"));
+  assert.ok(!onBoard.includes("You have write_todos"), "never both lists");
+  console.log("instructions: planning section follows the tool set ok");
+}
+
 // --- off by env, and edits land without a respawn ---
 {
   const env = testEnv({ projectInstructions: false });

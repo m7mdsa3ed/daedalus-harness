@@ -29,6 +29,7 @@ import {
   FolderIcon,
   Gauge,
   Globe,
+  History,
   AudioLines,
   Keyboard,
   KeyRound,
@@ -279,6 +280,15 @@ export const SETTINGS_SECTIONS = [
       "Export everything this server stores as one JSON file, or restore one — profiles, projects, the library, knowledge, threads, schedules, tasks and the web-search backend.",
   },
   {
+    id: "retention",
+    page: lazyPage(() => import("./retention"), "RetentionPage"),
+    label: "Retention",
+    icon: History,
+    title: "Retention",
+    description:
+      "How long the database keeps a retired thread's transcript before the hourly sweep drops it. The thread row stays and the conversation revives from the agent's own store, so the window trades database size against reading a thread without spawning an agent.",
+  },
+  {
     id: "voice",
     page: lazyPage(() => import("./voice"), "VoicePage"),
     sub: [{ path: ":entryId", page: lazyPage(() => import("./voice"), "VoiceFormPage") }],
@@ -358,5 +368,5 @@ export const SETTINGS_NAV_GROUPS: readonly {
   { label: "Tools", sections: ["mcp", "skills", "commands", "personas"] },
   { label: "AI & models", sections: ["profiles", "agents", "model-roles", "model-prompts", "ai"] },
   { label: "Services", sections: ["web-search", "usage", "voice"] },
-  { label: "Server", sections: ["backup"] },
+  { label: "Server", sections: ["backup", "retention"] },
 ] as const

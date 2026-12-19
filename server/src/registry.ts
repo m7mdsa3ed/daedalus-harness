@@ -622,9 +622,33 @@ const BUILTIN_TOOLS: Record<string, BuiltinToolOverrides> = {
     // (`Task` is the name it had, still accepted as an alias) and
     // `WebSearch`/`WebFetch` its web pair. Nothing outside this row spells
     // any of them.
-    tools: { webSearch: ["WebSearch", "WebFetch"], workflow: ["Workflow"], subagent: ["Agent", "Task"] },
+    // `plan` is its todo list (`TodoWrite`), switched off when the harness's
+    // `plan` server is linked, so the thread's plan lives on the board once.
+    tools: {
+      webSearch: ["WebSearch", "WebFetch"],
+      workflow: ["Workflow"],
+      subagent: ["Agent", "Task"],
+      plan: ["TodoWrite"],
+    },
   },
 };
+
+/** Seed 44's one key, added the same way: a claude-code row that names its own
+    `plan` list — or another door, or none — is the user's and is left alone. */
+function withPlanTools(existing: AgentDef): Pick<AgentDef, "builtinTools"> | Record<string, never> {
+  const own = existing.builtinTools;
+  const seeded = BUILTIN_TOOLS["claude-code"];
+  if (!own || own.via !== seeded.via || own.tools.plan !== undefined) return {};
+  return { builtinTools: { ...own, tools: { ...own.tools, plan: seeded.tools.plan } } };
+}
+
+/** Seeds 41 and 44 each add a key inside the same `builtinTools`, so the second
+    reads what the first wrote — spread side by side, the later one would put
+    the earlier one's key back. */
+function withBuiltinKeys(existing: AgentDef): Pick<AgentDef, "builtinTools"> | Record<string, never> {
+  const subagent = withSubagentTools(existing);
+  return { ...subagent, ...withPlanTools({ ...existing, ...subagent }) };
+}
 
 /** Seed 41's one key, added to a claude-code row that already has its built-ins:
     `backfill20` fills only an absent column, so a row seeded at 20 would never
@@ -741,7 +765,14 @@ const BEHAVIOR: Record<string, AgentBehaviorSwitch[]> = {
       key: "DAEDALUS_AGENT_BACKGROUND_SHELL",
       label: "Move long commands to the background",
       description:
-        "A shell command still running when its wait runs out (10s by default, or what the model asks for within 1s-10m) is offered to you to keep running — a one-time question showing what it has printed, asked when the wait is gone. Kept, the call returns what it printed so far and the result is written into the thread when it exits, without starting a turn; stopped, it answers as a timeout always did. Tune the wait with DAEDALUS_AGENT_BACKGROUND_AFTER_MS, _MIN_MS and _MAX_MS. Off, a command is killed at its timeout. Workflow steps and asks never background.",
+        "A shell command still running when its wait runs out (10s by default, or what the model asks for within 1s-10m) is offered to you to keep running — a one-time question showing what it has printed, asked when the wait is gone. Kept, the call returns what it printed so far and the result is written into the thread when it exits; stopped, it answers as a timeout always did. Tune the wait with DAEDALUS_AGENT_BACKGROUND_AFTER_MS, _MIN_MS and _MAX_MS. Off, a command is killed at its timeout. Workflow steps and asks never background.",
+      fallback: true,
+    },
+    {
+      key: "DAEDALUS_AGENT_BACKGROUND_WAKE",
+      label: "Continue when a background command ends",
+      description:
+        "When a command moved to the background exits after the turn has ended, prompt the thread with its result so the agent carries on from where it left off — that is a turn, billed like one. Off, the result waits in the thread until you send the next message.",
       fallback: true,
     },
   ],
@@ -752,8 +783,19 @@ const BEHAVIOR: Record<string, AgentBehaviorSwitch[]> = {
     is the `agents` server — the in-process `task` it used to fall back on is
     retired under the harness (docs/plans/agent-tool.md). */
 const REQUIRED_MCP: Record<string, string[]> = {
-  daedalus: ["builtin:agents"],
+  daedalus: ["builtin:agents", "builtin:plan"],
 };
+
+/** Seed 44 adds `builtin:plan` to a row that already names its required servers,
+    once — a row that names its own list keeps everything else it had, and one
+    that has since dropped the id keeps it dropped (the backfill runs at the bump,
+    not on every boot). */
+function withRequiredPlan(existing: AgentDef): string[] | null {
+  const seeded = REQUIRED_MCP[existing.id] ?? null;
+  if (!existing.requiredMcp) return seeded;
+  const plan = "builtin:plan";
+  return seeded?.includes(plan) && !existing.requiredMcp.includes(plan) ? [...existing.requiredMcp, plan] : existing.requiredMcp;
+}
 
 type Seed20 = Pick<AgentDef, "workspaceLayout" | "builtinTools" | "catalogProbe" | "discovery" | "install" | "icon">;
 
@@ -1092,7 +1134,9 @@ const DEFAULT_AGENTS: SeedAgent[] = [
     // Seed 41 names its subagent launcher (`builtinTools.tools.subagent`), so
     // linking the `agents` server closes it beside `Workflow`
     // (`withSubagentTools`). Env untouched.
-    since: 41,
+    // Seed 44 names its todo list (`builtinTools.tools.plan`), so linking the
+    // `plan` server closes it (`withPlanTools`). Env untouched.
+    since: 44,
     backfill: (existing) => ({
       env: withoutClaudeOtlp(withoutSubagentModelKey(
         withGatewayUrl(withLongContextSuffix(withAliasModelKeys(withSmallModelVar(existing.env)))),
@@ -1110,7 +1154,7 @@ const DEFAULT_AGENTS: SeedAgent[] = [
       workflowsVia: existing.workflowsVia ?? "native",
       pauseVia: existing.pauseVia ?? "acp-meta",
       ...backfill20(existing),
-      ...withSubagentTools(existing),
+      ...withBuiltinKeys(existing),
     }),
     id: "claude-code",
     name: "Claude Code",
@@ -1326,7 +1370,12 @@ const DEFAULT_AGENTS: SeedAgent[] = [
     // Seed 42 declares the background-shell switch
     // (`DAEDALUS_AGENT_BACKGROUND_SHELL`); the backfill below restates the
     // switch list, so a row already past 39 learns it too.
-    since: 42,
+    // Seed 43 declares the wake switch (`DAEDALUS_AGENT_BACKGROUND_WAKE`) the
+    // same way.
+    // Seed 44 adds the `plan` server to what the runtime always has
+    // (`requiredMcp`, `withRequiredPlan`): its plan is on the board, and
+    // `write_todos` stands down when it is linked.
+    since: 44,
     introduced: 14,
     backfill: (existing) => ({
       ...backfill20(existing),
@@ -1351,7 +1400,7 @@ const DEFAULT_AGENTS: SeedAgent[] = [
       rewindVia: existing.rewindVia ?? "acp-fork-point",
       // Seed 39: the built-in server this runtime needs. A row that already
       // names its own keeps it — the field is the runtime's, not a preference.
-      requiredMcp: existing.requiredMcp ?? REQUIRED_MCP[existing.id] ?? null,
+      requiredMcp: withRequiredPlan(existing),
       // Seed 38: the switches, and whatever the row already had turned stays
       // turned — the values are the person's half of this field.
       behavior: {

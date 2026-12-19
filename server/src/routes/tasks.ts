@@ -1,5 +1,6 @@
 import type { Context, Hono } from "hono";
 import { z } from "zod";
+import { actorOfRequest } from "../harness-dispatch.js";
 import { TaskDirError, type TaskTailer } from "../tasks.js";
 import { expandTaskMentions } from "../task-mentions.js";
 import {
@@ -249,15 +250,7 @@ export function taskRoutes(app: Hono, deps: { sessions: SessionManager; tasks: T
   /* Who is writing, when it is a thread rather than the person at the board:
      the harness loopback (`routes/harness.ts`) sets this header and the browser
      never does, so an agent cannot claim to be someone else in a comment body. */
-  const actorOf = (c: Context): string | undefined => {
-    const raw = c.req.header("x-harness-actor");
-    if (!raw) return undefined;
-    try {
-      return decodeURIComponent(raw).slice(0, 200) || undefined;
-    } catch {
-      return undefined;
-    }
-  };
+  const actorOf = actorOfRequest;
 
   app.post("/api/tasks", async (c) => {
     const parsed = CreateTaskSchema.safeParse(await c.req.json().catch(() => ({})));

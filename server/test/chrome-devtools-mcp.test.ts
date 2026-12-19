@@ -110,7 +110,9 @@ test("chrome-devtools-mcp drives the project's Chrome through the relay", { skip
     wss.handleUpgrade(req, socket, head, (ws) =>
       attachCdpRelay(ws, { projectId: PROJECT, sessionId: SESSION }, {
         isPaused: () => paused,
-        announce: (_s, _p, tabId) => activity.push(tabId),
+        announce: (_s, _p, tabId) => {
+          if (tabId) activity.push(tabId);
+        },
       }),
     );
   });

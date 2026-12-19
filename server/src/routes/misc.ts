@@ -31,7 +31,8 @@ import { listThemes, createTheme, updateTheme, deleteTheme } from "../themes.js"
 import type { Push } from "../push.js";
 import { clearNotifications, listNotifications, markNotificationsRead, unreadNotifications, type NotificationSource } from "../notifications.js";
 
-const sourceOf = (v: unknown): NotificationSource | undefined => (v === "thread" || v === "signal" ? v : undefined);
+const sourceOf = (v: unknown): NotificationSource | undefined =>
+  v === "thread" || v === "signal" || v === "report" ? v : undefined;
 import { addComposerHistory, clearComposerHistory, listComposerHistory } from "../composer-history.js";
 import type { SessionManager } from "../sessions.js";
 import { appVersion, changelog } from "../meta.js";
@@ -62,6 +63,12 @@ const RuleUpdateSchema = z.object({
   title: z.string().min(1).optional(),
   content: z.string().optional(),
   sortOrder: z.number().optional(),
+});
+
+/** The retention window in days: `-1` disables the sweep, `0` drops a retired
+    archive at the next run, and a positive number keeps it that many days. */
+const JournalRetentionSchema = z.object({
+  days: z.number().int().min(-1).max(3_650),
 });
 
 /** Everything server-wide with no bigger home: health, the web-search backend
@@ -201,6 +208,22 @@ export function miscRoutes(
   app.delete("/api/themes/:id", async (c) =>
     (await deleteTheme(c.req.param("id"))) ? c.json({ ok: true }) : c.json({ error: "not found" }, 404)
   )
+
+  /* Journal retention: how long a retired thread's event log is kept in the
+     database before the hourly sweep drops it. The thread rows stay; a pruned
+     thread is still readable by reviving it through the runtime's own store
+     (`session/load`). `days` is the whole window: 0 drops archives at the next
+     sweep, a positive number keeps them that many days, and `-1` turns the
+     sweep off. The stored value wins over `sessionJournalRetentionDays` in
+     data/config.json, which is the fallback. */
+  app.get("/api/settings/journal-retention", async (c) =>
+    c.json({ days: await sessions.journalRetention(), fallback: config.sessionJournalRetentionDays }),
+  );
+  app.put("/api/settings/journal-retention", async (c) => {
+    const parsed = JournalRetentionSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "days must be a whole number: -1 disables the sweep, 0 drops archives at the next sweep" }, 400);
+    return c.json({ days: await sessions.setJournalRetention(parsed.data.days) });
+  });
 
   /* Full-text search over journaled transcripts (see search.ts). Optional
      `session` scopes it to one thread for the command palette's in-thread

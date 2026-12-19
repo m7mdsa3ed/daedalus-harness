@@ -34,6 +34,7 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
 - Server `cd server && pnpm dev` (prints token) / `pnpm test`. Client `cd client && pnpm dev`
   / `build` / `electron:dev` / `electron:dist:win`. Agent `cd agent && pnpm test`.
 - Typecheck `pnpm exec tsc -b` (client), `pnpm exec tsc --noEmit` (server).
+- **`client-gpui/` is a second, native client on GPUI** (Rust, `gpui-kit =1.0.0`): Windows (D3D11) and web (wasm, single-threaded on stable). `cargo run` / `trunk serve` / `trunk build --release`; check both targets with `cargo check --target wasm32-unknown-unknown` and `--target x86_64-pc-windows-msvc`. It mirrors `API`/`MIN_SERVER_API` from `server/src/compat.ts` in `src/compat.rs` — **bump both together**. The React `client/` stays authoritative. → `client-gpui/README.md`.
 - `tsconfig` uses `erasableSyntaxOnly` — no TS constructor parameter properties.
 - eslint crashes at startup (typescript-eslint vs typescript 7 — pre-existing).
 - **Schema change: edit `server/src/db/schema.ts`, run `pnpm db:push`.** No migration files
@@ -575,6 +576,22 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   and a set choice outranks the model's arguments. **An ask's child is granted every permission**
   (`ASK_AUTONOMY`), and **any child's question that still parks is repeated live on its parent**
   (`<childId>:<requestId>`, `from`) and answered there — never left where nobody reads.
+- **A thread's plan and todos live on a board task, through the `plan` MCP server, never in
+  a file and never in a todo list of the runtime's own** (`builtin:plan`, `server/src/plan-mcp.ts`,
+  `plan_get`/`plan_set`/`plan_step`/`plan_note`). The plan is ONE task, the thread's anchor: the
+  card it was started on (`sessions.taskId`), else one made the first time it writes a plan and
+  adopted through `SessionManager.setTaskId` — never for a draft or a thread that makes none. The
+  todos are the checklist, with a third state (`ChecklistItem.status`; `done` is always
+  `status === "completed"`, and `status` wins when both are sent); the prose is a `## Plan`
+  section of the description that the person's own text above and below survives
+  (`plan-board.ts`). **A write made over someone else's is refused as an answer**
+  (`{applied: false, plan}`, `expectedRev`, a version of the todos and prose only — a comment does
+  not make it stale), never as an error. The server rides the `/hm` loopback and the
+  `/api/sessions/:id/plan` routes, so the actor is the harness's word. **The runtime's own list is
+  replaced, not mirrored** (the server never interprets a `session/update`): `builtinTools.plan`
+  closes Claude Code's `TodoWrite` beside an allow rule for `mcp__plan`, the Daedalus agent drops
+  `write_todos` and never defers the plan tools, and a runtime that declares nothing (Codex,
+  OpenCode) is told in the trailer. `docs/plans/plan-mcp.md`.
 
 ## Client and UI → `docs/client.md`
 
@@ -970,7 +987,10 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   the drop compass are dockview **enterprise** modules, inert in this build: ours stay ours.
 - **The outer dock holds five panel kinds: chat, terminal, web, tasks, page** (a thread's own
   terminal, preview and board live in its thread dock). **There is no IDE** — no editor panel,
-  no file explorer, no code-server; the preview is the project's window. **Monaco is the
+  no file explorer, no code-server; the preview is the project's window, and a file a transcript
+  names **outside** it opens there read-only through `file-outside*` (`previewOutside`): an
+  agent's tools run as this same user, so drawing a file it read is not new reach, and nothing
+  outside the project is written through these routes. **Monaco is the
   diff and nothing else** — the official `monaco-editor`, so there is no
   workbench and no "initialize once per page" rule.
 - **Source control starts from `GET …/git/repos`, never from "the project's git"**, and every
@@ -1267,9 +1287,16 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   `scenarioRun` is the one place it becomes a simulate call), a signal keeps as many as it
   needs, and a template ships its own — each with a named check, or the suite fails.
 - **A flow split across signals is still generic**: a `subflow` with `state: "share"` hands
-  the child a copy of the run's state and takes it back on completion only; a template's
+  the child a copy of the run's state and, on completion only, **merges back the keys the
+  child changed — never a replace**, because the parent's handlers still write while it waits; a template's
   `requires` installs the parts together. Nothing in the engine knows a CRM, a dialer or the
   SDR pack (`templates-sdr.ts`) — servers and cadences are settings.
+- **A step's failure is a throw or an error-kind port, and its policy is the step's**:
+  `retry`, then `onError` `fail`/`continue`/`ignore`; `continue` and `ignore` raise the
+  **run-local** `step.error` to the run's own handlers (`step.` is reserved). The retry counter
+  resets once the step moves on, either way. `assign` writes state only when a step
+  **completes**, through `signals/stateOps.ts` — the `set` step's code, never a second copy. An
+  End's `outcome` is what a parent's subflow routes on (`outcomes`) or ends with (`return`).
 
 ## Tasks → `docs/tasks.md`
 

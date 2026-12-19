@@ -123,6 +123,17 @@ chrome-devtools-mcp ──ws──▶ /cdp/<key>/<sid> ──▶ host socket ─
   **Take now** (`{t:"take"}`), the one door that moves a running agent. The gate is injected
   (`setClaimGate`, index.ts) so `browser-hosts.ts` knows neither the relay nor the sessions.
   Feature `browserClaimDefer`.
+- **So a desktop app is waited for before the first call, not after.** The agent opening the
+  browser is what opens the panel (`browser_activity`), so without a claim already standing the
+  relay used to dial the server's Chrome, and the panel it opened claimed into the wait above:
+  the whole turn ran headless beside an empty native panel. The desktop app now says it can host
+  on its `/events` socket (`?browserHost=1`, `ServerEvents.hasBrowserHost`); while one is
+  connected, a thread's first relay this boot with no claim standing sends `browser_activity`
+  with `tabId: null` (the panel, on no tab yet), holds its frames in the backlog, and waits up to
+  `HOST_CLAIM_WAIT_MS` (5 s). A waiting relay holds no browser, so the gate does not count it
+  (`relaySessions`) and a claim change resolves it onto the host instead of closing it. No claim
+  in time (auto-open off, no window on the thread) falls back to the server's Chrome, and a
+  reconnect never waits again. Feature `browserHostWait`.
 - **The two backends are two browsers.** The desktop one browses from that computer, with its
   network, its `localhost` (WSL forwards a WSL dev server's ports) and its own logins. The server
   one has the server's. Logins do not follow a claim change. That is said in the panel, never

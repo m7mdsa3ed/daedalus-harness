@@ -7,7 +7,7 @@ import { makeReadTool, makeWriteTool, makeEditTool, readMeta, writeMeta, editMet
 import { makeBackgroundJobTools, makeBashTool, bashKillMeta, bashMeta, bashOutputMeta } from "./bash.js";
 import { makeGlobTool, makeGrepTool, globMeta, grepMeta } from "./search.js";
 import { makeAskUserTool, askUserMeta } from "./ask-user.js";
-import { makePlanTool, planMeta } from "./plan.js";
+import { HARNESS_PLAN_TOOL, makePlanTool, planMeta } from "./plan.js";
 import { makeTaskTool, taskMeta } from "./task.js";
 import { makeAgentMessageTools } from "./agent-messages.js";
 import { SEARCH_TOOL, searchToolsMeta } from "./tool-search.js";
@@ -85,8 +85,13 @@ export function buildTools(rt: ToolRuntime, opts: BuildToolsOptions = {}): Built
     read_file: makeReadTool(rt),
     glob: makeGlobTool(rt),
     grep: makeGrepTool(rt),
-    write_todos: makePlanTool(rt),
   };
+  /* The plan is the harness's, on the task board, when its `plan` server is
+     connected (and the mode may use MCP at all): `write_todos` stands down, or
+     the thread keeps a second list nobody on the board can see. Plan mode keeps
+     it — nothing there writes, and the board is a write. */
+  const planOnBoard = !planOnly && HARNESS_PLAN_TOOL in (rt.session.mcp?.tools ?? {});
+  if (!planOnBoard) tools.write_todos = makePlanTool(rt);
   if (!planOnly) {
     tools.write_file = makeWriteTool(rt);
     tools.edit_file = makeEditTool(rt);

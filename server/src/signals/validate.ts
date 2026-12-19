@@ -17,6 +17,12 @@ export function validateDefinition(def: SignalDefinition): ValidationIssue[] {
   if (!def || !Array.isArray(def.nodes) || !Array.isArray(def.edges) || !Array.isArray(def.triggers)) {
     return [{ level: "error", message: "A signal needs nodes, edges and triggers lists" }];
   }
+  const sections = new Set<string>();
+  for (const section of def.sections ?? []) {
+    if (!section || typeof section.id !== "string" || !section.id) issues.push({ level: "error", message: "A section has no id" });
+    else if (sections.has(section.id)) issues.push({ level: "error", message: `Duplicate section id "${section.id}"` });
+    else sections.add(section.id);
+  }
   const ids = new Set<string>();
   for (const node of def.nodes) {
     if (!node.id) issues.push({ level: "error", message: "A node has no id" });
@@ -28,6 +34,9 @@ export function validateDefinition(def: SignalDefinition): ValidationIssue[] {
       continue;
     }
     issues.push(...validateStep(node, spec));
+    if (node.section && !sections.has(node.section)) {
+      issues.push({ level: "warning", message: `${node.name || node.id}: section "${node.section}" is not one of the signal's sections`, nodeId: node.id });
+    }
   }
 
   const outgoing = new Map<string, Set<string>>();
@@ -191,6 +200,26 @@ export function validateStep(node: NodeDef, spec: NodeTypeSpec): ValidationIssue
     }
   }
   for (const issue of spec.validate?.(node) ?? []) out.push({ ...issue, message: `${label(node)}: ${issue.message}`, nodeId: node.id });
+  out.push(...validatePolicy(node));
+  return out;
+}
+
+/** What any step may carry beside its config: the failure policy (onError, errorInfo) and its state writes (assign). */
+function validatePolicy(node: NodeDef): ValidationIssue[] {
+  const out: ValidationIssue[] = [];
+  const error = (message: string) => out.push({ level: "error", message: `${label(node)}: ${message}`, nodeId: node.id });
+  if (node.onError !== undefined && !["fail", "continue", "ignore"].includes(node.onError)) error(`onError must be fail, continue or ignore (got "${String(node.onError)}")`);
+  if (node.onError === "ignore" && !portsOf(node.type, node.config ?? {}).some((p) => p.id !== "error" && p.kind !== "error")) {
+    error("onError ignore needs a port to go on through, and this step has none besides its error port");
+  }
+  if (node.assign !== undefined) {
+    if (!Array.isArray(node.assign)) error("assign must be a list of state operations");
+    else if (node.assign.some((op) => !op || typeof op !== "object" || typeof op.path !== "string" || !op.path)) error("every assign operation needs a path");
+  }
+  for (const expr of collectExpressions({ errorInfo: node.errorInfo ?? null, assign: node.assign ?? null })) {
+    const err = checkExpression(expr);
+    if (err) error(err);
+  }
   return out;
 }
 

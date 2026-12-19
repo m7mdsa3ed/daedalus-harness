@@ -88,6 +88,7 @@ import {
   AgentsIndicator,
   ChangesIndicator,
   ContextIndicator,
+  PlanIndicator,
   RepoIndicator,
   TodoIndicator,
 } from "@/components/composer-status"
@@ -166,7 +167,7 @@ import { currentThreadId } from "@/lib/router"
 import type { SessionMeta } from "@/lib/settings"
 import { formatChord } from "@/lib/shortcuts"
 import { composerLock } from "@/lib/thread/phase"
-import type { ThreadState } from "@/lib/store"
+import { useStoreHandle, useThread, type ComposerThread, type ThreadState } from "@/lib/store"
 import type { TurnChanges } from "@/lib/workspace/git-api"
 import { holdOf } from "@/lib/thread/hold"
 import { formatTokens } from "@/lib/tokens"
@@ -177,6 +178,15 @@ import { cn } from "@/lib/utils"
 import { land, settleHeight, takeoff } from "@/lib/morph"
 
 const VoiceCall = React.lazy(() => import("@/components/thread-view/voice-call"))
+
+/* A call narrates the transcript as it is written, so it is the one part of
+   the composer that wants the whole thread — and it is mounted only for the
+   length of a call, so it subscribes to it itself rather than making the box
+   take the items on every chunk. */
+function LiveVoiceCall(props: Omit<React.ComponentProps<typeof VoiceCall>, "thread">) {
+  const thread = useThread(props.sessionId)
+  return <VoiceCall {...props} thread={thread} />
+}
 
 /* Past this the prompt is long enough that its size is worth a reading, and
    the expand toggle is worth a slot on the row. Both are about the same
@@ -233,7 +243,12 @@ export const Composer = React.memo(function Composer({
 }: {
   sessionId: string
   actions: Actions
-  thread: ThreadState
+  /** The thread's settings and state, never its transcript (`composerThreadOf`):
+      a chunk changes the items and nothing here, so the box does not re-render
+      per chunk. The readings that need the items select their own by
+      `sessionId`. `items` is passed only by a conversation, which is not in
+      the store and has nowhere else to be read from. */
+  thread: ComposerThread & { items?: ThreadState["items"] }
   meta?: SessionMeta
   delivery: AttachmentDelivery
   /** The newest turn that wrote to the worktree, already gated by the
@@ -859,8 +874,15 @@ export const Composer = React.memo(function Composer({
     [mentions.requestCaret, setText]
   )
   /* What the thread has said, so a gap can be finished as a *reply*: capped and
-     cheap (`thread/recap.ts`), and it only moves when the conversation does. */
-  const fimContext = React.useMemo(() => threadRecap(thread.items), [thread.items])
+     cheap (`thread/recap.ts`). Read when a completion is asked for, not per
+     render — the items move on every streamed chunk, and the box no longer
+     renders for them. */
+  const store = useStoreHandle()
+  const conversationItems = thread.items
+  const fimContext = React.useCallback(
+    () => threadRecap(conversationItems ?? store.getState().threads[sessionId]?.items ?? []),
+    [conversationItems, store, sessionId]
+  )
   const fim = useFimCompletion({
     text,
     caret: fimCaret,
@@ -1097,16 +1119,23 @@ export const Composer = React.memo(function Composer({
     <>
       {/* The goal leads: it is the one reading with words that can run long. */}
       <GoalIndicator thread={thread} sessionId={sessionId} actions={actions} />
-      <TodoIndicator thread={thread} />
-      <AgentsIndicator thread={thread} />
+      <TodoIndicator sessionId={sessionId} />
+      <AgentsIndicator sessionId={sessionId} />
       <ChangesIndicator changes={changes} />
-      <RepoIndicator meta={meta} />
+      {/* The branch is not here: it is where the work lands, so it stands beside
+          the project in the scope row (`DraftScopeRow`, `RepoIndicator`). */}
       {/* What the hour does to this model's price — only while a schedule
           says the row's number is not it. */}
       <PeakIndicator meta={meta} />
+      {/* What is left of the account, beside the number that says whether this
+          thread's own window is the nearer wall. A started thread only: reading
+          a plan costs a CLI probe on the server, and a draft nobody has sent a
+          message from should not pay for one to draw a number beside a box
+          that has no window in it yet. */}
+      {!draft && <PlanIndicator thread={thread} meta={meta} actions={actions} />}
     </>
   ) : null
-  const ring = meta ? <ContextIndicator thread={thread} meta={meta} actions={actions} side="top" size="icon-xs" /> : null
+  const ring = meta ? <ContextIndicator sessionId={sessionId} side="top" size="icon-xs" /> : null
   const readings = meta ? (
     <>
       {others}
@@ -1153,9 +1182,8 @@ export const Composer = React.memo(function Composer({
       {inCall && voiceProvider && (
         <div className="pointer-events-auto absolute bottom-[max(0.75rem,var(--safe-bottom))] right-[calc(max(1rem,calc((100%_-_var(--harness-composer-width))/2))_+_var(--composer-pill)_+_0.5rem)] z-20">
           <React.Suspense fallback={null}>
-            <VoiceCall
+            <LiveVoiceCall
               sessionId={sessionId}
-              thread={thread}
               actions={actions}
               settings={server}
               provider={voiceProvider}
@@ -1343,6 +1371,7 @@ export const Composer = React.memo(function Composer({
           ghost={fim.ghost}
           onAcceptGhost={coarse ? fim.accept : undefined}
           pending={fim.pending}
+          autocorrect={prefs.autocorrect}
           onOverflowChange={onEditorOverflowChange}
           expanded={expanded}
           coarse={coarse}
@@ -1427,6 +1456,9 @@ export const Composer = React.memo(function Composer({
               <span className="sr-only @panel-sm:hidden">Project {threadProject.name}</span>
             </span>
           )}
+          {/* The branch beside the project: the directory and the checkout are
+              the two halves of where the work lands. */}
+          {!draft && !keepsStrip && !readingsBelow && meta && <RepoIndicator meta={meta} />}
           {meta && (
             <ConfigPopover meta={meta} sessionId={sessionId} actions={actions} thread={thread} keys={routed || autoFocus} />
           )}

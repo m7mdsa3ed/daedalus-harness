@@ -210,7 +210,8 @@ export type TimeRule =
       dayOffset?: number;
       /**
        * next: the slot after `fromSlot`; same: `fromSlot`; first: the first
-       * slot; unused: the first slot not in `usedSlots`; named: `slotId`.
+       * slot; unused: a slot not used on the day the rule lands on (the next
+       * in rotation when all were); named: `slotId`.
        */
       slot: "next" | "same" | "first" | "unused" | "named";
       slotId?: string;
@@ -234,8 +235,16 @@ export type RuleContext = {
   slots?: SlotDef[];
   /** Slot the previous attempt happened in. */
   fromSlot?: string | null;
-  /** Slots already used in the current cycle (e.g. today). */
+  /** Slots already used on the base's local day (for a caller that keeps one day). */
   usedSlots?: string[];
+  /** Slots already used per local day ("YYYY-MM-DD"); wins over `usedSlots`. */
+  usedSlotsByDay?: Record<string, string[]>;
+  /**
+   * Local day ("YYYY-MM-DD") a slot rule lands on instead of base day +
+   * dayOffset (a cadence item anchored on a day). Once that day is not ahead
+   * of the base any more, the rule applies from the base with no day offset.
+   */
+  day?: string;
 };
 
 export type RuleResult = { at: number; slot: string | null };
@@ -260,8 +269,12 @@ export function applyRule(rule: TimeRule, ctx: RuleContext): RuleResult {
     }
     case "slot": {
       const slots = slotsOf(ctx);
-      const dayOffset = rule.dayOffset ?? 0;
       const baseDay = localParts(base, tz).dateKey;
+      // The local day the rule lands on: the anchored day, else dayOffset days after the base.
+      let day = ctx.day ? ctx.day : addLocalDays(baseDay, rule.dayOffset ?? 0);
+      const later = day > baseDay;
+      if (!later) day = baseDay;
+      for (let i = 0; later && i < 14 && ctx.window && !dayAllowed(day, ctx.window); i++) day = addLocalDays(day, 1);
       let target: SlotDef;
       switch (rule.slot) {
         case "same":
@@ -277,28 +290,18 @@ export function applyRule(rule: TimeRule, ctx: RuleContext): RuleResult {
           break;
         }
         case "unused": {
-          if (dayOffset > 0) {
-            // A new day has nothing used yet: the earliest slot that differs from the previous attempt's.
-            target = slots.find((s) => s.id !== ctx.fromSlot) ?? slots[0];
-          } else {
-            // Today: the earliest slot not used today that is still ahead.
-            const used = new Set(ctx.usedSlots ?? []);
-            const day = localParts(base, tz).dateKey;
-            target =
-              slots.find((s) => !used.has(s.id) && slotStartOn(day, s, tz) > base) ??
-              slots.find((s) => !used.has(s.id)) ??
-              rotateSlot(slots, ctx.fromSlot);
-          }
+          const used = new Set(ctx.usedSlotsByDay ? (ctx.usedSlotsByDay[day] ?? []) : later ? [] : (ctx.usedSlots ?? []));
+          const free = slots.filter((s) => !used.has(s.id));
+          // Today: the earliest free slot still ahead. Another day: the earliest free
+          // slot that differs from the previous attempt's. All used: the rotation goes on.
+          const preferred = later ? free.find((s) => s.id !== ctx.fromSlot) : free.find((s) => slotStartOn(day, s, tz) > base);
+          target = preferred ?? free[0] ?? rotateSlot(slots, ctx.fromSlot);
           break;
         }
         default:
           target = rotateSlot(slots, ctx.fromSlot);
       }
-      if (dayOffset > 0) {
-        let day = addLocalDays(baseDay, dayOffset);
-        for (let i = 0; i < 14 && ctx.window && !dayAllowed(day, ctx.window); i++) day = addLocalDays(day, 1);
-        return { at: slotStartOn(day, target, tz), slot: target.id };
-      }
+      if (later) return { at: slotStartOn(day, target, tz), slot: target.id };
       // Same day: the slot if it is still ahead (or open, when allowed), else
       // the same slot tomorrow.
       const start = slotStartOn(baseDay, target, tz);
@@ -333,4 +336,26 @@ export function applyRule(rule: TimeRule, ctx: RuleContext): RuleResult {
       return { at: halfway, slot: ctx.slots ? (slotAt(halfway, tz, ctx.slots)?.id ?? null) : null };
     }
   }
+}
+
+// ─── Periods ─────────────────────────────────────────────────────────────────
+
+export type LocalPeriod = "hour" | "day" | "month";
+
+/**
+ * The local hour, day or month `ms` falls in: a key that names it
+ * ("2026-12-01T14", "2026-12-01", "2026-12") and when the next one starts.
+ */
+export function localPeriod(ms: number, tz: string, period: LocalPeriod): { key: string; resetAt: number } {
+  const p = localParts(ms, tz);
+  const two = (n: number) => String(n).padStart(2, "0");
+  if (period === "hour") {
+    const hourStart = Math.floor(ms / MINUTE) * MINUTE - (p.minutes % 60) * MINUTE;
+    return { key: `${p.dateKey}T${two(Math.floor(p.minutes / 60))}`, resetAt: hourStart + 60 * MINUTE };
+  }
+  if (period === "month") {
+    const next = p.month === 12 ? `${p.year + 1}-01-01` : `${p.year}-${two(p.month + 1)}-01`;
+    return { key: p.dateKey.slice(0, 7), resetAt: zonedTimeToUtc(next, 0, tz) };
+  }
+  return { key: p.dateKey, resetAt: zonedTimeToUtc(addLocalDays(p.dateKey, 1), 0, tz) };
 }

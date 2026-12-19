@@ -94,15 +94,60 @@ test("the signal store writes into the inbox and tells the push hook", async () 
   await reset();
   const store = new PgStore();
   const told: string[] = [];
-  store.onNotified = (x) => told.push(`${x.level}:${x.title}:${x.ref?.dryRun ? "dry" : "live"}`);
+  store.onNotified = (x) => told.push(`${x.level}:${x.title}:${x.ref?.source === "signal" && x.ref.dryRun ? "dry" : "live"}`);
   await store.notify({ signalId: null, instanceId: "run9", nodeId: "n1", dryRun: true, level: "warn", title: "Heads up", data: { askId: "wft_1" } }, 1_000);
   const [row] = await n.listNotifications(undefined, "signal");
   assert.equal(row?.createdAt, 1_000);
-  assert.equal(row?.ref?.runId, "run9");
-  assert.equal(row?.ref?.nodeId, "n1");
-  assert.equal(row?.ref?.askId, "wft_1");
-  assert.equal(row?.ref?.dryRun, true);
+  assert.equal(row?.ref?.source, "signal");
+  const signalRef = row?.ref?.source === "signal" ? row.ref : null;
+  assert.equal(signalRef?.runId, "run9");
+  assert.equal(signalRef?.nodeId, "n1");
+  assert.equal(signalRef?.askId, "wft_1");
+  assert.equal(signalRef?.dryRun, true);
   assert.deepEqual(told, ["warn:Heads up:dry"]);
+});
+
+test("a report is one row per key, rewritten in place, and not cleared or pruned", async () => {
+  await reset();
+  const first = await n.addOrUpdateReport({
+    reportKey: "github-issues",
+    title: "Open issues",
+    body: "3 open",
+    data: { view: "v1", rows: [1, 2, 3] },
+    at: 1_000,
+  });
+  assert.ok(hinted(), "a report says so on /events");
+  assert.equal(first.kind, "report");
+  assert.equal(first.source, "report");
+  assert.equal(first.read, true, "a report is born read - the badge never counts it");
+  assert.deepEqual(first.ref, { source: "report", reportKey: "github-issues", projectId: null });
+
+  const again = await n.addOrUpdateReport({
+    reportKey: "github-issues",
+    title: "Open issues",
+    body: "1 open",
+    data: { view: "v2", rows: [1] },
+    at: 2_000,
+  });
+  assert.equal(again.id, first.id, "the same row, not a second one");
+  assert.equal(again.createdAt, 1_000, "the row keeps its place in every list");
+  assert.equal(again.body, "1 open");
+  assert.deepEqual(again.data, { view: "v2", rows: [1] });
+  assert.equal((await n.listNotifications(undefined, "report")).length, 1);
+
+  // A second key is its own row; a signal-sourced notice is untouched by the same clear.
+  await n.addOrUpdateReport({ reportKey: "spend", title: "Spend", data: { total: 5 } });
+  await n.addSignalNotification({ ref: { signalId: "sg1", signalName: null, runId: null, nodeId: null }, level: "info", title: "A" });
+  await n.addNotification("question", { id: "s1", title: "T" });
+  hinted();
+
+  assert.equal(await n.clearNotifications(undefined, "report"), 0, "a report is never cleared");
+  assert.equal(await n.clearNotifications(), 2, "clearing the inbox clears notices, not reports");
+  await n.addOrUpdateReport({ reportKey: "spend", title: "Spend", data: { total: 6 }, at: 3_000 });
+  // Retention sweep: the signal arm's prune says signal alone.
+  assert.equal(await n.deleteSignalNotifications({ before: 9_999 }), 0, "the prune never reaches a report");
+  const reports = await n.listNotifications(undefined, "report");
+  assert.deepEqual(reports.map((x) => x.ref?.source === "report" && x.ref.reportKey).sort(), ["github-issues", "spend"]);
 });
 
 test.after(async () => {

@@ -27,7 +27,7 @@ import {
 } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
 import Placeholder from "@tiptap/extension-placeholder"
-import { Plugin } from "@tiptap/pm/state"
+import { Plugin, type Transaction } from "@tiptap/pm/state"
 import { Decoration, DecorationSet } from "@tiptap/pm/view"
 import { ClipboardListIcon, TextQuoteIcon, UnfoldVerticalIcon, XIcon } from "lucide-react"
 
@@ -43,6 +43,7 @@ import {
   useMentionFace,
   type ChipFace,
 } from "@/components/inline-chip"
+import { autocorrection } from "@/lib/autocorrect"
 import { pasteToken, type Paste } from "@/lib/pastes"
 import { readsAsMarkdown } from "@/lib/paste-markdown"
 import { cn } from "@/lib/utils"
@@ -260,6 +261,21 @@ const Quote = Node.create({
   addNodeView: () => ReactNodeViewRenderer(QuoteView),
 })
 
+/* ── What an input rule was typed with ──
+   A rule's match ends with the text that triggered it, and a rule that changes
+   the document owns putting that text in: Tiptap answers `handleTextInput` with
+   true once a rule fires, so the browser's own insertion never happens. Enter
+   reaches the rules too, as "\n" from the plugin's `handleKeyDown`, and is a new
+   paragraph like every other line break in the box — never a "\n" in the text.
+   A compositionend run has typed nothing (the text is already in the document)
+   and puts nothing back. Only a caret, never a selection: the range is computed
+   from the selection's start and would land the edit in the wrong place. */
+const typedText = (match: string, range: { from: number; to: number }) => match.slice(range.to - range.from)
+function putTyped(tr: Transaction, typed: string, pos: number) {
+  if (typed === "\n") tr.split(pos)
+  else if (typed) tr.insertText(typed, pos)
+}
+
 /* A URL. Live chipping is a node *input rule*: a URL typed and then terminated
    by whitespace becomes the atom in place, of the same characters, so the caret
    stays at its end and no remap is needed. A *paste* does not reach here — the
@@ -289,15 +305,18 @@ const Link = Node.create({
       new InputRule({
         find: LINK_END,
         handler: ({ state, range, match }) => {
+          if (!state.selection.empty) return null
           const url = match[0].replace(/[.,;:!?)\]}'"]?\s$/, "")
-          if (!url) return
-          /* Replace the URL's own characters only — the typed whitespace that
-             triggered the rule, and any sentence punctuation, stay as text. */
+          if (!url) return null
+          /* Replace the URL's own characters only — any sentence punctuation
+             stays as text, and the whitespace that triggered the rule is put
+             back after it. */
           state.tr.replaceWith(
             range.from,
             Math.min(range.from + url.length, range.to),
             state.schema.nodes.link.create({ url }),
           )
+          putTyped(state.tr, typedText(match[0], range), state.tr.mapping.map(range.to))
         },
       }),
     ]
@@ -369,6 +388,46 @@ const pendingPlacement = (doc: Parameters<typeof offsetToPos>[0], at: number): D
   ])
 }
 
+/* ── Autocorrect ──
+   A space after a misspelled word swaps it for the spellchecker's suggestion
+   (`lib/autocorrect.ts` decides which). An input rule because that is what
+   makes it undoable: Tiptap's Backspace runs `undoInputRule` first, which puts
+   the word and the space back exactly as typed. The speller exists only in the
+   desktop shell (`window.desktop.spelling`); everywhere else the `autocorrect`
+   attribute is the whole feature — a phone keyboard's own correction — so the
+   two never correct the same word. */
+const AUTOCORRECT_END = /[A-Za-z][.,;:!?)\]"']*\s$/
+const autocorrectExtension = (enabled: () => boolean) =>
+  Extension.create({
+    name: "composerAutocorrect",
+    addInputRules() {
+      return [
+        new InputRule({
+          find: AUTOCORRECT_END,
+          handler: ({ state, range, match }) => {
+            const speller = window.desktop?.spelling
+            if (!speller || !enabled() || !state.selection.empty) return null
+            // Only a lone whitespace ends a word (an IME commit of several is
+            // not ours, and compositionend's empty one corrects nothing).
+            const typed = typedText(match[0], range)
+            if (!/^\s$/.test(typed)) return null
+            const before = state.doc.textBetween(0, range.to, "\n", "\ufffc")
+            const fix = autocorrection(before, speller)
+            if (!fix) return null
+            const from = range.to - (before.length - fix.start)
+            const to = range.to - (before.length - fix.end)
+            if (state.doc.textBetween(from, to) !== fix.word) return null
+            state.tr.insertText(fix.text, from, to)
+            putTyped(state.tr, typed, state.tr.mapping.map(range.to))
+          },
+        }),
+      ]
+    },
+    addProseMirrorPlugins() {
+      return [new Plugin({ props: { attributes: () => ({ autocorrect: enabled() ? "on" : "off" }) } })]
+    },
+  })
+
 /* A line break is a new paragraph whichever key made it: the string has one
    kind of newline, so the document does too. */
 const LineBreaks = Extension.create({
@@ -393,6 +452,7 @@ export function ComposerEditor({
   ghost,
   onAcceptGhost,
   pending,
+  autocorrect,
   disabled,
   ariaLabel,
   className,
@@ -419,6 +479,8 @@ export function ComposerEditor({
   /** Where the completion lane is still working, as an offset: the spinner sits
       at that caret. Null when nothing is on the wire. */
   pending?: number | null
+  /** Correct a misspelled word when a space ends it (`ComposerPrefs.autocorrect`). */
+  autocorrect: boolean
   disabled?: boolean
   ariaLabel: string
   className?: string
@@ -428,8 +490,8 @@ export function ComposerEditor({
      not it came from outside (a pick, a recall, a quote) and is loaded; one
      that is, is the editor's own echo and is left alone. */
   const agreed = React.useRef(value)
-  const latest = React.useRef({ onChange, onSelect, onPaste, placeholder, onAcceptGhost })
-  latest.current = { onChange, onSelect, onPaste, placeholder, onAcceptGhost }
+  const latest = React.useRef({ onChange, onSelect, onPaste, placeholder, onAcceptGhost, autocorrect })
+  latest.current = { onChange, onSelect, onPaste, placeholder, onAcceptGhost, autocorrect }
   const editorContentRef = React.useRef<HTMLDivElement>(null)
   /* What the decorations read. A ref, not state: the plugin asks on every
      redraw, and the effect below is what redraws it. */
@@ -462,6 +524,7 @@ export function ComposerEditor({
       }),
     []
   )
+  const Autocorrect = React.useMemo(() => autocorrectExtension(() => latest.current.autocorrect), [])
   const pasteIds = new Set(pastes.map((p) => p.n))
   const pasteIdsRef = React.useRef(pasteIds)
   pasteIdsRef.current = pasteIds
@@ -497,6 +560,7 @@ export function ComposerEditor({
       Link,
       LineBreaks,
       Ghost,
+      Autocorrect,
     ],
     content: textToContent(value, pasteIds),
     editorProps: {
@@ -565,10 +629,11 @@ export function ComposerEditor({
     }
   }, [editor, expanded, onOverflowChange, value, coarse])
 
-  // The placeholder is a decoration; a new one needs a transaction to redraw.
+  // The placeholder is a decoration and the autocorrect attribute a plugin
+  // prop; a new one of either needs a transaction to redraw.
   React.useEffect(() => {
     editor.view.dispatch(editor.state.tr.setMeta("addToHistory", false))
-  }, [editor, placeholder])
+  }, [editor, placeholder, autocorrect])
 
   /* The ghost: the box moves first, then one no-op transaction draws or clears
      it, `addToHistory: false` so a suggestion is never an undo step.

@@ -16,6 +16,7 @@
    quiet. Colour is spent only on what is actually bad: a failure or an error
    is red, a warning or a permission amber, and only while unread. */
 import {
+  ChartColumnIcon,
   CheckIcon,
   CircleAlertIcon,
   CircleCheckIcon,
@@ -49,6 +50,7 @@ export const KIND_META: Record<
   turn_finished: { label: "Turn finished", needsYou: false, icon: CircleCheckIcon, tone: "ok" },
   turn_failed: { label: "Turn failed", needsYou: false, icon: CircleXIcon, tone: "bad" },
   signal: { label: "Signal", needsYou: false, icon: RadioTowerIcon, tone: "neutral" },
+  report: { label: "Report", needsYou: false, icon: ChartColumnIcon, tone: "neutral" },
 }
 
 /** A signal notice is as loud as its level; a thread notice as its kind. */
@@ -111,7 +113,7 @@ const exactStamp = (at: number) =>
     leads, since it is what a scan is for; the source follows. */
 function metaOf(n: AppNotification, detailed: boolean): Array<{ text: string; tone?: StatusTone }> {
   if (n.kind === "signal") {
-    const ref = n.ref
+    const ref = n.ref?.source === "signal" ? n.ref : null
     const out: Array<{ text: string; tone?: StatusTone }> = []
     if (n.level === "error") out.push({ text: "Error", tone: "bad" })
     else if (n.level === "warn") out.push({ text: "Warning", tone: "warn" })
@@ -120,6 +122,7 @@ function metaOf(n: AppNotification, detailed: boolean): Array<{ text: string; to
     if (ref?.dryRun) out.push({ text: "Dry run" })
     return out
   }
+  if (n.kind === "report") return detailed ? [{ text: KIND_META.report.label, tone: KIND_META.report.tone }] : []
   // The popover's glyph says a thread notice's kind; the page spells it out.
   if (!detailed || !n.threadTitle) return []
   const meta = KIND_META[n.kind]

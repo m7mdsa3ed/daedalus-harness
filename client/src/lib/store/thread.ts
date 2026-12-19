@@ -72,8 +72,9 @@ export interface ThreadState {
   shells: BackgroundShell[]
   /** The project-browser tab this thread's agent last landed on
       (`browser_activity`), or null. Live-only like `background`, and read by
-      the thread dock alone: the first one opens its browser panel there. */
-  browserTab: { projectId: string; tabId: string; at: number } | null
+      the thread dock alone: the first one opens its browser panel there. A
+      null `tabId` opens the panel on no tab in particular (`browserHostWait`). */
+  browserTab: { projectId: string; tabId: string | null; at: number } | null
   /** Whether the runtime takes pause at all (`session_config.canPause`) —
       the harness's own agent; every other runtime has only Stop. */
   canPause: boolean
@@ -85,6 +86,10 @@ export interface ThreadState {
       — the status line's shortcut past a retry backoff. Absent on a runtime
       that has no backoff of its own to skip. */
   canRetryNow: boolean
+  /** Whether the runtime takes a per-job stop for its background shell
+      commands (`session_config.canKillShell`) — the cancel on a background
+      job row. Absent on a runtime that offers no way to stop one. */
+  canKillShell: boolean
   /** The session's long-running goal (AIR `_session/goal`), as the runtime
       last reported it — the `goal` event, and `caught_up` on attach. Null
       means no goal. Absolute and live-only like `background`: the server
@@ -284,6 +289,7 @@ export const emptyThread: ThreadState = {
   canPause: false,
   canCompact: false,
   canRetryNow: false,
+  canKillShell: false,
   goal: null,
   goalActions: [],
   permissions: [],
@@ -316,6 +322,42 @@ export const emptyThread: ThreadState = {
   stagedSteerAt: null,
 }
 
+/** What the composer and the controls on it read off a thread: everything but
+    the transcript and the per-step readings, which move on every streamed
+    chunk. Its own pick (`composerThreadOf`) is what keeps the box from
+    re-rendering per chunk — the readings that do need the items (the checklist,
+    the running agents, the context ring) select their own from the store. */
+export const COMPOSER_FIELDS = [
+  "phase",
+  "turnActive",
+  "goal",
+  "goalActions",
+  "availableCommands",
+  "canCompact",
+  "canPause",
+  "paused",
+  "pausedReason",
+  "pausedError",
+  "quota",
+  "modes",
+  "configOptions",
+  "stagedConfig",
+  "pendingConfig",
+] as const satisfies readonly (keyof ThreadState)[]
+
+export type ComposerThread = Pick<ThreadState, (typeof COMPOSER_FIELDS)[number]>
+
+export function composerThreadOf(thread: ThreadState): ComposerThread {
+  const view = {} as Record<string, unknown>
+  for (const key of COMPOSER_FIELDS) view[key] = thread[key]
+  return view as ComposerThread
+}
+
+/** The same view while every field is the same value (`Object.is`). */
+export function sameComposerThread(a: ComposerThread, b: ComposerThread): boolean {
+  return COMPOSER_FIELDS.every((key) => Object.is(a[key], b[key]))
+}
+
 /**
  * The thread's settings as the user should see them: what the server says,
  * under what it is holding for the turn boundary, under what this device has
@@ -329,7 +371,7 @@ export const emptyThread: ThreadState = {
  * recent statement of intent and outranks everything, a staged change is next
  * (it is going to be true at the boundary), and the row is what is true now.
  */
-export function configView<T extends SessionMeta>(meta: T, thread: ThreadState): T {
+export function configView<T extends SessionMeta>(meta: T, thread: Pick<ThreadState, "stagedConfig" | "pendingConfig">): T {
   const staged = thread.stagedConfig
   const pending = thread.pendingConfig
   /* Spread, but skipping the keys whose value is `undefined`: a patch says what
@@ -351,7 +393,7 @@ export function configView<T extends SessionMeta>(meta: T, thread: ThreadState):
  * `configOptions` are the agent's to report, and a pick waiting for a turn is
  * not yet something the agent has said.
  */
-export function stagedPicks(thread: ThreadState | undefined): {
+export function stagedPicks(thread: Pick<ThreadState, "stagedConfig" | "modes" | "configOptions"> | undefined): {
   modes: ThreadState["modes"]
   configOptions: ThreadState["configOptions"]
 } {

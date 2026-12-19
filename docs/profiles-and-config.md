@@ -618,6 +618,19 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   entries** (`dropAgentOptions`, from the profile form) — the credentials, endpoint and
   catalog are what decide the answer, `learnAgentOptions` refuses to re-ask a pair it has
   a set for, and the server evicts its own probe cache on that same PUT.
+  **A started thread's options are the row's, not the pair's.** The store above is a
+  description of the *agent*: which options exist, and what a fresh session starts on
+  (`AgentOptionSet.defaults`, written only by the probe). What one thread picked belongs to
+  that thread — `sessions.config_choices`, carried on its row as `SessionMeta.configChoices`
+  (feature `sessionConfigChoices`), written on every accepted `set_config_option` and on a
+  `config_option_update` the agent sends itself. `shownOptions` layers the agent's defaults,
+  then the row's picks, then the model and effort the row names; `saveAgentOptions` no longer
+  contributes values, only the shape. Without that split a live thread's last pick became the
+  next draft's starting point and every cold menu's reading — a thread with no process to ask
+  (reloaded, archived, closed, or on another server) showed whatever the last thread on the
+  same (profile, agent) pair was set to. A thread on another server probes *its own*
+  install (`learnAgentOptions`'s `askOn`, passed by both menus from the server provider they
+  sit under) rather than resolving a project the primary may not have cached.
   A profile write invalidates the **agent registry along with the profiles**
   (`useInvalidateProfileCatalog`), since every agent's virtual Default is synthesized from
   it — an agent the client last read at boot leaves a Default profile in the list that no

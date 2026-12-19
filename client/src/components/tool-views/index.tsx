@@ -47,7 +47,7 @@ export { TodoList, ToolAnswers, checklistEntries, usePreviousChecklist } from "@
 export { McpServerChip, useMcpMark } from "@/components/tool-views/mcp"
 export { AskAgentChip, BriefSection, SubagentBrief, SubagentReport } from "@/components/tool-views/subagent"
 export { ToolSources } from "@/components/tool-views/web"
-export { CodeRunTools } from "@/components/tool-views/files"
+export { CodeRunScript, CodeRunTools } from "@/components/tool-views/files"
 export type { McpToolView, McpToolViewProps } from "@/components/tool-views/mcp-registry"
 
 // ─── Dispatch ────────────────────────────────────────────────────────────────
@@ -72,7 +72,10 @@ type ToolViewSpec = {
 
 const TOOL_VIEWS: Record<ToolView, ToolViewSpec> = {
   edit: { Detail: EditDetail, opensByDefault: true },
-  todos: { Detail: TodosDetail, opensByDefault: true },
+  /* Folded by default: the row says what the write was ("Write the plan · 3
+     todos") and the list is one click in — eight todo writes in a row used to
+     open eight full lists. */
+  todos: { Detail: TodosDetail, opensByDefault: false },
   terminal: { Detail: TerminalDetail, opensByDefault: false },
   mcp: { Detail: McpDetail, opensByDefault: false },
   harness: { Detail: HarnessDetail, opensByDefault: false },

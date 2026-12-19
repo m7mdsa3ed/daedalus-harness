@@ -1,7 +1,7 @@
 import * as React from "react"
 import { Link } from "react-router"
 import { format } from "date-fns"
-import { BotMessageSquareIcon, BugPlayIcon, CalendarIcon, CheckIcon, ChevronRightIcon, CircleAlertIcon, ClockIcon, GlobeIcon, Loader2Icon, PhoneIcon, SendIcon, SparklesIcon, WrenchIcon, XIcon, RotateCcwIcon, SquareIcon, TimerResetIcon, TriangleAlertIcon } from "lucide-react"
+import { BotMessageSquareIcon, BugPlayIcon, CalendarIcon, FlaskConicalIcon, Trash2Icon, CheckIcon, ChevronRightIcon, CircleAlertIcon, ClockIcon, GlobeIcon, Loader2Icon, PhoneIcon, SendIcon, SparklesIcon, WrenchIcon, XIcon, RotateCcwIcon, SquareIcon, TimerResetIcon, TriangleAlertIcon } from "lucide-react"
 import { toast } from "@/lib/toast"
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui-compat"
 import { Badge } from "@/components/ui/badge"
@@ -13,17 +13,22 @@ import { Kbd } from "@/components/ui/kbd"
 import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "./ui-compat"
 import { Switch } from "@/components/ui/switch"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "./ui-compat"
 import { CodeBlock, CodeEditor } from "./CodeEditor"
 import { useScopeEnv, type ExprScope, type JsonSchema } from "./completion"
 import { SchemaValueEditor } from "./schema-form"
 import { HandlersEditor, OnFailureEditor } from "./HandlersEditor"
+import { SectionsEditor } from "./SectionsEditor"
+import { useFeature } from "@/lib/queries/surfaces"
 import { fmtTime, triggerCardId } from "./node-meta"
 import { fmtDuration } from "./readable"
 
 const live = (status: string) => status === "running" || status === "waiting"
-import { useInstanceAction, useInstanceSchedule, useScheduleAction, useWorkflowInstance, useWorkflowInstances } from "./hooks"
-import { workflowsApi, type NodeTypeInfo, type ScheduleJob, type ValidationIssue, type WorkflowDefinition, type WorkflowDetail } from "./workflows-api"
+import { useDeleteSimulationRun, useInstanceAction, useInstanceSchedule, useScenarioFromRun, useScheduleAction, useSimulationRuns, useWorkflowInstance, useWorkflowInstances } from "./hooks"
+import { workflowsApi, type InstanceDetail, type InstanceRow, type SimulationRunSummary, type NodeTypeInfo, type ScenarioSaved, type ScheduleJob, type ValidationIssue, type WorkflowDefinition, type WorkflowDetail } from "./workflows-api"
+import { SavedScenarioReport } from "./SimulationPath"
 import { useWorkflowsMeta } from "./meta"
 import { useWorkflowEditor } from "./editor-context"
 import { fmtStepTime, stepOutcome, type SimulationReview } from "./simulation"
@@ -143,6 +148,8 @@ export function SettingsPanel({
   nodeInfo: Map<string, NodeTypeInfo>
 }) {
   const settingsEnv = useScopeEnv(SCHEDULE_SCOPE)
+  // An older server drops `sections` on save, so the editor is offered only where they persist.
+  const sectionsOn = useFeature("signalSections")
   return (
     <div>
       <PanelSection
@@ -175,6 +182,11 @@ export function SettingsPanel({
           onChange={(v) => onDefinition({ ...definition, settingsSchema: v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length ? (v as Record<string, unknown>) : undefined })}
         />
       </PanelSection>
+      {sectionsOn ? (
+        <PanelSection title="Sections" hint="Named parts of the signal. Each step is put in one from its inspector; the canvas frames them, and a frame's title or the Sections menu focuses one.">
+          <SectionsEditor definition={definition} onDefinition={onDefinition} />
+        </PanelSection>
+      ) : null}
       <PanelSection title="When a run fails" hint="Quick steps that run once when a run of this workflow fails: notify someone, log it in the CRM. They see the run's state and error.">
         <OnFailureEditor definition={definition} nodeInfo={nodeInfo} onDefinition={onDefinition} />
       </PanelSection>
@@ -308,22 +320,62 @@ function PayloadFold({ label, value, open }: { label: string; value: unknown; op
   )
 }
 
+const SIMULATIONS = "simulation"
 const RUN_FILTERS = [
-  { value: "running,waiting", label: "Live" },
-  { value: "failed", label: "Failed" },
-  { value: "completed", label: "Done" },
-  { value: "", label: "All" },
+  { value: "running,waiting", label: "Live", name: "Live runs" },
+  { value: "failed", label: "Failed", name: "Failed runs" },
+  { value: "completed", label: "Done", name: "Finished runs" },
+  { value: "", label: "All", name: "All runs and simulations" },
+  { value: SIMULATIONS, label: "Sims", name: "Simulations" },
 ]
 const ALL_RUNS = "all"
 
-export function RunsPanel({ workflowId, inspected, onInspect }: { workflowId: string; inspected: string | null; onInspect: (id: string | null) => void }) {
+/** A run of the published versions or a kept simulation, in one list ordered by when it last moved. */
+type RunListRow = { kind: "run"; at: number; run: InstanceRow } | { kind: "simulation"; at: number; sim: SimulationRunSummary }
+
+/** The mark every simulation wears in a list of runs: nothing in it really ran. */
+function SimulationFlag() {
+  return (
+    <Badge variant="outline" className="h-5 shrink-0 gap-1 rounded-full border-[color-mix(in_oklch,var(--wf-cat-flow)_40%,transparent)] px-1.5 text-[10.5px] font-medium text-[var(--wf-cat-flow)]">
+      <FlaskConicalIcon className="size-3" aria-hidden /> Simulation
+    </Badge>
+  )
+}
+
+export function RunsPanel({
+  workflowId,
+  inspected,
+  onInspect,
+  onOpenScenario,
+  onOpenSimulation,
+}: {
+  workflowId: string
+  inspected: string | null
+  onInspect: (id: string | null) => void
+  /** Opens a saved scenario in the Simulate panel's Scenarios mode. */
+  onOpenScenario?: (scenarioId: string) => void
+  /** Opens a kept simulation run in the Simulate panel, to read it or confirm its steps on the canvas. */
+  onOpenSimulation?: (runId: string) => void
+}) {
+  const fromRun = useFeature("signalScenarioFromRun")
+  const keepsSimulations = useFeature("signalSimulationRuns")
   const [status, setStatus] = React.useState("running,waiting")
   const [subject, setSubject] = React.useState("")
   const deferredSubject = React.useDeferredValue(subject)
-  const { data, isLoading } = useWorkflowInstances(workflowId, { status, subject: deferredSubject })
+  const simulationsOnly = status === SIMULATIONS
+  const withSimulations = keepsSimulations && (simulationsOnly || status === "")
+  const { data, isLoading } = useWorkflowInstances(simulationsOnly ? undefined : workflowId, { status, subject: deferredSubject })
+  const simulations = useSimulationRuns(withSimulations ? workflowId : undefined)
+  const deleteSimulation = useDeleteSimulationRun(workflowId)
   const detail = useWorkflowInstance(inspected)
   const action = useInstanceAction()
-  const rows = data?.instances ?? []
+  const needle = deferredSubject.trim().toLowerCase()
+  const rows: RunListRow[] = [
+    ...(simulationsOnly ? [] : (data?.instances ?? [])).map((run): RunListRow => ({ kind: "run", at: run.updatedAt, run })),
+    // A simulation has no subject; the filter reads its scenario's name instead.
+    ...(withSimulations ? (simulations.data ?? []) : []).filter((sim) => !needle || sim.scenarioName.toLowerCase().includes(needle)).map((sim): RunListRow => ({ kind: "simulation", at: sim.createdAt, sim })),
+  ].sort((a, b) => b.at - a.at)
+  const loading = isLoading || (withSimulations && simulations.isLoading)
   // Step ids said as the draft names them; a step a newer draft dropped keeps its id.
   const { definition } = useWorkflowEditor()
   const stepName = (id: string) => definition?.nodes.find((n) => n.id === id)?.name ?? id
@@ -389,6 +441,7 @@ export function RunsPanel({ workflowId, inspected, onInspect }: { workflowId: st
             </Button>
           </div>
         </PanelSection>
+        {fromRun ? <RunToScenario key={inspected} detail={d} onOpen={onOpenScenario} /> : null}
         {d.calls.length ? (
           <PanelSection title="Calls">
             {d.calls.map((c) => (
@@ -470,7 +523,7 @@ export function RunsPanel({ workflowId, inspected, onInspect }: { workflowId: st
   }
 
   return (
-    <PanelSection title="Runs" hint="Instances of the published versions. Select one to trace it on the canvas.">
+    <PanelSection title="Runs" hint={keepsSimulations ? "Instances of the published versions, and the simulations you ran, flagged. Select one to trace it on the canvas." : "Instances of the published versions. Select one to trace it on the canvas."}>
       {/* "All" is the empty filter, which ToggleGroup reads as nothing selected, so it gets its own value. */}
       <ToggleGroup
         type="single"
@@ -480,10 +533,11 @@ export function RunsPanel({ workflowId, inspected, onInspect }: { workflowId: st
         spacing={1}
         className="w-full rounded-lg bg-[var(--wf-panel-2)] p-1"
       >
-        {RUN_FILTERS.map((f) => (
+        {RUN_FILTERS.filter((f) => f.value !== SIMULATIONS || keepsSimulations).map((f) => (
           <ToggleGroupItem
             key={f.label}
             value={f.value || ALL_RUNS}
+            aria-label={f.name}
             className="h-auto flex-1 px-2 py-1 text-xs text-[var(--wf-ink-3)] hover:bg-transparent hover:text-[var(--wf-ink)] data-[state=on]:bg-[var(--wf-panel)] data-[state=on]:text-[var(--wf-ink)] data-[state=on]:shadow-sm"
           >
             {f.label}
@@ -492,13 +546,16 @@ export function RunsPanel({ workflowId, inspected, onInspect }: { workflowId: st
       </ToggleGroup>
       <Input
         className={cn(fieldClass, "h-8")}
-        placeholder="Filter by subject id"
+        placeholder={simulationsOnly ? "Filter by scenario name" : keepsSimulations ? "Filter by subject id or scenario" : "Filter by subject id"}
         value={subject}
         onChange={(e) => setSubject(e.target.value)}
       />
-      {isLoading ? <Loader2Icon className="size-4 animate-spin text-[var(--wf-ink-3)]" /> : null}
+      {loading ? <Loader2Icon className="size-4 animate-spin text-[var(--wf-ink-3)]" /> : null}
       <ul className="grid gap-1">
-        {rows.map((i) => (
+        {rows.map((row) => {
+          if (row.kind === "simulation") return <SimulationRow key={row.sim.id} sim={row.sim} onOpen={onOpenSimulation} onDelete={(id) => deleteSimulation.mutate(id)} deleting={deleteSimulation.isPending} />
+          const i = row.run
+          return (
           <li key={i.id}>
             <Button
               type="button"
@@ -528,9 +585,118 @@ export function RunsPanel({ workflowId, inspected, onInspect }: { workflowId: st
               {i.error ? <span className="truncate text-xs text-[var(--wf-bad)]">{i.error}</span> : null}
             </Button>
           </li>
-        ))}
+          )
+        })}
       </ul>
-      {!isLoading && rows.length === 0 ? <p className="py-6 text-center text-sm text-[var(--wf-ink-3)]">No runs here.</p> : null}
+      {!loading && rows.length === 0 ? (
+        <p className="py-6 text-center text-sm text-[var(--wf-ink-3)]">{simulationsOnly ? "No simulations yet. Run one from the Simulate panel and it is kept here." : "No runs here."}</p>
+      ) : null}
+    </PanelSection>
+  )
+}
+
+/** A kept simulation in the list of runs: flagged, opened in the Simulate panel, removable. */
+function SimulationRow({ sim, onOpen, onDelete, deleting }: { sim: SimulationRunSummary; onOpen?: (runId: string) => void; onDelete: (runId: string) => void; deleting: boolean }) {
+  const title = sim.scenarioName || "Ad-hoc run"
+  return (
+    <li className="group relative">
+      <Button
+        type="button"
+        variant="ghost"
+        disabled={!onOpen}
+        onClick={() => onOpen?.(sim.id)}
+        className="grid h-auto w-full justify-stretch gap-0.5 border border-transparent px-2.5 py-2 pr-9 text-left font-normal hover:border-[var(--wf-line)] hover:bg-[var(--wf-panel-2)] dark:hover:bg-[var(--wf-panel-2)]"
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="min-w-0 truncate text-[13px] font-medium">{title}</span>
+          <SimulationFlag />
+        </span>
+        <span className="flex items-center gap-1.5 text-xs text-[var(--wf-ink-3)]">
+          <ClockIcon className="size-3 shrink-0" />
+          <span title={new Date(sim.createdAt).toLocaleString()}>{fmtTime(sim.createdAt)}</span>
+          <span className="opacity-60">·</span>
+          <span>{sim.stepCount} {sim.stepCount === 1 ? "step" : "steps"}</span>
+          <Badge variant="outline" className="wf-pill ml-auto" data-status={sim.status}>
+            {sim.status.replace(/_/g, " ")}
+          </Badge>
+        </span>
+        {sim.error ? <span className="truncate text-xs text-[var(--wf-bad)]">{sim.error}</span> : null}
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label={`Delete simulation ${title}`}
+        disabled={deleting}
+        onClick={() => onDelete(sim.id)}
+        className={cn(quietButtonClass, "absolute top-2 right-1.5 size-6 rounded opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100")}
+      >
+        <Trash2Icon className="size-3.5" />
+      </Button>
+    </li>
+  )
+}
+
+/**
+ * "Create a simulation from this run": the run (and every run below it) saved
+ * as a scenario of its signal (server fromRun.ts). Its tool, HTTP,
+ * classification and reply steps give back what they really gave, its waits
+ * get what they got, and the other steps run, so the scenario checks the logic
+ * between them. The server replays it on the version the run ran.
+ */
+function RunToScenario({ detail, onOpen }: { detail: InstanceDetail; onOpen?: (scenarioId: string) => void }) {
+  const inst = detail.instance
+  const ended = inst.status === "completed" || inst.status === "failed"
+  const [name, setName] = React.useState(() => `Run ${inst.subjectType} ${inst.subjectId} (${format(new Date(inst.createdAt), "yyyy-MM-dd HH:mm")})`)
+  const [description, setDescription] = React.useState("")
+  const [expect, setExpect] = React.useState(true)
+  const [saved, setSaved] = React.useState<ScenarioSaved | null>(null)
+  const [failure, setFailure] = React.useState<string | null>(null)
+  const save = useScenarioFromRun()
+  const submit = () => {
+    setFailure(null)
+    save.mutate(
+      { runId: inst.id, name: name.trim(), ...(description.trim() ? { description: description.trim() } : {}), expect: expect && ended },
+      {
+        onSuccess: (res) => {
+          setSaved(res)
+          if (res.reproduces) toast.success(`Saved "${res.simulation.name}": it replays this run`)
+          else toast.warning(`Saved "${res.simulation.name}", but it does not replay the same path`)
+        },
+        onError: (err) => setFailure(err.message),
+      },
+    )
+  }
+
+  return (
+    <PanelSection title="Create a simulation from this run" hint="Saves this run as a scenario: its tools, requests, classifications and agent replies give back what they really gave (nothing is called), its waits get what they got, and the other steps run.">
+      <Label className="grid gap-1 text-xs leading-normal font-normal text-[var(--wf-ink-3)]">
+        Name
+        <Input className={cn(fieldClass, "h-8 px-2 text-xs text-[var(--wf-ink)] md:text-xs")} maxLength={120} value={name} onChange={(e) => setName(e.target.value)} />
+      </Label>
+      <Label className="grid gap-1 text-xs leading-normal font-normal text-[var(--wf-ink-3)]">
+        Description (optional)
+        <Textarea className={cn(fieldClass, "min-h-12 text-xs text-[var(--wf-ink)] md:text-xs")} maxLength={1000} value={description} onChange={(e) => setDescription(e.target.value)} />
+      </Label>
+      <label className={cn("flex items-start gap-2 text-xs text-[var(--wf-ink-2)]", !ended && "opacity-60")}>
+        <Checkbox checked={expect && ended} disabled={!ended} onCheckedChange={(v) => setExpect(v === true)} className="mt-0.5" />
+        <span>
+          Check that it ends the same way: status, outcome and the steps it ran
+          {!ended ? <span className="block text-[var(--wf-ink-3)]">Only a completed or failed run says how it ends; this one is {inst.status}, so it is compared as far as it got.</span> : null}
+        </span>
+      </label>
+      <Button type="button" size="sm" variant="outline" className="justify-self-start" onClick={submit} disabled={save.isPending || !name.trim()}>
+        {save.isPending ? <Loader2Icon className="size-3.5 animate-spin" /> : <FlaskConicalIcon className="size-3.5" />} Create simulation
+      </Button>
+      {failure ? <p className="text-xs text-[var(--wf-bad)] [overflow-wrap:anywhere]">{failure}</p> : null}
+      {saved ? (
+        <SavedScenarioReport
+          saved={saved}
+          same="On the version this run ran, it takes the same path."
+          other="On the version this run ran, it takes another path: open it to see where."
+          onOpen={onOpen}
+        />
+      ) : null}
     </PanelSection>
   )
 }

@@ -44,6 +44,22 @@ async function run(tools: ToolSet, messages: ModelMessage[], scripts: LanguageMo
   assert.ok(!(SEARCH_TOOL in tools));
 }
 
+// --- the plan tools are the thread's planning, so they are never deferred (and are not in the catalogue) ---
+{
+  const tools: ToolSet = { read_file: stub("Read a file."), mcp__plan__plan_set: stub("Write the plan."), mcp__plan__plan_step: stub("Move a todo.") };
+  assert.equal(deferMcpTools(tools, []), null, "plan tools alone leave nothing to defer, so no search tool");
+  assert.ok(!(SEARCH_TOOL in tools));
+  assert.ok(!("deferLoading" in tools.mcp__plan__plan_set));
+
+  const withOthers = make();
+  Object.assign(withOthers, { mcp__plan__plan_set: stub("Write the plan.") });
+  const deferral = deferMcpTools(withOthers, [])!;
+  assert.ok(deferral.base.includes("mcp__plan__plan_set"), "named in the prompt with the tools that are always there");
+  assert.ok(!("deferLoading" in withOthers.mcp__plan__plan_set));
+  assert.ok((withOthers.mcp__github__list_prs as { deferLoading?: boolean }).deferLoading, "the others still are");
+  assert.doesNotMatch(String(withOthers[SEARCH_TOOL].description), /plan_set/);
+}
+
 // --- the catalogue groups every tool under its server, and a summary can be read without searching ---
 {
   const tools = make();

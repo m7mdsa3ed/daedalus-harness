@@ -1,11 +1,10 @@
 /* ── How full the window is, and what the turn cost ──
    The context ring the composer footer's cluster ends on and the tab strip
-   wears the other way up, its per-turn telemetry, and — under a border, for
-   the pair that has a plan to read — the account the thread spends. */
+   wears the other way up, and its per-turn telemetry. What is left of the
+   *plan* the thread spends is a reading of its own beside it (`plan-indicator`)
+   — different question, different urgency. */
 import * as React from "react"
-import { Spinner } from "@/components/ui/spinner"
 import { useState } from "react"
-import { ChevronDownIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Panel, PanelTrigger } from "@/components/ui/panel"
@@ -16,22 +15,8 @@ import {
   ReadingPopoverContent,
   Ring,
 } from "@/components/composer/indicator"
-import {
-  accountsByProvider,
-  formatAmount,
-  formatReset,
-  peakWindow,
-  planReadable,
-  quotaStatusText,
-  quotaTone,
-  windowTitle,
-  type QuotaWindow,
-} from "@/lib/quota"
-import type { Actions } from "@/lib/actions"
-import type { SessionMeta } from "@/lib/settings"
-import { useAgents, useProfiles } from "@/lib/queries/catalog"
 import { useFeature } from "@/lib/queries/surfaces"
-import { addUsage, type ThreadState } from "@/lib/store"
+import { addUsage, sameJson, useThreadSelect, type ThreadState } from "@/lib/store"
 import { spendTime, subagentSpend } from "@/lib/subagent-spend"
 import {
   formatDuration,
@@ -72,197 +57,51 @@ function Row({
     panel has the whole list. */
 const SUBAGENT_ROWS = 4
 
-/** One window of a plan, at a glance's measure: the name, the amounts behind
-    the percentage, the bar and when it rolls over. Shared by a flat reading and
-    by each account inside a gateway's, because an account's bars are the same
-    bars. A window nothing is counted against wears `Unlimited` instead of a
-    track — a bar at 0% and "there is no ceiling" are different statements. */
-function WindowBar({ window, label }: { window: QuotaWindow; label: string }) {
-  const percent = Math.min(100, Math.max(0, Math.round(window.usedPercent)))
-  const tone = quotaTone(percent)
-  const reset = formatReset(window)
-  const amount = formatAmount(window)
-  const metered = window.unlimited === true
-  return (
-    <div>
-      <div className="flex items-baseline justify-between gap-2 text-sm">
-        <span className="truncate text-muted-foreground">{label}</span>
-        <span className="flex shrink-0 items-baseline gap-1">
-          {amount && <span className="text-muted-foreground tabular-nums">{amount}</span>}
-          {metered ? (
-            <span className="font-medium text-muted-foreground">Unlimited</span>
-          ) : (
-            <span className={cn("font-medium tabular-nums", tone.text)}>{percent}%</span>
-          )}
-        </span>
-      </div>
-      {!metered && (
-        <div
-          className="mt-1 h-1 w-full overflow-hidden rounded-pill bg-muted"
-          role="progressbar"
-          aria-label={label}
-          aria-valuenow={percent}
-          aria-valuemin={0}
-          aria-valuemax={100}
-        >
-          <div className={cn("h-full rounded-pill transition-all", tone.bar)} style={{ width: `${percent}%` }} />
-        </div>
-      )}
-      {reset && <p className="mt-1 text-xs text-muted-foreground">Resets {reset}</p>}
-    </div>
-  )
-}
-
-/**
- * The plan behind the turn, under the turn's own numbers.
- *
- * Two different questions share this popover on purpose. The stats above it are
- * about *this thread* — how full its context is, what the last turn cost. This
- * is about the account the thread spends, which is the thing that decides
- * whether there is a next turn at all, and there was nowhere in the app to see
- * it. Settings › Usage is the full view; this is the glance. It is drawn for a
- * pair with a plan to read (`planReadable`): a profile that names one of its
- * own, or a thread on the agent's Default profile, which spends the machine's
- * own `claude`/`codex login` and is read by the agent's own probe. A thread on
- * a stored profile with neither is billed to an API key and has nothing a
- * glance could say.
- *
- * Fetched when the popover first opens rather than with the thread: it costs a
- * process on the server, and a thread nobody expands should not pay for one.
- * After that the socket keeps it current on its own — the server re-reads on
- * every settled turn — so this asks once and then only listens.
- */
-function PlanUsage({ thread, meta, actions }: { thread: ThreadState; meta?: SessionMeta; actions: Actions }) {
-  const profileId = meta?.profileId
-  const agentId = meta?.agentId
-  const profile = useProfiles().find((p) => p.id === profileId) ?? null
-  const agent = useAgents().find((a) => a.id === agentId) ?? null
-  const readable = planReadable(profile, agent)
-  const { quota } = thread
-  const asked = React.useRef(false)
-  /* True from the ask until the answer: the probe spawns a CLI on the server,
-     which can take seconds, and the section should say so rather than appear
-     from nowhere once it lands. Cleared on failure too — a swallowed error
-     leaves `quota` null, and a spinner that never stops is worse than no row. */
-  const [pending, setPending] = useState(false)
-  React.useEffect(() => {
-    if (asked.current || quota || !meta || !readable) return
-    asked.current = true
-    setPending(true)
-    void actions.loadQuota(meta).finally(() => setPending(false))
-  }, [quota, meta, actions, readable])
-
-  /* A thread on a stored profile with no plan of its own draws nothing here:
-     the reading an agent probe would give back belongs to the machine's login,
-     which that thread never spent, and Settings › Usage is where that answer
-     lives. */
-  if (!readable) return null
-  if (!quota) {
-    if (!pending) return null
-    return (
-      <div className="border-t pt-3">
-        <p className="text-xs font-medium text-muted-foreground">Plan</p>
-        <p className="mt-2 flex items-center gap-1 text-xs text-muted-foreground" aria-live="polite">
-          <Spinner aria-hidden className="size-3" />
-          Reading plan usage…
-        </p>
-      </div>
-    )
-  }
-  if (quota.status === "unsupported") return null
-  const peak = peakWindow(quota)
-  const accounts = quota.accounts ?? []
-  const windowsByGroup = new Map<string, QuotaWindow[]>()
-  for (const window of quota.windows) {
-    if (!window.group) continue
-    const grouped = windowsByGroup.get(window.group)
-    if (grouped) grouped.push(window)
-    else windowsByGroup.set(window.group, [window])
-  }
-
-  return (
-    <div className="border-t pt-3">
-      <p className="text-xs font-medium text-muted-foreground">Plan</p>
-      {quota.windows.length === 0 && accounts.length === 0 ? (
-        <p className="mt-2 text-xs text-muted-foreground">{quotaStatusText(quota)}</p>
-      ) : accounts.length > 0 ? (
-        /* A gateway's reading, at a glance's measure: the *provider* is the
-           heading, because that is the choice a person makes ("I am out of
-           Claude, is a Command Code seat free?"), and each account is one
-           compact line under it with its own worst window's number. Folded
-           per account would ask a tap per line to learn what one number
-           already says, in a popover with room for about eight of them. */
-        <div className="mt-2 max-h-64 space-y-2 overflow-y-auto overscroll-contain pr-1">
-          {accountsByProvider(accounts).map((group) => (
-            <div key={group.label}>
-              <p className="text-xs font-medium text-muted-foreground">
-                {group.label}
-                <span className="ps-1.5 font-normal tabular-nums text-muted-foreground/70">
-                  {group.accounts.length === 1 ? "1 account" : `${group.accounts.length} accounts`}
-                </span>
-              </p>
-              <div className="mt-1 space-y-1.5">
-                {group.accounts.map((account) => {
-                  const windows = windowsByGroup.get(account.group) ?? []
-                  const accountPeak = windows.reduce<QuotaWindow | null>(
-                    (worst, window) => (!worst || window.usedPercent > worst.usedPercent ? window : worst),
-                    null
-                  )
-                  const percent = accountPeak ? Math.min(100, Math.max(0, Math.round(accountPeak.usedPercent))) : null
-                  const tone = percent === null || account.disabled ? null : quotaTone(percent)
-                  return (
-                    <div key={account.id} className="flex min-w-0 items-baseline gap-2">
-                      <span className="min-w-0 flex-1 truncate text-sm">{account.name}</span>
-                      {account.disabled ? (
-                        <span className="shrink-0 text-xs text-muted-foreground">off</span>
-                      ) : percent === null ? (
-                        <span className="shrink-0 text-xs text-muted-foreground">no reading</span>
-                      ) : (
-                        <span className={cn("shrink-0 text-sm font-medium tabular-nums", tone?.text)}>{percent}%</span>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div className="mt-2 space-y-3">
-          {quota.windows.map((window) => (
-            <WindowBar key={window.id} window={window} label={windowTitle(window)} />
-          ))}
-          {peak && peak.usedPercent >= 90 && (
-            <Notice
-              tone="error"
-              copy={`Nearly out of plan — ${windowTitle(peak).toLowerCase()} is ${Math.round(peak.usedPercent)}% used.`}
-            >
-              Nearly out of plan — {windowTitle(peak).toLowerCase()} is {Math.round(peak.usedPercent)}% used.
-            </Notice>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
 /**
  * The single home for per-turn telemetry: context occupancy on the ring, and
  * tokens / cache rate / TTFT inside its popover. The header carries none of it.
  */
+/** What the ring and its popover draw, read off the thread. The counts over
+    the items (`requests`, `spend`) are taken here so the reading can be
+    compared: a streamed chunk replaces the items but leaves every one of these
+    as it was, and the ring does not render for it. */
+function contextReadingOf(thread: ThreadState) {
+  return {
+    context: thread.context,
+    ttftMs: thread.ttftMs,
+    usage: thread.usage,
+    liveUsage: thread.liveUsage,
+    tps: thread.tps,
+    turnToolDuration: thread.turnToolDuration,
+    turnUsage: thread.turnUsage,
+    requests: thread.items.filter((item) => item.kind === "user").length,
+    spend: subagentSpend(thread.items),
+  }
+}
+
+type ContextReading = ReturnType<typeof contextReadingOf>
+
+function sameContextReading(a: ContextReading, b: ContextReading): boolean {
+  return (
+    a.context === b.context &&
+    a.ttftMs === b.ttftMs &&
+    a.usage === b.usage &&
+    a.liveUsage === b.liveUsage &&
+    a.tps === b.tps &&
+    a.turnToolDuration === b.turnToolDuration &&
+    a.turnUsage === b.turnUsage &&
+    a.requests === b.requests &&
+    sameJson(a.spend, b.spend)
+  )
+}
+
 export function ContextIndicator({
-  thread,
-  meta,
-  actions,
+  sessionId,
   side = "top",
   size = "icon-xs",
   triggerClassName,
 }: {
-  thread: ThreadState
-  /** The thread's row, for the (profile, agent) pair the quota is read under.
-      Absent for a draft, which has no server-side thread to ask about yet. */
-  meta?: SessionMeta
-  actions: Actions
+  sessionId: string
   /** Where the popover opens. The composer's ring opens upward; the header's
       rides at the top of the screen, so it opens downward. */
   side?: "top" | "bottom"
@@ -277,10 +116,11 @@ export function ContextIndicator({
   /* Where the prompt went is the Trace panel's to say — on a server that
      records model calls. */
   const modelCalls = useFeature("modelCalls")
-  const { context, ttftMs } = thread
+  const reading = useThreadSelect(sessionId, contextReadingOf, sameContextReading)
+  const { context, ttftMs } = reading
   /* The finished turns plus the running one's steps so far, so every figure
      below moves per step rather than jumping once at `turn_ended`. */
-  const usage = thread.liveUsage ? addUsage(thread.usage, thread.liveUsage) : thread.usage
+  const usage = reading.liveUsage ? addUsage(reading.usage, reading.liveUsage) : reading.usage
   if (!context && !usage && ttftMs === null) return null
 
   const percent = context
@@ -300,25 +140,25 @@ export function ContextIndicator({
   // the denominator.
   // One user message === one session/prompt (actions.send is the only caller),
   // and items are rebuilt from the journal on reconnect — so no counter to keep.
-  const requests = thread.items.filter((item) => item.kind === "user").length
+  const { requests } = reading
   const cached = usage?.cachedReadTokens ?? 0
   const prompt = usage ? usage.inputTokens + cached + (usage.cachedWriteTokens ?? 0) : 0
   const cacheRate = prompt > 0 ? Math.round((cached / prompt) * 100) : null
   /* Session-average output speed, token-weighted over the turns whose model
      calls were timed (`tps.ts`); throughput over wall clock only for a thread
      that has none, and labelled as that. */
-  const average = tpsAverage(thread.tps)
+  const average = tpsAverage(reading.tps)
   const avgRate = average ? formatTps(average.rate) : null
-  const minRate = thread.tps ? formatTps(thread.tps.min) : null
-  const maxRate = thread.tps ? formatTps(thread.tps.max) : null
-  const toolDurationMs = thread.tps?.toolDurationMs ??
-    Object.values(thread.turnToolDuration).reduce((sum, duration) => sum + duration, 0)
+  const minRate = reading.tps ? formatTps(reading.tps.min) : null
+  const maxRate = reading.tps ? formatTps(reading.tps.max) : null
+  const toolDurationMs = reading.tps?.toolDurationMs ??
+    Object.values(reading.turnToolDuration).reduce((sum, duration) => sum + duration, 0)
 
   const cacheToneClass = cacheTone(cacheRate)
   /* The gaps between the model's requests, and what the agent could tell apart
      in them; the rest of the total is the tools (approvals too) and the
      harness's own work. */
-  const waits = thread.tps?.waits
+  const waits = reading.tps?.waits
   const waitRows = waits
     ? ([
         ["Tools & other", waits.totalMs - (waits.heldMs ?? 0) - (waits.compactMs ?? 0) - (waits.retryMs ?? 0)],
@@ -327,10 +167,10 @@ export function ContextIndicator({
         ["Retry backoff", waits.retryMs ?? 0],
       ] as const).filter(([, ms]) => ms > 0)
     : []
-  const spend = subagentSpend(thread.items)
+  const { spend } = reading
   const spendTotal = spend.reduce((n, child) => n + child.tokens, 0)
   /* `turnUsage` is filled in turn order, so its last entry is the newest turn. */
-  const lastTurn = Object.values(thread.turnUsage).at(-1)
+  const lastTurn = Object.values(reading.turnUsage).at(-1)
   return (
     <Panel open={open} onOpenChange={setOpen}>
       <PanelTrigger
@@ -476,7 +316,6 @@ export function ContextIndicator({
             </dl>
           </ReadingSection>
         )}
-        <PlanUsage thread={thread} meta={meta} actions={actions} />
       </ReadingPopoverContent>
     </Panel>
   )

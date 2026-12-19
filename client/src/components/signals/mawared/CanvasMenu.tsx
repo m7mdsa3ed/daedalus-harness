@@ -1,5 +1,6 @@
 import { ClipboardPasteIcon, CopyIcon, NetworkIcon, PlusIcon, Trash2Icon, CopyPlusIcon } from "lucide-react"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "./ui-compat"
+import * as React from "react"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut, pointAnchor } from "./ui-compat"
 
 /** Where the menu opened: on empty canvas, or on a step. `screen` is the cursor, `at` the flow position. */
 export type CanvasMenuTarget = { kind: "pane"; screen: { x: number; y: number }; at: { x: number; y: number } } | { kind: "node"; nodeId: string; screen: { x: number; y: number } }
@@ -30,12 +31,12 @@ export function CanvasMenu({
   onDuplicate: (nodeId: string) => void
   onDelete: (nodeId: string) => void
 }) {
+  // The menu opens at the cursor: a point anchor, which keeps its last point while the menu closes.
+  const screen = target?.screen
+  const anchor = React.useMemo(() => pointAnchor(screen ?? { x: 0, y: 0 }), [screen?.x, screen?.y])
   return (
     <DropdownMenu open={target !== null} onOpenChange={(v) => !v && onClose()} modal={false}>
-      <DropdownMenuTrigger asChild>
-        <span aria-hidden className="pointer-events-none fixed size-0" style={{ left: target?.screen.x ?? 0, top: target?.screen.y ?? 0 }} />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="bottom" sideOffset={2} collisionPadding={12} className="wf-scope w-52" onCloseAutoFocus={(e) => e.preventDefault()}>
+      <DropdownMenuContent anchor={anchor} align="start" side="bottom" sideOffset={2} collisionPadding={12} className="wf-scope w-52" onCloseAutoFocus={(e) => e.preventDefault()}>
         {target?.kind === "pane" ? (
           <>
             <DropdownMenuItem onSelect={() => onAddStep(target)}>

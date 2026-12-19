@@ -110,6 +110,11 @@ export interface AgentEnv {
   /** Whether a long `bash` command moves to the background instead of being
       killed at its limit (`tools/background.ts`). On unless `0`/`false`/`off`. */
   backgroundShell: boolean;
+  /** Whether a background job that ends between turns opens a turn with its
+      notice (`background.ts`), so the model carries on from where it said it
+      would. On unless `0`/`false`/`off`; off, the notice waits in history
+      for the next turn somebody starts. */
+  backgroundWake: boolean;
   /** How long `bash` waits in front of the model before a command moves to the
       background (`DAEDALUS_AGENT_BACKGROUND_AFTER_MS`, default 10s) — the wait a
       call gets when it names none, already clamped into the bounds below. */
@@ -273,6 +278,9 @@ export function readEnv(env: NodeJS.ProcessEnv = process.env): AgentEnv {
     goalMaxIterations: goalCap(env.DAEDALUS_AGENT_GOAL_MAX_ITERATIONS),
     backgroundShell: !["0", "false", "off"].includes(
       (str(env.DAEDALUS_AGENT_BACKGROUND_SHELL) ?? "").toLowerCase(),
+    ),
+    backgroundWake: !["0", "false", "off"].includes(
+      (str(env.DAEDALUS_AGENT_BACKGROUND_WAKE) ?? "").toLowerCase(),
     ),
     ...backgroundWaits(env),
     home: str(env.DAEDALUS_AGENT_HOME) ?? join(homedir(), ".daedalus-agent"),

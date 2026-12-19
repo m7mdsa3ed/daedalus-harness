@@ -675,7 +675,24 @@ function installClipboardHandlers(win) {
   })
 
   win.webContents.on("context-menu", (_event, params) => {
+    /* The spellchecker underlines a word (`webPreferences.spellcheck`); this is
+       where it gets fixed. A replacement is Chromium's own editing command, so
+       the editor sees an ordinary input. */
+    const suggestions = params.dictionarySuggestions.slice(0, 5)
+    const spelling = params.misspelledWord
+      ? [
+          ...(suggestions.length
+            ? suggestions.map((word) => ({ label: word, click: () => win.webContents.replaceMisspelling(word) }))
+            : [{ label: "No suggestions", enabled: false }]),
+          {
+            label: "Add to dictionary",
+            click: () => win.webContents.session.addWordToSpellCheckerDictionary(params.misspelledWord),
+          },
+          { type: "separator" },
+        ]
+      : []
     const menu = Menu.buildFromTemplate([
+      ...spelling,
       { role: "copy", enabled: params.editFlags.canCopy },
       { role: "cut", enabled: params.isEditable && params.editFlags.canCut },
       { role: "paste", enabled: params.isEditable && params.editFlags.canPaste },

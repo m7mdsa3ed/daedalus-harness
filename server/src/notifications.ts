@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, count, desc, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, lt, ne, sql } from "drizzle-orm";
 import { db, notifications as notificationsTable } from "./db/index.js";
-import type { NotificationRef } from "./protocol.js";
+import type { NotificationRef, SignalNotificationRef } from "./protocol.js";
 import { serverEvents } from "./server-events.js";
 
 /**
@@ -13,6 +13,10 @@ import { serverEvents } from "./server-events.js";
  *   agent asked a question. Linked by `sessionId`.
  * - `signal`: a signal's Notify step and a person's ask (signals/). Linked by
  *   `ref` (signal, run, node), headed by its own `title`, loud by `level`.
+ * - `report`: one durable row per report key, rewritten in place
+ *   (`addOrUpdateReport`), never appended. It carries its document in `data`,
+ *   is written read (a dashboard is not something you must answer), and is
+ *   exempt from the inbox's clear and the signal retention prune.
  *
  * A new producer is a new `source` with its own `ref` arm (protocol.ts), never a
  * second inbox: the bell, the page and the Signals tab all read this one, and
@@ -26,8 +30,8 @@ import { serverEvents } from "./server-events.js";
  */
 
 export type ThreadNotificationKind = "permission" | "question" | "turn_finished" | "turn_failed";
-export type NotificationKind = ThreadNotificationKind | "signal";
-export type NotificationSource = "thread" | "signal";
+export type NotificationKind = ThreadNotificationKind | "signal" | "report";
+export type NotificationSource = "thread" | "signal" | "report";
 export type NotificationLevel = "info" | "warn" | "error";
 
 export interface AppNotification {
@@ -89,7 +93,7 @@ export async function addNotification(
 
 /** Record one signal notification: a Notify step's post or a person's ask. */
 export async function addSignalNotification(input: {
-  ref: Omit<NotificationRef, "source">;
+  ref: SignalNotificationRef;
   level: NotificationLevel;
   title: string;
   body?: string;
@@ -115,7 +119,64 @@ export async function addSignalNotification(input: {
   return row(inserted!);
 }
 
+/**
+ * Write a report's one row: insert it, or rewrite the existing row for the
+ * same key in place. The conflict is on the partial unique index
+ * `notifications_report_key` (ref->>'reportKey' where source = 'report'), so a
+ * signal that fires on a schedule updates one dashboard instead of leaving a
+ * stack of snapshots behind.
+ *
+ * A report is born read: it is a place you visit, not a badge asking for an
+ * answer. `id` and `createdAt` stay from the first write so a row keeps its
+ * position in every list; the body and document are the newest.
+ */
+export async function addOrUpdateReport(input: {
+  reportKey: string;
+  projectId?: string | null;
+  title: string;
+  body?: string;
+  data?: unknown;
+  at?: number;
+}): Promise<AppNotification> {
+  const at = input.at ?? Date.now();
+  const ref = { source: "report", reportKey: input.reportKey, projectId: input.projectId ?? null };
+  const data = input.data === undefined || input.data === null ? null : JSON.stringify(input.data);
+  /* Raw SQL: drizzle's onConflictDoUpdate takes a column target, and this
+     index is an expression ((ref->>'reportKey')) with a WHERE clause, so the
+     conflict target has to spell both. The predicate must match the partial
+     index's own or Postgres will not use it. */
+  const result = await db.execute<{
+    id: string; kind: NotificationKind; source: NotificationSource; level: NotificationLevel | null;
+    title: string | null; session_id: string | null; thread_title: string | null; body: string | null;
+    ref: NotificationRef | null; data: unknown; read: boolean; created_at: string;
+  }>(sql`
+    insert into ${notificationsTable} (id, kind, source, level, title, session_id, thread_title, body, ref, data, read, created_at)
+    values (${randomUUID()}, 'report', 'report', null, ${input.title}, null, null, ${input.body || null}, ${JSON.stringify(ref)}::jsonb, ${data}::jsonb, true, ${at})
+    on conflict ((ref->>'reportKey')) where source = 'report'
+    do update set title = excluded.title, body = excluded.body, data = excluded.data, read = true
+    returning id, kind, source, level, title, session_id, thread_title, body, ref, data, read, created_at
+  `);
+  const saved = result.rows[0]!;
+  changed();
+  return {
+    id: saved.id,
+    kind: saved.kind,
+    source: saved.source,
+    level: saved.level ?? null,
+    title: saved.title ?? null,
+    sessionId: saved.session_id,
+    threadTitle: saved.thread_title,
+    body: saved.body,
+    ref: saved.ref ?? null,
+    data: saved.data ?? null,
+    read: saved.read,
+    createdAt: Number(saved.created_at),
+  };
+}
+
 const sourceIs = (source: NotificationSource | undefined) => (source ? eq(notificationsTable.source, source) : undefined);
+/** Not a report: what clear and prune both leave alone — a report is state. */
+const notReport = ne(notificationsTable.source, "report");
 
 /** The newest `limit` notifications, newest first — every source, or one. */
 export async function listNotifications(limit: number = NOTIFICATIONS_LIMIT, source?: NotificationSource): Promise<AppNotification[]> {
@@ -158,9 +219,10 @@ export async function markNotificationsRead(ids: readonly string[] | null, sourc
 }
 
 /** Delete notifications written strictly before `before` (ms), or everything
-    when `before` is omitted (a "clear" action). Returns how many were removed. */
+    when `before` is omitted (a "clear" action). A report is never cleared:
+    it is state, not a notice. Returns how many were removed. */
 export async function clearNotifications(before?: number, source?: NotificationSource): Promise<number> {
-  const where = and(before === undefined ? undefined : lt(notificationsTable.createdAt, before), sourceIs(source));
+  const where = and(before === undefined ? undefined : lt(notificationsTable.createdAt, before), sourceIs(source), notReport);
   const removed = (await db.delete(notificationsTable).where(where)).rowCount ?? 0;
   if (removed) changed();
   return removed;
@@ -179,7 +241,8 @@ export async function notificationsOfRun(runId: string): Promise<AppNotification
   ).map(row);
 }
 
-/** A signal's notices go with it (its delete), and a pruned signal's old ones with retention. */
+/** A signal's notices go with it (its delete), and a pruned signal's old ones with
+    retention. The retention arm names `signal` alone, so it never reaches a report. */
 export async function deleteSignalNotifications(filter: { signalId: string } | { before: number }): Promise<number> {
   const where =
     "signalId" in filter

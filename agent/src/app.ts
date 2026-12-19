@@ -28,7 +28,7 @@ import {
   goalUpdate,
   parseGoalRequest,
 } from "./goal.js";
-import { closeJobs } from "./background.js";
+import { closeJobs, KILL_SHELL_CAPABILITY, KILL_SHELL_METHOD, stopJob } from "./background.js";
 import { Session } from "./session.js";
 import { handlePrompt, type TurnDeps } from "./turn.js";
 import { Emitter } from "./updates.js";
@@ -50,6 +50,11 @@ export {
 /* The compaction trigger is named in `compaction.ts` for the same reason —
    `turn.ts` reads its flag — and re-exported here for the same one. */
 export { COMPACT_CAPABILITY, COMPACT_METHOD, type CompactResponse } from "./compaction.js";
+export {
+  KILL_SHELL_CAPABILITY,
+  KILL_SHELL_METHOD,
+  type KillShellResponse,
+} from "./background.js";
 
 /* AIR's `customInstructions` (`_meta.jetbrains.air`): the client's standing
    instructions, sent on every `session/new`, `session/load` and
@@ -132,6 +137,18 @@ const sessionRef = (params: unknown): { sessionId: string } => {
   const sessionId = (params as { sessionId?: unknown } | null)?.sessionId;
   if (typeof sessionId !== "string") throw acp.RequestError.invalidParams("sessionId is required");
   return { sessionId };
+};
+
+/* `kill_shell`: the session, and which job. Both are strings; an unknown job
+   id is answered `{ stopped: false }` by the handler rather than refused, so an
+   id that expired between listing and clicking is a no-op and not a 400. */
+const killShellRef = (params: unknown): { sessionId: string; jobId: string } => {
+  const ref = sessionRef(params);
+  const jobId = (params as { jobId?: unknown }).jobId;
+  if (typeof jobId !== "string" || jobId.length === 0) {
+    throw acp.RequestError.invalidParams("jobId is required");
+  }
+  return { ...ref, jobId };
 };
 
 export interface AppOptions {
@@ -337,6 +354,7 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
             [PAUSE_CAPABILITY]: true,
             [COMPACT_CAPABILITY]: true,
             [RETRY_NOW_CAPABILITY]: true,
+            [KILL_SHELL_CAPABILITY]: true,
             [GOAL_IN_PROMPT_CAPABILITY]: true,
             jetbrains: { air: { version: 1, capabilities: [CUSTOM_INSTRUCTIONS_CAPABILITY] } },
           },
@@ -545,6 +563,14 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
     .onRequest(RETRY_NOW_METHOD, sessionRef, ({ params }) => {
       const session = get(params.sessionId);
       return { woken: session.retryNow() };
+    })
+    /* A person stopping one of this session's background shell jobs. The job
+       id rides the request; the answer says whether it was there and running,
+       which is false for a job that already ended — not an error, because a
+       row clicked twice is a race a reader will not notice. */
+    .onRequest(KILL_SHELL_METHOD, killShellRef, ({ params }) => {
+      const session = get(params.sessionId);
+      return { stopped: stopJob(session, params.jobId) };
     })
     /* AIR's goal control (`goal.ts`). It changes the goal and says so; it never
        runs the model. A pause or clear during a turn lands at its next step

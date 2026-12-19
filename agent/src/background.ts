@@ -12,13 +12,15 @@
  * Where the notice goes depends on whether a turn is open:
  *  - mid-turn, it joins the turn at the next step boundary, the same door a
  *    steer takes (`turn.ts` `drainSteers`);
- *  - between turns it is written into the session's history, and told to the
- *    client as an ordinary journaled `user_message_chunk`
- *    (`flushIdleNotices`), where it *waits* for the next turn the person
- *    opens. A job ending is news, not a reason to spend a turn of
- *    somebody's money: the harness used to re-prompt the thread with it, which
- *    started a turn nobody asked for, billed it, and bumped the thread's
- *    activity as though the person had been in it;
+ *  - between turns, on a harness thread with `DAEDALUS_AGENT_BACKGROUND_WAKE`
+ *    on (the default), it is handed to the harness as `notice` on
+ *    `BACKGROUND_NOTIFICATION`, which prompts the thread with it — the door a
+ *    finished workflow run's notice takes. The model was told to end its turn
+ *    and wait for this, so leaving it as history stranded the thread until
+ *    somebody typed again;
+ *  - with the switch off it is written into the session's history and told to
+ *    the client as a journaled `user_message_chunk`, where it waits for the
+ *    next turn a person opens — a job ending costs no turn;
  *  - anywhere else it waits for the next turn's first step boundary.
  *
  * A notice is journaled where it is said, so a reload or another device draws
@@ -38,9 +40,22 @@ import type { Emitter } from "./updates.js";
     idle sweep never retires the process they die with, and the jobs themselves,
     so a person can see what is running and how far it has got. Said when a job
     starts or ends, and again as a running job prints (`noteProgress`).
-    Spelled the same in the server's `acp-bridge.ts`. A job's *end* is not said
-    here — it is a journaled `user_message_chunk` (`flushIdleNotices`). */
+    Spelled the same in the server's `acp-bridge.ts`. A job that ended between
+    turns rides here as `notice` when the harness is to prompt with it
+    (`flushIdleNotices`). */
 export const BACKGROUND_NOTIFICATION = "_daedalus/session/background_shell";
+
+/** Harness → agent: stop one of this session's background shell jobs — a
+    person's stop, not the model's `bash_kill`. Advertised as
+    `_meta["daedalus/kill-shell"]`, offered through `session_config.canKillShell`. */
+export const KILL_SHELL_METHOD = "_daedalus/session/kill_shell";
+export const KILL_SHELL_CAPABILITY = "daedalus/kill-shell";
+
+/** The answer to `kill_shell`: whether a job with that id was running. A job
+    that already ended is `false`, never an error. */
+export interface KillShellResponse {
+  stopped: boolean;
+}
 
 /** One running job as the harness draws it. `tail` is its newest few lines of
     output, escape codes stripped and carriage returns resolved — the progress a
@@ -59,6 +74,8 @@ export interface BackgroundNotification {
   sessionId: string;
   running: number;
   jobs: BackgroundJobInfo[];
+  /** A `<task-notification>` for the harness to prompt the thread with. */
+  notice?: string;
 }
 
 /** What a job keeps of its output: the newest characters, for `bash_output`
@@ -96,8 +113,11 @@ export interface ShellJob {
   written: number;
   /** How far the model has read, in `written` terms. */
   readTo: number;
-  /** Ended by `bash_kill`: the model asked for it, so no notice. */
-  killedByModel: boolean;
+  /** Who stopped it, or null while it runs: the model (`bash_kill`), a
+      person (the harness's `kill_shell` request) or the session closing. Only
+      a stop the model asked for is silent; a person's still reports the notice
+      so the model learns the job is not coming back. */
+  stoppedBy: "model" | "user" | "close" | null;
   /** Settles when the process has closed. */
   done: Promise<void>;
   settle: () => void;
@@ -122,7 +142,7 @@ export function newJob(child: ChildProcess, command: string, description?: strin
     tail: "",
     written: 0,
     readTo: 0,
-    killedByModel: false,
+    stoppedBy: null,
     done,
     settle,
   };
@@ -172,20 +192,37 @@ export function finishJob(
   job.endedAt = Date.now();
   job.exitCode = code;
   job.signal = signal;
-  job.state = job.killedByModel ? "killed" : error || signal || code !== 0 ? "failed" : "completed";
+  job.state =
+    job.stoppedBy === "model" || job.stoppedBy === "user"
+      ? "killed"
+      : error || signal || code !== 0
+        ? "failed"
+        : "completed";
   if (error) appendOutput(job, `${job.tail ? "\n" : ""}Failed to start command: ${error}`);
   untrackPid(job);
   job.settle();
   if (session.jobsClosed) return;
   void announce(session, ctx);
-  if (!job.killedByModel) deliverNotice(session, emit, notice(job));
+  if (job.stoppedBy !== "model") deliverNotice(session, ctx, emit, notice(job));
 }
 
-/** Kill a job's whole group. The close handler records it. */
-export function killJob(job: ShellJob, byModel: boolean): void {
+/** Kill a job's whole group. The close handler records it. `by` is who asked:
+    the model's own `bash_kill`, or a person's stop. */
+export function killJob(job: ShellJob, by: "model" | "user" | "close"): void {
   if (job.state !== "running") return;
-  if (byModel) job.killedByModel = true;
+  job.stoppedBy = by;
   killGroup(job.child.pid);
+}
+
+/** A person stops one of the session's jobs (`kill_shell`). Answers whether
+    the job was there and running; the close handler records the kill and
+    reports the notice like any other end, because the model was told the job's
+    result would arrive and must learn it never will. */
+export function stopJob(session: Session, id: string): boolean {
+  const job = session.shellJobs.get(id.trim());
+  if (!job || job.state !== "running") return false;
+  killJob(job, "user");
+  return true;
 }
 
 /** The session is closing: kill everything it started, and say nothing more
@@ -194,7 +231,7 @@ export function closeJobs(session: Session): void {
   session.jobsClosed = true;
   session.backgroundNotices = [];
   clearProgress(session);
-  for (const job of session.shellJobs.values()) killJob(job, false);
+  for (const job of session.shellJobs.values()) killJob(job, "close");
 }
 
 /** How long a job has run, said the way a person reads it. */
@@ -230,30 +267,41 @@ function notice(job: ShellJob): string {
 }
 
 /** Queue a notice for the model: the running turn reads it at its next step
-    boundary; with no turn open it is said now, as history and nothing more. */
-function deliverNotice(session: Session, emit: Emitter, text: string): void {
+    boundary; with no turn open it goes out now (`flushIdleNotices`). */
+function deliverNotice(session: Session, ctx: acp.AgentContext, emit: Emitter, text: string): void {
   session.backgroundNotices.push(text);
-  if (!session.turnActive) flushIdleNotices(session, emit);
+  if (!session.turnActive) void flushIdleNotices(session, ctx, emit);
 }
 
 /**
- * Hand the notices nobody's turn read to the transcript, and to history, and
- * leave them there.
+ * Hand on the notices nobody's turn read.
  *
- * It is history that carries a notice, not a turn: the messages are written
- * into the session's own log, so the model meets them at the next step
- * boundary whenever that is, and `user_message_chunk` is journaled and said
- * live so the client draws the same card a mid-turn notice draws — now, or
- * from its journal after a reload. What it must never be is a prompt: an agent
- * may be handed a notice at any hour, and a turn is somebody's money.
+ * With `wakeOnNotice` each goes to the harness as `notice`, which prompts
+ * the thread with it: the prompt journals it, so the client draws the card and
+ * the model reads it in the turn it opens. A notice the harness could not be
+ * told falls back to history, so it is never lost.
  *
- * On a client that is not the harness (`notifyIdle` false) the update is only
- * recorded: nobody is watching that transcript, and history has it either way.
+ * Otherwise it is history, not a turn: written into the session's own log, so
+ * the model meets it at the next step boundary whenever that is, and a
+ * journaled `user_message_chunk` (said live only where `notifyIdle` says
+ * somebody is watching) draws the same card a mid-turn notice draws.
  */
-export function flushIdleNotices(session: Session, emit: Emitter): void {
+export async function flushIdleNotices(session: Session, ctx: acp.AgentContext, emit: Emitter): Promise<void> {
   if (session.jobsClosed || session.turnActive) return;
-  const pending = session.backgroundNotices.splice(0);
+  let pending = session.backgroundNotices.splice(0);
   if (pending.length === 0) return;
+  if (session.wakeOnNotice) {
+    const unsent: string[] = [];
+    for (const text of pending) {
+      try {
+        await ctx.notify(BACKGROUND_NOTIFICATION, { ...state(session), notice: text } satisfies BackgroundNotification as unknown as never);
+      } catch {
+        unsent.push(text);
+      }
+    }
+    pending = unsent;
+    if (pending.length === 0) return;
+  }
   emit.appendHistory(pending.map((text) => ({ role: "user", content: text })));
   for (const text of pending) {
     const update = { sessionUpdate: "user_message_chunk", content: { type: "text", text }, messageId: randomUUID() } as const;
@@ -325,16 +373,17 @@ function jobInfo(job: ShellJob): BackgroundJobInfo {
 async function announce(session: Session, ctx: acp.AgentContext): Promise<void> {
   clearProgress(session);
   if (!session.notifyIdle) return;
-  const jobs = [...session.shellJobs.values()].filter((job) => job.state === "running").map(jobInfo);
   try {
-    await ctx.notify(BACKGROUND_NOTIFICATION, {
-      sessionId: session.id,
-      running: jobs.length,
-      jobs,
-    } satisfies BackgroundNotification as unknown as never);
+    await ctx.notify(BACKGROUND_NOTIFICATION, state(session) satisfies BackgroundNotification as unknown as never);
   } catch {
-    // See flushIdleNotices.
+    // Nobody to tell: the connection is going away, and the jobs with it.
   }
+}
+
+/** This session's jobs still going, as the notification says them. */
+function state(session: Session): BackgroundNotification {
+  const jobs = [...session.shellJobs.values()].filter((job) => job.state === "running").map(jobInfo);
+  return { sessionId: session.id, running: jobs.length, jobs };
 }
 
 function killGroup(pid: number | undefined): void {

@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron")
+const { contextBridge, ipcRenderer, webFrame } = require("electron")
 
 // Only macOS (vibrancy) and Windows 11 (acrylic) put a real material BEHIND the
 // window; elsewhere the app must stay opaque or the sidebar shows a grey void.
@@ -27,6 +27,13 @@ contextBridge.exposeInMainWorld("desktop", {
   // titleBarOverlay; the app's theme is a user choice, so main must be told.
   setTitleBarTheme: (resolved, source, colorTheme) => ipcRenderer.send("theme-changed", resolved, source, colorTheme),
   writeClipboard: (text) => ipcRenderer.invoke("write-clipboard", text),
+  /** The OS spellchecker (main.cjs `spellcheck: true`), synchronous, for the
+      composer's autocorrect (client lib/autocorrect.ts). A word is never
+      misspelled while no dictionary has loaded. */
+  spelling: {
+    misspelled: (word) => webFrame.isWordMisspelled(word),
+    suggestions: (word) => webFrame.getWordSuggestions(word),
+  },
   /* OS notifications are the main process's (see main.cjs): the web
      Notification API inside Electron depends on an OS attribution the shell may
      not have, and silently draws nothing when it is missing. Resolves false

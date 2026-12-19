@@ -305,6 +305,8 @@ declare global {
       popoutId?: string
       setTitleBarTheme?: (resolved: "light" | "dark", source: Theme, colorTheme: ColorTheme) => void
       writeClipboard?: (text: string) => Promise<boolean>
+      /** The OS spellchecker, for the composer's autocorrect (lib/autocorrect.ts). */
+      spelling?: { misspelled: (word: string) => boolean; suggestions: (word: string) => string[] }
       /** Raise an OS notification through the main process (lib/notifications). */
       notify?: (payload: { title: string; body: string; sessionId?: string }) => Promise<boolean>
       /** Subscribe to clicks on those notifications; returns an unsubscribe. */

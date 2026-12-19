@@ -45,6 +45,7 @@ import {
 } from "@/components/tool-parts"
 import { Prose } from "@/components/prose"
 import { TodoList, checklistEntries, usePreviousChecklist } from "@/components/tool-views"
+import { TodoChecklist } from "@/components/todo-checklist"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Message, MessageContent } from "@/components/ui/message"
 import { copyText, formatElapsed, StepMeta, StepRow, yieldToTextSelection } from "@/components/step-row"
@@ -882,7 +883,7 @@ export const VoiceStep = React.memo(function VoiceStep({
 }) {
   const user = item.role === "user"
   return (
-    <Message align={user ? "end" : undefined} className={cn("flex-col gap-1 py-2", user ? "items-end" : "items-start")}>
+    <Message align={user ? "end" : undefined} className={cn("flex-col gap-1 py-(--transcript-air)", user ? "items-end" : "items-start")}>
       <MessageContent>
         <Bubble variant={user ? "tinted" : "muted"} align={user ? "end" : undefined}>
           <BubbleContent
@@ -1152,6 +1153,69 @@ function PlanChecklist({ item }: { item: PlanItem }) {
   const todos = React.useMemo(() => checklistEntries(item), [item])
   return <TodoList todos={todos} previous={previous} />
 }
+
+/**
+ * The thread's plan as the BOARD has it, drawn as a plan step — for a thread
+ * whose transcript does not already end on that plan: a restart, a replay from
+ * a journal older than the plan, a plan a person edited in the detail panel, or
+ * one another device wrote. Without it a thread that resumed its work showed no
+ * plan at all until the agent happened to write another one.
+ */
+export const BoardPlanStep = React.memo(function BoardPlanStep({
+  plan,
+}: {
+  plan: { task: { id: string; key: string; title: string; status: string } | null; markdown: string; todos: { id: string; text: string; status: "pending" | "in_progress" | "completed" }[]; rev: string }
+}) {
+  const todos = React.useMemo(
+    () => plan.todos.map((t) => ({ content: t.text, key: t.id, status: t.status })),
+    [plan.todos]
+  )
+  const done = todos.filter((t) => t.status === "completed").length
+  const current = todos.find((t) => t.status === "in_progress")
+  const next = current ?? todos.find((t) => t.status !== "completed")
+  const navigate = useNavigate()
+  const task = plan.task
+  return (
+    <StepRow
+      icon={ListTodoIcon}
+      status={current ? "in_progress" : next ? null : "completed"}
+      mono={false}
+      target={task ? `Plan · ${task.key}` : "Plan"}
+      caption={next ? next.content : "all steps complete"}
+      metric={[`${done}/${todos.length}`]}
+      /* The prose is the plan's reasoning; clipped, it reads like the sentence
+         under a heading and unfolds with the step. */
+      detail={
+        <div className="flex min-w-0 flex-col gap-2 px-2 pb-2">
+          <TodoChecklist items={todos} className="-mx-2" />
+          {plan.markdown && (
+            <div className="max-h-60 overflow-y-auto overscroll-contain rounded-lg bg-muted/40 px-2 py-1.5">
+              <Prose text={plan.markdown} className="text-sm" />
+            </div>
+          )}
+        </div>
+      }
+      control={
+        task ? (
+          <Button
+            variant="ghost"
+            size="xs"
+            className="shrink-0 text-muted-foreground hover:text-foreground"
+            title={task.title}
+            onClick={(event) => {
+              event.stopPropagation()
+              void navigate(`/board?task=${encodeURIComponent(task.id)}`)
+            }}
+          >
+            Open on board
+          </Button>
+        ) : undefined
+      }
+      persistKey={`board-plan:${plan.rev}`}
+    />
+  )
+})
+BoardPlanStep.displayName = "BoardPlanStep"
 
 export const PlanStep = React.memo(function PlanStep({ item }: { item: PlanItem }) {
   /* A plan the agent wrote as prose, or parked in a file. Neither has entries,

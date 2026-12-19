@@ -290,7 +290,7 @@ function backgroundStatus(thread: ThreadState): ThreadStatus | null {
       work: "commands",
       headline:
         jobs.length === 1 ? "A command is running in the background" : `${jobs.length} commands are running in the background`,
-      detail: `This turn is over; the ${jobs.length === 1 ? "command" : "commands"} it started ${jobs.length === 1 ? "is" : "are"} not. The newest output is below, and each result comes back into the transcript when it exits.`,
+      detail: `This turn is over; the ${jobs.length === 1 ? "command" : "commands"} it started ${jobs.length === 1 ? "is" : "are"} not. Each result comes back into the transcript when it exits.`,
     }
   }
   if (workflow) return { ...line, work: "workflow", headline: "A workflow is still running", detail: WORKFLOW_DETAIL }
@@ -319,8 +319,14 @@ const same = (a: ThreadStatus | null, b: ThreadStatus | null) => JSON.stringify(
  */
 export function useThreadStatus(sessionId: string, waitShown: boolean): ThreadStatus | null {
   const prev = React.useRef<ThreadStatus | null>(null)
+  /* What the last answer was read from: a notify that left this thread's
+     object as it was (another thread's chunk) is answered without re-deriving
+     the line or serialising it to compare. */
+  const from = React.useRef<{ thread: ThreadState | undefined; waitShown: boolean } | null>(null)
   return useStoreSelect((state) => {
     const thread = state.threads[sessionId]
+    if (from.current && from.current.thread === thread && from.current.waitShown === waitShown) return prev.current
+    from.current = { thread, waitShown }
     const next = thread ? statusFor(thread, waitShown) : null
     if (!same(prev.current, next)) prev.current = next
     return prev.current
@@ -348,8 +354,11 @@ export function useThreadStatusLine(sessionId: string, waitShown: boolean): Thre
      foot on every streamed token of the thread. So it is cached on those two
      numbers, and the object is reused while they agree. */
   const prev = React.useRef<Timing | null>(null)
+  const timedFrom = React.useRef<ThreadState | undefined | null>(null)
   const timing = useStoreSelect((state) => {
     const thread = state.threads[sessionId]
+    if (timedFrom.current === thread) return prev.current
+    timedFrom.current = thread
     const next = thread ? timingOf(thread) : null
     if (prev.current?.since === next?.since && prev.current?.settled === next?.settled) return prev.current
     prev.current = next

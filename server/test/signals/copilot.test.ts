@@ -123,7 +123,7 @@ test("edits: handlers, on-failure steps and options", () => {
     [[{ op: "set_handler", handler: { id: "h", event: "x", steps: [{ id: "w", type: "wait.event", config: {} }] } }], /only quick steps run here/],
     [[{ op: "set_handler", handler: { id: "h", event: "x", steps: [{ id: "plan", type: "set" }] } }], /step id "plan" is already used/],
     [[{ op: "remove_handler", id: "nope" }], /there is no handler "nope"/],
-    [[{ op: "set_options" }], /needs maxAgeDays or settingsSchema/],
+    [[{ op: "set_options" }], /needs maxAgeDays, settingsSchema or sections/],
   ];
   for (const [ops, message] of bad) assert.throws(() => applyEdits(base, {}, ops), (err: unknown) => err instanceof EditError && message.test(err.message));
 });

@@ -5,6 +5,7 @@ import { browserHeading, extractBrowserCall } from "./browser"
 import { describeCommand } from "./describe"
 import { asRecord, str, vendorMeta } from "./helpers"
 import { extractHarnessCall, harnessOperationLabel, harnessSubject } from "./harness"
+import { extractPlanBoardCall, planBoardHeading, planBoardTodos, planStepHeading } from "./plan-board"
 import { extractMcpCall, mcpCallLabel, mcpSubject } from "./mcp"
 import { NAME_RE, toolDisplayName, toolIdentity, toolKindOf } from "./naming"
 import { extractSkill } from "./structured"
@@ -312,6 +313,16 @@ export function toolHeading(
       detail: message.summary,
       prose: true,
     }
+  }
+  /* The plan server's tools say what they did to the plan, not "Plan · Plan
+     Step". (`plan_set` is a todo list and is drawn as one before this.) */
+  const planCall = extractPlanBoardCall({ ...item, title: item.title ?? "" })
+  if (planCall) {
+    const heading =
+      planCall.tool === "plan_step"
+        ? planStepHeading(planCall, planBoardTodos({ ...item, content: item.content ?? [], status: "", toolKind: "other", locations: [] } as never))
+        : planBoardHeading(planCall)
+    return { ...heading, prose: true }
   }
   /* The harness server's two tools reach every part of the harness, so the row
      names the operation rather than the server-and-tool pair it arrived as. */

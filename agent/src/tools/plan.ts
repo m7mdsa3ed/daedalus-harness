@@ -2,6 +2,13 @@ import { tool } from "ai";
 import { z } from "zod";
 import type { ToolMeta, ToolRuntime } from "./context.js";
 
+/** The harness's `plan` MCP server's tools, as the MCP client names them
+    (`mcp.ts`): the thread's plan, kept on the task board. Where they exist they
+    stand in for `write_todos` — one plan, on the board, not two — and they are
+    never deferred, because planning is not something to go and look up. */
+export const HARNESS_PLAN_PREFIX = "mcp__plan__";
+export const HARNESS_PLAN_TOOL = `${HARNESS_PLAN_PREFIX}plan_set`;
+
 export const planMeta: ToolMeta = {
   kind: "think",
   title: () => "Update the todo list",

@@ -106,6 +106,7 @@ const BUILTINS: {
   { kind: "knowledge", label: "Knowledge base", detail: "per-project knowledge base", hint: "A per-project knowledge base the agent can read and write" },
   { kind: "agents", label: "Agents", detail: "agents and workflows", hint: "Let the agent hand work to another worker: a subagent on its own model, another profile and agent pair (Codex, Claude Code, Daedalus), or a multi-step workflow — each drawn as a subagent in the calling thread" },
   { kind: "harness", label: "Harness", detail: "manage the harness", hint: "Let the agent manage the harness itself — read and write tasks on the board, list projects, and add profiles" },
+  { kind: "plan", label: "Plan", detail: "plan and todos on the task board", hint: "Let the agent keep its plan and todos on a task of the board, where you can follow them and a restarted thread picks them up — plan_get, plan_set, plan_step and plan_note. Replaces the runtime's own todo list where it can be switched off; the Daedalus agent always has it" },
   { kind: "browser", label: "Browser", detail: "drive the project browser", hint: "Let the agent drive the project's browser, the one in the Browser panel, with Chrome DevTools — snapshots, real clicks and typing, screenshots, console and network, traces and Lighthouse. Needs Chrome and chrome-devtools-mcp 1.14+ on the server" },
 ]
 

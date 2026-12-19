@@ -16,23 +16,37 @@ import { ComposerQueue } from "@/components/composer-queue"
 import { useAttachmentDelivery, wentInline } from "@/components/composer-attachments"
 import {
   MessageScroller,
-  MessageScrollerContent,
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
+import { TranscriptContent } from "@/components/thread-view/transcript-content"
 import type { Actions } from "@/lib/actions"
 import { KEYBOARD_CENTER_FLOW, KEYBOARD_LIFT, KEYBOARD_LIFT_FOCUSED } from "@/lib/keyboard-inset"
 import { holdOf } from "@/lib/thread/hold"
-import { glide, glidesOwnRows, arrivesIn, HEIGHT_ANIMATION_ID, useGrowGlide, useRegroupTravel } from "@/lib/morph"
+import { glide, arrivesIn, HEIGHT_ANIMATION_ID, useRegroupTravel } from "@/lib/morph"
 import { isOpening } from "@/lib/thread/phase"
 import { currentThreadId, navigateTo, threadPath } from "@/lib/router"
 import { openInNewTab } from "@/lib/workspace/open-threads"
-import { useDispatch, useSessionMeta, useThread, threadIsEmpty, workLive, type PendingPermission, type ThreadItem, type ToolItem } from "@/lib/store"
+import {
+  composerThreadOf,
+  sameComposerThread,
+  threadIsEmpty,
+  useDispatch,
+  useSessionMeta,
+  useThread,
+  useThreadSelect,
+  workLive,
+  type PendingPermission,
+  type ThreadItem,
+  type ToolItem,
+} from "@/lib/store"
 import { FilePreviewContext, type FilePreviewValue } from "@/lib/file-preview"
 import { DockContext, useIsFrontPanel } from "@/components/workspace/dock-context"
 import { useProfiles, useAllProjects } from "@/lib/queries/catalog"
 import { useFeature, useProjectScripts } from "@/lib/queries"
+import { useThreadPlan } from "@/lib/queries/plan"
+import { planAlreadyShown } from "@/lib/tools"
 import type { AskLaunch } from "@/components/suggestion-ask"
 import { DEFAULT_SUGGEST_KINDS, type SuggestGroup } from "@/lib/suggestions"
 import { HOME_PROJECT_ID } from "@/lib/workspace/panels"
@@ -53,7 +67,9 @@ import { ThreadStatus } from "@/components/thread-view/thread-status"
 import { PendingSettings } from "@/components/thread-view/pending-settings"
 import { useThreadStatusLine } from "@/lib/thread/status"
 import { RowView, RunDock } from "@/components/thread-items/rows"
+import { BoardPlanStep } from "@/components/thread-cards"
 import { RunDockContext } from "@/components/workflow-run"
+import { ShellDock } from "@/components/thread-view/shell-dock"
 import type { TurnSources } from "@/lib/sources"
 import { buildRows, rowTailId, separatorAfterRun, shareRows, streamingRowIds, tailShape, type Row, type WorkflowGroup } from "@/lib/transcript-rows"
 import { Composer, type ComposerHandle } from "@/components/composer/composer"
@@ -113,9 +129,13 @@ const INSPECTOR_TRANSCRIPT_MIN = 480
 /* Dormancy (`dormant.tsx`) starts past this many rows — a thread shorter than
    it costs little enough mounted whole, and keeps find-in-page over all of it
    — and never reaches the newest `DORMANT_KEEP_TURNS` turns, which hold the
-   live tail and everything a reply is read against. */
+   live tail and everything a reply is read against — nor, inside those, the
+   newest `DORMANT_KEEP_ROWS` rows. The row floor is what lets a long turn sleep
+   at all: an agent session is often one message and 500 steps, which the turn
+   rule alone kept whole (8-10k nodes per open thread, measured). */
 const DORMANT_MIN_ROWS = 120
 const DORMANT_KEEP_TURNS = 2
+const DORMANT_KEEP_ROWS = 40
 /* One empty list, so a thread with no scripts does not hand `definedCommands`
    — and the suggestion cache keyed on it — a new map every render. */
 const NO_SCRIPTS: readonly never[] = []
@@ -203,7 +223,6 @@ export function Entrance({
   place,
   step = false,
   fade = false,
-  live = false,
   children,
 }: {
   animate: boolean
@@ -214,28 +233,181 @@ export function Entrance({
       work rows only: a user message lands through its own morph, and the
       answer grows as it streams. */
   step?: boolean
-  /** This row is still being written, so its own height can change while it
-      stands — a call's title filling in, a result landing under it, an answer
-      still streaming. Glided by `useGrowGlide`; a settled row takes its height
-      as it is. */
-  live?: boolean
   /** The item this row IS, when it is one item and not a group of them: where
       the regroup travel finds it (`useRegroupTravel`, lib/morph.ts). */
   place?: string
   children: React.ReactNode
 }) {
   const [on] = React.useState(animate)
-  const ref = React.useRef<HTMLDivElement>(null)
-  useGrowGlide(ref, live)
   return (
     <div
-      ref={ref}
       data-place={place}
       className={on ? (fade ? "harness-fade-in" : cn("harness-item-in", step && "harness-row-arrive")) : undefined}
       style={on ? stagger(0) : undefined}
     >
       {children}
     </div>
+  )
+}
+
+type TranscriptRowProps = React.ComponentProps<typeof RowView> &
+  React.ComponentProps<typeof TurnFooter> & {
+    /** The transcript's last row, which opts out of `content-visibility`. */
+    tail: boolean
+    /** May go dormant (`Dormant`'s `eligible`). */
+    eligible: boolean
+    /** Read once, at mount (`Dormant`). */
+    asleepAtMount: boolean
+    divider: boolean
+    /** Read once, at mount (`Entrance`). */
+    animate: boolean
+  }
+
+/* Props a row reads only when it mounts. They move under rows already on screen
+   — the first fill ending flips `asleepAtMount` on every row at once — and
+   letting that count as a change re-rendered the whole transcript for nothing. */
+const MOUNT_ONLY = new Set<string>(["animate", "asleepAtMount"])
+
+function sameRowProps(a: TranscriptRowProps, b: TranscriptRowProps): boolean {
+  for (const key in b) {
+    if (MOUNT_ONLY.has(key)) continue
+    if (!Object.is(a[key as keyof TranscriptRowProps], b[key as keyof TranscriptRowProps])) return false
+  }
+  for (const key in a) if (!(key in b)) return false
+  return true
+}
+
+/**
+ * One row of the transcript: its scroller item, dormancy box, divider, entrance,
+ * the row itself and its turn footer. Memoized as a whole because the
+ * transcript re-renders on every streamed chunk, and the wrappers here were
+ * not — `RowView` and `TurnFooter` skipped, but every row's
+ * `MessageScrollerItem`, `Dormant` and `Entrance` rendered again: four
+ * components per row per chunk, ~1,800 renders a chunk on a 460-row thread.
+ * Every prop is a primitive or an identity the view already keeps stable
+ * (`handlersFor`, the footer lookups `TurnFooter`'s own memo relies on).
+ */
+const TranscriptRow = React.memo(function TranscriptRow({
+  tail,
+  eligible,
+  asleepAtMount,
+  divider,
+  animate,
+  sources,
+  usage,
+  durationMs,
+  toolDurationMs,
+  generation,
+  calls,
+  suggestions,
+  forkTurnId,
+  onPick,
+  onForkSend,
+  onAsk,
+  askProfiles,
+  ...rowView
+}: TranscriptRowProps) {
+  const { row } = rowView
+  return (
+    /* ponytail: no scrollAnchor. Anchoring the user's message to
+        the top of the viewport meant sending scrolled the whole
+        transcript up and left a blank screen until the agent
+        produced enough output to fill it back in. Autoscroll alone
+        keeps the newest content in view without the jump. */
+    /* Off-screen rows skip layout through `MessageScrollerItem`'s
+        own `content-visibility: auto`, streaming or not. It used to
+        be toggled per row on turn start/end (`data-settled`), which
+        restyled every row of the thread at the moment of Send —
+        and the primitive's class had it on all along anyway.
+        `contain-intrinsic-size: auto` remembers each row's last
+        real height, and only the on-screen tail grows, so the
+        autoscroll target does not drift. */
+    /* `-mx-2 px-2`: `content-visibility: auto` is paint
+        containment, which clips to the item's box — and step rows
+        hang their hover ground 4px past it on both sides, while a
+        parallel group's wash hangs 8px past. The room is the widest
+        bleed, not the usual one: at 4px the wash's own ring survived
+        on the top and bottom edges only, so a batch read as a box
+        sliced off at the sides. `-my-1 py-1` is the same bargain
+        vertically: a group frame fills its row's full height, so
+        its outset ring (and a focus ring) was cut off top and
+        bottom. Net zero, so the transcript's spacing is unchanged.
+
+        The vertical air a row sits in is its own (`--transcript-air`,
+        paid by the message, the notice and the working line alike) and
+        not this wrapper's: `py-1` here is the bleed's room, cancelled
+        by `-my-1`, and reading it as the rhythm is what let two rows of
+        one kind sit a different distance apart than two of another. */
+    <MessageScrollerItem messageId={row.id} className={cn("-mx-2 -my-1 px-2 py-1", tail && AT_TAIL)}>
+      {/* Everything the row draws sits in one box that can go
+          dormant once the row is settled history — see dormant.tsx.
+          The item itself stays, in flow, at its height. */}
+      <Dormant eligible={eligible} asleepAtMount={asleepAtMount}>
+        {/* No `first:hidden`: the divider is always its item's first
+            child, so that hid every one. `firstUserIndex` already
+            skips the first turn. */}
+        {divider && <div aria-hidden className="my-2 h-px bg-border" />}
+        {/* The entrance wrapper (index.css): one per row, so the
+            divider and the Sources strip sit beside it — each mounts
+            at its own moment and rises in on its own.
+
+            The `stagger` numbers below are this row's footer read top
+            to bottom, and they are hand-written because that is what
+            they are: five fixed slots, not a list. They cost nothing
+            in the case they mostly run in — the answer mounts alone,
+            long before the turn ends, so its 0 is the only one asked
+            for. They earn themselves at the two moments the footer
+            arrives *together*: the end of a turn, when sources, the
+            token figure, the changes chip and the follow-ups all
+            resolve on one frame, and a replay, where the whole row is
+            one mount. Both used to land as a single block. */}
+        <Entrance
+          animate={animate}
+          /* The user's message is landed by the composer's flight
+             (`SentBubble`): a wrapper that also rose would move the
+             target under the ghost landing on it. */
+          fade={row.kind === "user"}
+          place={row.kind === "tool" || row.kind === "thought" || row.kind === "agent" ? row.id : undefined}
+          step={arrivesIn(row.kind)}
+        >
+          <RowView {...rowView} />
+        </Entrance>
+        <TurnFooter
+          sources={sources}
+          usage={usage}
+          durationMs={durationMs}
+          toolDurationMs={toolDurationMs}
+          generation={generation}
+          calls={calls}
+          suggestions={suggestions}
+          forkTurnId={forkTurnId}
+          onPick={onPick}
+          onForkSend={onForkSend}
+          onAsk={onAsk}
+          askProfiles={askProfiles}
+        />
+      </Dormant>
+    </MessageScrollerItem>
+  )
+}, sameRowProps)
+
+/* ── The board plan, at the tail of a transcript that does not show it ──
+   The plan lives on the board (a task card), and the transcript only draws the
+   plan calls that touched it. A thread that was restarted, rewound, replayed
+   from a journal older than its plan, or whose plan a person edited in the detail
+   panel would otherwise show none at all — its work continuing with no visible
+   plan. A memo of its own, so the plan arriving (a query) re-renders this row and
+   nothing above it. */
+function BoardPlanTail({ sessionId, items, hasRows }: { sessionId: string; items: readonly ThreadItem[]; hasRows: boolean }) {
+  const { plan } = useThreadPlan(sessionId, hasRows)
+  if (!plan || !plan.task || plan.todos.length === 0) return null
+  /* Already on screen: the newest plan answer carries this rev, or an ACP plan
+     holds the same list. Then the board has nothing the transcript does not. */
+  if (planAlreadyShown(items, { rev: plan.rev, todos: plan.todos })) return null
+  return (
+    <MessageScrollerItem messageId="board-plan" className={AT_TAIL}>
+      <BoardPlanStep plan={plan} />
+    </MessageScrollerItem>
   )
 }
 
@@ -309,13 +481,19 @@ export function ThreadView({
      re-render exactly when this thread's own objects are replaced. */
   const dispatch = useDispatch()
   const thread = useThread(sessionId)
-  /* What the composer and the inspector draw. Both take the whole thread (the
-     indicators read `items`), so on the urgent value they re-rendered with the
-     transcript on every streamed token — the composer's Tiptap editor
-     included, which is what made typing during a stream lag. Deferred, React
-     renders them at low priority and drops the frames a newer token has
+  /* What the inspector draws, and the readings below that are only the
+     composer's and the inspector's. It takes the whole thread, so on the urgent
+     value it re-rendered with the transcript on every streamed token. Deferred,
+     React renders it at low priority and drops the frames a newer token has
      already replaced. */
   const lazyThread = React.useDeferredValue(thread)
+  /* The composer's own view (`composerThreadOf`): the thread's settings and
+     state without the transcript, the same object while none of them moved, so
+     a streamed chunk does not render the box or its controls at all. The
+     readings that need the items select their own. Deferred like the rest. */
+  const composerThread = React.useDeferredValue(
+    useThreadSelect(sessionId, composerThreadOf, sameComposerThread)
+  )
   const hold = holdOf(thread)
   /* Parked permissions: two or more ordinary asks are one card (a row per
      call, the batch answerable from its foot); a plan is a document and keeps
@@ -540,14 +718,18 @@ export function ThreadView({
      render, re-scanned on every streamed token. */
   const firstUserIndex = React.useMemo(() => rows.findIndex((r) => r.kind === "user"), [rows])
   /* Rows before this index may sleep: the user row that opens the newest
-     `DORMANT_KEEP_TURNS` turns, or 0 — none — in a thread too short to bother. */
+     `DORMANT_KEEP_TURNS` turns, or the newest `DORMANT_KEEP_ROWS` rows when
+     those turns are longer than that — or 0, none, in a thread too short to
+     bother. The rows still being written (`streamingRows`) are the tail, so
+     the row floor already keeps them awake. */
   const settledBefore = React.useMemo(() => {
     if (rows.length <= DORMANT_MIN_ROWS) return 0
+    const floor = rows.length - DORMANT_KEEP_ROWS
     let turns = 0
     for (let i = rows.length - 1; i >= 0; i--) {
-      if (rows[i].kind === "user" && ++turns === DORMANT_KEEP_TURNS) return i
+      if (rows[i].kind === "user" && ++turns === DORMANT_KEEP_TURNS) return Math.max(i, floor)
     }
-    return 0
+    return floor
   }, [rows])
   /* Which rows are news: those after the last row of the previous commit. A
      row that mounts anywhere else is not arriving — a replaced transcript
@@ -564,6 +746,9 @@ export function ThreadView({
   React.useEffect(() => {
     prevLast.current = rows[rows.length - 1]?.id
   }, [rows])
+  /* The commit before this one drew no rows: this render is the transcript's
+     first fill (an open, a reload), where every row mounts at once. */
+  const firstFill = prevLast.current === undefined
   /* Turn ordinals for the rewind dialog ("Turn 4"): the journal's list when
      present — it names withheld turns too — else the order on screen. The
      same numbering the rail shows. */
@@ -668,16 +853,19 @@ export function ThreadView({
   const projectId = meta?.projectId ?? HOME_PROJECT_ID
   const projectRoot = useAllProjects().find((project) => project.id === projectId)?.cwd
   const worktree = meta?.worktree?.path
+  /* Whether the server can read a file outside the project (`previewOutside`);
+     an older one cannot, so a path outside the cwd stays plain text. */
+  const allowOutside = useFeature("previewOutside")
   const filePreview = React.useMemo<FilePreviewValue | null>(
     () =>
       dock
         ? {
-            scope: { projectId, root: projectRoot, worktree },
+            scope: { projectId, root: projectRoot, worktree, allowOutside },
             open: (file) =>
               dock.openPanel({ kind: "web", viewId: "default", projectId, file, diff: undefined }),
           }
         : null,
-    [dock, projectId, projectRoot, worktree]
+    [dock, projectId, projectRoot, worktree, allowOutside]
   )
   /* The agent's rewind door: absent/false = the conversation half is not
      offered on this thread, and files are restored on their own. Read off the
@@ -755,14 +943,27 @@ export function ThreadView({
           | Extract<ThreadItem, { kind: "error" }>
           | undefined)
       : undefined
-  const onStatusAction = (kind: string, itemId?: string) => {
+  /* One identity for the view's life, so the status line (memoized) does not
+     render on every streamed chunk for a handler it is handed anew. The
+     handlers themselves are already per row id (`handlersFor`). */
+  const handlersForRef = React.useRef(handlersFor)
+  handlersForRef.current = handlersFor
+  const onStatusAction = React.useCallback((kind: string, itemId?: string) => {
     if (!itemId) return
-    const h = handlersFor(itemId)
+    const h = handlersForRef.current(itemId)
     if (kind === "continue") h.resume()
     else if (kind === "retry") h.retry()
     else if (kind === "retryAsPaths") h.retryAsPaths()
     else if (kind === "dismiss") h.dismiss()
-  }
+  }, [])
+  /* Stop one of the agent's background shell jobs. Only where the runtime
+     takes a per-job stop (`canKillShell`), so a runtime with no control over a
+     running job draws no button. Stable for the view's life like the handler
+     above, so the memoized status line does not re-render per streamed chunk. */
+  const onCancelJob = React.useMemo(() => {
+    if (!thread.canKillShell) return undefined
+    return (jobId: string) => actions.killShell(sessionId, jobId).then(() => {})
+  }, [thread.canKillShell, actions, sessionId])
   /* A picked suggestion fills the box with the kind's own words (`fill`: a
      follow-up as written, a command as its `!` line, a file as its `@` mention)
      — the same act the matching completer's pick is, and for the same reason:
@@ -803,6 +1004,12 @@ export function ThreadView({
     [rows, thread.background, thread.turnActive]
   )
   const dockIds = React.useMemo(() => new Set(dockRuns.map((run) => run.id)), [dockRuns])
+  /* The background shell commands ride the composer too (`ShellDock`), so the
+     foot's line keeps its sentence and leaves the job list to the dock. */
+  const footStatus = React.useMemo(
+    () => (status?.jobs && thread.shells.length > 0 ? { ...status, jobs: undefined } : null),
+    [status, thread.shells.length]
+  )
   // Shared with the hero behind the whole inset, which the shell paints — the
   // two must agree about when this thread counts as empty. See lib/store.
   const empty = threadIsEmpty(thread, meta?.draft)
@@ -1097,33 +1304,22 @@ export function ThreadView({
                lost). */
             className={cn(
               "pt-[var(--dock-content-overlap,var(--app-header-h))] [scroll-padding-top:var(--dock-content-overlap,var(--app-header-h))]",
-              !centred && "[scroll-padding-bottom:var(--composer-dock-h,14rem)]"
+              !centred && "[scroll-padding-bottom:var(--composer-dock-h,var(--composer-reserve))]"
             )}
           >
+            {/* The column's geometry, its density and the docked composer's
+                reserve are `TranscriptContent`'s — the same component the helper
+                panel and the assistant's surface draw their transcripts in. The
+                reserve is the measured dock height and no more
+                (`--composer-reserve` only until the first measurement lands), so
+                the foot of a live thread sits exactly on the shelf; the last
+                tail row is already `py-(--transcript-air)`, and that is the gap. */}
             <LayoutOptionsContext.Provider value={options}>
             <StepTokensProvider value={stepTokens}>
             <DormancyProvider value={dormancy}>
             <RowMemoryContext.Provider value={rowMemory}>
             <RunDockContext.Provider value={dockIds}>
-            <MessageScrollerContent
-              ref={follow.contentRef}
-              data-density={options.compactDensity ? "compact" : undefined}
-              data-wrap={options.codeWrap ? "on" : undefined}
-              data-motion={options.calmMotion ? "calm" : undefined}
-              className={cn(
-              "thread-transcript mx-auto w-full gap-0.5 px-4 py-4",
-                options.compactDensity && "gap-0 py-2",
-                options.wideTranscript ? "max-w-[82rem]" : "max-w-[var(--harness-chat-width)]",
-                /* Scrollable reserve — the measured dock height and no more.
-                   It used to carry a spare `+1rem` on top, which no other
-                   reading of the dock had (`scroll-padding-bottom` and the
-                   scroll-to-end lift are both the height alone), so the foot of
-                   a live thread rested 16px clear of the shelf with nothing
-                   between them to explain it. The last item is already a `py-1`
-                   wrapper in the foot, and that is the gap. */
-                !centred && "pb-[var(--composer-dock-h,13rem)]",
-              )}
-            >
+            <TranscriptContent ref={follow.contentRef} reserve={!centred}>
               {/* A stand-in while the transcript is being read — and only then:
                   an opening thread with nothing folded yet, never a draft, and
                   gone the instant the first row lands. That gate is what makes
@@ -1156,98 +1352,40 @@ export function ThreadView({
                 const finishedUserTurn =
                   row.kind === "user" && !!row.turnId && !row.local && !thread.turnActive
                 return (
-                /* ponytail: no scrollAnchor. Anchoring the user's message to
-                    the top of the viewport meant sending scrolled the whole
-                    transcript up and left a blank screen until the agent
-                    produced enough output to fill it back in. Autoscroll alone
-                    keeps the newest content in view without the jump. */
-                /* Off-screen rows skip layout through `MessageScrollerItem`'s
-                    own `content-visibility: auto`, streaming or not. It used to
-                    be toggled per row on turn start/end (`data-settled`), which
-                    restyled every row of the thread at the moment of Send —
-                    and the primitive's class had it on all along anyway.
-                    `contain-intrinsic-size: auto` remembers each row's last
-                    real height, and only the on-screen tail grows, so the
-                    autoscroll target does not drift. */
-                /* `-mx-2 px-2`: `content-visibility: auto` is paint
-                    containment, which clips to the item's box — and step rows
-                    hang their hover ground 4px past it on both sides, while a
-                    parallel group's wash hangs 8px past. The room is the widest
-                    bleed, not the usual one: at 4px the wash's own ring survived
-                    on the top and bottom edges only, so a batch read as a box
-                    sliced off at the sides. `-my-1 py-1` is the same bargain
-                    vertically: a group frame fills its row's full height, so
-                    its outset ring (and a focus ring) was cut off top and
-                    bottom. Net zero, so the transcript's spacing is unchanged. */
-                <MessageScrollerItem
-                  key={row.id}
-                  messageId={row.id}
-                  className={cn("-mx-2 -my-1 px-2 py-1", i === rows.length - 1 && AT_TAIL)}
-                >
-                  {/* Everything the row draws sits in one box that can go
-                      dormant once the row is settled history — see dormant.tsx.
-                      The item itself stays, in flow, at its height. */}
-                  <Dormant eligible={i < settledBefore}>
-                  {/* No `first:hidden`: the divider is always its item's first
-                      child, so that hid every one. `firstUserIndex` already
-                      skips the first turn. */}
-                  {divider && <div aria-hidden className="my-2 h-px bg-border" />}
-                  {/* The entrance wrapper (index.css): one per row, so the
-                      divider and the Sources strip sit beside it — each mounts
-                      at its own moment and rises in on its own.
-
-                      The `stagger` numbers below are this row's footer read top
-                      to bottom, and they are hand-written because that is what
-                      they are: five fixed slots, not a list. They cost nothing
-                      in the case they mostly run in — the answer mounts alone,
-                      long before the turn ends, so its 0 is the only one asked
-                      for. They earn themselves at the two moments the footer
-                      arrives *together*: the end of a turn, when sources, the
-                      token figure, the changes chip and the follow-ups all
-                      resolve on one frame, and a replay, where the whole row is
-                      one mount. Both used to land as a single block. */}
-                  <Entrance
+                  <TranscriptRow
+                    key={row.id}
+                    tail={i === rows.length - 1}
+                    eligible={i < settledBefore}
+                    /* The first fill (an open, a reload): the history mounts
+                       asleep and only the screens around the tail render. */
+                    asleepAtMount={firstFill && i < rows.length - DORMANT_KEEP_ROWS}
+                    divider={divider}
                     animate={animateEntrance && i >= freshFrom}
-                    /* The user's message is landed by the composer's flight
-                       (`SentBubble`): a wrapper that also rose would move the
-                       target under the ghost landing on it. */
-                    fade={row.kind === "user"}
-                    place={row.kind === "tool" || row.kind === "thought" || row.kind === "agent" ? row.id : undefined}
-                    step={arrivesIn(row.kind)}
-                    /* The last row of a live turn is the one still being
-                       written: a call's title filling in, a result landing
-                       under it, the answer still streaming. */
-                    live={thread.turnActive && i === rows.length - 1 && !glidesOwnRows(row.kind)}
-                  >
-                    <RowView
-                      row={row}
-                      onContinue={resumable === row.id ? handlers.resume : undefined}
-                      onRewind={finishedUserTurn && !meta?.parentSessionId ? handlers.rewind : undefined}
-                      /* No dialog: there is no scope to pick — a fork never
-                         touches this thread. Gated on the agent's door rather
-                         than the parent check rewind carries, because a
-                         branch of a workflow step is allowed to be its own
-                         thread where a rewind of one is not allowed at all. */
-                      onFork={finishedUserTurn && canRewindConversation ? handlers.fork : undefined}
-                      onRetry={row.kind === "error" && row.retryText ? handlers.retry : undefined}
-                      /* Offered only when something on that turn would actually
-                         have been inlined — a turn whose files all went as paths
-                         already failed for some other reason, and a button that
-                         changes nothing is worse than no button. Read through
-                         the same `resolveDelivery` the chip's note and the
-                         bridge's branch use. */
-                      onRetryAsPaths={
-                        row.kind === "error" && wentInline(row, delivery) ? handlers.retryAsPaths : undefined
-                      }
-                      onDismiss={row.kind === "error" ? handlers.dismiss : undefined}
-                      /* The newest failure is the foot's own while it is live;
-                         older ones are history and stay whole rows. */
-                      compactError={status?.kind === "turn-failed" && status.itemId === row.id}
-                      showTimestamps={options.showTimestamps && !runContinues}
-                      streaming={streamingRows.has(row.id)}
-                    />
-                  </Entrance>
-                  <TurnFooter
+                    row={row}
+                    onContinue={resumable === row.id ? handlers.resume : undefined}
+                    onRewind={finishedUserTurn && !meta?.parentSessionId ? handlers.rewind : undefined}
+                    /* No dialog: there is no scope to pick — a fork never
+                       touches this thread. Gated on the agent's door rather
+                       than the parent check rewind carries, because a
+                       branch of a workflow step is allowed to be its own
+                       thread where a rewind of one is not allowed at all. */
+                    onFork={finishedUserTurn && canRewindConversation ? handlers.fork : undefined}
+                    onRetry={row.kind === "error" && row.retryText ? handlers.retry : undefined}
+                    /* Offered only when something on that turn would actually
+                       have been inlined — a turn whose files all went as paths
+                       already failed for some other reason, and a button that
+                       changes nothing is worse than no button. Read through
+                       the same `resolveDelivery` the chip's note and the
+                       bridge's branch use. */
+                    onRetryAsPaths={
+                      row.kind === "error" && wentInline(row, delivery) ? handlers.retryAsPaths : undefined
+                    }
+                    onDismiss={row.kind === "error" ? handlers.dismiss : undefined}
+                    /* The newest failure is the foot's own while it is live;
+                       older ones are history and stay whole rows. */
+                    compactError={status?.kind === "turn-failed" && status.itemId === row.id}
+                    showTimestamps={options.showTimestamps && !runContinues}
+                    streaming={streamingRows.has(row.id)}
                     sources={options.showSources ? sourcesFor(row) : undefined}
                     usage={options.showTokens ? usageFor(row) : undefined}
                     durationMs={durationFor(row)}
@@ -1261,10 +1399,14 @@ export function ThreadView({
                     onAsk={directAsk && !meta?.parentSessionId ? askNow : undefined}
                     askProfiles={meta?.askProfiles}
                   />
-                  </Dormant>
-                </MessageScrollerItem>
                 )
               })}
+              {/* The thread's plan as the board holds it, when the transcript
+                  does not already end on it — after the rows, where the work is
+                  being continued, and above the working line. */}
+              {meta && !meta.parentSessionId && (
+                <BoardPlanTail sessionId={sessionId} items={thread.items} hasRows={rows.length > 0} />
+              )}
               {/* One slot for what the thread says about itself — the
                   connection, an archived stop, the opening wait, the working
                   line (`statusFor` is the ladder, in the order the four rows
@@ -1281,17 +1423,19 @@ export function ThreadView({
                     className={status.tone === "progress" && status.opening ? undefined : "harness-item-in"}
                     style={stagger(0)}
                   >
-                    {/* `py-0.5`, a step row's own rhythm: the line is drawn as one
-                        of the transcript's lines now, so its neighbours in the
-                        column are what set its distance, not a card's margin. */}
-                    <div className="py-0.5">
+                    {/* The same `--transcript-air` every other row of the column
+                        pays: it was `py-0.5` against the tail's `py-1`, so a
+                        thread's working line sat closer to the answer above it
+                        than the approval under it did to both. */}
+                    <div className="py-(--transcript-air)">
                       <ThreadStatus
-                        status={status}
+                        status={footStatus ?? status}
                         sessionId={sessionId}
                         actions={actions}
                         onAction={onStatusAction}
                         canRetryAsPaths={failedRow ? wentInline(failedRow, delivery) : false}
                         locate={locate}
+                        onCancelJob={onCancelJob}
                       />
                     </div>
                   </div>
@@ -1307,7 +1451,7 @@ export function ThreadView({
               {hold.byError && (
                 <MessageScrollerItem messageId="held" className={AT_TAIL}>
                   <div className="harness-item-in" style={stagger(3)}>
-                    <div className="py-1">
+                    <div className="py-(--transcript-air)">
                       <InlineHeldTurn sessionId={sessionId} actions={actions} thread={thread} />
                     </div>
                   </div>
@@ -1321,7 +1465,7 @@ export function ThreadView({
                     className={AT_TAIL}
                   >
                     <div className="harness-item-in" style={stagger(4 + card.index)}>
-                      <div className="py-1">
+                      <div className="py-(--transcript-air)">
                         <InlinePermissionGroup
                           permissions={card.permissions}
                           headId={thread.permissions[0]?.requestId}
@@ -1341,7 +1485,7 @@ export function ThreadView({
                         a plan beside other asks is its own row, so they
                         cascade past each other the way a run's steps do. */}
                     <div className="harness-item-in" style={stagger(4 + card.index)}>
-                      <div className="py-1">
+                      <div className="py-(--transcript-air)">
                         {card.permission.from && <AskedBy from={card.permission.from} />}
                         <InlineApproval
                           permission={card.permission}
@@ -1369,7 +1513,7 @@ export function ThreadView({
                   className={cn(KEYBOARD_LIFT_FOCUSED, AT_TAIL)}
                 >
                   <div className="harness-item-in">
-                    <div className="py-1">
+                    <div className="py-(--transcript-air)">
                       {pending.from && <AskedBy from={pending.from} />}
                       <InlineElicitation elicitation={pending} />
                     </div>
@@ -1394,7 +1538,7 @@ export function ThreadView({
                   nothing yet still reserves `contain-intrinsic-size`. */}
               {(thread.pendingConfig || thread.stagedConfig) && (
                 <MessageScrollerItem messageId="pending-settings" className={AT_TAIL}>
-                  <div className="py-1">
+                  <div className="py-(--transcript-air)">
                     <PendingSettings thread={thread} sessionId={sessionId} actions={actions} animate={animateEntrance} />
                   </div>
                 </MessageScrollerItem>
@@ -1403,7 +1547,7 @@ export function ThreadView({
                 <MessageScrollerItem messageId="queue" className={cn("-mx-1 px-1", AT_TAIL)}>
                   {/* Faded, not risen: a row lands here by morph, and a wrapper
                       that also travelled would move its target under it. */}
-                  <div className="harness-fade-in py-1">
+                  <div className="harness-fade-in py-(--transcript-air)">
                     <ComposerQueue
                       sessionId={sessionId}
                       thread={thread}
@@ -1413,7 +1557,7 @@ export function ThreadView({
                   </div>
                 </MessageScrollerItem>
               )}
-            </MessageScrollerContent>
+            </TranscriptContent>
             </RunDockContext.Provider>
             </RowMemoryContext.Provider>
             </DormancyProvider>
@@ -1507,10 +1651,14 @@ export function ThreadView({
         {centred && <ThreadWelcome draft={meta?.draft} landing={!!landing} />}
         {/* Above the card and inside the measured wrapper, so the transcript
             reserves its line (`--composer-dock-h`). */}
-        {!centred && dockRuns.length > 0 && (
+        {!centred && (dockRuns.length > 0 || thread.shells.length > 0) && (
           <LayoutOptionsContext.Provider value={options}>
             <StepTokensProvider value={stepTokens}>
-              <RunDock runs={dockRuns} showTimestamps={options.showTimestamps} />
+              <RunDock runs={dockRuns} showTimestamps={options.showTimestamps}>
+                {thread.shells.length > 0 && (
+                  <ShellDock jobs={thread.shells} locate={locate} onCancel={onCancelJob} />
+                )}
+              </RunDock>
             </StepTokensProvider>
           </LayoutOptionsContext.Provider>
         )}
@@ -1518,7 +1666,7 @@ export function ThreadView({
           ref={composerApiRef}
           sessionId={sessionId}
           actions={actions}
-          thread={lazyThread}
+          thread={composerThread}
           meta={meta}
           delivery={delivery}
           changes={latestChanges}

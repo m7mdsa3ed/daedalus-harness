@@ -25,6 +25,7 @@ import {
   tasks as tasksTable,
   transaction,
   type ChecklistItem,
+  type ChecklistStatus,
 } from "./db/index.js";
 import {
   BoardError,
@@ -46,12 +47,23 @@ export type TaskType = (typeof TASK_TYPES)[number];
 export const LINK_KINDS = ["blocks", "relates", "duplicates"] as const;
 export type LinkKind = (typeof LINK_KINDS)[number];
 
+export const CHECKLIST_STATUSES = ["pending", "in_progress", "completed"] as const;
+
+/** An item's state. Rows written before `status` existed have none and read
+    as their `done`. */
+export function checklistStatus(item: Pick<ChecklistItem, "done" | "status">): ChecklistStatus {
+  return item.status ?? (item.done ? "completed" : "pending");
+}
+
 const ChecklistSchema = z
   .array(
     z.object({
       id: z.string().min(1).max(64).optional(),
       text: z.string().trim().min(1).max(500),
-      done: z.boolean().default(false),
+      /* Neither field is defaulted: whether the sender said one is what decides
+         which wins (`normalizeChecklist`). */
+      done: z.boolean().optional(),
+      status: z.enum(CHECKLIST_STATUSES).optional(),
     }),
   )
   .max(100);
@@ -140,6 +152,24 @@ let boardListener: ((change: BoardChange) => void) | null = null;
 /** The one listener for board changes; set by the signal engine. */
 export function onBoardChange(fn: ((change: BoardChange) => void) | null): void {
   boardListener = fn;
+}
+
+/* A second listener for the same writes — the server-events `tasks` hint
+   (`routes/tasks.ts` and the plan routes) must not fight the signal engine over
+   the one `onBoardChange` slot, so this fires beside it on every write that
+   touches a task, an update as well as a create or a move. */
+let boardWriteListener: (() => void) | null = null;
+
+export function onBoardWrite(fn: (() => void) | null): void {
+  boardWriteListener = fn;
+}
+
+function sayBoardWrite(): void {
+  try {
+    boardWriteListener?.();
+  } catch (err) {
+    console.error("[tasks] board write listener failed", err);
+  }
 }
 
 function sayBoard(change: BoardChange): void {
@@ -247,8 +277,14 @@ async function assertSprint(sprintId: string, boardId: string): Promise<void> {
   if (sprint.boardId !== boardId) throw new BoardError("that sprint is on another board");
 }
 
+/** `status` wins when it is sent (the plan tools, and a board that has learned
+    the third state); a sender that only knows the checkbox sets `done`. Either
+    way both are stored, and `done` is always `status === "completed"`. */
 function normalizeChecklist(items: z.infer<typeof ChecklistSchema>): ChecklistItem[] {
-  return items.map((item) => ({ id: item.id ?? randomUUID(), text: item.text, done: item.done }));
+  return items.map((item) => {
+    const status = item.status ?? (item.done ? "completed" : "pending");
+    return { id: item.id ?? randomUUID(), text: item.text, done: status === "completed", status };
+  });
 }
 
 async function columnTail(boardId: string, statusId: string): Promise<number> {
@@ -326,6 +362,7 @@ export async function createTask(input: CreateTaskInput, actor?: string): Promis
   });
   const created = (await getTask(id))!;
   sayBoard({ kind: "created", task: created });
+  sayBoardWrite();
   return created;
 }
 
@@ -452,7 +489,9 @@ export async function updateTask(id: string, input: UpdateTaskInput, actor?: str
   });
   const updated = (await getTask(id)) ?? null;
   if (updated && updated.statusId !== existing.statusId) sayBoard({ kind: "moved", task: updated, fromStatusId: existing.statusId });
-  return updated ? await withDoneTag(updated, existing.statusId) : updated;
+  const out = updated ? await withDoneTag(updated, existing.statusId) : updated;
+  if (out) sayBoardWrite();
+  return out;
 }
 
 /** The same patch on many tasks, one transaction, one activity row each. */
@@ -484,6 +523,7 @@ export async function bulkUpdate(input: BulkUpdateInput, actor?: string): Promis
     }
   });
   out = out.sort((a, b) => a.order - b.order);
+  if (out.length) sayBoardWrite();
   return out;
 }
 
@@ -501,6 +541,7 @@ export async function deleteTask(id: string): Promise<boolean> {
     await conn().delete(taskLinks).where(or(eq(taskLinks.fromId, id), eq(taskLinks.toId, id)));
     await conn().delete(tasksTable).where(eq(tasksTable.id, id));
   });
+  sayBoardWrite();
   return true;
 }
 
@@ -614,11 +655,14 @@ export async function updateComment(id: string, body: string): Promise<TaskComme
   const existing = (await conn().select().from(taskComments).where(eq(taskComments.id, id)).limit(1))[0];
   if (!existing) return null;
   await conn().update(taskComments).set({ body, updatedAt: Date.now() }).where(eq(taskComments.id, id));
+  sayBoardWrite();
   return (await conn().select().from(taskComments).where(eq(taskComments.id, id)).limit(1))[0] ?? null;
 }
 
 export async function deleteComment(id: string): Promise<boolean> {
-  return ((await conn().delete(taskComments).where(eq(taskComments.id, id))).rowCount ?? 0) > 0;
+  const removed = ((await conn().delete(taskComments).where(eq(taskComments.id, id))).rowCount ?? 0) > 0;
+  if (removed) sayBoardWrite();
+  return removed;
 }
 
 /** Link `fromId` to `toId`. A duplicate pair (either direction for `relates`)
@@ -644,9 +688,12 @@ export async function addLink(fromId: string, input: z.infer<typeof LinkSchema>,
     await record(fromId, now, "linked", null, { kind: input.kind, taskId: input.toId }, actor);
     await record(input.toId, now, "linked", null, { kind: input.kind, taskId: fromId, inbound: true }, actor);
   });
+  sayBoardWrite();
   return (await conn().select().from(taskLinks).where(eq(taskLinks.id, id)).limit(1))[0]!;
 }
 
 export async function deleteLink(id: string): Promise<boolean> {
-  return ((await conn().delete(taskLinks).where(eq(taskLinks.id, id))).rowCount ?? 0) > 0;
+  const removed = ((await conn().delete(taskLinks).where(eq(taskLinks.id, id))).rowCount ?? 0) > 0;
+  if (removed) sayBoardWrite();
+  return removed;
 }

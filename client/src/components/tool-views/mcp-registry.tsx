@@ -27,6 +27,7 @@
 import type * as React from "react"
 import type { ToolItem } from "@/lib/store"
 import type { McpCall } from "@/lib/tools"
+import { PlanCallDetail } from "@/components/tool-views/plan"
 
 export type McpToolViewProps = {
   item: ToolItem
@@ -52,7 +53,11 @@ export type McpToolView = {
     server-wide one, and a server-wide one outranks a tool-wide one over all
     servers. Empty until a server earns a layout: the generic reader is not a
     placeholder, it is the default. */
-export const MCP_TOOL_VIEWS: McpToolView[] = []
+export const MCP_TOOL_VIEWS: McpToolView[] = [
+  /* The harness's own `plan` server: each answer carries the plan as the board
+     holds it (`plan_set` itself is a checklist and keeps that layout). */
+  { server: "plan", when: (call) => call.tool !== "plan_set", Detail: PlanCallDetail },
+]
 
 /* `create_task`, `create-task` and `Create_Task` are one key. */
 const key = (value: string): string => value.trim().toLowerCase().replace(/[_\s]+/g, "-")

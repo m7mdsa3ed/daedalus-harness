@@ -12,7 +12,9 @@ import {
   Position,
   ReactFlow,
   useReactFlow,
+  useStore,
   useUpdateNodeInternals,
+  ViewportPortal,
   type Connection,
   type ConnectionLineComponentProps,
   type Edge,
@@ -27,6 +29,7 @@ import "@xyflow/react/dist/style.css"
 import { BanIcon, CalendarClockIcon, CircleAlertIcon, CornerDownRightIcon, PlayIcon, XIcon, ZapIcon } from "lucide-react"
 import { BRANCH_HANDLE_OUT, STRIP_INSET_X, STRIP_INSET_Y, branchSlots, branchStripHeight } from "./branch-layout"
 import type { LayoutDirection, NodeTypeInfo, PortDef, WorkflowDefinition, WorkflowEventHandler, WorkflowInterrupt, WorkflowNode, WorkflowTrigger } from "./workflows-api"
+import { sectionFrames, sectionMap } from "./structure"
 import { useTheme } from "@/lib/theme"
 import { Popover, PopoverContent, PopoverTrigger, Tooltip, TooltipContent, TooltipTrigger } from "./ui-compat"
 import { StepLinks } from "./StepLinks"
@@ -48,7 +51,11 @@ import {
   NODE_W,
   TRIGGER_H,
   FACTS_H,
+  RULES_PAD_Y,
+  RULE_ROW_H,
   nodeFacts,
+  ruleRows,
+  rulesHeight,
   triggerDescription,
   triggerHeight,
   TRIGGER_ICON,
@@ -110,6 +117,8 @@ type NodeData = {
   pendingJob: CanvasPendingJob | null
   /** While tracing a run: what this step did in it (its latest visit). */
   trace: StepTrace | null
+  /** The section the step belongs to, drawn as a chip beside its kind. */
+  section: { title: string; css: string } | null
 }
 
 type TriggerData = {
@@ -333,8 +342,33 @@ function BranchStrip({ ports, direction }: { ports: PortDef[]; direction: Layout
   )
 }
 
+/**
+ * A decision table's rows, label then the port it leads to, so the card reads
+ * like the table. Fixed size (rulesHeight); long tables end with "+N more rows".
+ */
+function DecisionRows({ node }: { node: WorkflowNode }) {
+  const { rows, more } = ruleRows(node)
+  if (rows.length === 0) return null
+  return (
+    <ol className="wf-node-rules px-3" style={{ height: rulesHeight(node), paddingBlock: RULES_PAD_Y }}>
+      {rows.map((r, i) => (
+        <li key={i} className="flex min-w-0 items-center gap-1.5" style={{ height: RULE_ROW_H }} title={`${r.label} -> ${r.port || "?"}`}>
+          <span className="w-3.5 shrink-0 text-right tabular-nums text-[var(--wf-ink-3)]">{i + 1}</span>
+          <span className="min-w-0 flex-1 truncate text-[var(--wf-ink-2)]">{r.label}</span>
+          <span className="wf-mono max-w-[45%] shrink-0 truncate text-[var(--wf-ink-3)]">&rarr; {(r.port || "?").replace(/_/g, " ")}</span>
+        </li>
+      ))}
+      {more ? (
+        <li className="pl-5 text-[var(--wf-ink-3)]" style={{ height: RULE_ROW_H }}>
+          +{more} more row{more === 1 ? "" : "s"}
+        </li>
+      ) : null}
+    </ol>
+  )
+}
+
 const WfNode = React.memo(function WfNode({ id, data, selected }: NodeProps<StepNode>) {
-  const { node, info, ports, vertical, breakpoint, isEntry, issue, activity, pendingJob, trace } = data
+  const { node, info, ports, section, vertical, breakpoint, isEntry, issue, activity, pendingJob, trace } = data
   // Switching direction moves the handles without resizing the card, so React
   // Flow keeps the old handle bounds (and edges miss their routes) unless told.
   // The card is keyed by direction so the handles remount instead of running
@@ -356,6 +390,11 @@ const WfNode = React.memo(function WfNode({ id, data, selected }: NodeProps<Step
         pill={<KindPill icon={<StepIcon info={info} className="size-3" strokeWidth={2.4} />}>{info?.label ?? node.type}</KindPill>}
         aside={
           <>
+            {section ? (
+              <span className="wf-section-chip" style={{ "--wf-sec": section.css } as React.CSSProperties} title={`Section: ${section.title}`}>
+                {section.title}
+              </span>
+            ) : null}
             <StepLinks node={node} />
             {isEntry ? (
               <Tooltip>
@@ -377,6 +416,7 @@ const WfNode = React.memo(function WfNode({ id, data, selected }: NodeProps<Step
       />
       {node.notes?.trim() ? <NodeDescription text={node.notes} lines={descriptionLines(node.notes)} title={node.name || info?.label || node.type} className="text-[var(--wf-ink-2)]" /> : null}
       {/* Facts row: what the step touches and how it fails. Fixed height (FACTS_H), drawn only when there are facts. */}
+      <DecisionRows node={node} />
       {facts.length > 0 ? (
         <div className="wf-node-facts flex items-center gap-1 overflow-hidden px-3" style={{ height: FACTS_H }}>
           {facts.map((f) => (
@@ -573,6 +613,8 @@ type RoutedData = {
   labelAt?: { x: number; y: number }
   /** On a traced link: its place in the run's order of exits, and how many there are. */
   hop?: { i: number; n: number }
+  /** The link lies outside the spotlight: its label recedes with it. */
+  dim?: boolean
 }
 
 type Pt = { x: number; y: number }
@@ -629,7 +671,7 @@ function placeLabels(items: Array<{ id: string; text: string; route: Pt[] }>, ve
   return out
 }
 
-function EdgeLabel({ x, y, text, note, port, onNote, editing, onEditing }: { x: number; y: number; text?: string; note?: string; port?: string; onNote?: (t: string) => void; editing?: boolean; onEditing?: (on: boolean) => void }) {
+function EdgeLabel({ x, y, text, note, port, dim, onNote, editing, onEditing }: { x: number; y: number; text?: string; note?: string; port?: string; dim?: boolean; onNote?: (t: string) => void; editing?: boolean; onEditing?: (on: boolean) => void }) {
   const [draft, setDraft] = React.useState(note ?? "")
   React.useEffect(() => setDraft(note ?? ""), [note, editing])
   if (!text && !note && !editing) return null
@@ -642,6 +684,7 @@ function EdgeLabel({ x, y, text, note, port, onNote, editing, onEditing }: { x: 
       <div
         className={cn("wf-edge-label", onNote && "nodrag nopan pointer-events-auto cursor-text")}
         data-port={port}
+        data-dim={dim || undefined}
         data-note={note || editing ? "" : undefined}
         style={{ transform: `translate(-50%, -50%) translate(${x}px, ${y}px)` }}
         onDoubleClick={onNote ? (e) => (e.stopPropagation(), onEditing?.(true)) : undefined}
@@ -735,7 +778,7 @@ const RoutedEdge = React.memo(function RoutedEdge(props: EdgeProps<Edge<RoutedDa
   const vertical = targetPosition === Position.Top
   const direction = vertical ? "down" : "right"
   const [editing, setEditing] = React.useState(false)
-  const labelProps = { text: data?.label, note: data?.note, port: data?.port, onNote: data?.onNote, editing, onEditing: setEditing }
+  const labelProps = { text: data?.label, note: data?.note, port: data?.port, dim: data?.dim, onNote: data?.onNote, editing, onEditing: setEditing }
   const fits =
     route &&
     route.length >= 2 &&
@@ -790,6 +833,53 @@ function ConnectionLine({ fromX, fromY, toX, toY, fromPosition, toPosition }: Co
 
 const edgeTypes = { routed: RoutedEdge }
 
+/** Below this zoom a card's text cannot be read: the sections' titles grow into landmarks. */
+const LANDMARK_ZOOM = 0.6
+
+/**
+ * A titled frame behind each section's steps (structure.ts sectionFrames: only
+ * where the sections' bands do not run into each other). The frame is drawn in
+ * the viewport under the links and cards; its title takes clicks (it puts the
+ * section in focus). Zoomed out, the title is scaled back up to a readable
+ * size (as far as its frame is wide) and drawn over the cards, so a big
+ * signal still says where its parts are.
+ */
+function SectionFrames({ frames, focused, onFocus }: { frames: ReturnType<typeof sectionFrames>; focused: string | null; onFocus?: (id: string | null) => void }) {
+  const zoom = useStore((s) => s.transform[2])
+  if (frames.length === 0) return null
+  return (
+    <ViewportPortal>
+      {frames.map(({ section, box, count }) => {
+        const dim = focused !== null && focused !== section.id ? "" : undefined
+        const sec = { "--wf-sec": section.css } as React.CSSProperties
+        // The title's own width at scale 1 (12px semibold, its count and padding), to keep the scaled title inside its frame.
+        const natural = section.title.length * 7 + 52
+        const scale = zoom < LANDMARK_ZOOM ? Math.max(1, Math.min(0.75 / zoom, (box.w - 24) / natural)) : 1
+        return (
+          <React.Fragment key={section.id}>
+            <div className="wf-section-frame" data-section={section.id} data-dim={dim} style={{ ...sec, transform: `translate(${box.x}px, ${box.y}px)`, width: box.w, height: box.h }} />
+            <button
+              type="button"
+              className="wf-section-frame-title nodrag nopan"
+              data-section={section.id}
+              data-dim={dim}
+              data-landmark={scale > 1 ? "" : undefined}
+              aria-pressed={focused === section.id}
+              disabled={!onFocus}
+              title={section.description || (focused === section.id ? "Show every section" : "Focus this section")}
+              style={{ ...sec, transform: `translate(${box.x + 12}px, ${box.y + 9}px) scale(${scale})`, maxWidth: box.w - 24 }}
+              onClick={() => onFocus?.(focused === section.id ? null : section.id)}
+            >
+              <span className="truncate">{section.title}</span>
+              <span className="wf-section-frame-count">{count}</span>
+            </button>
+          </React.Fragment>
+        )
+      })}
+    </ViewportPortal>
+  )
+}
+
 export type CanvasProps = {
   definition: WorkflowDefinition
   nodeInfo: Map<string, NodeTypeInfo>
@@ -813,6 +903,12 @@ export type CanvasProps = {
   onNodeMenu?: (nodeId: string, screen: { x: number; y: number }) => void
   readOnly?: boolean
   showMiniMap?: boolean
+  /** Cards to keep lit (a section in focus, the steps that use a state key): every other card and link dims. */
+  spotlight?: Set<string> | null
+  /** The section in focus: the other sections' frames dim with their steps. */
+  focusedSection?: string | null
+  /** A section frame's title was clicked: focus it, or null to show every section again. Absent: the titles do nothing. */
+  onFocusSection?: (id: string | null) => void
   /** Rendered inside React Flow (overlays such as NodeToolbar need its context). */
   children?: React.ReactNode
   /** Steps marked to stop at during a step-by-step simulation. */
@@ -824,7 +920,7 @@ export type CanvasProps = {
   onRunTrigger?: (triggerId: string) => void
 }
 
-export function WorkflowCanvas({ definition, nodeInfo, issues, activity, pendingByNode, traces, selectedId, onSelect, onChange, onConnectToEmpty, onPaneDoubleClick, onPaneMenu, onNodeMenu, readOnly, showMiniMap = true, children, breakpoints, onEventCardClick, onRunTrigger }: CanvasProps) {
+export function WorkflowCanvas({ definition, nodeInfo, issues, activity, pendingByNode, traces, selectedId, onSelect, onChange, onConnectToEmpty, onPaneDoubleClick, onPaneMenu, onNodeMenu, readOnly, showMiniMap = true, spotlight, focusedSection = null, onFocusSection, children, breakpoints, onEventCardClick, onRunTrigger }: CanvasProps) {
   const { resolved } = useTheme()
   const flow = useReactFlow()
   // Scopes marker/pattern SVG ids; rfId defaults to "1" for every flow on the page.
@@ -855,12 +951,14 @@ export function WorkflowCanvas({ definition, nodeInfo, issues, activity, pending
     }))
   }, [definition, selectedId, readOnly, vertical, issues, onRunTrigger])
 
+  const sections = React.useMemo(() => sectionMap({ sections: definition.sections }), [definition.sections])
   const stepCards: StepNode[] = React.useMemo(
     () =>
       definition.nodes.map((n) => {
         const info = nodeInfo.get(n.type)
         const ports = nodePorts(n, info)
         const height = nodeHeight(n, info, direction)
+        const section = n.section !== undefined ? sections.get(n.section) : undefined
         return {
           id: n.id,
           type: "wf" as const,
@@ -882,10 +980,11 @@ export function WorkflowCanvas({ definition, nodeInfo, issues, activity, pending
             activity: activity ? (activity.current === n.id ? "current" : activity.visited.has(n.id) ? "visited" : "idle") : null,
             pendingJob: pendingByNode?.get(n.id) ?? null,
             trace: traces?.get(n.id) ?? null,
+            section: section ? { title: section.title, css: section.css } : null,
           },
         }
       }),
-    [definition.nodes, definition.edges, nodeInfo, issues, activity, pendingByNode, traces, selectedId, entry, direction, vertical, breakpoints],
+    [definition.nodes, definition.edges, nodeInfo, issues, activity, pendingByNode, traces, selectedId, entry, direction, vertical, breakpoints, sections],
   )
   const floating = React.useMemo(() => floatingPositions(definition), [definition])
   // Interrupt and handler cards can be moved (position is editor-only) but not selected, deleted or wired.
@@ -941,13 +1040,19 @@ export function WorkflowCanvas({ definition, nodeInfo, issues, activity, pending
     const t = window.setTimeout(() => setRevealing(false), Math.min(count, 24) * 45 + 700)
     return () => window.clearTimeout(t)
   }, [revealing, count])
+  const frames = React.useMemo(
+    () => sectionFrames({ nodes: definition.nodes, sections: definition.sections }, (n) => (n.position ? { x: n.position.x, y: n.position.y, w: NODE_W, h: nodeHeight(n, nodeInfo.get(n.type), direction) } : null)),
+    [definition.nodes, definition.sections, nodeInfo, direction],
+  )
   const nodes: FlowNode[] = React.useMemo(() => {
-    if (!revealing) return unordered
+    // In the spotlight: the lit cards keep their look, every other card recedes (.wf-has-spotlight).
+    const lit: FlowNode[] = spotlight ? unordered.map((n) => (spotlight.has(n.id) ? { ...n, className: "wf-lit" } : n)) : unordered
+    if (!revealing) return lit
     const along = (n: FlowNode) => (vertical ? n.position.y : n.position.x)
     const across = (n: FlowNode) => (vertical ? n.position.x : n.position.y)
-    const order = new Map([...unordered].sort((a, b) => along(a) - along(b) || across(a) - across(b)).map((n, i) => [n.id, i]))
-    return unordered.map((n) => ({ ...n, style: { ...n.style, "--wf-i": order.get(n.id) ?? 0 } as React.CSSProperties }))
-  }, [unordered, revealing, vertical])
+    const order = new Map([...lit].sort((a, b) => along(a) - along(b) || across(a) - across(b)).map((n, i) => [n.id, i]))
+    return lit.map((n) => ({ ...n, style: { ...n.style, "--wf-i": order.get(n.id) ?? 0 } as React.CSSProperties }))
+  }, [unordered, revealing, vertical, spotlight])
 
   // A clicked edge is held here (edges are derived, so React Flow's own selection would not stick).
   // Selecting a step clears it.
@@ -966,6 +1071,8 @@ export function WorkflowCanvas({ definition, nodeInfo, issues, activity, pending
     for (const e of definition.edges) lanes.set(e.target, (lanes.get(e.target) ?? 0) + 1)
     for (const l of links) lanes.set(l.target, (lanes.get(l.target) ?? 0) + 1)
     for (const l of interruptEdgeLinks) lanes.set(l.target, (lanes.get(l.target) ?? 0) + 1)
+    // In the spotlight a link stays lit only between two lit cards.
+    const lit = (a: string, b: string) => !spotlight || (spotlight.has(a) && spotlight.has(b))
     const seen = new Map<string, number>()
     /* A relay's hops are distances along the traced path, never the order of
        events: the trigger's link into the step the run entered is hop 0, and a
@@ -1006,6 +1113,7 @@ export function WorkflowCanvas({ definition, nodeInfo, issues, activity, pending
           entries.has(l.target) ? "wf-edge-trace" : "",
           l.explicit ? "" : "wf-edge-implied",
           selectedId && (l.source === selectedId || l.target === selectedId) ? "wf-edge-active" : "",
+          lit(l.source, l.target) ? "wf-edge-lit" : "",
         ].filter(Boolean).join(" "),
         deletable: l.explicit,
       }
@@ -1022,7 +1130,7 @@ export function WorkflowCanvas({ definition, nodeInfo, issues, activity, pending
         type: "routed",
         data: { lane, lanes: lanes.get(l.target) ?? 1 } satisfies RoutedData,
         markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14 },
-        className: ["wf-edge-interrupt", selectedId && l.target === selectedId ? "wf-edge-active" : ""].filter(Boolean).join(" "),
+        className: ["wf-edge-interrupt", selectedId && l.target === selectedId ? "wf-edge-active" : "", lit(l.source, l.target) ? "wf-edge-lit" : ""].filter(Boolean).join(" "),
         deletable: false,
       }
     })
@@ -1034,8 +1142,8 @@ export function WorkflowCanvas({ definition, nodeInfo, issues, activity, pending
       sourceHandle: "out",
       target: l.target,
       type: "routed",
-      data: { lane: 0, lanes: 1, label: l.label } satisfies RoutedData,
-      className: ["wf-edge-handler", selectedId && l.target === selectedId ? "wf-edge-active" : ""].filter(Boolean).join(" "),
+      data: { lane: 0, lanes: 1, label: l.label, dim: !lit(l.source, l.target) } satisfies RoutedData,
+      className: ["wf-edge-handler", selectedId && l.target === selectedId ? "wf-edge-active" : "", lit(l.source, l.target) ? "wf-edge-lit" : ""].filter(Boolean).join(" "),
       deletable: false,
       selectable: false,
     }))
@@ -1057,6 +1165,7 @@ export function WorkflowCanvas({ definition, nodeInfo, issues, activity, pending
           note: e.label || undefined,
           onNote: readOnly ? undefined : (text: string) => setEdgeNote(e.id, text),
           port,
+          dim: !lit(e.source, e.target),
           // One hop after the link into its source; a link off the walked path (or a loop back) still pulses, after it.
           hop: traced ? hop(depth.has(e.source) ? depth.get(e.source)! + 1 : undefined) : undefined,
         } satisfies RoutedData,
@@ -1064,6 +1173,7 @@ export function WorkflowCanvas({ definition, nodeInfo, issues, activity, pending
         className: [
           port === "error" ? "wf-edge-error" : traced ? "wf-edge-trace" : "",
           selectedId && (e.source === selectedId || e.target === selectedId) ? "wf-edge-active" : "",
+          lit(e.source, e.target) ? "wf-edge-lit" : "",
         ].filter(Boolean).join(" ") || undefined,
       } as Edge
     })]
@@ -1081,7 +1191,7 @@ export function WorkflowCanvas({ definition, nodeInfo, issues, activity, pending
       const canDelete = !readOnly && e.deletable !== false
       return { ...e, selected: true, data: { ...(e.data as RoutedData), onDelete: canDelete ? () => deleteEdge(e.id) : undefined } }
     })
-  }, [definition.edges, links, interruptEdgeLinks, handlerEdgeLinks, activity, selectedId, selectedEdge, readOnly, deleteEdge, vertical, setEdgeNote])
+  }, [definition.edges, links, interruptEdgeLinks, handlerEdgeLinks, activity, selectedId, selectedEdge, readOnly, deleteEdge, vertical, setEdgeNote, spotlight])
 
   const onNodesChange = React.useCallback(
     (changes: NodeChange<FlowNode>[]) => {
@@ -1215,7 +1325,7 @@ export function WorkflowCanvas({ definition, nodeInfo, issues, activity, pending
       }}
       connectionLineComponent={ConnectionLine}
       connectionRadius={36}
-      className={cn(selectedId && "wf-has-focus", revealing && "wf-reveal") || undefined}
+      className={cn(selectedId && "wf-has-focus", spotlight && "wf-has-spotlight", revealing && "wf-reveal") || undefined}
       onPaneContextMenu={
         onPaneMenu && !readOnly
           ? (e) => {
@@ -1262,6 +1372,7 @@ export function WorkflowCanvas({ definition, nodeInfo, issues, activity, pending
           ariaLabel="Workflow map"
         />
       ) : null}
+      <SectionFrames frames={frames} focused={focusedSection} onFocus={onFocusSection} />
       {children}
     </ReactFlow>
   )

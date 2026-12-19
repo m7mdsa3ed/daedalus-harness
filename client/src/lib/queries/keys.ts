@@ -120,6 +120,10 @@ export const taskDetailKey = (s: ServerSettings, taskId?: string) =>
 export const notificationsKey = (s: ServerSettings) => scope(s).concat(["notifications"])
 /** Every question a live agent is blocked on, across threads (`GET /api/pending`). */
 export const pendingKey = (s: ServerSettings) => scope(s).concat(["pending"])
+/** A thread's plan as the board keeps it (`GET /api/sessions/:id/plan`), read by
+    the composer's checklist reading beside the transcript's own list. */
+export const sessionPlanKey = (s: ServerSettings, sessionId: string) =>
+  scope(s).concat(["plan", sessionId])
 /** Everything the signal engine draws hangs off this prefix, so one
     `signals` invalidate hint refreshes the open page whatever tab it shows. */
 export const signalsKey = (s: ServerSettings) => scope(s).concat(["signals"])
@@ -151,3 +155,6 @@ export const workflowRunKey = (s: ServerSettings, sessionId: string, runId: stri
 export const savedWorkflowsFamilyKey = (s: ServerSettings) => scope(s).concat(["saved-workflows"])
 export const savedWorkflowsKey = (s: ServerSettings, projectId: string) =>
   savedWorkflowsFamilyKey(s).concat([projectId])
+/** How long a retired thread's event log is kept in the database before the
+    hourly sweep drops it (`GET/PUT /api/settings/journal-retention`). */
+export const journalRetentionKey = (s: ServerSettings) => scope(s).concat(["journal-retention"])

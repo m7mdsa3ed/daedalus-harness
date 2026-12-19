@@ -180,6 +180,32 @@ export function resolveInProject(root: string, rawPath: string | undefined | nul
 }
 
 /**
+ * An absolute path as the panel opens it — a file the agent was *pointed at*
+ * rather than one that lives in the project.
+ *
+ * Everything else in this file is contained on purpose, because those routes
+ * are driven by panels a page can open with an id from a URL. This one is the
+ * deliberate exception, and it is the same exception `mentions.ts` and `fs.ts`
+ * already make: an agent's tools run as this same user, so a transcript that
+ * shows `Read /etc/hosts` is showing a file this process can already read, and
+ * refusing to *draw* it would hide the agent's work rather than protect
+ * anything. The bearer token is the whole boundary, exactly as it is for a
+ * spawn.
+ *
+ * What is still required is that the path be absolute or `~/` (home-relative
+ * the way a mention names it): a relative one has no scope to resolve against
+ * here, and quietly re-rooting it would be a guess. Read only — nothing writes,
+ * renames or deletes outside the project.
+ */
+export function resolveOutside(rawPath: string | undefined | null): string {
+  const raw = (rawPath ?? "").trim();
+  if (raw === "~" || raw.startsWith("~/")) return resolve(homedir(), raw.slice(1).replace(/^\/+/, ""));
+  if (raw === "" || (!raw.startsWith("/") && !/^[a-zA-Z]:[\\/]/.test(raw)))
+    throw fail(400, "path must be absolute");
+  return resolve(raw);
+}
+
+/**
  * A *stored* relative path → an absolute one inside the project, clamped.
  *
  * `resolveInProject` above throws, because there the path came off a request
@@ -790,19 +816,28 @@ async function looksBinary(path: string, size: number): Promise<boolean> {
   return false;
 }
 
-export async function statFile(projectId: string, path: string): Promise<WorkspaceStat> {
-  const root = await projectRoot(projectId);
-  const absolute = resolveInProject(root, path);
+/** One file's description. `label` is the path the client speaks — relative
+    inside the project, absolute for a file it opened from outside it. */
+async function describe(absolute: string, label: string): Promise<{ stat: Stats; info: WorkspaceStat }> {
   const stat = await statOfAsync(absolute);
   const type = stat.isDirectory() ? "dir" : "file";
   return {
-    path: relativePath(root, absolute),
-    type,
-    size: stat.size,
-    version: versionOf(absolute, stat),
-    binary: type === "file" ? await looksBinary(absolute, stat.size) : false,
-    tooLarge: type === "file" && stat.size > MAX_READ_BYTES,
+    stat,
+    info: {
+      path: label,
+      type,
+      size: stat.size,
+      version: versionOf(absolute, stat),
+      binary: type === "file" ? await looksBinary(absolute, stat.size) : false,
+      tooLarge: type === "file" && stat.size > MAX_READ_BYTES,
+    },
   };
+}
+
+export async function statFile(projectId: string, path: string): Promise<WorkspaceStat> {
+  const root = await projectRoot(projectId);
+  const absolute = resolveInProject(root, path);
+  return (await describe(absolute, relativePath(root, absolute))).info;
 }
 
 /**
@@ -815,11 +850,15 @@ export async function statFile(projectId: string, path: string): Promise<Workspa
 export async function readFile(projectId: string, path: string): Promise<WorkspaceFile> {
   const root = await projectRoot(projectId);
   const absolute = resolveInProject(root, path);
+  return readAt(absolute, relativePath(root, absolute));
+}
+
+async function readAt(absolute: string, label: string): Promise<WorkspaceFile> {
   const stat = await statOfAsync(absolute);
   if (stat.isDirectory()) throw fail(400, "not a file");
 
   const info: WorkspaceStat = {
-    path: relativePath(root, absolute),
+    path: label,
     type: "file",
     size: stat.size,
     version: versionOf(absolute, stat),
@@ -828,6 +867,36 @@ export async function readFile(projectId: string, path: string): Promise<Workspa
   };
   if (info.binary || info.tooLarge) return info;
   return { ...info, content: await readFileAsync(absolute, "utf8") };
+}
+
+/* ── Outside the project ─────────────────────────────────────────────────────
+ * The one read path a transcript's file chip opens when the file it names is
+ * not in the project's cwd — an absolute path the agent read or wrote, `~/`,
+ * or a path in a sibling checkout. Read only: every write above stays
+ * contained, because nothing outside the project is this panel's to change.
+ * The path labels the answer so a panel showing it names the file and not a
+ * relative path that would resolve somewhere else. */
+
+export async function readOutsideFile(rawPath: string | undefined | null): Promise<WorkspaceFile> {
+  const absolute = resolveOutside(rawPath);
+  return readAt(absolute, absolute);
+}
+
+export async function statOutsideFile(rawPath: string | undefined | null): Promise<WorkspaceStat> {
+  const absolute = resolveOutside(rawPath);
+  return (await describe(absolute, absolute)).info;
+}
+
+export async function readOutsideBytes(
+  rawPath: string | undefined | null,
+): Promise<{ bytes: Buffer; contentType: string; path: string }> {
+  const absolute = resolveOutside(rawPath);
+  const { stat } = await describe(absolute, absolute);
+  if (stat.isDirectory()) throw fail(400, "not a file");
+  const ext = absolute.toLowerCase().split(".").pop() ?? "";
+  if (stat.size > (ext in VIDEO_TYPES ? MAX_VIDEO_BYTES : MAX_READ_BYTES)) throw fail(413, "file is too large to read");
+  const contentType = IMAGE_TYPES[ext] ?? VIDEO_TYPES[ext] ?? "application/octet-stream";
+  return { bytes: await readFileBufferAsync(absolute), contentType, path: absolute };
 }
 
 /* ── Writing ───────────────────────────────────────────────────────────────── */

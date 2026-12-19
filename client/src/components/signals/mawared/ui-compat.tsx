@@ -112,7 +112,21 @@ export function PopoverAnchor({ children }: AsChild) {
   return React.cloneElement(children as React.ReactElement<{ ref?: React.Ref<Element> }>, { ref })
 }
 
+/**
+ * A point on the screen as an anchor (a right-click, a double-click): the
+ * popup opens at the cursor. A virtual element rather than a `position: fixed`
+ * span, because fixed is relative to the nearest ancestor that contains layout
+ * (the builder's canvas is a container-query container), which put the popup
+ * at the cursor's offset from that ancestor's corner instead.
+ */
+export type PointAnchor = { getBoundingClientRect: () => DOMRect; contextElement?: Element }
+export function pointAnchor(point: { x: number; y: number }): PointAnchor {
+  return { getBoundingClientRect: () => new DOMRect(point.x, point.y, 0, 0) }
+}
+
 type ContentProps = React.HTMLAttributes<HTMLDivElement> & {
+  /** Anchors the popup here instead of at its trigger (or the surrounding PopoverAnchor). */
+  anchor?: PointAnchor | Element | null
   side?: "top" | "bottom" | "left" | "right"
   align?: "start" | "center" | "end"
   sideOffset?: number
@@ -126,11 +140,11 @@ type ContentProps = React.HTMLAttributes<HTMLDivElement> & {
 
 const SURFACE = "z-50 rounded-lg border bg-popover p-3 text-popover-foreground shadow-md outline-none"
 
-export function PopoverContent({ className, side = "bottom", align = "center", sideOffset = 4, alignOffset = 0, onOpenAutoFocus: _a, onCloseAutoFocus: _b, onInteractOutside: _c, onEscapeKeyDown: _d, collisionPadding, children, ...rest }: ContentProps) {
+export function PopoverContent({ className, side = "bottom", align = "center", sideOffset = 4, alignOffset = 0, anchor, onOpenAutoFocus: _a, onCloseAutoFocus: _b, onInteractOutside: _c, onEscapeKeyDown: _d, collisionPadding, children, ...rest }: ContentProps) {
   const ctx = React.useContext(AnchorCtx)
   return (
     <PopoverPrimitive.Portal>
-      <PopoverPrimitive.Positioner side={side} align={align} sideOffset={sideOffset} alignOffset={alignOffset} collisionPadding={collisionPadding} anchor={ctx?.anchor ?? undefined} className="z-50">
+      <PopoverPrimitive.Positioner side={side} align={align} sideOffset={sideOffset} alignOffset={alignOffset} collisionPadding={collisionPadding} anchor={anchor ?? ctx?.anchor ?? undefined} className="z-50">
         <PopoverPrimitive.Popup className={cn(SURFACE, "w-72", className)} {...rest}>
           {children}
         </PopoverPrimitive.Popup>
@@ -153,10 +167,10 @@ export function DropdownMenuTrigger(props: React.ComponentProps<typeof MenuPrimi
   return <MenuPrimitive.Trigger {...renderProps(props)} />
 }
 
-export function DropdownMenuContent({ className, side = "bottom", align = "start", sideOffset = 4, alignOffset = 0, onCloseAutoFocus: _b, collisionPadding, children, ...rest }: ContentProps) {
+export function DropdownMenuContent({ className, side = "bottom", align = "start", sideOffset = 4, alignOffset = 0, anchor, onCloseAutoFocus: _b, collisionPadding, children, ...rest }: ContentProps) {
   return (
     <MenuPrimitive.Portal>
-      <MenuPrimitive.Positioner side={side} align={align} sideOffset={sideOffset} alignOffset={alignOffset} collisionPadding={collisionPadding} className="z-50">
+      <MenuPrimitive.Positioner side={side} align={align} sideOffset={sideOffset} alignOffset={alignOffset} collisionPadding={collisionPadding} anchor={anchor ?? undefined} className="z-50">
         <MenuPrimitive.Popup className={cn(SURFACE, "min-w-44 p-1", className)} {...rest}>
           {children}
         </MenuPrimitive.Popup>

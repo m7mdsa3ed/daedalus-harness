@@ -143,7 +143,9 @@ test("output schema, every onFinish action, disabled and ephemeral", () => {
   assert.equal(byType.emit!.config.event, "brief.done");
   // Actions run after any settled turn, and after an action that failed.
   assert.equal(c.definition.edges.filter((e) => e.source === "agent").length, 3);
-  assert.equal(c.definition.edges.filter((e) => e.source === "finish-1").length, 2);
+  // A failed finish action is ignored (reported to step.error) and the chain goes on by its one exit.
+  assert.deepEqual(c.definition.edges.filter((e) => e.source === "finish-1").map((e) => e.sourcePort ?? "out"), ["out"]);
+  assert.equal(c.definition.nodes.find((n) => n.id === "finish-1")!.onError, "ignore");
   assert.deepEqual(errors(c.definition), []);
 });
 

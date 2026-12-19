@@ -51,6 +51,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { PanelToolbar } from "@/components/workspace/primitives"
 import { useElementWidth } from "@/hooks/use-element-width"
 import { previewPrefs, setPreviewPrefs, TREE_WIDTH } from "@/lib/preview-prefs"
+import { isOutsidePath } from "@/lib/workspace/fs-api"
 import { useProjects } from "@/lib/queries/catalog"
 import { cn } from "@/lib/utils"
 import { dropDrafts, getDraft, isDirty, moveDrafts, useDirtyPaths } from "@/lib/workspace/edit-drafts"
@@ -246,7 +247,10 @@ export function WebPanel({ api, params }: IDockviewPanelProps<WebPanelParams>) {
   React.useLayoutEffect(() => {
     if (showing) lastOpen.current = showing
   }, [showing])
-  const marked = showing ?? (narrow ? lastOpen.current : undefined)
+  /* A file outside the project is not a row in its tree, so it is not marked
+     there and does not try to reveal itself against a path that is not in it. */
+  const shownPath = showing && !isOutsidePath(showing) ? showing : undefined
+  const marked = shownPath ?? (narrow && lastOpen.current && !isOutsidePath(lastOpen.current) ? lastOpen.current : undefined)
 
   const toggle = wide ? (
     <Button

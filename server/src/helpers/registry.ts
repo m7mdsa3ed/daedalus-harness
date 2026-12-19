@@ -7,7 +7,7 @@ import { branchName, commitMessage, commitPlan, promptRewrite, taskDescription }
 import { assistant } from "./assistant.js";
 import { formBuilder } from "./form-builder.js";
 import { signalCopilot } from "./signal-copilot.js";
-import { aiStep, simulationScenario, versionNote } from "./signal-drafts.js";
+import { aiStep, simulationAnswer, simulationScenario, versionNote } from "./signal-drafts.js";
 import type { HelperDef } from "./types.js";
 
 const HELPERS: HelperDef<never>[] = [
@@ -20,6 +20,7 @@ const HELPERS: HelperDef<never>[] = [
   taskDescription,
   versionNote,
   simulationScenario,
+  simulationAnswer,
   aiStep,
   assistant,
 ] as HelperDef<never>[];

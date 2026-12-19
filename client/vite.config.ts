@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { VitePWA } from "vite-plugin-pwa";
 import path from "path";
+import { execFileSync } from "node:child_process";
 import { BOOT_COLORS } from "./src/lib/boot-colors";
 // The app's one version lives in the root manifest — the harness is one
 // product deployed together, and /api/meta reads the same file.
@@ -24,8 +25,28 @@ const tunnelled = !!process.env.DAEDALUS_TUNNEL;
    a deploy drops every device's dump exactly once. */
 const buildId = `${rootPkg.version}-${Date.now().toString(36)}`;
 
+/* The commit this bundle was built from, drawn beside the wordmark (shell/
+   brand.tsx). Read once per build/dev start. A tree with no git history (a
+   source tarball, a docker context without .git) has none to report, and the
+   client then draws nothing rather than a placeholder. */
+function readCommit(): { hash: string; subject: string; date: string } | null {
+  try {
+    const [hash, date, subject] = execFileSync(
+      "git",
+      ["log", "-1", "--format=%h%x00%cI%x00%s"],
+      { cwd: import.meta.dirname, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    )
+      .trim()
+      .split("\0");
+    return hash ? { hash, date: date ?? "", subject: subject ?? "" } : null;
+  } catch {
+    return null;
+  }
+}
+
 export default defineConfig({
   define: {
+    __APP_COMMIT__: JSON.stringify(readCommit()),
     __QUERY_CACHE_BUSTER__: JSON.stringify(buildId),
     __APP_VERSION__: JSON.stringify(rootPkg.version),
   },

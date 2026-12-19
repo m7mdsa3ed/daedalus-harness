@@ -13,6 +13,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import {
   ACTIVITY_LINGER_MS,
   PAUSED_INPUT_ERROR,
+  _setHostClaimWaitForTest,
   actionFor,
   attachCdpRelay,
   openRelayCount,
@@ -588,6 +589,60 @@ test("Take now lands a waiting claim at once; a relay closing frees one too", as
   } finally {
     midTurn.clear();
     setClaimGate(null);
+  }
+});
+
+test("with a desktop app connected, the relay opens the panel and waits for its claim, even mid-turn", async () => {
+  midTurnGate();
+  midTurn.clear();
+  try {
+    const d = deps({ awaitHost: () => true });
+    midTurn.add("thread-early");
+    const client = await relayClient("p-early", "thread-early", d);
+    const reply = client.call("Browser.getVersion");
+    await sleep(20);
+    assert.deepEqual(d.announced, ["thread-early:null"], "the panel is asked for before any tab exists");
+    assert.ok(!isBrowserRunning("p-early"), "the server's Chrome is not launched while it waits");
+    assert.deepEqual(relaySessions("p-early"), [], "a waiting relay holds no claim back");
+
+    const host = await desktopHost("p-early");
+    assert.ok(isClaimed("p-early"), "the claim lands although the thread is mid-turn");
+    assert.deepEqual((await reply).result, { desktop: true }, "the held frame reaches the desktop host");
+    assert.ok(!isBrowserRunning("p-early"));
+    await host.stop();
+    await client.closed;
+  } finally {
+    midTurn.clear();
+    setClaimGate(null);
+  }
+});
+
+test("no claim in time: the relay falls back to the server's Chrome, and waits only once per thread", async () => {
+  _setHostClaimWaitForTest(50);
+  try {
+    const d = deps({ awaitHost: () => true });
+    const client = await relayClient("p-late", "thread-late", d);
+    assert.deepEqual((await client.call("Browser.getVersion")).result, {}, "answered by the server's Chrome");
+    assert.ok(isBrowserRunning("p-late"));
+    client.ws.close();
+    await client.closed;
+
+    const again = await relayClient("p-late", "thread-late", d);
+    const started = Date.now();
+    await again.call("Browser.getVersion");
+    assert.ok(Date.now() - started < 50, "a reconnect does not wait again");
+    assert.deepEqual(d.announced, ["thread-late:null"], "nor open the panel again");
+    again.ws.close();
+    await again.closed;
+
+    const off = deps({ awaitHost: () => false });
+    const plain = await relayClient("p-late", "thread-plain", off);
+    await plain.call("Browser.getVersion");
+    assert.deepEqual(off.announced, [], "no desktop app connected: no wait, no ask");
+    plain.ws.close();
+    await plain.closed;
+  } finally {
+    _setHostClaimWaitForTest(null);
   }
 });
 

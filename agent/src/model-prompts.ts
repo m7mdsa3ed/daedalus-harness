@@ -131,7 +131,7 @@ const FAMILIES: { test: RegExp; text: string }[] = [
   {
     test: /muse|spark/i,
     text: `- Proceed autonomously through ordinary work: this harness has a permission layer, so don't stop to confirm reversible steps.
-- Work quietly and report once at the end; a long plan's progress belongs in write_todos.
+- Work quietly and report once at the end; a long plan's progress belongs in your plan (mcp__plan__plan_step where you have it, else write_todos).
 - Hold every stated constraint to the end of the task rather than dropping one quietly.`,
   },
   {

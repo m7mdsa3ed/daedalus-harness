@@ -172,10 +172,12 @@ function SidebarProvider({
             ...style,
           } as React.CSSProperties
         }
-        className={cn(
-          "group/sidebar-wrapper flex min-h-svh w-full has-data-[variant=inset]:bg-sidebar",
-          className
-        )}
+        /* No has-data utility for the inset variant (shadcn's): a descendant
+           `:has()` on the wrapper of the whole app is re-checked for every
+           element inserted anywhere under it — measured at half the cost of
+           each word a streaming answer mounts. The caller that knows the
+           variant passes `bg-sidebar` (app-shell). */
+        className={cn("group/sidebar-wrapper flex min-h-svh w-full", className)}
         {...props}
       >
         {children}

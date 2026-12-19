@@ -27,6 +27,8 @@ import {
   ToolContentBlocks,
   useShowAll,
 } from "@/components/tool-parts"
+import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
+import { SquareCodeIcon } from "lucide-react"
 import {
   extractCodeRun,
   extractEdits,
@@ -37,6 +39,7 @@ import {
   toolPrimaryText,
   toolLeafName,
   toolTarget,
+  type CodeRun,
 } from "@/lib/tools"
 import type { ToolItem } from "@/lib/store"
 import { cn } from "@/lib/utils"
@@ -92,8 +95,15 @@ export function CodeRunTools({ item }: { item: ToolItem }) {
 export function CodeRunDetail({ item }: { item: ToolItem }) {
   const run = extractCodeRun(item)
   if (!run) return null
+  return <CodeRunBody run={run} />
+}
+
+/** The script's own body: the code and what it handed back. Shared by the
+    step's detail (`CodeRunDetail`) and the group header's popover
+    (`CodeRunScript`), so the two cannot drift apart. */
+function CodeRunBody({ run }: { run: CodeRun }) {
   return (
-    <div className="space-y-2">
+    <div className="min-w-0 space-y-2">
       <DetailSection label="Script">
         <CodeBlock language={run.language}>{run.code}</CodeBlock>
       </DetailSection>
@@ -113,6 +123,71 @@ export function CodeRunDetail({ item }: { item: ToolItem }) {
         </DetailSection>
       )}
     </div>
+  )
+}
+
+/**
+ * The script behind a `repl` group, as a button on the group's header that
+ * opens the code (and what it returned) in a popover.
+ *
+ * It used to be the group's first row — a collapsed step titled "Script" whose
+ * body was the whole program — which repeated the header's own name and made a
+ * run of calls read as one unrelated step followed by its work. The code is
+ * something a reader opens to check what the script did, not a step the group
+ * took, so it sits beside the header's readings instead: the "N calls from
+ * code" chip is the button, so the group's line gains no second meta slot and
+ * the chip that says the work came from a script is the one that shows it.
+ */
+export function CodeRunScript({
+  item,
+  count = 0,
+  className,
+}: {
+  item: ToolItem;
+  /** The calls listed under the group — what the chip counts, matching the rows
+      a reader can open. */
+  count?: number;
+  className?: string;
+}) {
+  const run = extractCodeRun(item)
+  if (!run) return null
+  const calls = count > 0 ? count : null
+  const label = calls === null ? "View script" : `View script: ${calls} ${calls === 1 ? "call" : "calls"} from code`
+  return (
+    <Panel>
+      <PanelTrigger
+        render={
+          <button
+            type="button"
+            aria-label={label}
+            title={label}
+            className={cn(
+              "inline-flex h-5 shrink-0 items-center gap-1 rounded-md bg-primary/10 px-1 font-sans text-xs leading-4 font-medium tabular-nums text-primary outline-none transition-colors duration-150 hover:bg-primary/20 focus-visible:ring-[3px] focus-visible:ring-ring/50",
+              className
+            )}
+          >
+            <SquareCodeIcon aria-hidden className="size-3 shrink-0" />
+            {calls !== null && (
+              <>
+                {calls}
+                <span className="sr-only @panel-sm:not-sr-only">{calls === 1 ? "call" : "calls"} from code</span>
+              </>
+            )}
+            {calls === null && <span className="sr-only @panel-sm:not-sr-only">Script</span>}
+          </button>
+        }
+      />
+      <PanelContent
+        layout="card"
+        align="start"
+        className="w-[min(34rem,calc(var(--float-w)-2rem))] gap-2"
+      >
+        <p className="min-w-0 text-sm font-medium">Script</p>
+        <div className="min-w-0 max-h-[min(20rem,var(--available-height))] overflow-auto overscroll-contain">
+          <CodeRunBody run={run} />
+        </div>
+      </PanelContent>
+    </Panel>
   )
 }
 

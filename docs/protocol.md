@@ -637,8 +637,12 @@ browser and events traffic into one multiplexed socket was considered and refuse
   never both accounts at once, so they can never be stitched together. That rule
   used to be enforced by deleting the table at boot, which also made reading yesterday's work
   cost a spawn. Reconnect paths always revive (`ConnectOpts.revive`) — a socket that dropped
-  because the process died must not come back silently read-only. Retention is
-  `sessionJournalRetentionDays` (default 30) and only ever drops **whole** logs of threads
+  because the process died must not come back silently read-only. Retention is a window in
+  days — the saved `app_settings` row behind `GET/PUT /api/settings/journal-retention` (feature
+  `journalRetention`), else `sessionJournalRetentionDays` in `data/config.json` (default 30) —
+  read on every hourly sweep, so a change in Settings › Retention applies without a restart.
+  `-1` turns the sweep off, `0` drops retired archives at the next run. It only ever drops
+  **whole** logs of threads
   with **no live process**: trimming the head of a live one would hand the next full attach a
   transcript that silently begins in the middle, and dropping a whole archive is safe because
   the thread just falls back to reviving. `list()` and the respawn route report `liveAcpSessionId ??

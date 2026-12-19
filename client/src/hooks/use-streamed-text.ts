@@ -58,6 +58,16 @@ import { useLayoutOptionsContext } from "@/lib/layout-options"
  *  its last sentences do not land in one frame. */
 const DRAIN_LAG_MS = 120
 
+/** The least time between two paced commits: about 20 a second. The reveal's
+ *  position still moves every frame, so the pace is as even as before; only how
+ *  often it is *drawn* is capped. A paced commit re-parses the tail block and
+ *  reconciles it, and on a 60Hz display (120Hz worse) that was a commit nearly
+ *  every frame for words arriving faster than one a frame. The fade draws each
+ *  commit's words as one run that fades in together (`lib/stream-words`), so a
+ *  commit carrying three words still lands as a soft arrival, not a jump. The
+ *  catch-up to the full text is never held. */
+export const COMMIT_MS = 50
+
 /** Back the cut off to the last whitespace, so a token is never split. Returns
  *  `n` unchanged when the text ends there — the last word of a settled message
  *  must not be withheld forever — or when there is no boundary to back off to. */
@@ -116,6 +126,8 @@ export function useStreamedText(text: string, streaming: boolean): string {
   lagRef.current = lag === null ? null : streaming ? lag : Math.min(lag, DRAIN_LAG_MS)
   const frame = React.useRef(0)
   const last = React.useRef(0)
+  /* When the loop last drew; kept across chunks like the clock above. */
+  const committed = React.useRef(0)
 
   React.useEffect(() => {
     /* `instant` and history are the same instruction — paint what is there —
@@ -152,11 +164,16 @@ export function useStreamedText(text: string, streaming: boolean): string {
          at the same rate per second as a 60Hz one (`paceStep` caps the step). */
       pace.current = paceStep(pace.current, full.length, now - last.current, pacing)
       last.current = now
-      const next = full.slice(0, boundary(full, Math.floor(pace.current.pos)))
-      // Only a whole word crossed is a render: mid-word frames change nothing
-      // on screen, and the tail item is the one component that runs a real
-      // markdown parse.
-      setShown((prev) => (next.length > prev.length ? next : prev))
+      /* Drawn at most every `COMMIT_MS`. Only a whole word crossed is a
+         render: mid-word frames change nothing on screen, and the tail item is
+         the one component that runs a real markdown parse. */
+      if (now - committed.current >= COMMIT_MS) {
+        const next = full.slice(0, boundary(full, Math.floor(pace.current.pos)))
+        if (next.length > shownRef.current.length) {
+          committed.current = now
+          setShown((prev) => (next.length > prev.length ? next : prev))
+        }
+      }
       frame.current = requestAnimationFrame(step)
     }
     frame.current = requestAnimationFrame(step)

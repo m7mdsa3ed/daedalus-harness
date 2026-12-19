@@ -53,7 +53,11 @@ export const RESERVED_PREFIXES = [
   "board.",
   "pending.",
   "signal.",
+  "step.",
 ] as const;
+
+/** Run-local: raised to a run's own handlers when a step's error is continued or ignored (NodeDef.onError). Never delivered to another run. */
+export const STEP_ERROR_EVENT = "step.error";
 
 export function isReservedEventName(name: string): boolean {
   return RESERVED_PREFIXES.some((p) => name.startsWith(p));
@@ -240,6 +244,18 @@ const PLATFORM: EventDef[] = [
     fields: [
       { name: "signal", description: "Signal slug of the poll trigger" },
       { name: "trigger", description: "Poll trigger id" },
+    ],
+  },
+  {
+    name: STEP_ERROR_EVENT,
+    description: "A step of this run failed and its error was continued (onError: continue) or ignored (onError: ignore). Run-local: only the run's own event handlers see it.",
+    delivery: "broadcast",
+    owner: "system",
+    fields: [
+      { name: "node", description: "{ id, name, type } of the step that failed" },
+      { name: "error", description: "The failure message" },
+      { name: "ignored", description: "true: the run went on as if the step had completed; false: it took the error port" },
+      { name: "info", description: "The step's errorInfo, resolved (null when it has none)" },
     ],
   },
   {

@@ -44,6 +44,7 @@ export function isInteresting(s: SimulationStep, breakpoints: Set<string>): bool
     s.nodeType === "agent.reply" ||
     s.nodeType === "if" ||
     s.nodeType === "switch" ||
+    s.nodeType === "decision" ||
     s.nodeType === "ai.classify"
   )
 }
@@ -168,6 +169,11 @@ export function branchReason(step: SimulationStep, def: WorkflowDefinition | nul
     if (step.port === "default") return c.value ? `${strip(c.value)} matched no case` : "no case matched"
     if (hit?.when) return `${strip(hit.when)} was true`
     if (hit && c.value) return `${strip(c.value)} = ${strip(hit.equals)}`
+  }
+  if (node.type === "decision") {
+    const out = (step.output ?? {}) as { rule?: unknown; row?: unknown; inputs?: unknown }
+    const inputs = out.inputs && typeof out.inputs === "object" ? Object.entries(out.inputs).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(", ") : ""
+    return typeof out.row === "number" ? `row ${out.row} (${String(out.rule)}) matched${inputs ? `: ${inputs}` : ""}` : `no row matched${inputs ? `: ${inputs}` : ""}`
   }
   return null
 }

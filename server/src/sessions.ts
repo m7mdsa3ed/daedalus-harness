@@ -11,7 +11,7 @@ import type * as acp from "./acp.js";
 import { db, sessions as sessionsTable } from "./db/index.js";
 import { SESSION_LINKS, emptyLinks, linksOf, readLinks, unionLinks, writeLinks, type LinkSet } from "./db/links.js";
 import { ensureProjectDir, materializeModelAllowlist, materializeWorkspace, sweepSubagentRoles } from "./materialize.js";
-import { BUILTIN_MCP, commands as commandLibrary, mcpServers as mcpLibrary, personas as personaLibrary, skills as skillLibrary } from "./library.js";
+import { BUILTIN_MCP, builtinKindOfId, commands as commandLibrary, mcpServers as mcpLibrary, personas as personaLibrary, skills as skillLibrary } from "./library.js";
 import { isConnected as isMcpConnected } from "./mcp-oauth.js";
 import { mcpProxyUrlFor } from "./mcp-shim.js";
 import {
@@ -30,6 +30,7 @@ import type { SuggestKind, SuggestableCommand } from "./personas.js";
 import { diffConfig, type ConfigReading } from "./config-diff.js";
 import { listHelpers } from "./project-helpers.js";
 import { listScriptsUnder } from "./project-scripts.js";
+import { getPlan } from "./plan-board.js";
 import { noteThreadLinked, noteTurnStarted, taskBrief } from "./task-threads.js";
 import { globalRules, projectRules } from "./rules.js";
 import type { Profile } from "./profiles.js";
@@ -51,18 +52,19 @@ import { databaseUrl, getConfig } from "./config.js";
 import { WEB_SEARCH_SERVER_NAME, toMcpServerEnv } from "./websearch.js";
 import { defaultSearchProvider } from "./search-providers.js";
 import { pruneWebSearchUsage, recordWebSearchUsage } from "./websearch-usage.js";
+import { readJournalRetentionDays, setJournalRetentionDays as storeJournalRetentionDays } from "./journal-retention.js";
 import { KNOWLEDGE_SERVER_NAME, toKnowledgeServerEnv } from "./knowledge-db.js";
 import { AcpBridge, isGoalCommand, planGoalAction, resolveAgentSpawn, sameGoal, spawnProcess, toWireError, type BridgeHost, type ConfigNoticeLabel, type SpawnSpec } from "./acp-bridge.js";
 import { archiveAgentSessions } from "./session-archive.js";
 import { AcpPool, detachAllConnections, flushAllProcessStates, pool, type AcpConnection } from "./acp-connection.js";
 import type { SavedSession } from "./adopt-state.js";
 import { makeBridgeHost, makeCallThread } from "./bridge-host.js";
-import { chooseDoor, fileCall, recordCall, usageFallback, type ChosenDoor } from "./model-calls/index.js";
+import { chooseDoor, fileCall, pruneModelCalls, recordCall, usageFallback, type ChosenDoor } from "./model-calls/index.js";
 import { enrichError, pushStderr, resetStderr, spliceStderr } from "./stderr-ring.js";
 import { checkInstalled } from "./agent-status.js";
 import { STEER_GRACE_MAX_MS, SessionQueue, steerGraceMs } from "./session-queue.js";
 import type { AutonomyPolicy } from "./autonomy.js";
-import { AGENTS_SERVER_NAME, HARNESS_SERVER_NAME } from "./workflows/types.js";
+import { AGENTS_SERVER_NAME, HARNESS_SERVER_NAME, PLAN_SERVER_NAME } from "./workflows/types.js";
 import { locateChrome } from "./browser-status.js";
 import { browserServer, getDevtoolsMcpStatus, type CdpUrlSource } from "./devtools-mcp-status.js";
 import { deleteSearchIndex } from "./search.js";
@@ -530,6 +532,9 @@ export async function mcpServersFor(
   /** The `browser` server — the project's browser. Children get it too: it is
       a capability, not delegation. Null with no thread or no Chrome. */
   browser: StdioMcpServer | null = null,
+  /** The `plan` server — the thread's plan on the task board. Top-level
+      threads only: a subagent's report goes to its caller, which keeps the plan. */
+  plan: StdioMcpServer | null = null,
 ): Promise<{ servers: acp.McpServer[]; skipped: string[] }> {
   const linked = new Set(links.mcpServerIds);
   const servers: acp.McpServer[] = [];
@@ -550,7 +555,9 @@ export async function mcpServersFor(
               ? agents
               : s.builtin === "browser"
                 ? browser
-                : harness;
+                : s.builtin === "plan"
+                  ? plan
+                  : harness;
       if (built) servers.push(built);
     } else if (s.type === "http") {
       /* An OAuth row is handed to the agent as the shim's loopback URL, never
@@ -677,6 +684,17 @@ export function agentsServer(
     key under `/hm`, so the tool call acts for exactly this thread. */
 export function harnessServer(session: Pick<Session, "id">, source: HarnessUrlSource): StdioMcpServer {
   return harnessMcpServer(HARNESS_SERVER_NAME, "harness-mcp", [{ name: "HARNESS_URL", value: source.harnessUrlFor(session) }]);
+}
+
+/** The harness's own `plan` MCP server: the thread's plan and todos, kept on a
+    task (`plan-mcp.ts`). It rides the same `/hm` loopback as `harness` — one
+    credential — and is handed the thread's id, which names the plan it reads and
+    writes. */
+export function planServer(session: Pick<Session, "id">, source: HarnessUrlSource): StdioMcpServer {
+  return harnessMcpServer(PLAN_SERVER_NAME, "plan-mcp", [
+    { name: "HARNESS_URL", value: source.harnessUrlFor(session) },
+    { name: "PLAN_SESSION", value: session.id },
+  ]);
 }
 
 
@@ -1363,6 +1381,22 @@ export class SessionManager {
   // ---- the event log (see session-journal.ts for the table itself) ----
 
   /**
+   * The retention window the sweep will use: the window picked in Settings
+   * when one has been saved (`journal-retention.ts`), else the deployment's
+   * `sessionJournalRetentionDays` from `data/config.json`. Read per sweep so a
+   * new value takes effect on the next hourly run, with no restart.
+   */
+  async journalRetention(): Promise<number> {
+    return await readJournalRetentionDays(this.journalRetentionDays);
+  }
+
+  /** Save the window in days: 0 drops archives at the next sweep, a positive
+      number keeps them that long, and `-1` turns the sweep off. */
+  async setJournalRetention(days: number): Promise<number> {
+    return await storeJournalRetentionDays(days);
+  }
+
+  /**
    * Drop the archives of retired threads nobody has touched in a while.
    *
    * Only threads with **no live process**, and only whole logs. A running
@@ -1371,10 +1405,11 @@ export class SessionManager {
    * that silently begins in the middle, which is worse than the rebuild it saves.
    * Dropping a whole archive is safe because it is only ever a cache: the thread
    * falls back to reviving through `session/load`, exactly as it did before any
-   * of this existed.
+   * of this existed. The window is read through `journalRetention()` on each
+   * run — never cached — so the Settings value applies on the next sweep.
    */
   private async pruneJournals(): Promise<void> {
-    const days = this.journalRetentionDays;
+    const days = await this.journalRetention();
     if (days < 0) return;
     const cutoff = days === 0 ? Date.now() : Date.now() - days * 86_400_000;
     const live = [...this.sessions.values()].filter((s) => !s.exited).map((s) => s.id);
@@ -1389,6 +1424,16 @@ export class SessionManager {
        about transcripts whose archives were just judged by this cutoff. */
     const usageDropped = await pruneWebSearchUsage(cutoff);
     if (usageDropped > 0) console.log(`[journal] dropped ${usageDropped} web-search usage row(s)`);
+    /* The two ledgers derived from a transcript go on the same cutoff, or they
+       would outlive the events they annotate and read as calls and file changes
+       for a turn whose transcript is gone. The Spend tab and a thread's Trace
+       panel then answer for the window that remains; a review's file summary and
+       a file rewind only reach back as far as the rows do (`turn-changes.ts`
+       `prune` never drops a running turn). */
+    const callsDropped = await pruneModelCalls(cutoff);
+    if (callsDropped > 0) console.log(`[journal] dropped ${callsDropped} model-call row(s)`);
+    const changesDropped = await this.turnChanges.prune(cutoff);
+    if (changesDropped > 0) console.log(`[journal] dropped ${changesDropped} turn-change row(s)`);
     /* And so does the trash. A soft delete keeps the row so a delete stays
        undoable, but "undoable" was never meant to mean "immortal" — a thread
        trashed longer than the retention window is purged for good. Only with a
@@ -1798,7 +1843,7 @@ export class SessionManager {
 
   /** The `/cdp` relay saying this thread's agent is driving its project's
       browser. Live-only (not in `JOURNALED_EVENTS`), to every peer. */
-  browserActivity(id: string, projectId: string, tabId: string): void {
+  browserActivity(id: string, projectId: string, tabId: string | null): void {
     const session = this.sessions.get(id);
     if (session) this.emit(session, { ev: "browser_activity", projectId, tabId });
   }
@@ -1849,6 +1894,13 @@ export class SessionManager {
       persist: (s) => this.persist(s),
       events: this.events,
       sayHarness: (event) => this.sayHarness(event),
+      /* The workflow engine's notice rule: `prompt` queues it behind a turn
+         already running, and a lost one is logged, not thrown into the bridge. */
+      promptNotice: (s, text) => {
+        void this.prompt(s.id, text).catch((error: unknown) => {
+          console.error(`[${s.id.slice(0, 8)}] could not deliver a background job's notice`, error);
+        });
+      },
     });
   }
 
@@ -1943,8 +1995,8 @@ export class SessionManager {
   private collapsed = new WeakSet<AcpBridge>();
 
   /**
-   * Take this thread's prewarmed process, if it has one, and register it for
-   * `start` the way boot adoption does. Null = spawn cold, as always.
+   * Take this thread's prewarmed process, if it has one, for `start` to build
+   * its bridge on. Null = spawn cold, as always.
    *
    * Claimed on the spec `start` has already resolved, and never on one resolved
    * again here: `specKeyFor` is only honest over the final spec, and the final
@@ -1973,11 +2025,14 @@ export class SessionManager {
       conn.kill();
       return null;
     }
-    /* Nothing to do at the moment the bridge is wired: the process answered
-       `initialize` and no more, so `session/new` is the first thing it is asked
-       and `bridge.ready` is where create waits for it, exactly as for a
+    /* Handed straight back, and deliberately NOT registered in `adopting`:
+       `start` read that map before it got here, so an entry made now is read by
+       nobody this spawn — and by the thread's *next* spawn, which would then
+       "adopt" this connection after the respawn had closed and killed it, and
+       fail on its `initialize` with the respawn's own close reason. The process
+       answered `initialize` and no more, so `session/new` is the first thing it
+       is asked and `bridge.ready` is where create waits for it, exactly as for a
        process this call would have spawned. */
-    this.adopting.set(session.id, { conn, made: () => {} });
     return conn;
   }
 
@@ -2417,6 +2472,11 @@ export class SessionManager {
        exactly for the thread with a human at it (see `Session.autonomy`). */
     const unattended = !!session.parentSessionId || session.autonomy !== null;
     const placedPersona = systemPersona(session);
+    const planOn = !session.parentSessionId && servers.mcpServers.some((s) => s.name === PLAN_SERVER_NAME);
+    /* The task trailer names harness tools, so it is only said where they are:
+       an agent-made anchor on a thread that links `plan` and not `harness` is
+       its plan's card and nothing else to act on. */
+    const harnessOn = servers.mcpServers.some((s) => s.name === HARNESS_SERVER_NAME);
     const persona = await resolvePersonaSpawn(
       session.id,
       agent,
@@ -2432,7 +2492,10 @@ export class SessionManager {
         /* Read now, not remembered: a respawn tells the agent where the card is
            and what it is called today. A workflow step has no harness MCP to
            act on it with, so it is told nothing. */
-        task: session.parentSessionId ? null : await taskBrief(session.taskId),
+        task: session.parentSessionId || (planOn && !harnessOn) ? null : await taskBrief(session.taskId),
+        /* The plan as it stands, for a thread that can call the plan tools — a
+           respawn, a revive and a rewind all start from what is on the card. */
+        plan: planOn ? await getPlan(session) : null,
       },
       rules,
       /* Read now, like the rules: an edit to the persona reaches the next spawn,
@@ -2502,7 +2565,7 @@ export class SessionManager {
     if (shared) spec.env = {};
     const conn = adoptedBy?.conn ?? claimed ?? await pool.acquire(session.agentId, shared ? AcpPool.key(spec) : null, () => spawnProcess(spec));
     const proc = conn.proc;
-    const { mcpServers, websearchViaMcp, workflowViaMcp } = servers;
+    const { mcpServers, websearchViaMcp, workflowViaMcp, planViaMcp } = servers;
     session.websearchViaMcp = websearchViaMcp;
     session.websearchCalls = new Set(); // in-flight calls went with the old process
     // Both belong to the process about to be replaced, and the handshake below
@@ -2518,6 +2581,7 @@ export class SessionManager {
       agentOwned: ownsCatalog ? undefined : { model, effort },
       websearchViaMcp,
       workflowViaMcp,
+      planViaMcp,
       /* Which of the runtime's own tools the two servers above stand in for,
          and how to switch them off. The bridge used to hold the answer for one
          runtime as two literal name lists; it is the row's, so an agent with
@@ -2585,6 +2649,7 @@ export class SessionManager {
     mcpServers: acp.McpServer[];
     websearchViaMcp: boolean;
     workflowViaMcp: boolean;
+    planViaMcp: boolean;
   }> {
     // getConfig, not loadConfig: this runs on every spawn, and re-reading and
     // re-parsing config.json each time bought nothing — saveWebSearch is the
@@ -2613,6 +2678,7 @@ export class SessionManager {
     /* Managing the harness is one level too: a workflow step or a subagent is
        not the actor a person handed the harness to. */
     const harness = this.workflowRunner && !session.parentSessionId ? harnessServer(session, this.workflowRunner) : null;
+    const plan = this.workflowRunner && !session.parentSessionId ? planServer(session, this.workflowRunner) : null;
     /* The rows this runtime cannot be without (`AgentDef.requiredMcp`), folded
        into the thread's links HERE rather than left to whoever edits them: the
        Daedalus agent's only way to delegate is the `agents` server, so a link
@@ -2631,6 +2697,13 @@ export class SessionManager {
       else console.warn(`[mcp] ${session.id}: builtin:browser left out — ${devtools.reason} (${devtools.install})`);
     }
     const required = session.parentSessionId ? [] : (agent?.requiredMcp ?? []).filter((id) => !links.mcpServerIds.includes(id));
+    /* A required row is the runtime's to need, not the person's to have injected:
+       put in the library if it never was (idempotent by id), or the link below
+       would name a row that is not there. */
+    for (const id of required) {
+      const kind = builtinKindOfId(id);
+      if (kind) await mcpLibrary.ensureBuiltin(kind);
+    }
     const withRequired: LinkSet = required.length
       ? { ...links, mcpServerIds: [...links.mcpServerIds, ...required] }
       : links;
@@ -2640,6 +2713,7 @@ export class SessionManager {
       agents,
       harness,
       browser,
+      plan,
     );
     const extra = this.extraMcp ? await this.extraMcp(session).catch((err) => {
       console.warn(`[mcp] ${session.id}: extra server left out — ${describe(err)}`);
@@ -2659,6 +2733,9 @@ export class SessionManager {
          spawned server, so what the bridge is told and what the tool
          advertises cannot disagree. */
       workflowViaMcp: mcpServers.some((s) => s.name === AGENTS_SERVER_NAME),
+      /* Whether the plan is on offer, which is what switches the runtime's own
+         todo list off where it can be (`builtinTools.plan`). */
+      planViaMcp: mcpServers.some((s) => s.name === PLAN_SERVER_NAME),
     };
   }
 
@@ -4551,6 +4628,11 @@ export class SessionManager {
       model: s.model,
       effort: s.effort,
       modeId: s.modeId,
+      /* The thread's own agent selectors as the agent last confirmed them —
+         the same `configChoices` the revive replays, so a menu can show what
+         THIS thread is on without a live process to ask (a reload, an archived
+         thread, a thread on another device or another server). */
+      configChoices: s.configChoices,
       helperModels: s.helperModels,
       suggestKinds: s.suggestKinds,
       uiGroups: s.uiGroups,
@@ -4640,6 +4722,19 @@ export class SessionManager {
     this.persist(session);
     serverEvents.invalidate({ key: "sessions" });
     return session.pinnedAt;
+  }
+
+  /**
+   * Point a thread at its anchor task — the card its plan lives on
+   * (`plan-board.ts`), made the first time it wrote one. A pointer like any
+   * other `taskId`: the next spawn reads the card fresh.
+   */
+  setTaskId(id: string, taskId: string | null): void {
+    const session = this.sessions.get(id);
+    if (!session) return;
+    session.taskId = taskId;
+    this.persist(session);
+    serverEvents.invalidate({ key: "sessions" });
   }
 
   /** Hide a thread from the sidebar's default list, or show it again. */

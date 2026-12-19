@@ -126,12 +126,14 @@ export class Session {
   shellJobSeq: number;
   /** `<task-notification>`s for jobs that ended and that no turn has read
       yet. Drained into the running turn with the steers; between turns they
-      are journaled and said live (`flushIdleNotices`), never prompted. */
+      go to the harness to prompt with, or into history (`flushIdleNotices`). */
   backgroundNotices: string[];
   /** Whether a notice between turns is said live as well as journaled — only a
-      harness thread (`subagents: "harness"`) has somebody watching. Either
-      way it is history, and never a turn of its own. */
+      harness thread (`subagents: "harness"`) has somebody watching. */
   notifyIdle: boolean;
+  /** Whether a notice between turns is handed to the harness to open a turn
+      with (`DAEDALUS_AGENT_BACKGROUND_WAKE`, harness threads only). */
+  wakeOnNotice: boolean;
   /** The session closed: its jobs were killed and nothing more is said. */
   jobsClosed: boolean;
 
@@ -172,6 +174,7 @@ export class Session {
     this.shellJobSeq = 0;
     this.backgroundNotices = [];
     this.notifyIdle = env.subagents === "harness";
+    this.wakeOnNotice = this.notifyIdle && env.backgroundWake;
     this.jobsClosed = false;
   }
 

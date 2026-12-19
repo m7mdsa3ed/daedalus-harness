@@ -23,7 +23,7 @@ import {
   resolveThreadStart,
   saveThreadDefaults,
 } from "../thread-defaults"
-import { api, connectedServers, inSpace, profileAgentIds, type Profile, type Project, type SessionMeta } from "../settings"
+import { api, connectedServers, inSpace, profileAgentIds, type Profile, type Project, type ServerSettings, type SessionMeta } from "../settings"
 import { emptyThread } from "../store"
 import { loadActiveSpace } from "../spaces"
 import { forgetDraft, patchDraft, rememberDraft } from "../draft-sessions"
@@ -396,10 +396,16 @@ export function draftActions(core: ActionsCore) {
       profileId: string,
       agentId: string,
       projectId: string,
-      force = false
+      force = false,
+      /** The server holding the thread being configured. A caller that has the
+          row passes it: `findProject` only knows the projects whose lists this
+          page has cached, so a thread on another server whose project list has
+          not landed yet would otherwise be asked of the *primary* — one spawn
+          against the wrong install, cached under a key this thread never reads. */
+      askOn?: ServerSettings | null
     ) {
       if (!agentId) return
-      const server = serverOfProject(findProject(projectId))
+      const server = askOn ?? serverOfProject(findProject(projectId))
       const key = optionKey(profileId, agentId, server.id === settings.id ? undefined : server.id)
       if (!force && (alreadyAsked(key) || freshAgentOptions(key))) return
       // Re-asking over a stale set answers for the whole set, like a refresh.

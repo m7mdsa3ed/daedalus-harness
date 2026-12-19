@@ -521,7 +521,7 @@ function useBrowserAutoOpen(sessionId: string, handle: ThreadDockHandle) {
     if (!activity || seen.current === activity.at) return
     seen.current = activity.at
     if (!enabled || !browserAutoOpen) return
-    handle.open("browser", true, { browserTab: activity.tabId })
+    handle.open("browser", true, { browserTab: activity.tabId ?? undefined })
   }, [activity, enabled, browserAutoOpen, handle])
 }
 

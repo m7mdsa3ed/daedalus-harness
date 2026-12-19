@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { buildAgentApp } from "../src/app.js";
+import { Session } from "../src/session.js";
+import { buildTools, type ToolRuntime } from "../src/tools/index.js";
 import {
   connectPair,
   initialize,
@@ -200,6 +202,25 @@ function freshCwd(): string {
   console.log("tools: bash terminal ok");
 }
 
+// --- the harness's plan server stands in for write_todos, in every mode that can call it ---
+{
+  const env = testEnv();
+  const toolsFor = (mode: Session["mode"], mcp: string[]) => {
+    const session = new Session("plan-swap", freshCwd(), env);
+    session.mode = mode;
+    session.mcp = { tools: Object.fromEntries(mcp.map((n) => [n, { description: n, execute: async () => "ok" }])) } as never;
+    return Object.keys(buildTools({ session, env, clientCaps: null } as unknown as ToolRuntime).tools);
+  };
+  assert.ok(toolsFor("default", []).includes("write_todos"), "no plan server: the list is write_todos");
+  const onBoard = toolsFor("default", ["mcp__plan__plan_set", "mcp__plan__plan_step"]);
+  assert.ok(!onBoard.includes("write_todos"), "the plan server connected: one plan, on the board");
+  assert.ok(onBoard.includes("mcp__plan__plan_set"));
+  const planMode = toolsFor("plan", ["mcp__plan__plan_set"]);
+  assert.ok(planMode.includes("write_todos"), "plan mode writes nothing, and the board is a write");
+  assert.ok(!planMode.includes("mcp__plan__plan_set"));
+  console.log("tools: plan server replaces write_todos ok");
+}
+
 // --- write_todos becomes a plan update; ask_user becomes an elicitation ---
 {
   const cwd = freshCwd();
@@ -282,13 +303,50 @@ const waitFor = async (check: () => boolean, ms = 5_000) => {
 const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
   testEnv({ backgroundAfterMs: 200, backgroundMinMs: 100, ...overrides });
 
-// Between turns, under the harness: the call answers at the wait, the job
-// ends later, and its end is *said* — journaled and live — never a turn.
+// Between turns, under the harness (the default): the job's end is handed to
+// the harness as `notice` to prompt the thread with — the model was told to
+// end its turn and wait for it — and is not also written into history, since
+// the prompt it becomes carries it.
 {
   const cwd = freshCwd();
   const seen: string[] = [];
   const agent = buildAgentApp({
     env: bgEnv({ subagents: "harness" }),
+    makeModel: recordingModel(
+      [toolCallScript("bash", { command: "echo early-marker; sleep 0.6; echo late-marker" }), textScript("Started. ")],
+      seen,
+    ),
+  });
+  const { app: client, harness } = makeClient();
+  await connectPair(agent, client, async (ctx) => {
+    await initialize(ctx);
+    const { sessionId } = await ctx.request("session/new", { cwd, mcpServers: [] });
+    harness.answerPermission("allow");
+    await ctx.request("session/prompt", { sessionId, prompt: promptOf("build") });
+    const result = completedText(harness, "call-1");
+    assert.ok(result.includes("you continue from there"), result);
+    await waitFor(() => harness.background.some((b) => typeof b.notice === "string"));
+    const sent = harness.background.find((b) => typeof b.notice === "string")!;
+    assert.ok(sent.notice!.startsWith("<task-notification>"), String(sent.notice));
+    assert.ok(sent.notice!.includes("late-marker"), "the unread output rides the notice");
+    assert.equal(sent.running, 0, "and the count with it says nothing is left");
+    assert.equal(
+      harness.updatesOf("user_message_chunk").length,
+      0,
+      "the prompt the harness makes of it journals it, so the agent says no bubble of its own",
+    );
+    assert.equal(seen.length, 2, "the agent opened no turn itself: ACP leaves that to the client");
+  });
+  console.log("tools: background shell idle notice wakes the harness ok");
+}
+
+// Between turns with the wake switch off: the call answers at the wait, the
+// job ends later, and its end is *said* — journaled and live — never a turn.
+{
+  const cwd = freshCwd();
+  const seen: string[] = [];
+  const agent = buildAgentApp({
+    env: bgEnv({ subagents: "harness", backgroundWake: false }),
     makeModel: recordingModel(
       [
         toolCallScript("bash", { command: "echo early-marker; sleep 0.6; echo late-marker" }),
@@ -338,6 +396,7 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
     assert.ok(!output.includes("early-marker"), "output the call already returned is not said twice");
     assert.equal(harness.background.at(-1)?.running, 0, "the count says nothing is left running");
     assert.deepEqual(harness.background.at(-1)?.jobs, [], "and the list says no job is left");
+    assert.ok(!harness.background.some((b) => b.notice), "the harness is handed nothing to prompt with");
 
     /* And it is history, not a turn: the thread is idle, and the notice rides
        the next message the person sends — which is what "wait for the next
@@ -504,6 +563,49 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
     assert.ok(completedText(harness, "call-1").includes("timed out after 1000ms and was killed"));
   });
   console.log("tools: no background for a step ok");
+}
+
+// A person stops a running job through `kill_shell`, not the model's
+// `bash_kill`: the answer says whether it was running, the job leaves the list,
+// and the model is told its result is never coming.
+{
+  const cwd = freshCwd();
+  const agent = buildAgentApp({
+    env: bgEnv({ subagents: "harness" }),
+    makeModel: scriptedModel([
+      toolCallScript("bash", { command: "echo kept-alive-marker; sleep 30", run_in_background: true }),
+      textScript("Started. "),
+    ]),
+  });
+  const { app: client, harness } = makeClient();
+  await connectPair(agent, client, async (ctx) => {
+    await initialize(ctx);
+    const { sessionId } = await ctx.request("session/new", { cwd, mcpServers: [] });
+    await ctx.request("session/set_mode", { sessionId, modeId: "bypassPermissions" });
+    await ctx.request("session/prompt", { sessionId, prompt: promptOf("start it") });
+    assert.equal(harness.background[0]?.running, 1, "the job counts as background work");
+    await waitFor(() => harness.background.some((b) => b.jobs[0]?.id === "shell-1"));
+
+    const stopped = await ctx.request<{ stopped: boolean }>("_daedalus/session/kill_shell", {
+      sessionId,
+      jobId: "shell-1",
+    });
+    assert.equal(stopped.stopped, true, "the running job was stopped");
+    await waitFor(() => harness.background.at(-1)?.running === 0);
+    assert.deepEqual(harness.background.at(-1)?.jobs, [], "and leaves the list");
+
+    const again = await ctx.request<{ stopped: boolean }>("_daedalus/session/kill_shell", {
+      sessionId,
+      jobId: "shell-1",
+    });
+    assert.equal(again.stopped, false, "a job that already ended is a no-op, not an error");
+
+    await waitFor(() => harness.background.some((b) => typeof b.notice === "string"));
+    const sent = harness.background.find((b) => typeof b.notice === "string")!;
+    assert.ok(sent.notice!.includes("<status>killed</status>"), String(sent.notice));
+    assert.ok(sent.notice!.includes("was stopped after"), String(sent.notice));
+  });
+  console.log("tools: background shell kill_shell ok");
 }
 
 console.log("tools.test.ts passed");

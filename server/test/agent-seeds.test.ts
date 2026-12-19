@@ -163,6 +163,37 @@ await test("seed 41 adds the subagent launcher to a claude-code row's built-ins 
   assert.deepEqual((await getAgent("claude-code"))!.builtinTools!.tools.subagent, [], "a list the user wrote is theirs");
 });
 
+// Seed 44: the todo list goes off beside the others when the `plan` server is
+// linked, and the Daedalus agent always has that server. Both land in a row
+// that already has the earlier seeds' work.
+await test("seed 44 adds the todo list to a claude-code row's built-ins without undoing seed 41's key", async () => {
+  const seeded40 = { via: "acp-meta" as const, tools: { webSearch: ["WebSearch", "WebFetch"], workflow: ["Workflow"] } };
+  await resetAgents([{ id: "claude-code", seededVersion: 40, env: {}, builtinTools: seeded40 } as never]);
+  await seedAgents();
+  const tools = (await getAgent("claude-code"))!.builtinTools!.tools;
+  assert.deepEqual(tools.plan, ["TodoWrite"]);
+  assert.deepEqual(tools.subagent, ["Agent", "Task"], "the earlier seed's key is still there");
+
+  const mine = { ...seeded40, tools: { ...seeded40.tools, plan: [] as string[] } };
+  await resetAgents([{ id: "claude-code", seededVersion: 43, env: {}, builtinTools: mine } as never]);
+  await seedAgents();
+  assert.deepEqual((await getAgent("claude-code"))!.builtinTools!.tools.plan, [], "a list the user wrote is theirs");
+});
+
+await test("seed 44 adds builtin:plan once to the Daedalus agent's required servers and keeps what else it names", async () => {
+  await resetAgents([{ id: "daedalus", seededVersion: 43, env: {}, requiredMcp: ["builtin:agents"] } as never]);
+  await seedAgents();
+  assert.deepEqual((await getAgent("daedalus"))!.requiredMcp, ["builtin:agents", "builtin:plan"]);
+
+  await resetAgents([{ id: "daedalus", seededVersion: 43, env: {}, requiredMcp: ["builtin:agents", "builtin:knowledge"] } as never]);
+  await seedAgents();
+  assert.deepEqual((await getAgent("daedalus"))!.requiredMcp, ["builtin:agents", "builtin:knowledge", "builtin:plan"]);
+
+  await resetAgents([{ id: "daedalus", seededVersion: 44, env: {}, requiredMcp: ["builtin:agents"] } as never]);
+  await seedAgents();
+  assert.deepEqual((await getAgent("daedalus"))!.requiredMcp, ["builtin:agents"], "a row past the seed that dropped it keeps it dropped");
+});
+
 console.log(`agent-seeds: ${passed} passed, ${failures.length} failed`);
 for (const f of failures) console.error(`  ✗ ${f}`);
 process.exit(failures.length ? 1 : 0);

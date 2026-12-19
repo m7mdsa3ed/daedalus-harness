@@ -27,6 +27,7 @@ function setup(definition: SignalDefinition, status: SignalStatus = "active") {
   store.addSignal({ id: "1", slug: "brief", name: "Morning brief", status, settings: {}, activeVersionId: "v1" }, { id: "v1", signalId: "1", version: 1, definition });
   const knowledge: Array<Record<string, unknown>> = [];
   const tasks: Array<Record<string, unknown>> = [];
+  const reports: Array<{ key: string; title: string; body?: string | null; data?: unknown }> = [];
   const adapters: RuntimeAdapters = {
     callTool: unused,
     generate: unused,
@@ -42,10 +43,14 @@ function setup(definition: SignalDefinition, status: SignalStatus = "active") {
           tasks.push(input);
           return { id: "t1" };
         },
+        writeReport: async (input) => {
+          reports.push(input);
+          return { id: "r1", key: input.key };
+        },
       },
     },
   };
-  return { store, runtime: new SignalRuntime(store, adapters, () => 1_000_000), knowledge, tasks };
+  return { store, runtime: new SignalRuntime(store, adapters, () => 1_000_000), knowledge, tasks, reports };
 }
 
 test("a live run writes the knowledge entry and the card, and asks for a push", async () => {
@@ -64,6 +69,41 @@ test("a dry run writes neither", async () => {
   assert.equal((await h.store.getInstance(inst.id))!.status, "completed");
   assert.deepEqual(h.knowledge, []);
   assert.deepEqual(h.tasks, []);
+});
+
+const REPORT_DEF: SignalDefinition = {
+  nodes: [
+    {
+      id: "write",
+      type: "report.write",
+      config: {
+        key: "=('issues-' + input.repo)",
+        title: "Open issues: {{input.repo}}",
+        body: "Updated.",
+        rows: "=input.rows",
+        view: 'root = Stack([t])\nt = Table(["#"], @Each(rows, "r", [r.number]), true)',
+      },
+    },
+    { id: "end", type: "end", config: {} },
+  ],
+  edges: [{ id: "a", source: "write", target: "end" }],
+  triggers: [{ id: "m", type: "manual", entry: "write" }],
+};
+
+test("report.write upserts the key with the rows and the view, and carries nothing in a dry run", async () => {
+  const h = setup(REPORT_DEF);
+  const inst = await h.runtime.start({ signal: "brief", subject: { type: "repo", id: "o/r" }, input: { repo: "o/r", rows: [{ number: "7" }] }, runNow: true });
+  assert.equal((await h.store.getInstance(inst.id))!.status, "completed");
+  assert.equal(h.reports.length, 1);
+  assert.equal(h.reports[0].key, "issues-o/r");
+  assert.equal(h.reports[0].title, "Open issues: o/r");
+  assert.deepEqual((h.reports[0].data as { rows: unknown[] }).rows, [{ number: "7" }]);
+  assert.match((h.reports[0].data as { view: string }).view, /Table\(/);
+
+  const dry = setup(REPORT_DEF, "dry_run");
+  const dryInst = await dry.runtime.start({ signal: "brief", subject: { type: "repo", id: "o/r" }, input: { repo: "o/r", rows: [] }, runNow: true });
+  assert.equal((await dry.store.getInstance(dryInst.id))!.status, "completed");
+  assert.deepEqual(dry.reports, []);
 });
 
 test("an empty knowledge entry fails the step instead of writing a blank one", async () => {

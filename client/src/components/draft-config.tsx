@@ -48,6 +48,7 @@ import { useMenuShortcut } from "@/hooks/use-hotkey";
 import type { ShortcutId } from "@/lib/shortcuts";
 import { McpSection } from "@/components/thread-tools/mcp-section";
 import { ProjectSuggestionChip } from "@/components/composer/project-suggestion";
+import { RepoIndicator } from "@/components/composer/repo-indicator";
 import { ThreadToolsSections } from "@/components/thread-tools/menu";
 import { cn } from "@/lib/utils";
 import type { Actions } from "@/lib/actions";
@@ -249,6 +250,10 @@ export function DraftScopeRow({
             />
           </span>
         )}
+        {/* The branch is the second half of where the work lands — the directory
+            and the checkout, read left to right as one location — so it sits
+            beside the project rather than down in the readings cluster. */}
+        <RepoIndicator meta={meta} sep={<PathSep />} />
         <WorktreeChip
           meta={meta}
           editable={editable && remember}
@@ -613,13 +618,19 @@ export function DraftConfigPopover({
      when its own set is already known or the question is in flight. A
      sibling's set above fills the menu meanwhile, but does not answer for this
      profile's env: a different endpoint can carry a different catalog. */
+  /* This draft's own server, from the provider the panel sits under: a draft
+     on another install asks that install, and the answer lands under the key
+     this menu's sibling fallbacks read. */
+  const server = useServer();
   React.useEffect(() => {
     void actions.learnAgentOptions(
       meta.profileId,
       meta.agentId,
       meta.projectId,
+      false,
+      server,
     );
-  }, [actions, meta.profileId, meta.agentId, meta.projectId]);
+  }, [actions, meta.profileId, meta.agentId, meta.projectId, server]);
   /* Which options exist can depend on which model is picked — opencode only
      offers `effort` on its reasoning models — so read the set recorded for the
      chosen model rather than the one that happened to be live when we looked. */
@@ -908,6 +919,7 @@ export function DraftConfigPopover({
                     meta.agentId,
                     meta.projectId,
                     true,
+                    server,
                   );
                 }}
               />
@@ -997,6 +1009,7 @@ export function DraftConfigPopover({
                     meta.agentId,
                     meta.projectId,
                     true,
+                    server,
                   );
                 }}
               />

@@ -2,7 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { toast } from "@/lib/toast"
 import { useServer } from "@/lib/server-context"
 import { signalsKey } from "@/lib/queries/keys"
-import { WorkflowApiError, workflowsApi, type EventLogFilters, type SavedSimulationInput, type ScheduleJobInput, type WorkflowDefinition, type WorkflowStatus } from "./workflows-api"
+import { WorkflowApiError, workflowsApi, type EventLogFilters, type SavedSimulationInput, type SaveWalkInput, type ScheduleJobInput, type WorkflowDefinition, type WorkflowStatus } from "./workflows-api"
 
 /* Keys hang off the harness's `signalsKey` (via `useBase`), so the server's one
    `signals` invalidate hint refreshes the builder too. `workflowKeys` is the
@@ -22,6 +22,7 @@ export const workflowKeys = {
   pendingJobs: (filters: object) => ["workflows", "pending-jobs", filters] as const,
   eventLog: (filters: EventLogFilters) => ["workflows", "event-log", filters] as const,
   simulations: (id: string) => ["workflows", "simulations", id] as const,
+  simulationRuns: (id: string) => ["workflows", "simulation-runs", id] as const,
 }
 
 export function useWorkflows() {
@@ -223,6 +224,24 @@ export function useSavedSimulations(id: string) {
   return useQuery({ queryKey: [...base, ...workflowKeys.simulations(id)], queryFn: () => workflowsApi.simulations(id) })
 }
 
+/** The kept simulation runs of a signal, newest first; undefined id: not asked for. */
+export function useSimulationRuns(id: string | undefined) {
+  const base = useBase()
+  return useQuery({ queryKey: [...base, ...workflowKeys.simulationRuns(id ?? "")], queryFn: () => workflowsApi.simulationRuns(id!), enabled: id !== undefined })
+}
+
+/** Re-reads the kept simulation runs, for a caller that has just saved one. */
+export function useRefreshSimulationRuns(id: string) {
+  const qc = useQueryClient()
+  const base = useBase()
+  return () => qc.invalidateQueries({ queryKey: [...base, ...workflowKeys.simulationRuns(id)] })
+}
+
+export function useDeleteSimulationRun(id: string) {
+  const refresh = useRefreshSimulationRuns(id)
+  return useMutation({ mutationFn: (runId: string) => workflowsApi.deleteSimulationRun(id, runId), onSuccess: () => void refresh(), onError })
+}
+
 export type SimulationMutation =
   | { kind: "create"; data: SavedSimulationInput }
   | { kind: "update"; simId: string; data: Partial<SavedSimulationInput> }
@@ -243,6 +262,26 @@ export function useSimulationAction(id: string) {
     },
     onSuccess: () => void qc.invalidateQueries({ queryKey: [...base, ...workflowKeys.simulations(id)] }),
     onError,
+  })
+}
+
+/** Saves a walk as a scenario. Errors are the caller's to draw (a 409 says where the walk no longer fits). */
+export function useSaveWalk(id: string) {
+  const qc = useQueryClient()
+  const base = useBase()
+  return useMutation({
+    mutationFn: (data: SaveWalkInput) => workflowsApi.saveWalk(id, data),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: [...base, ...workflowKeys.simulations(id)] }),
+  })
+}
+
+/** Saves a run as a scenario of its signal. */
+export function useScenarioFromRun() {
+  const qc = useQueryClient()
+  const base = useBase()
+  return useMutation({
+    mutationFn: ({ runId, ...data }: { runId: string; name: string; description?: string; expect?: boolean }) => workflowsApi.scenarioFromRun(runId, data),
+    onSuccess: (res) => void qc.invalidateQueries({ queryKey: [...base, ...workflowKeys.simulations(res.simulation.signalId)] }),
   })
 }
 

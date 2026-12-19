@@ -31,6 +31,7 @@ Routines (Automations) were the third way; they are removed and became signals (
 | `server/src/signals/agent-door.ts` + `signals-mcp.ts` | `builtin` `signals` MCP server for an Agent turn's thread: `emit_event`, `plan_job` |
 | `server/src/signals/templates.ts` | The gallery: PR review, bug triage, inbox reply; `templates-sdr.ts` is the AI SDR pack (eleven signals, one flow) |
 | `server/src/signals/simulate.ts`, `scenarios.ts` | The simulator (the real engine on a fake clock and a memory store) and a saved scenario's shape; `scenarioRun` is the one place a scenario becomes a simulate call |
+| `server/src/signals/walk.ts`, `fromRun.ts`, `simLive.ts` | A walk saved as a scenario, a real run saved as one, and a walk's effects run for real (`LiveRuns`, on `SignalService.live`) |
 | `server/src/routes/signals.ts` | `/api/signals/*` and the `/sg` webhook door |
 | `client/src/components/signals/` | The page (six tabs), the vendored builder (`mawared/`), the run page; `lib/queries/signals.ts` is the query family |
 
@@ -63,6 +64,27 @@ Routines (Automations) were the third way; they are removed and became signals (
   included), and an unwired error port fails the run. Publish compiles the source, and a code
   field's `{{ }}` and leading `=` are JavaScript, never expressions. Like the workflow
   sandbox this is not a security boundary: the author can already run commands here.
+
+## What any step carries beside its config
+
+- **A failure is a throw or an error-kind port** (an HTTP 5xx, a tool's error port). `retry`
+  runs first (`on: ["throw", "errorPort"]`), and the counter is reset once the step moves on,
+  either way, so a step a loop comes back to gets its retries again. Then `onError` decides:
+  `fail` (default; a throw ends the run, an error port is followed as wired), `continue` (the
+  `error` port), or `ignore` (the step's first non-error port, with `{ error, failed: true }`
+  as its output; validation refuses it on a step that has no such port).
+- **`continue` and `ignore` raise `step.error` to the run's own handlers**, inline, before the
+  run moves on: `{ node: { id, name, type }, error, ignored, info }`, where `info` is the
+  step's `errorInfo` resolved in the run's scope plus `error`. It is **run-local**: never
+  delivered to another run, and `step.` is a reserved prefix, so nothing outside can raise it.
+  One handler can report every failure the flow chose to live with.
+- **`assign`** is a list of `set` ops applied when the step **completes** (its next port, or
+  an End), never when it failed or parks: a subflow that waits assigns when the child is done.
+  Its expressions also see `output` / `last` (this step's output) and `port`. It works in
+  handler and on-failure steps, and the timeline's `node.done` names the paths it wrote. The
+  ops are `signals/stateOps.ts`, the same module the `set` step runs.
+- **An End step may name an `outcome`**; the run keeps it (`context.outcome`, and on the
+  `completed` timeline row), and a parent's subflow routes on it.
 
 ## Triggers
 
@@ -131,6 +153,21 @@ route on the result (`completed`, `failed`, `cancelled`). No default timeout.
   checks the payload against the declared schema and delivers `agent.<name>` to the run;
   `plan_job` adds a job to the run's schedule (not in a dry run).
 
+## Reports
+
+`report.write` (`notifications.ts` `addOrUpdateReport`) writes **one durable inbox row per
+report key** into `notifications` under `source: "report"`, `kind: "report"`, addressed by
+`ref.reportKey` and carrying its document in `data` (`{ schema?, view?, rows?, version?, ... }`).
+The partial unique index `notifications_report_key` on `(ref->>'reportKey') where source = 'report'`
+is what the upsert conflicts on, so a scheduled signal rewrites one dashboard rather than leaving
+a stack of snapshots; a report row is born `read: true` (a place you visit, not a badge), and
+**retention and the inbox's clear leave it alone** (`clearNotifications` and the signal prune
+both exclude `source = 'report'`). `/reports/<key>` draws `data.view` through the lazy OpenUI
+renderer with `rows = [...]` (the document's own rows) prepended as a statement, and falls back
+to the raw document when there is no view. The "GitHub issues report" template
+(`github-issues-report`) is the worked example: schedule trigger → `http` GET of open issues →
+`script` shaping the rows → `report.write`.
+
 ## People
 
 `ask` (approval or form) opens a row in `signal_asks`, a notification and an Asks-tab card;
@@ -152,6 +189,17 @@ because there is no thread to open. Retention stays the engine's
 simulator still collects notices in memory and writes nothing.
 
 ## Templates and what install asks for
+
+**Templates use the builder's newer parts.** Every template of seven steps or more is drawn in
+sections (`templates-sections.ts`, keyed by slug and merged after the failure step is added, so
+the graphs stay as written): the 23 larger ones read as a few named parts, each step in exactly
+one, and `template-sections.test.ts` requires it of any template that grows to seven. Where a flow
+is a table it is a `decision` step: `sdr-line-drop` (how far the call got x how the callback
+ended), `sdr-inbound-call` (caller x what they asked for x owner free x demo booked x asked about
+the system, which replaced five steps) and `social-daily-post` (platform x lane on, which replaced
+four). The scenarios pin the SDR ones; the daily post's lanes have their own test. Installing
+copies the definition, so a signal installed earlier keeps the graph it was installed with; there
+is no sync from the template to an installed copy.
 
 A template declares what a working copy needs, and the New signal dialog asks for it at
 install — nothing is left to discover after publishing. **Settings**: the template's
@@ -188,13 +236,94 @@ every cadence is a setting.
 A `subflow` step runs another signal as a child run. By default the child's state is its own
 (`state: "own"`): it reads its `input` and the parent reads its result. **`state: "share"`**
 is for a part of one flow drawn on its own canvas: the child starts with a copy of the
-parent's state, and when it **completes** its state replaces the parent's. A failed or
-cancelled child leaves the parent's state as it was. Sharing needs the parent to wait and one
-child, so validation refuses it with `wait: false` or `items`.
+parent's state, and when it **completes** the top-level keys it changed (set or removed,
+against that copy, which the wait keeps as `data.base`) are applied to the parent's. **Never a
+replace**: the parent's own handlers still run while it waits, and a key one of them wrote
+survives. A failed or cancelled child changes nothing. A run parked before the copy was kept
+has no `base` and is replaced, as it was then. Sharing needs the parent to wait and one child,
+so validation refuses it with `wait: false` or `items`.
+
+**Outcomes**: with `outcomes: ["call_again", "closed"]` the step has one port per name and
+continues on the one the child's End step named; any other outcome, or none, takes `error`.
+`return` ends the parent on some outcomes instead: a list keeps the name, a map renames it
+(`{ "booked": "handed_off" }`), and the parent completes with the child's result as its output,
+after shared state is merged and the step's `assign` applied. A returned outcome is not a
+port, an outcome may not be in both, and both need the one child waited for. With neither, the
+ports are `out` and `error`, as before.
+
+## Cadences, counters and picks
+
+- **A cadence item** may carry a `label` (returned as the attempt's name) and `when.day`: a
+  slot rule on that day counted from the first attempt, so a late attempt does not push the
+  days after it. Used slots are kept per local day (14 days), so `slot: "unused"` rotates
+  within each day on its own.
+- **A stop rule** (`stop: { total, distinctDays }`, every given number reached) sends
+  `cadence.record` out of its `stop` port, ahead of `exhausted`. It compares *counted*
+  attempts, `total - discounted`. **`cadence.adjust`** discounts attempts that should not count
+  (a fault on our side) or adds to the total, without recording one; `seed: { total }` on
+  `cadence.record` starts a new or reset cursor from a count another system keeps.
+- **`counter`** takes a `period` (`hour`/`day`/`month`, local to `tz`), stored as
+  `<key>:<period>` with `resetAt` in the output; a `limit` makes add-unless-capped one atomic
+  step with a `limit` port; `keys` reads several at once (`{ values, total }`).
+- **`select`** takes `exclude` (ids never picked) and `tiers`: tried in order, a tier's
+  `when` and `filter` narrow the list, the first with a candidate picks with its own or the
+  step's strategy, only its counter moves, and the output says `tier` and adds its `output`.
+
+## Decision tables
+
+**`decision`** (`nodes/decision.ts`, flow) is a table written as one step: `inputs` are named
+expressions (`[{ id, label?, value }]`), each worked out once; `rules` are rows
+(`[{ label?, when: { <inputId>: cell }, port, output? }]`). A cell is a value (equal as JSON), a
+list (any of), `*` / `-` / empty or missing (anything), or `=expression` over `value` (that
+input) and the run's scope. **The first row whose cells all match wins** and its `port` is
+taken; none takes `default`. The output is the row's `output` (expressions also see `inputs`)
+plus `rule` (its label, else `row N`), `row` (its number) and `inputs`, so the trace says why;
+a row's own output may not use those three names (publish refuses it). A row may not lead to
+`error`; rows may share a port, which is drawn once. It never waits, so it is handler-safe, and
+it has no outside effect, so it has no simulate kind: a scenario can still pin its port and
+output like any step. The canvas draws the rows on the card (`node-meta.ts` `ruleRows`, at most
+eight lines then "+N more rows"), the step's sentence says it ("Decides on ... first match
+wins") and the simulator says which row matched. The inspector draws it as a grid
+(`mawared/DecisionTable.tsx`, pure half `decision-table.ts`): a column per input (its heading,
+id and expression in a popover), a row per rule with its name, one cell per input, the port it
+goes to and its optional output, and arrows to reorder rows, which is the table's priority. A
+cell is one line of text: empty is any value, `pass` that value, `a, b` any of, `=value >= 15`
+an expression, `"5"` the text rather than the number, JSON for what the rest cannot say; it is
+shown back in the same form (a list of one as `["a"]`, so it never reads as a value).
+Renaming an input moves its cells with it. The grid owns both `inputs` and `rules`; the plain
+`rules` field is not listed beside it.
 
 Two expression functions exist for flows that call people: `tzOfCountry(country)` (an ISO
 code, or the English or Arabic name) and `tzOfPhone(number)` (an international number, by
 its dial code), each answering an IANA zone or null. They are `signals/timezones.ts`.
+
+## Sections and the State panel
+
+**`definition.sections`** (`[{ id, title, description?, color? }]`) and a step's **`section`**
+are names the builder gives parts of a signal. **The runtime ignores both.** Publish warns on a
+step naming a section the signal does not have and refuses a duplicate or empty section id; the
+copilot reads and sets them (`set_options { sections }`, `section` on `add_node` / `update_node`).
+In the builder (`mawared/structure.ts`, pure): a step wears its section as a chip beside its kind;
+the canvas draws a titled dashed frame behind each section's steps, **only where it can do so
+honestly** (a frame that would run into another section's, or hold a step that is not its own, is
+left out, as is one with no laid-out step); a frame's title or the canvas's **Sections** menu
+puts one section in focus (its cards and the trigger and interrupt cards leading into them stay
+lit, the rest and their links recede, `spotlight` on the canvas). The tidy layout lays sections
+out as consecutive ELK partitions in the order of `sections`. Sections are edited in the
+Settings panel (add, rename, recolour, reorder, delete; deleting keeps the steps, ungrouped) and a
+step is placed from its inspector. The **Outline** panel groups under the same sections when a signal has any: what starts it, each
+section in order with its step count and a **Focus** button (the canvas's own focus), the steps in
+none, then the events (`outline.ts` `groupOutline`). The numbers are still the flow's, so a section
+reads 2, 3, 7 when the flow leaves and comes back; each branch, stop and jump stays under the step
+that makes it. Both editors need the server feature `signalSections`, since
+an older server drops `sections` on save; a definition that has them is drawn either way.
+
+The **State** panel lists every state key the draft uses, with the steps that write it (`set`
+ops, any step's `assign`, cadence cursors under `cadences.<key>`) and the steps that read it
+(`state.<path>` in a step's config, `assign` or `errorInfo`, a handler's or interrupt's `when`,
+on-failure steps). Picking a key spotlights those steps on the canvas; a key nothing writes says
+so, and a step that runs another signal with shared state is named, because that child may write
+any key. It is a reading of text, so a `state.x` inside prose counts as a read.
 
 ## Simulation and scenarios
 
@@ -235,6 +364,83 @@ server feature `signalStepScripts`, and falls back to the old JSON box without i
 trigger, the steps it reaches numbered in order, every branch named and indented under the
 step that makes it, a loop said as "back to step N", and interrupts and handlers after.
 
+**An expectation** (`setup.expect`, `scenarioExpectSchema`) says what must come out of a run, so a
+scenario is a check as well as an example. It is strict (an unknown key is a 400) and inside `setup`,
+which is one jsonb column, so it needs no migration. `checkScenario` turns it into one check per
+statement (`{ label, ok, expected, actual }`) and the run route answers them beside the run as
+`checks`. It can say `status`, `outcome`, `result`, `response` (the answer to a trigger), `state`
+(dotted paths), `visits` / `skips` (step ids, `slug/id` for another signal's), `ended` (local time),
+`order` (every tool call, in full) and `tools`: per tool, `count`, `at` (local times, in full), `args`
+of the nth call and `calls` (a matcher per call, in full), narrowed first by `where`. A matcher is a
+value (equal), an object (a subset), a list (item by item and in full), `"*"` (any value that is set)
+or one of `$in`, `$match`, `$equals`, `$keys`, `$absent`, `$local` and `$same` (equal to another value
+of the run, `tools.<tool>.<n>.args.<key>`). The shipped SDR scenarios carry theirs
+(`templates-sdr-expect.ts`, merged by `withExpect`), and `template-scenarios.test.ts` runs every one
+through `checkScenario`; what a statement cannot say, such as the ghosted run's day sequence and slot
+rotation, stays in that test as a rule. The panel does not edit expectations yet (it keeps them
+through an edit); feature `signalScenarioChecks`.
+
+**A walk** drives a simulation by hand (`SimulationInput.drive: { answers, steps?, skipSteps? }`,
+`POST /api/signals/:id/simulate` with `drive`). Every outside effect takes the next answer, and the
+run **halts at the first one with none** and answers it as `question: { index, kind, at, instanceId,
+signal, nodeId, nodeName, nodeType, visit, request, diverged? }`, where `request` is the exact input
+the effect got: `tool` `{ server, tool, args }`, `http` / `ai` / `classify` their input, `reply` the
+`StartAgentTurnInput`, and the waits `event` (a Wait for event), `person` (an Ask) and `operation`
+(a tool step's job) `{ event, key, timeoutAt }`. Halting is a never-settling promise from the
+adapter (or the step) raced against the run loop; the abandoned chain is cut off from the answer.
+With `steps` every step entry (not a resume, not a retry of the same visit) is a `step` question,
+`request` = `{ visit, config, last, event, state, scripted? }` (`config` resolved as `node.start`
+records it, `error` when it does not resolve), answered with a `visits` entry (`{}` runs it as it is,
+`input` sets what it reads, `port`/`output` pin it) applied exactly as `visits` are; an `error` fails
+the step. `skipSteps` answers step questions past the given answers with `{}`, recorded. A wait's
+answer is its payload (an outcome or `{ outcome, values }` for a person, the job's output for an
+operation), delivered a minute later as a scripted result is, or `{ "timeout": true }` (that key
+alone) to leave it to its timeout; an event or a person cannot fail, an operation's `error` fails
+the job. The run's `answers` come back with `visit`, `at` and `on` (waits) filled in: send them
+back with the next one to go on, drop the last to undo. An answer whose kind, step or signal does
+not fit the question at its index is `diverged` and it and the rest are dropped. Driven, the
+script's answers are ignored; its per-visit `visits` and the timed `events` (setup) still apply, so
+`/simulate` also takes `scenario: { input, setup, overrides }` to start a walk like a saved
+scenario (and answers `checks` once a scenario run ends).
+
+`POST /api/signals/:id/simulate/save-walk` (`walk.ts`, `scenarioFromWalk`) replays a walk to read
+each answer's visit and time (409 when it no longer fits the draft), maps it onto the format (step
+answers are `visits[visit-1]`, null where nothing was set, trailing nulls dropped; effect and wait
+answers are `results` in order, so a timed-out wait is the end of the list; an effect error is
+`error` only when every answer of the step failed, since `error` is whole-step), saves it, runs it
+as a scenario and answers `{ simulation, notes, checks, reproduces }`, `reproduces` comparing
+`runPath` (`key:kind:port` per step; a walk that stopped at a question is a prefix). With `expect`
+a walk that ended adds `setup.expect: { status, outcome?, visits }`. What the format cannot say
+(a step failed by hand, a timed-out wait followed by a delivered one, a mixed failure) is a note.
+
+`POST /api/signals/:id/simulate/live { kind, request, allowWrites? }` (`simLive.ts`, `LiveRuns`) runs the
+effect a walk stopped at **for real** on the server's own adapters (`tool`, `http`, `classify`, `ai`,
+`reply`) as a job (202 `{ job }`; `GET` / `DELETE …/live/:jobId` read and cancel it; in memory for an hour
+after it ends), whose `value` is shaped as that kind's answer. An agent turn runs as a **dry run** in
+a thread of its own under the signal's dry-run policy; a step that continues an existing thread
+(`thread: "session"`) cannot be dry, says so in the job's `detail` and runs only with `allowWrites`.
+A tool call and a non-GET HTTP request may write, so they too run only with `allowWrites` (the builder
+sends it after its confirm). A live turn carries `simulation: true`, so its dry run never sets the signal's
+`dryRunCompleted` (one tried step does not lift the blanket-`allow` gate).
+Its completion is the job's: the service keeps it from the runtime by its `simlive_<job>` run id.
+`POST /api/signals/:id/simulate/suggest { target: "input" | "event" | "answer", brief, question?, steps? }`
+asks the builder's helper model (helper `simulation-answer`) for the start input, the start
+event's payload or the answer to a question, with the answer's shape per kind, and answers
+`{ value, reason }` or `{ error, reason }`.
+
+**A real run becomes a scenario** (`POST /api/signals/runs/:runId/scenario { name, description?, expect }`,
+`fromRun.ts`): the run and every run below it are read with their versions and timelines; each
+visit of a step whose type calls out (simulate kind `tool`, `http`, `classify`, `reply`) is pinned to
+the port and output it really gave (an output the timeline cut to a preview is pinned only from the
+run's last output of that step, else a note), a step that failed on every visit gets that `error`,
+a step that parked on an event and resumed gives what it resumed with as `results`, and the run
+starts from its `started` entry (entry, subject, input), whose `event` (recorded since this, because a
+later wait overwrites `context.event`) is pinned as the entry step's `visits[0].input.event`. Only
+the first run of each signal below it is kept. It is saved, replayed on the version and settings
+the run ran, and answers `{ simulation, notes, checks, reproduces }` (`comparablePath`: waits and
+retries dropped, since a pinned step does neither). Features `signalSimulationWalk` and
+`signalScenarioFromRun`.
+
 ## Webhooks
 
 `POST /sg/<signal slug or id>/<trigger id>`, outside the bearer check like `/rt`. A trigger
@@ -272,15 +478,16 @@ boot recovers. `SIGNALS_ENABLED=0` turns it off.
 ## Surfaces
 
 - **HTTP**: `/api/signals` (CRUD, `/:id/validate|publish|status|start|simulate`,
+  `/:id/simulate/save-walk`, `/:id/simulate/live` (+ `GET|DELETE …/live/:jobId`), `/:id/simulate/suggest`,
   `/:id/simulations` (saved scenarios: list, create, `:simId` patch/delete, `:simId/run`,
   `generate` for an AI-drafted one on the builder's helper model; table `signal_simulations`,
   in backups),
-  `versions/:v/restore`, `triggers/:t/run|secret`), `runs`, `runs/:id/cancel|wake|goto|jobs`,
+  `versions/:v/restore`, `triggers/:t/run|secret`), `runs`, `runs/:id/cancel|wake|goto|jobs|scenario`,
   `jobs/pending`, `asks`, `asks/:id/answer`, `events`, `events/log`,
   `operations/:id/complete`, `resources`, `node-types`, `catalog`, (notifications: the shared `/api/notifications?source=signal`)
   `edits/apply`, `templates`, `templates/:slug/install`, `health`.
 - **Harness MCP**: `signals_list|get|node_types|create|update|propose|publish|status|start|simulate|simulations|simulation_create|simulation_run|simulation_generate|simulation_update|simulation_delete|runs|run|cancel|emit|asks|answer`.
-- **compat**: `signals`, `signalEvents`, `signalBuilder`, `signalStepScripts`. `/events` sends one `signals`
+- **compat**: `signals`, `signalEvents`, `signalBuilder`, `signalStepScripts`, `signalSections`, `signalScenarioChecks`, `signalSimulationWalk`, `signalScenarioFromRun`, `signalSimulationRuns` (a simulation run kept on `save`, listed and reopened from the Runs panel as a flagged simulation; newest 30 per signal). `/events` sends one `signals`
   invalidate hint; every client key hangs off `signalsKey`.
 - **Client**: sidebar row and New tab destination "Signals"; `/signals?tab=` (Signals, Runs,
   Scheduled, Asks, Event log, Resources); `/signals/:id/settings` a signal's settings **outside
@@ -326,7 +533,7 @@ backup import uses it for an old bundle's `routines`. Each routine field became:
 | trigger `api` | a webhook trigger; the token must be minted again |
 | trigger `manual` | a `manual` trigger (one is always added) |
 | a disabled trigger | dropped |
-| `onFinish` `push` / `knowledge` / `task` / `signal` | `notify` (`push: true`) / `knowledge.add` / `task.create` / `emit`, in order, after every settled turn, each `onError: continue` |
+| `onFinish` `push` / `knowledge` / `task` / `signal` | `notify` (`push: true`) / `knowledge.add` / `task.create` / `emit`, in order, after every settled turn, each `onError: ignore` (a failed one is reported to `step.error` and the next still runs; the last no longer fails the run) |
 | `onFinish` `routine` (chain) | dropped |
 
 Every dropped or approximated field is listed in the conversion's `unsupported`.
@@ -336,8 +543,12 @@ Every dropped or approximated field is listed in the conversion's `unsupported`.
 `pnpm test:signal-core|engine|nodes|triggers|time|store` (MemoryStore; the script step is `test/signals/script.test.ts` in `nodes`),
 `test:signal-pg` (store contract, concurrency, kill-and-restart on the scratch database),
 `test:signal-routes` (the HTTP surface and the webhook door). All in `pnpm test`. The simulator's
-step scripts are `test/signals/simulate-steps.test.ts` (in `engine`) and every shipped template
+step scripts are `test/signals/simulate-steps.test.ts` (in `engine`), walks, saved walks and live jobs `walk.test.ts`, a real run made into a scenario `from-run.test.ts` (both in `engine`), the step policy, outcomes and
+shared-state merge are `test/signals/stepPolicy.test.ts` (in `engine`), cadence rules are
+`test/signals/cadenceRules.test.ts` (in `time`), counter and select are
+`test/signals/selectCounter.test.ts` (in `nodes`), the decision table and sections are
+`test/signals/decision.test.ts`, `sections.test.ts`, `scenario-checks.test.ts` and `template-sections.test.ts` (in `nodes`), and every shipped template
 scenario is `test/signals/template-scenarios.test.ts` (in `nodes`). Client: `pnpm
-test:signal-scenario` and `test:signal-outline` (the pure halves of the Simulate and Outline
-panels; the first also reads the server's step files, so a simulate kind the form cannot
+test:signal-scenario`, `test:signal-outline` and `test:signal-structure` and `test:signal-decision-table` (the pure halves of the
+Simulate and Outline panels, of sections, state usage and the decision card, and of the decision grid; the first also reads the server's step files, so a simulate kind the form cannot
 script fails it).

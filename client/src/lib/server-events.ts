@@ -29,16 +29,21 @@ import type { Action } from "@/lib/store"
 import { useDispatch } from "@/lib/store"
 import { useConnectedServers, useServer } from "@/lib/server-context"
 import type { ServerSettings } from "@/lib/settings"
-import { gitSummaryKey, notificationsKey, pendingKey, signalsKey, workflowRunKey } from "@/lib/queries/keys"
+import { gitSummaryKey, notificationsKey, pendingKey, scope, signalsKey, tasksKey, workflowRunKey } from "@/lib/queries/keys"
 import { appMetaQuery } from "@/lib/queries/surfaces"
 import { retryWaiting } from "@/lib/thread/network-watch"
 
 /** The socket's address — `/events` on the server, with the bearer token in
-    the query like every other upgrade (`wsUrl`, `terminals.ts`). */
+    the query like every other upgrade (`wsUrl`, `terminals.ts`). The desktop
+    app also says it can host a project's browser (`browserHost=1`), so an
+    agent opening the browser waits for its panel's claim instead of landing
+    on the server's headless Chrome (feature `browserHostWait`; an older
+    server ignores the parameter). */
 export function eventsUrl(settings: ServerSettings): string {
   const url = new URL("/events", settings.url)
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
   url.searchParams.set("token", settings.token)
+  if (typeof window !== "undefined" && window.desktop?.browser) url.searchParams.set("browserHost", "1")
   return url.toString()
 }
 
@@ -159,6 +164,12 @@ function applyHint(server: ServerSettings, hint: InvalidateHint, sinks: EventSin
     case "notifications":
       /* The prefix: the bell's whole inbox and the Signals tab's slice of it. */
       sinks.invalidate(notificationsKey(server))
+      return
+    case "tasks":
+      /* Every plan reading hangs off the `plan` prefix, beside the board's own
+         `tasks`/`boards` keys. */
+      sinks.invalidate(tasksKey(server))
+      sinks.invalidate(scope(server).concat(["plan"]))
       return
   }
 }

@@ -3,7 +3,7 @@
    "who is still out", shared with the working line. */
 import { formatCount } from "@/components/composer-strip"
 import { Spinner } from "@/components/ui/spinner"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useState } from "react"
 import { NetworkIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -18,7 +18,7 @@ import {
   ReadingPopoverContent,
 } from "@/components/composer/indicator"
 import { activeSubagents, buildRows, subagentLabel } from "@/lib/transcript-rows"
-import { type ThreadState, workLive } from "@/lib/store"
+import { sameJson, useThreadSelect, type ThreadState, workLive } from "@/lib/store"
 import { cn } from "@/lib/utils"
 
 /** One subagent still at work, whichever way its runtime announced it. */
@@ -81,9 +81,10 @@ const formatElapsed = (ms: number): string =>
  * the moment none are running: it is a live count, not a history, and the rail
  * is where the record lives.
  */
-export function AgentsIndicator({ thread }: { thread: ThreadState }) {
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the two fields it reads
-  const agents = useMemo(() => runningAgents(thread), [thread.items, thread.turnActive])
+export function AgentsIndicator({ sessionId }: { sessionId: string }) {
+  /* Its own subscription: re-read when the thread moves, rendered only when
+     the set of workers (or what they are) changed — not per streamed chunk. */
+  const agents = useThreadSelect(sessionId, runningAgents, sameJson)
   const count = agents.length
   /* The clock ticks only while the popover is open AND workers are out: an
      elapsed time nobody is looking at is a re-render a second for nothing. */

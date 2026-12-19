@@ -296,7 +296,8 @@ export class SignalThreads implements ThreadCapability {
       const current = this.manager.get(session.id);
       if (current?.bridge) this.manager.retire(current);
     }
-    if (dryRun && done.status === "completed") {
+    // One step tried from a simulation is not the signal's dry run: only a real dry run lifts the blanket-allow gate.
+    if (dryRun && done.status === "completed" && input.simulation !== true) {
       await db.update(signalsTable).set({ dryRunCompleted: true }).where(eq(signalsTable.id, signalId)).catch(() => {});
     }
     await this.report(input.instanceId, input.nodeId, session.id, done);

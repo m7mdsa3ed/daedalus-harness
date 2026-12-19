@@ -39,6 +39,20 @@ export function boundApiApp(): Hono {
   return bound;
 }
 
+/** Who a request says it is writing for — the other half of the header
+    `dispatchApi` sets. The harness loopback is the only thing that sends it and
+    the browser never does, so an agent cannot claim to be someone else in a
+    comment body; null (undefined) is a person at the app. */
+export function actorOfRequest(c: { req: { header(name: string): string | undefined } }): string | undefined {
+  const raw = c.req.header("x-harness-actor");
+  if (!raw) return undefined;
+  try {
+    return decodeURIComponent(raw).slice(0, 200) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function dispatchApi(app: Hono, call: ApiDispatch): Promise<Response> {
   const method = call.method.toUpperCase();
   const carriesBody = method !== "GET" && method !== "HEAD";

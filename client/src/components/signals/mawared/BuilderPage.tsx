@@ -8,6 +8,7 @@ import {
   ChevronDownIcon,
   CircleAlertIcon,
   HistoryIcon,
+  LayersIcon,
   ListTreeIcon,
   Loader2Icon,
   MapIcon,
@@ -32,6 +33,7 @@ import {
   CircleCheckIcon,
   FlaskConicalIcon,
   TriangleAlertIcon,
+  VariableIcon,
   Undo2Icon,
   ActivityIcon,
   XIcon,
@@ -57,9 +59,10 @@ import { NodePickerPopover } from "./NodePicker"
 import { CanvasMenu, type CanvasMenuTarget } from "./CanvasMenu"
 import { EventsPanel, OverviewPanel, RunsPanel, SettingsPanel, VersionsPanel, type SimulationView } from "./panels"
 import { OutlinePanel } from "./OutlinePanel"
-import { SimulatePanel } from "./SimulatePanel"
+import { StatePanel } from "./StatePanel"
+import { sectionCards, sectionsOf, stateUsage, type StateUse } from "./structure"
+import { SimulatePanel, type SimulateMode } from "./SimulatePanel"
 import { useSimulationReview } from "./simulation"
-import { StepReviewCard } from "./StepCard"
 import { WorkflowEditorProvider } from "./WorkflowEditorProvider"
 import { DeleteWorkflowDialog } from "./DeleteWorkflowDialog"
 import { PublishDialog } from "./PublishDialog"
@@ -106,7 +109,7 @@ function blankTrigger(id: string, type: WorkflowTrigger["type"]): WorkflowTrigge
 
 /** What the side sheet shows: the selected step or trigger, or one of the header's sheets. */
 type Panel = "node" | SheetId
-type SheetId = "assistant" | "outline" | "events" | "settings" | "runs" | "simulate" | "versions"
+type SheetId = "assistant" | "outline" | "state" | "events" | "settings" | "runs" | "simulate" | "versions"
 
 // ─── Undo history ────────────────────────────────────────────────────────────
 
@@ -172,6 +175,7 @@ function CanvasControls({
 const SHEETS: Array<{ id: SheetId; label: string; icon: LucideIcon }> = [
   { id: "assistant", label: "Assistant", icon: SparklesIcon },
   { id: "outline", label: "Outline", icon: ListTreeIcon },
+  { id: "state", label: "State", icon: VariableIcon },
   { id: "events", label: "Events", icon: ZapIcon },
   { id: "settings", label: "Settings", icon: SlidersHorizontalIcon },
   { id: "runs", label: "Runs", icon: ActivityIcon },
@@ -256,6 +260,9 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
   const [checksOpen, setChecksOpen] = React.useState(false)
   // The handler a canvas card opened in the Events sheet.
   const [eventFocus, setEventFocus] = React.useState<string | null>(null)
+  // What the canvas spotlights: one section, or the steps that use one state key (never both).
+  const [sectionFocus, setSectionFocus] = React.useState<string | null>(null)
+  const [stateKey, setStateKey] = React.useState<string | null>(null)
   const [showMap, setShowMap] = React.useState(!isMobile)
   const [picker, setPicker] = React.useState<{ from?: { node: string; port: string }; at?: { x: number; y: number }; screen: { x: number; y: number } } | null>(null)
   /** Opens the step picker under an element (the Add step button) or, without one, at the canvas centre. */
@@ -266,6 +273,21 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
   }, [])
   const [inspected, setInspected] = React.useState<string | null>(linkedRun)
   const review = useSimulationReview()
+  // The Simulate panel's mode, and a scenario asked to open in its Scenarios mode (from a run, or a saved walk).
+  const [simMode, setSimModeState] = React.useState<SimulateMode>("scenarios")
+  const [openScenario, setOpenScenario] = React.useState<string | null>(null)
+  // A walk turns "Confirm every step" off for its replays; leaving the walk puts back what it was.
+  const stepwiseBeforeWalk = React.useRef<boolean | null>(null)
+  const setSimMode = (mode: SimulateMode) => {
+    if (mode === simMode) return
+    review.clear()
+    if (mode === "walk") stepwiseBeforeWalk.current = review.stepwise
+    else if (stepwiseBeforeWalk.current !== null) {
+      review.setStepwise(stepwiseBeforeWalk.current)
+      stepwiseBeforeWalk.current = null
+    }
+    setSimModeState(mode)
+  }
   // What the canvas lights up for the simulation: only steps reviewed so far (and the one under review).
   const { result: simResult, steps: simSteps, cursor: simCursor, stepwise: simStepwise, current: simCurrent } = review
   const simulation = React.useMemo<SimulationView | null>(() => {
@@ -293,6 +315,16 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
   }, [inspected, inspectedSchedule.data])
 
   const info = typeMap
+  const sectionList = React.useMemo(() => sectionsOf({ sections: definition.sections }), [definition.sections])
+  const stateUse = React.useMemo(() => stateUsage(definition, info), [definition, info])
+  // A section or key that no longer exists (deleted, undone) is no focus.
+  const focusedSection = sectionFocus !== null && sectionList.some((s) => s.id === sectionFocus) ? sectionFocus : null
+  const activeStateKey = stateKey !== null && stateUse.keys.some((k) => k.key === stateKey) ? stateKey : null
+  const spotlight = React.useMemo(() => {
+    const key = activeStateKey !== null ? stateUse.keys.find((k) => k.key === activeStateKey) : undefined
+    if (key) return new Set([...key.writes, ...key.reads].flatMap((u) => (u.cardId ? [u.cardId] : [])))
+    return focusedSection !== null ? sectionCards(definition, focusedSection) : null
+  }, [activeStateKey, stateUse, focusedSection, definition])
   const issueByNode = React.useMemo(() => {
     const map = new Map<string, "error" | "warning">()
     for (const i of issues) {
@@ -420,21 +452,18 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
     }
   }, [definition, direction, flow, info, setDefinition])
 
-  // Follow the step under review. The review card sits below the step (beside it when the
-  // flow runs downward), so centre on the step and its card together, at a readable zoom.
+  // Follow the step under review: centre it and zoom in to a readable size. The review itself
+  // is in the Simulate panel, so the whole canvas is the step's.
   const reviewNode = review.current?.workflow === "simulated" ? review.current.nodeId : null
-  const vertical = direction === "down"
   React.useEffect(() => {
     if (!reviewNode) return
     const n = flow.getNode(reviewNode)
     if (!n) return
     const w = n.measured?.width ?? NODE_W
     const h = n.measured?.height ?? 60
-    const zoom = Math.min(Math.max(flow.getZoom(), 0.9), 1.1)
-    // Card: 300 wide, at most 440 tall, 14px from the step.
-    const [cx, cy] = vertical ? [n.position.x + (w + 14 + 300) / 2, n.position.y + 200] : [n.position.x + 150, n.position.y + (h + 14 + 440) / 2]
-    void flow.setCenter(cx, cy, { zoom, duration: 280 })
-  }, [reviewNode, flow, vertical])
+    const zoom = Math.min(Math.max(flow.getZoom(), 1), 1.3)
+    void flow.setCenter(n.position.x + w / 2, n.position.y + h / 2, { zoom, duration: 280 })
+  }, [reviewNode, flow])
 
   // ── Assistant proposals: applied to the live draft as one undo step, laid out if steps were added. ──
   const presentRef = React.useRef(history.present)
@@ -461,6 +490,26 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
     },
     [flow],
   )
+  const pickStateUse = React.useCallback(
+    (use: StateUse) => {
+      if (use.stepId) select(use.stepId)
+      if (use.cardId) focusNodes([use.cardId])
+    },
+    [focusNodes, select],
+  )
+  /** Puts one section in focus (its steps brought into view, the rest dimmed), or none. */
+  const focusSection = React.useCallback(
+    (id: string | null) => {
+      setSectionFocus(id)
+      setStateKey(null)
+      if (id !== null) focusNodes(definition.nodes.filter((n) => n.section === id).map((n) => n.id))
+    },
+    [definition.nodes, focusNodes],
+  )
+  const focusStateKey = React.useCallback((key: string | null) => {
+    setStateKey(key)
+    setSectionFocus(null)
+  }, [])
   const clearAskPrompt = React.useCallback(() => {
     setAskPrompt(null)
     if (searchParams.has("ask")) {
@@ -594,6 +643,7 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
           node={selectedNode}
           info={info.get(selectedNode.type)}
           nodes={definition.nodes}
+          sections={sectionList}
           issues={issues.filter((i) => i.nodeId === selectedNode.id).map((i) => i.message)}
           onChange={updateNode}
           onDelete={() => deleteNode(selectedNode.id)}
@@ -624,11 +674,25 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
           onInitialPromptUsed={clearAskPrompt}
         />
       ) : null}
-      {panel === "outline" ? <OutlinePanel definition={definition} nodeInfo={info} selected={selected} onSelect={select} /> : null}
+      {panel === "outline" ? <OutlinePanel definition={definition} nodeInfo={info} selected={selected} onSelect={select} focusedSection={focusedSection} onFocusSection={focusSection} /> : null}
+      {panel === "state" ? <StatePanel usage={stateUse} activeKey={activeStateKey} onKey={focusStateKey} onPick={pickStateUse} /> : null}
       {panel === "events" ? <EventsPanel definition={definition} onDefinition={(d) => setDefinition(d)} nodeInfo={info} focus={eventFocus} /> : null}
       {panel === "settings" ? <SettingsPanel definition={definition} settings={settings} onDefinition={(d) => setDefinition(d)} onSettings={setSettings} functions={nodeTypes.data?.functions ?? []} nodeInfo={info} /> : null}
-      {panel === "runs" ? <RunsPanel workflowId={wf.id} inspected={inspected} onInspect={setInspected} /> : null}
-      {panel === "simulate" ? <SimulatePanel workflowId={wf.id} definition={definition} settings={settings} nodeInfo={info} review={review} onSelectNode={select} /> : null}
+      {panel === "runs" ? <RunsPanel workflowId={wf.id} inspected={inspected} onInspect={setInspected} onOpenScenario={openInScenarios} onOpenSimulation={openSimulationRun} /> : null}
+      {panel === "simulate" ? (
+        <SimulatePanel
+          workflowId={wf.id}
+          definition={definition}
+          settings={settings}
+          nodeInfo={info}
+          review={review}
+          onSelectNode={select}
+          mode={simMode}
+          onModeChange={setSimMode}
+          openScenario={openScenario}
+          onOpenScenario={setOpenScenario}
+        />
+      ) : null}
       {panel === "versions" ? (
         <VersionsPanel
           data={data}
@@ -652,6 +716,23 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
       return { title: t.label, icon: t.icon }
     })()
   const openPanel = (p: SheetId) => dockRef.current?.open(p)
+  /** A run's "Open in Scenarios": the Simulate panel, in its Scenarios mode, with that scenario open. */
+  const openInScenarios = (scenarioId: string) => {
+    setSimMode("scenarios")
+    setOpenScenario(scenarioId)
+    openPanel("simulate")
+  }
+  /** A kept simulation from the Runs panel: its result back in the review, in the Simulate panel's Scenarios mode. */
+  const openSimulationRun = (runId: string) => {
+    void workflowsApi
+      .simulationRun(wf.id, runId)
+      .then((run) => {
+        setSimMode("scenarios")
+        review.load(run.result)
+        openPanel("simulate")
+      })
+      .catch((err: Error) => toast.error(err.message))
+  }
   /* The header's islands and the run menu both answer to container queries now,
      so the menu's rows are matched to the header's breakpoints (`@md`, `@lg`) in
      CSS rather than measured here. The ResizeObserver that this page once kept
@@ -808,6 +889,11 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
               <ListTreeIcon className="size-3.5" />
               <span className="hidden @3xl:inline">Outline</span>
             </Button>
+            {/* Which steps write and read each state key; picking one spotlights them on the canvas. */}
+            <Button type="button" variant="ghost" size="sm" aria-pressed={sheetActive("state")} onClick={() => toggleSheet("state")} className={cn(headerButtonClass(sheetActive("state")), "hidden @lg:inline-flex")}>
+              <VariableIcon className="size-3.5" />
+              <span className="hidden @3xl:inline">State</span>
+            </Button>
             {/* Test: simulating the draft and the real runs, each in the sheet. */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -920,6 +1006,9 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
             onPaneMenu={(at, screen) => setMenu({ kind: "pane", at, screen })}
             onNodeMenu={(nodeId, screen) => setMenu({ kind: "node", nodeId, screen })}
             showMiniMap={showMap && !isMobile && !review.reviewing}
+            spotlight={spotlight}
+            focusedSection={focusedSection}
+            onFocusSection={focusSection}
             breakpoints={review.result ? review.breakpoints : undefined}
             onRunTrigger={wf.activeVersionId ? runTrigger : undefined}
             onEventCardClick={(kind, id) => {
@@ -927,12 +1016,51 @@ function WorkflowEditor({ data }: { data: WorkflowDetail }) {
               setEventFocus(kind === "handler" ? id : null)
             }}
           >
-            {review.reviewing ? <StepReviewCard review={review} definition={definition} vertical={vertical} onClose={() => review.setStepwise(false)} /> : null}
           </WorkflowCanvas>
           <div className="pointer-events-none absolute inset-x-0 top-16 flex items-start justify-between gap-2 p-3 pr-[calc(var(--wf-panel-offset)+0.75rem)]">
-            <Button type="button" size="sm" onClick={(e) => openPicker(e.currentTarget)} className="pointer-events-auto shadow-[var(--wf-shadow)]">
-              <PlusIcon className="size-3.5" /> {needsTrigger ? "Add trigger" : "Add step"}
-            </Button>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <Button type="button" size="sm" onClick={(e) => openPicker(e.currentTarget)} className="pointer-events-auto shadow-[var(--wf-shadow)]">
+                <PlusIcon className="size-3.5" /> {needsTrigger ? "Add trigger" : "Add step"}
+              </Button>
+              {sectionList.length > 0 ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button type="button" variant="outline" size="sm" aria-label="Focus a section" className="pointer-events-auto max-w-56 gap-1.5 border-[var(--wf-line)] bg-[var(--wf-panel)] shadow-[var(--wf-shadow)] hover:bg-[var(--wf-panel-2)] dark:bg-[var(--wf-panel)] dark:hover:bg-[var(--wf-panel-2)]">
+                      <LayersIcon className="size-3.5 shrink-0" />
+                      <span className="truncate">{sectionList.find((s) => s.id === focusedSection)?.title ?? "Sections"}</span>
+                      <ChevronDownIcon className="size-3 shrink-0 opacity-60" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="wf-scope w-60">
+                    <DropdownMenuLabel className="text-xs text-[var(--wf-ink-3)]">Focus a section</DropdownMenuLabel>
+                    <DropdownMenuItem onSelect={() => focusSection(null)}>All sections</DropdownMenuItem>
+                    {sectionList.map((s) => (
+                      <DropdownMenuItem key={s.id} onSelect={() => focusSection(s.id)}>
+                        <span className="wf-section-dot" style={{ "--wf-sec": s.css } as React.CSSProperties} />
+                        <span className="min-w-0 flex-1 truncate">{s.title}</span>
+                        <span className="wf-mono text-[10.5px] text-[var(--wf-ink-3)]">{definition.nodes.filter((n) => n.section === s.id).length}</span>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : null}
+              {spotlight ? (
+                <div data-spotlight className="pointer-events-auto flex min-w-0 items-center gap-2 rounded-lg border border-[var(--wf-line)] bg-[var(--wf-panel)] py-1 pr-1 pl-3 text-xs shadow-[var(--wf-shadow)]">
+                  <span className="min-w-0 truncate">
+                    {activeStateKey !== null ? (
+                      <>
+                        Steps using <span className="wf-mono">state.{activeStateKey}</span>
+                      </>
+                    ) : (
+                      "One section in focus"
+                    )}
+                  </span>
+                  <Button type="button" variant="ghost" size="icon-xs" aria-label="Show every step" className="text-[var(--wf-ink-3)] hover:bg-[var(--wf-panel-2)] hover:text-[var(--wf-ink)] dark:hover:bg-[var(--wf-panel-2)]" onClick={() => (activeStateKey !== null ? focusStateKey(null) : focusSection(null))}>
+                    <XIcon className="size-3.5" />
+                  </Button>
+                </div>
+              ) : null}
+            </div>
             {activity ? (
               <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-[var(--wf-line)] bg-[var(--wf-panel)] py-1 pr-1 pl-3 text-xs shadow-[var(--wf-shadow)]">
                 <span className="size-1.5 rounded-full bg-[var(--wf-accent)]" />

@@ -1066,6 +1066,12 @@ export type ThreadCommand =
       cancelled: the next attempt starts at once and the retry notice clears
       itself as it always does. Answered `{woken}`. */
   | { id: number; cmd: "retry_now" }
+  /** Stop one of the agent's background shell jobs (a `BackgroundShell` id).
+      Only an agent whose `session_config` said `canKillShell`
+      (`_daedalus/session/kill_shell`); answers `{stopped}` — false for a job
+      that already ended, never an error. The agent's own `shells` event is
+      what redraws the list. */
+  | { id: number; cmd: "kill_shell"; jobId: string }
   /** Drive the session's goal. Only an action the runtime listed in
       `session_config.goalActions`. `set` and `resume` start work, so they
       go through the harness's own prompt door (a `/goal …` message — queued
@@ -1351,6 +1357,11 @@ export type ThreadEvent =
           statement of what this session can be asked to do. Absent means the
           status line draws no shortcut button. */
       canRetryNow?: boolean;
+      /** Whether the runtime takes a per-job stop for its background shell
+          commands — advertised at the handshake as
+          `agentCapabilities._meta["daedalus/kill-shell"]. Same carrier and
+          same rules as `canPause`. Absent means no cancel on a job row. */
+      canKillShell?: boolean;
       /** Whether this session's process can be forked — ACP's own
           `session/fork`, advertised as `agentCapabilities.sessionCapabilities.fork`.
           Same carrier and same rules as `canPause`: absolute, optional, a
@@ -1441,8 +1452,11 @@ export type ThreadEvent =
       server boot, on its first tool call, by the `/bm` route — the harness's
       own code, never read off a `session/update`. Absolute and live-only like
       `background`: nothing journals it and a replay never redraws it. To every
-      peer; the client opens the thread's browser panel on `tabId`. */
-  | { ev: "browser_activity"; projectId: string; tabId: string }
+      peer; the client opens the thread's browser panel on `tabId`. A null
+      `tabId` (feature `browserHostWait`) is the `/cdp` relay asking for the
+      panel before any tab exists, so a desktop app can claim the browser
+      before the agent's first call lands on the server's Chrome. */
+  | { ev: "browser_activity"; projectId: string; tabId: string | null }
   /** The thread moved to another provider, model or effort *without* being
       restarted (`SessionManager.applyConfig`). Absolute, like `session_config`,
       but live-only and not journaled: it is the session row's own state, and a
@@ -1645,8 +1659,7 @@ export interface ThreadStatus {
  * polymorphic half of the one inbox (`notifications.source`). A thread notice
  * needs none: its `sessionId` is the link. A new source adds its own arm here.
  */
-export type NotificationRef = {
-  source: "signal";
+export type SignalNotificationRef = {
   signalId: string;
   signalName: string | null;
   /** The run (instance) that raised it. */
@@ -1656,6 +1669,11 @@ export type NotificationRef = {
   askId?: string;
   dryRun?: boolean;
 };
+
+export type NotificationRef =
+  | ({ source: "signal" } & SignalNotificationRef)
+  /** A report is one durable row per key, rewritten in place (addOrUpdateReport). */
+  | { source: "report"; reportKey: string; projectId: string | null };
 
 export type InvalidateHint =
   /** The thread list: a create, delete, restore, rename or title, pin, hide,
@@ -1673,7 +1691,11 @@ export type InvalidateHint =
   | { key: "signals" }
   /** The notification inbox (`GET /api/notifications`): one was recorded,
       read or cleared, by any source on any device. */
-  | { key: "notifications" };
+  | { key: "notifications" }
+  /** The task board changed: a plan's todos or prose moved (`plan-board.ts`), so
+      any composer reading a thread's plan refetches it. One hint for the whole
+      board, like `signals`. */
+  | { key: "tasks" };
 
 export type ServerEvent =
   /** The first frame on every connection: one status per listed (not

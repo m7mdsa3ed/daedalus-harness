@@ -9,9 +9,14 @@ import { Switch } from "@/components/ui/switch"
 import { Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Tooltip, TooltipContent, TooltipTrigger } from "./ui-compat"
 import { CodeBlock, CodeEditor } from "./CodeEditor"
 import { IssueList, PanelSection } from "./panels"
-import { fmtStepTime, stepOutcome, timeJump, type SimulationReview } from "./simulation"
+import { fmtStepTime, stepOutcome, type SimulationReview } from "./simulation"
 import { quietButtonClass } from "./styles"
-import { useSavedSimulations, useSimulationAction } from "./hooks"
+import { useRefreshSimulationRuns, useSavedSimulations, useSimulationAction } from "./hooks"
+import { ScenarioPicker } from "./ScenarioPicker"
+import { SimulationWalk } from "./SimulationWalk"
+import { StepReview } from "./StepCard"
+import { PathRow } from "./SimulationPath"
+import { ToggleGroup, ToggleGroupItem } from "./ui-compat"
 import { useMcpServerName } from "./option-hooks"
 import { RunSetup, StepScriptsEditor } from "./ScenarioEditor"
 import { readScripts, readSetup, simulateBody, tidyScripts, tidySetup, type ScenarioSetup, type StepScripts } from "./scenario"
@@ -24,8 +29,13 @@ import { cn } from "@/lib/utils"
  * scenario says otherwise, so a run needs nothing but an input. A scenario is
  * three things, each with its own section: how the run starts (Start), what
  * each step is handed and gives back (Steps), and a name to save them under
- * (Scenarios). The steps are then confirmed one by one on the canvas
- * (StepReviewCard), or read as a path here.
+ * (Scenarios). The steps are then confirmed one by one at the top of this panel
+ * (StepReview, with the canvas zoomed to the step), or read as a path here.
+ *
+ * Where the server can drive a run (feature signalSimulationWalk), the panel
+ * has a second mode, Walk (SimulationWalk.tsx): the same draft run one
+ * question at a time. Which mode shows is the builder's, so a run's "Open in
+ * Scenarios" can switch to this mode and open a scenario in it.
  */
 
 const DEFAULT_INPUT = '{\n  "id": 1\n}'
@@ -55,11 +65,12 @@ function toField(value: unknown): string {
 }
 
 /**
- * Saved scenarios: pick one to fill the input and step overrides, save the
- * editors as a new one or back into the picked one, or have the helper model
- * draft one from the draft on screen (and an optional brief).
+ * Saved scenarios: pick one (in a dialog, ScenarioPicker.tsx) to fill the input
+ * and step overrides, save the editors as a new one or back into the picked one,
+ * delete the picked one, or have the helper model draft one from the draft on
+ * screen (and an optional brief).
  */
-function ScenarioPicker({
+function ScenarioLibrary({
   workflowId,
   definition,
   settings,
@@ -123,32 +134,18 @@ function ScenarioPicker({
       {isLoading ? <Loader2Icon className="size-3.5 animate-spin text-[var(--wf-ink-3)]" /> : null}
       {!isLoading && scenarios.length === 0 ? <p className="text-xs text-[var(--wf-ink-3)]">No scenarios yet. Save the editors as one, or draft one with AI.</p> : null}
       {scenarios.length > 0 ? (
-        <ul className="grid max-h-56 gap-0.5 overflow-y-auto">
-          {scenarios.map((s) => (
-            <li key={s.id} className="group flex items-center gap-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => onPick(s.id === selected ? null : s)}
-                className={cn(
-                  "h-auto min-w-0 flex-1 justify-start rounded px-1.5 py-1 text-left font-normal",
-                  s.id === selected ? "bg-[var(--wf-accent-soft)] font-medium hover:bg-[var(--wf-accent-soft)]" : quietButtonClass.replace("text-[var(--wf-ink-3)] ", ""),
-                )}
-              >
-                <span className="grid min-w-0">
-                  <span className="truncate">{s.name}</span>
-                  {/* The picked one says in full what it shows; the rest stay one line. */}
-                  {s.description ? <span className={cn("text-[11px] font-normal text-[var(--wf-ink-3)]", s.id === selected ? "whitespace-normal text-[var(--wf-ink-2)]" : "truncate")}>{s.description}</span> : null}
-                </span>
-              </Button>
-              <Button type="button" variant="ghost" size="xs" aria-label={`Delete ${s.name}`} disabled={busy} onClick={() => remove(s)} className={cn(quietButtonClass, "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")}>
-                <Trash2Icon className="size-3.5" />
-              </Button>
-            </li>
-          ))}
-        </ul>
+        <div className="flex min-w-0 items-center gap-1">
+          <div className="min-w-0 flex-1">
+            <ScenarioPicker scenarios={scenarios} value={selected} onChange={onPick} none="None: set the run up below" title="Open a scenario" aria-label="Open a scenario" />
+          </div>
+          {current ? (
+            <Button type="button" variant="ghost" size="xs" aria-label={`Delete ${current.name}`} title={`Delete "${current.name}"`} disabled={busy} onClick={() => remove(current)} className={quietButtonClass}>
+              <Trash2Icon className="size-3.5" />
+            </Button>
+          ) : null}
+        </div>
       ) : null}
+      {current?.description ? <p className="text-[11px] leading-[1.45] text-[var(--wf-ink-2)] [overflow-wrap:anywhere]">{current.description}</p> : null}
       {mode ? (
         <form
           className="flex items-center gap-1.5"
@@ -184,33 +181,9 @@ function ScenarioPicker({
   )
 }
 
-/** One row of a run's path: when, which step, how it left. Time is said only when it moved. */
-function PathRow({ step, steps, children, className }: { step: SimulationStep; steps: SimulationStep[]; children?: React.ReactNode; className?: string }) {
-  const moved = step.index === 0 || timeJump(steps, step.index) !== null
-  return (
-    <span className={cn("grid min-w-0 flex-1", className)}>
-      {moved ? <span className="truncate text-[10.5px] text-[var(--wf-ink-3)] tabular-nums">{fmtStepTime(step.at)}</span> : null}
-      <span className="flex min-w-0 items-center gap-2">
-        {children}
-        <span className="min-w-0 flex-1 truncate">
-          {step.nodeName ?? step.nodeId}
-          {step.workflow !== "simulated" ? <span className="text-[var(--wf-ink-3)]"> · {step.workflow}</span> : null}
-        </span>
-        {step.scripted ? <span aria-label="Answered by the scenario" title="Answered or set by the scenario" className="size-1.5 shrink-0 rounded-full bg-[var(--wf-accent)]" /> : null}
-        <span className="shrink-0 text-[var(--wf-ink-3)]">{stepOutcome(step)}</span>
-      </span>
-    </span>
-  )
-}
+export type SimulateMode = "walk" | "scenarios"
 
-export function SimulatePanel({
-  workflowId,
-  definition,
-  settings,
-  nodeInfo,
-  review,
-  onSelectNode,
-}: {
+type PanelProps = {
   workflowId: string
   definition: WorkflowDefinition
   settings: Record<string, unknown>
@@ -219,7 +192,60 @@ export function SimulatePanel({
   review: SimulationReview
   /** Selects a step on the canvas, for an issue that names one. */
   onSelectNode: (id: string) => void
-}) {
+  /** A scenario to open in the Scenarios mode once the saved list has it (a run or a walk just saved it); null when none is asked for. */
+  openScenario: string | null
+  /** Asks for a scenario to be opened in the Scenarios mode, or (null) says the ask was met. */
+  onOpenScenario: (id: string | null) => void
+}
+
+const MODES: Array<{ value: SimulateMode; label: string }> = [
+  { value: "walk", label: "Walk step by step" },
+  { value: "scenarios", label: "Scenarios" },
+]
+
+export function SimulatePanel({ mode, onModeChange, ...props }: PanelProps & { mode: SimulateMode; onModeChange: (mode: SimulateMode) => void }) {
+  const walk = useFeature("signalSimulationWalk")
+  // An older server has no drive mode: the panel is the Scenarios mode alone, as it was.
+  const shown: SimulateMode = walk ? mode : "scenarios"
+  return (
+    <div>
+      {walk ? (
+        <div className="px-4 pt-4">
+          <ToggleGroup type="single" aria-label="Simulation mode" value={shown} onValueChange={(v) => v && v !== shown && onModeChange(v as SimulateMode)} spacing={1} className="w-full rounded-lg bg-[var(--wf-panel-2)] p-1">
+            {MODES.map((m) => (
+              <ToggleGroupItem
+                key={m.value}
+                value={m.value}
+                className="h-auto flex-1 px-2 py-1 text-xs text-[var(--wf-ink-3)] hover:bg-transparent hover:text-[var(--wf-ink)] data-[pressed]:bg-[var(--wf-panel)] data-[pressed]:text-[var(--wf-ink)] data-[pressed]:shadow-sm"
+              >
+                {m.label}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </div>
+      ) : null}
+      {shown === "walk" ? (
+        <SimulationWalk
+          workflowId={props.workflowId}
+          definition={props.definition}
+          settings={props.settings}
+          nodeInfo={props.nodeInfo}
+          review={props.review}
+          onSelectNode={props.onSelectNode}
+          onOpenScenario={(id) => {
+            props.onOpenScenario(id)
+            onModeChange("scenarios")
+          }}
+        />
+      ) : (
+        <ScenariosView {...props} />
+      )}
+    </div>
+  )
+}
+
+/** The Scenarios mode: a scenario's start, its step scripts, Run and the review of what came out. */
+function ScenariosView({ workflowId, definition, settings, nodeInfo, review, onSelectNode, openScenario, onOpenScenario }: PanelProps) {
   const [refusal, setRefusal] = React.useState<Refusal | null>(null)
   const [input, setInput] = React.useState(DEFAULT_INPUT)
   const [setup, setSetup] = React.useState<ScenarioSetup>({})
@@ -231,6 +257,9 @@ export function SimulatePanel({
   const scenarios = useFeature("signalSimulations")
   // An older server reads only results and errors, and a scenario there has no setup: the step map stays a JSON box.
   const stepScripts = useFeature("signalStepScripts")
+  // Every run is kept and listed in Runs, flagged as a simulation, where the server can.
+  const keepRuns = useFeature("signalSimulationRuns")
+  const refreshRuns = useRefreshSimulationRuns(workflowId)
   const serverName = useMcpServerName()
   const { result, steps, cursor, verdicts, reviewing, stepwise } = review
 
@@ -243,6 +272,19 @@ export function SimulatePanel({
     setLoaded((n) => n + 1)
   }
 
+  // A scenario asked for from elsewhere (a run's "Create a simulation", a saved walk) opens once the list has it.
+  const { data: saved } = useSavedSimulations(workflowId)
+  const asked = openScenario ? saved?.find((s) => s.id === openScenario) : undefined
+  React.useEffect(() => {
+    if (!asked) return
+    setScenario(asked.id)
+    setInput(toField(asked.input))
+    setSetup(readSetup(asked.setup))
+    setScripts(readScripts(asked.overrides))
+    setLoaded((n) => n + 1)
+    onOpenScenario(null)
+  }, [asked, onOpenScenario])
+
   const readEditors = () => ({
     input: parseField("Input", input, {}),
     overrides: tidyScripts(scripts) as Record<string, unknown>,
@@ -254,7 +296,10 @@ export function SimulatePanel({
     setRunning(true)
     setRefusal(null)
     try {
-      review.load(await workflowsApi.simulate(workflowId, simulateBody({ definition, settings, input: parseField("Input", input, {}), setup: stepScripts ? setup : {}, scripts })))
+      const body = simulateBody({ definition, settings, input: parseField("Input", input, {}), setup: stepScripts ? setup : {}, scripts })
+      const from = saved?.find((s) => s.id === scenario)
+      review.load(await workflowsApi.simulate(workflowId, keepRuns ? { ...body, save: { ...(from ? { scenarioId: from.id, scenarioName: from.name } : {}) } } : body))
+      if (keepRuns) void refreshRuns()
     } catch (err) {
       // A refusal from the server is drawn in the panel, where its issues can be clicked; only a local fault (bad JSON) is a toast.
       if (err instanceof WorkflowApiError) setRefusal({ message: err.message, issues: isIssueList(err.details) ? err.details : [] })
@@ -273,7 +318,8 @@ export function SimulatePanel({
 
   return (
     <div>
-      {scenarios ? <ScenarioPicker workflowId={workflowId} definition={definition} settings={settings} selected={scenario} onPick={pick} read={readEditors} /> : null}
+      {reviewing ? <StepReview review={review} definition={definition} onClose={() => review.setStepwise(false)} /> : null}
+      {scenarios ? <ScenarioLibrary workflowId={workflowId} definition={definition} settings={settings} selected={scenario} onPick={pick} read={readEditors} /> : null}
       {stepScripts ? (
         <RunSetup setup={setup} onChange={setSetup} definition={definition} resetKey={loaded}>
           <CodeEditor value={input} onChange={setInput} minLines={3} maxHeight={220} aria-label="Input" />
@@ -284,12 +330,12 @@ export function SimulatePanel({
         </PanelSection>
       )}
       <StepScriptsEditor definition={definition} nodeInfo={nodeInfo} scripts={scripts} onChange={setScripts} resetKey={loaded} onSelectNode={onSelectNode} formless={!stepScripts} />
-      <PanelSection title="Simulate" hint="Runs the current draft on a fake clock. Nothing real is called: every tool, HTTP, AI and agent step answers what the steps above say, or dummy data.">
+      <PanelSection title="Simulate" hint={`Runs the current draft on a fake clock. Nothing real is called: every tool, HTTP, AI and agent step answers what the steps above say, or dummy data.${keepRuns ? " Each run is kept under Runs, flagged as a simulation." : ""}`}>
         <Label className="items-start gap-2 text-xs leading-normal font-normal text-[var(--wf-ink-2)]">
           <Switch checked={stepwise} onCheckedChange={review.setStepwise} className="mt-0.5" />
           <span>
             <span className="font-medium text-[var(--wf-ink)]">Confirm every step</span>
-            <span className="block text-[var(--wf-ink-3)]">A card opens next to each step on the canvas. Press Enter if it looks right, N if not, S to skip to the next decision.</span>
+            <span className="block text-[var(--wf-ink-3)]">The panel shows each step and the canvas zooms to it. Press Enter if it looks right, N if not, S to skip to the next decision.</span>
           </span>
         </Label>
         <Button type="button" size="sm" onClick={() => void run()} disabled={running}>
@@ -320,7 +366,7 @@ export function SimulatePanel({
 
       {result && stepwise ? (
         <PanelSection
-          title={reviewing ? `Reviewing step ${cursor + 1} of ${steps.length}` : `Reviewed ${steps.length} steps`}
+          title={reviewing ? `All ${steps.length} steps` : `Reviewed ${steps.length} steps`}
           action={
             <span className="flex items-center gap-2 text-[11px] tabular-nums">
               <span className="text-[var(--wf-ok)]">{counts.ok} right</span>

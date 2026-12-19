@@ -17,10 +17,23 @@ export type WorkflowNode = {
   name?: string
   config: Record<string, unknown>
   position?: { x: number; y: number }
-  onError?: "fail" | "continue"
+  /** After its retries: fail the run (default), take the error port, or go on by the first non-error port (ignore). */
+  onError?: "fail" | "continue" | "ignore"
+  /** Handed to the signal's step.error handler as event.info when the error is continued or ignored. */
+  errorInfo?: unknown
+  /** State writes applied when the step completes (the Set step's operations). */
+  assign?: StateOp[]
   retry?: { max: number; delaySeconds: number }
+  /** Editor-only: id of the definition's section the step is grouped under. */
+  section?: string
   notes?: string
 }
+
+/** A named part of a signal: how the canvas frames, colours and focuses steps. Editor-only; the runtime ignores it. */
+export type WorkflowSection = { id: string; title: string; description?: string; color?: string }
+
+/** One state write: the Set step's operations, and a step's own `assign`. */
+export type StateOp = { path: string; op?: "set" | "inc" | "append" | "unset" | "merge" | "setIfEmpty"; value?: unknown }
 
 export type WorkflowEdge = {
   id: string
@@ -84,6 +97,8 @@ export type WorkflowDefinition = {
   onFailure?: WorkflowNode[]
   /** Fail parked runs older than this many days. */
   maxAgeDays?: number
+  /** Editor-only: the sections steps belong to (WorkflowNode.section), in the order the tidy layout bands them. */
+  sections?: WorkflowSection[]
   /** Editor-only: which way the graph flows. Ignored by the engine. */
   layout?: { direction: LayoutDirection }
 }
@@ -234,7 +249,7 @@ export type FieldSpec = {
   /** Shape of a json field's value, rendered as a form. */
   schema?: JsonSchema
   /** A purpose-built editor for the value (server FieldSpec.editor). */
-  editor?: "toolArgs" | "presetVariables" | "subflowInput" | "eventPayload" | "jsonSchema" | "stateOps" | "cadence" | "schedulePolicy" | "agentPair"
+  editor?: "toolArgs" | "presetVariables" | "subflowInput" | "eventPayload" | "jsonSchema" | "stateOps" | "cadence" | "schedulePolicy" | "agentPair" | "decisionTable"
 }
 
 /** One way a workflow reacts to an event name. */
@@ -248,7 +263,8 @@ export type WorkflowCatalog = {
   listeners: Record<string, EventListener[]>
 }
 
-export type PortDef = { id: string; label?: string }
+/** `kind: "error"` marks a failure exit (a tool's or an HTTP step's error port): the step's failure policy applies to it. */
+export type PortDef = { id: string; label?: string; kind?: "ok" | "error" }
 
 /** Builder help for a step or trigger: why it exists, typical uses and a worked example. */
 export type StepGuide = {
@@ -264,6 +280,8 @@ export type DynamicPortsUi = {
   labelKey?: string
   fallback?: PortDef[]
   fallbackBy?: { key: string; values: Record<string, PortDef[]> }
+  /** No fallback while config[fallbackUnless] holds something. */
+  fallbackUnless?: string
   append?: PortDef[]
 }
 
@@ -400,7 +418,22 @@ export type SavedSimulation = {
 
 export type SavedSimulationInput = { name: string; description?: string; input?: unknown; overrides?: Record<string, unknown>; setup?: Record<string, unknown> | null }
 
+/** A kept simulation run as the Runs panel lists it; the result is fetched when one is opened. */
+export type SimulationRunSummary = {
+  id: string
+  scenarioId: string | null
+  /** The scenario's name when it ran; empty for a run of the editors as they stood. */
+  scenarioName: string
+  /** The simulated instance's status, or "not_started". */
+  status: string
+  stepCount: number
+  error: string | null
+  createdAt: number
+}
+
 export type SimulationResult = {
+  /** Set when the run was asked to be kept (`save`): its row in the simulation runs. */
+  runId?: string
   instance: (InstanceRow & { state: Record<string, unknown>; context: { result?: unknown } }) | null
   steps: SimulationStep[]
   timeline: Array<TimelineEvent & { iso: string }>
@@ -412,6 +445,101 @@ export type SimulationResult = {
   endedAt: string
   /** Started from an event: set when no trigger of the draft started a run for it. */
   notStarted?: string
+  /** A run started from `scenario` whose setup expects something, and that did not stop at a question. */
+  checks?: ScenarioCheck[]
+}
+
+// ─── Walking a simulation (drive mode, server simulate.ts / walk.ts / simLive.ts) ───
+
+/** What a walk stops to ask: a step about to run, or an outside effect or wait it made. */
+export type DriveKind = "step" | "tool" | "http" | "ai" | "classify" | "reply" | "person" | "event" | "operation"
+
+/** One visit of a step as an answer gives it: laid over what it reads, or a port and output it leaves with instead of running. */
+export type StepVisitScript = {
+  input?: { state?: Record<string, unknown>; last?: unknown; event?: unknown }
+  port?: string
+  output?: unknown
+  afterMinutes?: number
+}
+
+export type DriveAnswer = {
+  kind: DriveKind
+  nodeId: string
+  /** The subflow the step is in; absent (or "simulated") for the signal being simulated. */
+  signal?: string
+  value?: unknown
+  /** Fails the step (or the job, for `operation`). Refused for `event` and `person`. */
+  error?: string
+  /** Filled in by the server; sent back as is and never matched. */
+  visit?: number
+  at?: string
+  on?: { event: string; key: string | null }
+}
+
+/** What a step would be handed, as `node.start` records it. */
+export type StepPreview = {
+  visit: number
+  config: Record<string, unknown> | null
+  error?: string
+  last: unknown
+  event: unknown
+  state: Record<string, unknown>
+  /** The starting scenario's own `visits` entry for this visit; an answer is laid over it. */
+  scripted?: StepVisitScript
+}
+
+export type DriveQuestion = {
+  index: number
+  kind: DriveKind
+  at: string
+  instanceId: string
+  signal: string
+  nodeId: string
+  nodeName: string | null
+  nodeType: string | null
+  visit: number
+  /** StepPreview for a step, the effect's request otherwise. */
+  request: unknown
+  /** The answer at `index` did not fit (the draft changed): it and every later one were dropped. */
+  diverged?: true
+}
+
+/** A simulation run in drive mode: where it stopped and the answers it used, server-completed. */
+export type DriveResult = SimulationResult & { question: DriveQuestion | null; answered: number; answers: DriveAnswer[] }
+
+export type ScenarioCheck = { label: string; ok: boolean; expected?: unknown; actual?: unknown }
+
+/** How a scenario starts, as the simulate route's `scenario` takes it. */
+export type ScenarioStart = { input?: unknown; setup?: Record<string, unknown> | null; overrides?: Record<string, unknown> }
+
+export const LIVE_KINDS = ["tool", "http", "classify", "ai", "reply"] as const
+export type LiveKind = (typeof LIVE_KINDS)[number]
+
+/** An effect run for real (simLive.ts). `value` is shaped as that kind's answer, ready to send. */
+export type LiveJob = {
+  id: string
+  kind: LiveKind
+  status: "running" | "done" | "failed" | "cancelled"
+  startedAt: number
+  endedAt: number | null
+  value?: unknown
+  error?: string
+  detail: string | null
+}
+
+/** The helper model's draft: a value, or (for an answer to an effect that can fail) an error. */
+export type SimulationSuggestion = { value?: unknown; error?: string; reason: string }
+
+/** A walk or a run saved as a scenario, and whether running it takes the same path. */
+export type ScenarioSaved = { simulation: SavedSimulation; notes: string[]; checks: ScenarioCheck[]; reproduces: boolean }
+
+export type SaveWalkInput = {
+  definition: WorkflowDefinition
+  settings: Record<string, unknown>
+  walk: { name: string; description?: string } & ScenarioStart
+  answers: DriveAnswer[]
+  steps?: boolean
+  expect?: boolean
 }
 
 export type ResourceRow = {
@@ -554,9 +682,30 @@ export const workflowsApi = {
   updateSimulation: async (id: string, simId: string, data: Partial<SavedSimulationInput>) =>
     (await request<{ simulation: SavedSimulation }>(`/${enc(id)}/simulations/${enc(simId)}`, { method: "PATCH", body: JSON.stringify(data) })).simulation,
   deleteSimulation: (id: string, simId: string) => request<{ deleted: boolean }>(`/${enc(id)}/simulations/${enc(simId)}`, { method: "DELETE" }),
+  simulationRuns: async (id: string) => (await request<{ runs: SimulationRunSummary[] }>(`/${enc(id)}/simulation-runs`)).runs,
+  /** One kept run with its whole result, read the way a fresh `simulate` answer is. */
+  simulationRun: async (id: string, runId: string) => {
+    const { run } = await request<{ run: SimulationRunSummary & { result: SimulationResult } }>(`/${enc(id)}/simulation-runs/${enc(runId)}`)
+    return { ...run, result: normaliseSim(run.result) }
+  },
+  deleteSimulationRun: (id: string, runId: string) => request<{ deleted: boolean }>(`/${enc(id)}/simulation-runs/${enc(runId)}`, { method: "DELETE" }),
   /** Drafts a scenario with the helper model from the draft on screen (and an optional brief), and saves it. */
   generateSimulation: async (id: string, data: { definition: WorkflowDefinition; settings: Record<string, unknown>; brief?: string }) =>
     (await request<{ simulation: SavedSimulation }>(`/${enc(id)}/simulations/generate`, json(data))).simulation,
+  /** One replay of a walk: the run from the start with every answer so far, halted at the first unanswered question. */
+  drive: async (id: string, data: { definition: WorkflowDefinition; settings: Record<string, unknown>; scenario: ScenarioStart; drive: { answers: DriveAnswer[]; steps?: boolean; skipSteps?: boolean } }) =>
+    normaliseSim(await request<DriveResult>(`/${enc(id)}/simulate`, json(data))),
+  /** Saves a walk as a scenario (409 when the draft changed under it: `details.question`). */
+  saveWalk: (id: string, data: SaveWalkInput) => request<ScenarioSaved>(`/${enc(id)}/simulate/save-walk`, json(data)),
+  startLive: (id: string, data: { kind: LiveKind; request: unknown; allowWrites?: boolean }) => request<{ job: LiveJob }>(`/${enc(id)}/simulate/live`, json(data)),
+  liveJob: (id: string, jobId: string) => request<{ job: LiveJob }>(`/${enc(id)}/simulate/live/${enc(jobId)}`),
+  cancelLive: (id: string, jobId: string) => request<{ job: LiveJob }>(`/${enc(id)}/simulate/live/${enc(jobId)}`, { method: "DELETE" }),
+  suggestSimulation: (
+    id: string,
+    data: { definition: WorkflowDefinition; settings: Record<string, unknown>; brief?: string; target: "input" | "event" | "answer"; question?: DriveQuestion; steps?: unknown[]; event?: string; entry?: string },
+  ) => request<SimulationSuggestion>(`/${enc(id)}/simulate/suggest`, json(data)),
+  /** A run (and every run below it) saved as a scenario of its signal, then replayed on the version it ran. */
+  scenarioFromRun: (runId: string, data: { name: string; description?: string; expect?: boolean }) => request<ScenarioSaved>(`/runs/${enc(runId)}/scenario`, json(data)),
   instances: async (id: string, filters: { status?: string; subject?: string } = {}) => {
     const q = new URLSearchParams({ signalId: id, ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v)) as Record<string, string> })
     return { instances: (await request<{ runs: InstanceRow[] }>(`/runs?${q}`)).runs }

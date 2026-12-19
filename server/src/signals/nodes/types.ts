@@ -43,7 +43,7 @@ export type NodeResult =
       data?: Record<string, unknown>;
     }
   | { kind: "wait.child"; childId: string; port?: string; failPort?: string; /** Wait for all of these; resumes when every one ended. */ childIds?: string[]; data?: Record<string, unknown> }
-  | { kind: "end"; status?: "completed" | "failed" | "cancelled"; output?: unknown; error?: string };
+  | { kind: "end"; status?: "completed" | "failed" | "cancelled"; output?: unknown; error?: string; /** Named outcome for a parent's subflow ports. */ outcome?: string };
 
 /** How a resumed node continues: the waiting node is re-entered with this. */
 export type Resume =
@@ -52,7 +52,20 @@ export type Resume =
   | { kind: "event"; payload: unknown; data?: Record<string, unknown>; name?: string; key?: string | null }
   | { kind: "timeout"; data?: Record<string, unknown>; forced?: boolean }
   | { kind: "resource"; data?: Record<string, unknown> }
-  | { kind: "child"; status: string; result: unknown; /** Every child of a multi-child wait, in start order. */ children?: Array<{ id: string; status: string; result: unknown }>; /** A lone child's state as it ended (a subflow sharing state reads it back). */ state?: Record<string, unknown>; data?: Record<string, unknown> };
+  | {
+      kind: "child";
+      status: string;
+      result: unknown;
+      /** A lone child's named outcome (end.outcome), null when it ended without one. */
+      outcome?: string | null;
+      /** Why the (first) failed child failed. */
+      error?: string | null;
+      /** Every child of a multi-child wait, in start order. */
+      children?: Array<{ id: string; status: string; result: unknown; outcome?: string | null; error?: string | null }>;
+      /** A lone child's state as it ended (a subflow sharing state reads it back). */
+      state?: Record<string, unknown>;
+      data?: Record<string, unknown>;
+    };
 
 /** Services nodes can use. Implemented by the runtime; faked in simulations. */
 export type NodeServices = {
@@ -223,6 +236,8 @@ export type DynamicPortsUi = {
   labelKey?: string;
   fallback?: PortDef[];
   fallbackBy?: { key: string; values: Record<string, PortDef[]> };
+  /** No fallback while config[fallbackUnless] holds something (Run signal: outcomes it returns are not ports). */
+  fallbackUnless?: string;
   append?: PortDef[];
 };
 
@@ -360,7 +375,9 @@ export type FieldSpec = {
    * completion), cadence (rows of delay + item; edits the settings key an
    * =settings.<key> expression points at), schedulePolicy (quiet hours, daily
    * cap, delay bounds as a form; same settings rule), agentPair (agent.run's
-   * agent/profile/model/effort/mode/persona/options as the composer's panel).
+   * agent/profile/model/effort/mode/persona/options as the composer's panel),
+   * decisionTable (a decision step's `inputs` and `rules` as one grid: a
+   * column per input, a row per rule; set on `inputs`, which owns `rules` too).
    */
-  editor?: "toolArgs" | "subflowInput" | "eventPayload" | "jsonSchema" | "stateOps" | "cadence" | "schedulePolicy" | "agentPair";
+  editor?: "toolArgs" | "subflowInput" | "eventPayload" | "jsonSchema" | "stateOps" | "cadence" | "schedulePolicy" | "agentPair" | "decisionTable";
 };

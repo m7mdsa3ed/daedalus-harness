@@ -161,7 +161,7 @@ export function makeBackgroundJobTools(rt: ToolRuntime) {
           const output = readNewOutput(job).trimEnd();
           return `${output ? `${output}\n` : ""}[${job.id} had already ended: it ${outcome(job)}]`;
         }
-        killJob(job, true);
+        killJob(job, "model");
         await Promise.race([job.done, new Promise((resolve) => setTimeout(resolve, KILL_SETTLE_MS).unref())]);
         const output = readNewOutput(job).trimEnd();
         return `${output ? `${output}\n` : ""}[${job.id} stopped]`;
@@ -314,7 +314,7 @@ function runCommand(
           ? `started in the background as job ${job.id}.`
           : `still running after ${Math.round(limit.ms / 1000)}s, so it moved to the background as job ${job.id}.`;
       resolvePromise(
-        `${said ? `${said}\n` : ""}[${how} Its result arrives as a <task-notification> when it exits — do not poll or sleep for it; do other work, or end your turn if there is none. bash_output reads its new output, bash_kill stops it.]`,
+        `${said ? `${said}\n` : ""}[${how} ${rt.session.wakeOnNotice ? "Its result arrives as a <task-notification> when it exits, and you continue from there — do not poll or sleep for it; do other work, or end your turn if there is none." : "Its result arrives as a <task-notification> when it exits; if this turn has ended by then, you read it only when the next one starts — do not poll or sleep for it."} bash_output reads its new output, bash_kill stops it.]`,
       );
     };
 

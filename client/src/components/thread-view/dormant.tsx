@@ -19,8 +19,14 @@
    than a screen and a half from the viewport, and not one the reader is
    holding — focus in it, a selection through it, a menu or dialog it opened,
    media playing. A held row is left as it is and asked again on its next
-   crossing. Rows mount awake, so a replay or a re-fold never draws a blank
-   frame; the far ones fall asleep on the observer's first answer.
+   crossing. Rows mount awake, so a re-fold or a live arrival never draws a
+   blank frame; the far ones fall asleep on the observer's first answer. The
+   exception is the transcript's first fill (`asleepAtMount`): opening a thread
+   mounted every row of its history only to put most of them to sleep a frame
+   later — measured at 0.5-1s of one blocking task on a 700-row thread — so the
+   caller mounts the rows far from the tail asleep, at the 10rem the scroller
+   item already stands an unrendered row as, and the observer wakes any that
+   turn out to be near.
 
    Waking is synchronous (`flushSync`) wherever it can be: an observer's
    answer, a programmatic jump (`useTranscriptJump`, which wakes the landing
@@ -178,6 +184,13 @@ function held(el: HTMLElement): boolean {
   return Array.from(el.querySelectorAll<HTMLMediaElement>("audio,video")).some((media) => !media.paused)
 }
 
+/** The height a row that mounted asleep stands at until it is woken: the
+    `contain-intrinsic-size` (10rem) the scroller item gives a row it has never
+    rendered, so a sleeper and a skipped row hold the same room. */
+function unmeasuredHeight(): number {
+  return 10 * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16)
+}
+
 const FOCUSABLE =
   "a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex='-1'])"
 
@@ -195,23 +208,36 @@ const FOCUSABLE =
  * with Shift+Tab), or stays on the box when there is none — so Tab still walks
  * the whole transcript.
  */
-export function Dormant({ eligible, children }: { eligible: boolean; children: React.ReactNode }) {
+export function Dormant({
+  eligible,
+  asleepAtMount = false,
+  children,
+}: {
+  eligible: boolean
+  /** Mount asleep, before anything has measured the row. Read once, at mount. */
+  asleepAtMount?: boolean
+  children: React.ReactNode
+}) {
   const root = React.useContext(DormancyContext)
   const ref = React.useRef<HTMLDivElement>(null)
   /* `revived` is set the first time a sleeping row wakes and stays set: its
      contents' entrances are history, so the attribute below turns them off
      (index.css) and `RevivedContext` lets a disclosure restore its answer. */
-  const [state, setState] = React.useState<{ height: number | null; revived: boolean }>({
-    height: null,
+  const [state, setState] = React.useState<{ height: number | null; revived: boolean }>(() => ({
+    height: eligible && asleepAtMount ? unmeasuredHeight() : null,
     revived: false,
-  })
+  }))
   React.useEffect(() => {
     const el = ref.current
     const item = el?.parentElement
-    if (!eligible || !root || !el || !item) {
+    if (!eligible || !el || !item) {
       setState((s) => (s.height === null ? s : { height: null, revived: true }))
       return
     }
+    /* No observer yet (the transcript's viewport is still mounting): an awake
+       row stays awake, and one that mounted asleep waits for the observer's
+       first answer rather than waking the whole history it was spared. */
+    if (!root) return
     return root.observe(item, (near) => {
       if (near) {
         setState((s) => (s.height === null ? s : { height: null, revived: true }))
@@ -219,7 +245,10 @@ export function Dormant({ eligible, children }: { eligible: boolean; children: R
       }
       if (held(el)) return
       const height = item.getBoundingClientRect().height
-      if (height > 0) setState((s) => (s.height === height ? s : { height, revived: s.revived }))
+      /* Already asleep stays as it is: re-measuring a sleeper reads its own
+         placeholder back, and a row that mounted asleep would be re-rendered
+         for nothing on the observer's first answer. */
+      if (height > 0) setState((s) => (s.height !== null ? s : { height, revived: s.revived }))
     })
   }, [eligible, root])
   const asleep = state.height !== null

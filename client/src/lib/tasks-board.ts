@@ -26,10 +26,17 @@ export type TaskType = (typeof TASK_TYPES)[number]
 export const LINK_KINDS = ["blocks", "relates", "duplicates"] as const
 export type LinkKind = (typeof LINK_KINDS)[number]
 
+/** A checklist item's three states — the plan's (`server/src/plan-board.ts`).
+    `done` is always `status === "completed"` when `status` is present. */
+export type ChecklistStatus = "pending" | "in_progress" | "completed"
+
 export interface ChecklistItem {
   id: string
   text: string
   done: boolean
+  /** Absent on rows written before it existed, which read as their `done`
+      (`checklistStatusOf`). */
+  status?: ChecklistStatus
 }
 
 export interface Task {
@@ -93,7 +100,7 @@ export interface TaskInput {
   startAt?: number | null
   dueAt?: number | null
   archived?: boolean
-  checklist?: { id?: string; text: string; done: boolean }[]
+  checklist?: { id?: string; text: string; done?: boolean; status?: ChecklistStatus }[]
   custom?: Record<string, unknown>
   note?: string | null
   order?: number

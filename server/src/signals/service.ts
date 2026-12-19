@@ -26,8 +26,9 @@ import { invokeMcp } from "../mcp-check.js";
 import { getProject } from "../projects.js";
 import { addKnowledge } from "../knowledge.js";
 import { createTask } from "../tasks-board.js";
+import { addOrUpdateReport } from "../notifications.js";
 import { firstStatusId } from "../boards.js";
-import type { RecordsCapability } from "./capabilities.js";
+import type { AgentTurnCompleted, RecordsCapability } from "./capabilities.js";
 import { serverEvents } from "../server-events.js";
 import { mcpServersFor } from "../sessions.js";
 import { sideTarget } from "../side-models.js";
@@ -38,6 +39,7 @@ import { resolveValue } from "./expr.js";
 import { parseToolResult } from "./nodes/integration.js";
 import { PgStore, toSignalRecord } from "./pgStore.js";
 import { SignalRuntime, type RuntimeAdapters } from "./runtime.js";
+import { LiveRuns } from "./simLive.js";
 import { triggerTimezone } from "./timezones.js";
 import type { McpServerDef } from "../library.js";
 import type { SessionManager } from "../sessions.js";
@@ -118,6 +120,17 @@ const harnessRecords: RecordsCapability = {
     const statusId = input.statusId ?? (input.boardId ? await firstStatusId(input.boardId) : undefined);
     const task = await createTask({ title: input.title, description: input.description, boardId: input.boardId, statusId, labels: input.labels });
     return { id: task.id };
+  },
+  async writeReport(input, caller) {
+    const projectId = caller ? await projectOf(caller.signalId) : null;
+    const report = await addOrUpdateReport({
+      reportKey: input.key,
+      projectId,
+      title: input.title,
+      body: input.body ?? undefined,
+      data: input.data,
+    });
+    return { id: report.id, key: input.key };
   },
 };
 
@@ -248,6 +261,10 @@ export class SignalService {
   readonly threads: SignalThreads | null;
   private unlisten: Array<() => void> = [];
   private readonly harnessEvents: SignalHarnessEvents | null;
+  /** A walked simulation's effects run for real (simLive.ts), on these same adapters. */
+  readonly live: LiveRuns;
+  /** Agent turns a live job started, by the run id it gave them: their completion is the job's, never the runtime's. */
+  private readonly liveTurns = new Map<string, (done: AgentTurnCompleted) => void>();
 
   constructor(harness: SignalHarness | null, deps?: SignalServiceDeps) {
     this.threads = harness ? new SignalThreads(harness.sessions) : null;
@@ -260,7 +277,37 @@ export class SignalService {
       this.store,
     );
     this.runtime = new SignalRuntime(this.store, this.adapters);
-    this.threads?.attach((event) => this.runtime.emit(event, { kind: "system", origin: "threads" }).finally(() => this.kicked()));
+    this.threads?.attach((event) => {
+      const live = event.name === "turn.completed" && event.instanceId ? this.liveTurns.get(event.instanceId) : undefined;
+      if (live) {
+        this.liveTurns.delete(event.instanceId!);
+        live(event.payload as AgentTurnCompleted);
+        return Promise.resolve();
+      }
+      return this.runtime.emit(event, { kind: "system", origin: "threads" }).finally(() => this.kicked());
+    });
+    const liveTurns = this.liveTurns;
+    this.live = new LiveRuns({
+      callTool: this.adapters.callTool,
+      generate: this.adapters.generate,
+      classify: this.adapters.classify,
+      http: this.adapters.http,
+      ...(threads
+        ? {
+            async startTurn(input, caller, onCompleted) {
+              liveTurns.set(input.instanceId, onCompleted);
+              try {
+                const started = await threads.startTurn(input, caller);
+                if ("skipped" in started) liveTurns.delete(input.instanceId);
+                return started;
+              } catch (err) {
+                liveTurns.delete(input.instanceId);
+                throw err;
+              }
+            },
+          }
+        : {}),
+    });
     this.harnessEvents = harness ? new SignalHarnessEvents({ runtime: this.runtime, store: this.store, sessions: harness.sessions, onChange: () => this.kicked() }) : null;
   }
 

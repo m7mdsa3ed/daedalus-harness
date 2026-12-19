@@ -61,8 +61,31 @@ export function PaletteButton({
   )
 }
 
+/** The commit this build came from: the short hash, with the subject and the
+    day in its tooltip and its accessible name. Nothing where the build had no
+    git history. */
+export function BuildCommit({ className }: { className?: string }) {
+  const commit = __APP_COMMIT__
+  if (!commit) return null
+  const day = commit.date ? new Date(commit.date).toLocaleDateString() : ""
+  const detail = [commit.subject, day].filter(Boolean).join(" · ")
+  return (
+    <span
+      title={`${commit.hash}${detail ? ` — ${detail}` : ""}`}
+      aria-label={`Latest commit ${commit.hash}${detail ? `: ${detail}` : ""}`}
+      className={cn(
+        "min-w-0 shrink select-text truncate rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground",
+        className
+      )}
+    >
+      {commit.hash}
+    </span>
+  )
+}
+
 /** The brand row: the app header's own row (`--app-header-row-h`), a drag
-    region, the brand at the start and the palette at the end. */
+    region, the brand and the build's commit at the start and the palette at the
+    end. */
 export function BrandRow({
   onHome,
   onOpenPalette,
@@ -75,6 +98,7 @@ export function BrandRow({
   return (
     <div data-drag-region className="flex h-[var(--app-header-row-h)] items-center gap-2">
       <BrandMark onHome={onHome} />
+      <BuildCommit />
       {/* The palette, beside the brand. It is the app's own, not a route's and
           not a dock group's. */}
       <PaletteButton chord={paletteChord} onOpen={onOpenPalette} className="ml-auto" />

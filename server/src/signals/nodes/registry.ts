@@ -5,6 +5,7 @@ import { scheduleNodes } from "./schedule.js";
 import { cadenceNodes } from "./cadence.js";
 import { controlNodes } from "./control.js";
 import { agentNodes } from "./agent.js";
+import { decisionNodes } from "./decision.js";
 import { withGuide } from "./guide.js";
 import { NODE_OUTPUTS } from "./outputs.js";
 import type { NodeTypeSpec, PortDef } from "./types.js";
@@ -22,7 +23,7 @@ export function registerNodeType(spec: NodeTypeSpec): void {
   registry.set(spec.type, withGuide({ ...spec, ...(outputs ? { outputs } : {}) }));
 }
 
-for (const spec of [...flowNodes, ...timeNodes, ...integrationNodes, ...scheduleNodes, ...cadenceNodes, ...controlNodes, ...agentNodes]) registerNodeType(spec);
+for (const spec of [...flowNodes, ...decisionNodes, ...timeNodes, ...integrationNodes, ...scheduleNodes, ...cadenceNodes, ...controlNodes, ...agentNodes]) registerNodeType(spec);
 
 export function getNodeType(type: string): NodeTypeSpec | undefined {
   return registry.get(type);

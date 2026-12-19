@@ -19,7 +19,7 @@ import { rehypeHighlight } from "@/lib/highlight"
 import { HEADING_ID_PREFIX, rehypeHeadingIds } from "@/lib/heading-ids"
 import { fencedBlock } from "@/lib/pretty"
 import { PrettyButton, usePretty } from "@/components/ui/pretty-button"
-import { WRAP_WORDS, needsTail, rehypeStreamWords, type StreamEffect } from "@/lib/stream-words"
+import { WRAP_WORDS, createRunMemory, needsTail, readsPosition, rehypeStreamWords, type StreamEffect } from "@/lib/stream-words"
 import { CheckIcon, CopyIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -66,7 +66,21 @@ export const REHYPE = [rehypeHighlight, rehypeBlockDir] as never
    word — the opposite of what the pacing is for. */
 const REHYPE_STREAM = [rehypeHighlight, rehypeBlockDir, rehypeStreamWords] as never
 
-const rehypeFor = (stream: StreamEffect | undefined) => (needsTail(stream) ? REHYPE_STREAM : REHYPE)
+/* The plugins for this row's reveal. An arrival effect (fade, typewriter) is
+   drawn a commit at a time, which takes a memory of this answer's commits
+   (`lib/stream-words`, "Runs"), so it gets a list of its own per effect —
+   stable across renders, which the tail block's memo needs. */
+function useStreamRehype(stream: StreamEffect | undefined): never {
+  return React.useMemo(
+    () =>
+      !needsTail(stream)
+        ? REHYPE
+        : readsPosition(stream)
+          ? REHYPE_STREAM
+          : ([rehypeHighlight, rehypeBlockDir, [rehypeStreamWords, { runs: createRunMemory() }]] as never),
+    [stream]
+  )
+}
 const REMARK = [remarkGfm]
 
 /* The two elements markdown cannot style from CSS alone.
@@ -177,8 +191,8 @@ const MarkdownPre = ({
 
 /* Inline code that is an absolute path is a door to the file, like a `FileLink`
    elsewhere. Only a leading `/`: relative names in prose are too often not files.
-   `FileLink` itself refuses a path outside the project, and a `:line` suffix is
-   dropped because the preview opens the file, not a line. */
+   `FileLink` opens an outside path read-only where the server offers it, and a
+   `:line` suffix is dropped because the preview opens the file, not a line. */
 const ABS_PATH_RE = /^\/[\w@.+-]+(?:\/[\w@.+-]+)*$/
 const MarkdownCode = ({
   node: _node,
@@ -303,6 +317,7 @@ export const Prose = React.memo(function Prose({
      never streamed and keeps the one parse. */
   const streamed = React.useRef(false)
   if (stream !== undefined) streamed.current = true
+  const streamRehype = useStreamRehype(stream)
   const blocks = streamed.current && !mentions ? splitBlocks(text) : null
   /* A tail shorter than the sweep's ramp folds back into the block before it:
      the ramp is the last `TAIL_WORDS` words of the document, and cutting a new
@@ -326,13 +341,13 @@ export const Prose = React.memo(function Prose({
           <MarkdownBlock
             key={index}
             text={block}
-            rehype={index === blocks.length - 1 ? rehypeFor(stream) : REHYPE}
+            rehype={index === blocks.length - 1 ? streamRehype : REHYPE}
           />
         ))
       ) : (
         <Markdown
           remarkPlugins={mentions ? REMARK_MENTIONS : REMARK}
-          rehypePlugins={rehypeFor(stream)}
+          rehypePlugins={streamRehype}
           components={mentions ? MENTION_COMPONENTS : MARKDOWN_COMPONENTS}
         >
           {text}

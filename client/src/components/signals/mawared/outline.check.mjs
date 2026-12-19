@@ -8,7 +8,7 @@
    depth, where a branch, a jump and a stop are said. */
 import assert from "node:assert"
 
-import { buildOutline, outlineText, stopText } from "./outline.ts"
+import { buildOutline, groupOutline, outlineText, stopText } from "./outline.ts"
 
 const type = (t, ports, label) => [t, { type: t, category: "flow", label, description: "", fields: [], ports }]
 const info = new Map([
@@ -111,6 +111,40 @@ assert.match(both[7].text, /does: X, then Y$/)
 
 // -- No trigger and no type info: still every step --
 assert.deepStrictEqual(shape(buildOutline({ nodes: [n("a"), n("b")], edges: [e("a", "b")], triggers: [] }, new Map())), ["0 step 1:a", "0 step 2:b", "1 stop"])
+
+// -- Under sections: the flow's own numbers, each line with the step that owns it --
+const sectioned = {
+  nodes: [n("ask", "if", { section: "one" }), n("yes", "step", { section: "two" }), n("no", "step", { section: "one" }), n("done"), n("ghost", "step", { section: "gone" })],
+  edges: [e("ask", "yes", "true"), e("ask", "no", "false"), e("yes", "done"), e("no", "done")],
+  triggers: [{ id: "t", type: "manual" }],
+  interrupts: [{ id: "i", event: "x", action: "cancel" }],
+  sections: [{ id: "one", title: "One" }, { id: "two", title: "Two" }, { id: "empty", title: "Empty" }],
+}
+const flat = buildOutline(sectioned, info)
+const grouped = groupOutline(flat, sectioned)
+assert.deepStrictEqual(
+  grouped.map((g) => [g.id, g.kind, g.title]),
+  [["starts", "starts", "Starts"], ["section:one", "section", "One"], ["section:two", "section", "Two"], ["steps", "steps", "No section"], ["events", "events", "Events"]],
+  "starts, sections in their order (an empty one is left out), the steps in none, then the events"
+)
+const inGroup = (id) => shape(grouped.find((g) => g.id === id).lines)
+assert.deepStrictEqual(inGroup("starts"), ["0 trigger t"])
+assert.deepStrictEqual(inGroup("section:one"), ["0 step 1:ask", "1 branch yes", "1 branch no", "2 step 4:no", "2 jump on:3"], "the branches stay under the step that makes them, the jump under the step it follows, depths start at the group's own shallowest line")
+assert.deepStrictEqual(inGroup("section:two"), ["0 step 2:yes"], "numbers are the walk's, so a section can read 2 where another reads 1 and 4")
+assert.deepStrictEqual(inGroup("steps"), ["3 step 3:done", "4 stop", "0 step 5:ghost", "1 stop"], "a step in no section, or in one the signal does not list, is in none; depth is relative to the group's shallowest line (the unreached step), so a step reached through a branch keeps its indent")
+assert.deepStrictEqual(inGroup("events"), ["0 interrupt i"])
+assert.deepStrictEqual(
+  grouped.flatMap((g) => g.lines).filter((l) => l.kind === "step").map((l) => l.number).sort((a, b) => a - b),
+  [1, 2, 3, 4, 5],
+  "every step is in exactly one group"
+)
+assert.strictEqual(grouped.flatMap((g) => g.lines).length, flat.length, "no line is dropped or listed twice")
+assert.strictEqual(groupOutline(flat, { ...sectioned, sections: [] }), null, "no sections: the plain outline")
+assert.strictEqual(groupOutline(flat, { ...sectioned, sections: undefined }), null)
+// A jump right after a trigger continues the trigger's line.
+const entry = { nodes: [n("a", "step", { section: "one" }), n("b", "step", { section: "one" })], edges: [e("a", "b")], triggers: [{ id: "t1", type: "manual" }, { id: "t2", type: "webhook", entry: "b" }], sections: [{ id: "one", title: "One" }] }
+const entryGroups = groupOutline(buildOutline(entry, info), entry)
+assert.deepStrictEqual(shape(entryGroups[0].lines), ["0 trigger t1", "0 trigger t2", "1 jump on:2"], "a trigger whose entry is already listed says so under the triggers")
 
 // -- As text --
 assert.strictEqual(stopText([]), "the run ends here")

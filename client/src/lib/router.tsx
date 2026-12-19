@@ -61,6 +61,9 @@ export const graphPath = () => `/graph`
    section — the same call `/board` makes: it has runs, a schedule and asks
    waiting on you. */
 export const signalsRootPath = () => `/signals`
+/* One report: a durable dashboard row in the inbox (source `report`), addressed
+   by its key — the same handle a signal writes it under. */
+export const reportPath = (key: string) => `/reports/${encodeURIComponent(key)}`
 
 /** The thread the URL points at, if any — legacy /?session= deep links too.
     */

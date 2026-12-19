@@ -16,7 +16,8 @@ import { ArrowUpIcon, CheckIcon, CircleSlashIcon, CircleStopIcon, CornerUpLeftIc
 
 import { HelperRows, useHelperTranscript } from "@/components/helper-transcript"
 import { ScrollToEnd } from "@/components/thread-view/scroll-to-end"
-import { MessageScroller, MessageScrollerContent, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller"
+import { MessageScroller, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller"
+import { TranscriptContent } from "@/components/thread-view/transcript-content"
 import { useFollowStream } from "@/hooks/use-follow-stream"
 import { LayoutOptionsContext } from "@/lib/layout-options"
 import { Button } from "@/components/ui/button"
@@ -640,15 +641,9 @@ function IslandRows({
       <MessageScroller className={cn("relative min-h-0", tall ? "h-[min(68vh,720px)]" : "max-h-[min(42vh,420px)]")}>
         <MessageScrollerViewport ref={follow.viewportRef} className={tall ? undefined : "max-h-[min(42vh,420px)]"}>
           <LayoutOptionsContext.Provider value={options}>
-            <MessageScrollerContent
-              ref={follow.contentRef}
-              data-density={options.compactDensity ? "compact" : undefined}
-              data-wrap={options.codeWrap ? "on" : undefined}
-              data-motion={options.calmMotion ? "calm" : undefined}
-              className={cn("thread-transcript w-full gap-0.5 px-4 pt-1 pb-3", options.compactDensity && "gap-0")}
-            >
+            <TranscriptContent ref={follow.contentRef} width="full" reserve={false}>
               <HelperRows transcript={transcript} onRetry={onRetry} onDismissError={onDismissError} onPickSuggestion={onPick} />
-            </MessageScrollerContent>
+            </TranscriptContent>
           </LayoutOptionsContext.Provider>
         </MessageScrollerViewport>
         {tall && <ScrollToEnd pinned={follow.pinned} onClick={follow.follow} />}

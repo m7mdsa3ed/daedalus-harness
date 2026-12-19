@@ -152,6 +152,11 @@ export const FEATURES = [
       the host's `{t:"take"}`: a claim made while an agent is mid-turn on the
       project's browser waits for that turn instead of moving the agent. */
   "browserClaimDefer",
+  /** `/events?browserHost=1`: a desktop app says it can host a project's
+      browser, and while one is connected the `/cdp` relay opens the thread's
+      panel (`browser_activity` with `tabId: null`) and waits briefly for its
+      claim before launching the server's headless Chrome. */
+  "browserHostWait",
   /** Stored web-search backends: `GET/POST /api/search-providers`,
       `PUT/DELETE /api/search-providers/:id`, `…/:id/check` and
       `/api/search-providers/kinds`, plus `searchProviders` in a backup
@@ -192,6 +197,35 @@ export const FEATURES = [
       `POST …/simulations/:simId/run`. Templates list `scenarios` and `requires`.
       Without it the Simulate panel keeps its JSON overrides box. */
   "signalStepScripts",
+  /** A signal's definition carries `sections` and a step a `section`: named parts the
+      builder frames on the canvas, groups in the outline and focuses. A server without
+      it drops them on save, so the Sections editor and a step's Section pick are not
+      drawn; a definition that has them is still read. */
+  "signalSections",
+  /** A saved scenario may say what must come out of its run: `setup.expect` (strict, so an
+      unknown key is a 400) and `POST /api/signals/:id/simulations/:simId/run` answers
+      `checks: [{ label, ok, expected?, actual? }]` beside the run when it has one. A client
+      without it shows the run alone; a server without it drops `expect` on save. */
+  "signalScenarioChecks",
+  /** A simulation can be walked (signals/simulate.ts `drive`): `POST /api/signals/:id/simulate`
+      takes `drive: { answers, steps?, skipSteps? }` and `scenario: { input, setup, overrides }` and
+      answers `question` / `answered` / `answers` (and `checks` for a scenario run that ended);
+      `POST …/simulate/save-walk` saves a walk as a scenario and says whether it `reproduces`;
+      `POST/GET/DELETE …/simulate/live[/:jobId]` runs the effect a walk stopped at for real as a
+      job; `POST …/simulate/suggest` drafts the start input, the start event's payload or an answer.
+      Without it the Simulate panel runs whole scenarios only. */
+  "signalSimulationWalk",
+  /** A real run becomes a scenario: `POST /api/signals/runs/:runId/scenario { name, description?,
+      expect? }` pins its effect steps to what they gave, saves it to the signal's scenarios and
+      answers `{ simulation, notes, checks, reproduces }`. The `started` timeline entry carries the
+      start `event` for it. Without it the run page offers no "Save as scenario". */
+  "signalScenarioFromRun",
+  /** Simulation runs are kept: `POST /api/signals/:id/simulate` takes `save: { scenarioId?, scenarioName? }`
+      and answers `runId` beside the result; `GET /api/signals/:id/simulation-runs` lists them
+      newest first (no results), `.../:runId` answers one with its whole result and `DELETE`
+      removes it. The newest 30 per signal are kept. Without it the Runs panel has no
+      Simulations filter and a run is gone when the panel is. */
+  "signalSimulationRuns",
   /** The voice assistant (docs/plans/voice-assistant.md): the `assistant`
       helper on `/api/helpers/assistant/sessions`, its lane on
       `GET/PUT/DELETE /api/assistant-model`, and the approval door every
@@ -212,6 +246,32 @@ export const FEATURES = [
       the agent left running in the background, each with its newest output
       (`BackgroundShell`). Without it a client only knows `background`. */
   "backgroundShells",
+  /** A started thread's row carries `configChoices` — its own agent selectors
+      as the agent last confirmed them, the same map `sessions.config_choices`
+      persists and a revive replays. A menu with no live process to ask reads
+      them off the row rather than borrowing another thread's last pick from
+      the shared option store. Absent on an older server, which falls back to
+      the shared set as before. */
+  "sessionConfigChoices",
+  /** A file the transcript names **outside** the project opens in the Preview
+      panel: `GET /api/projects/:id/file-outside`, `/file-outside-stat` and
+      `/file-outside-raw`, which take an absolute (or `~/`) path and are
+      **read-only** — nothing outside the project is writable through the
+      project's routes. Without this name an outside path stays plain text,
+      because the open could only fail. */
+  "previewOutside",
+  /** A thread's plan on the task board (`plan-board.ts`): `GET/PUT
+      /api/sessions/:id/plan`, `…/plan/step` and `…/plan/notes`, the `plan`
+      built-in MCP server (`builtin:plan`: `plan_get`, `plan_set`, `plan_step`,
+      `plan_note`) and `ChecklistItem.status` (`in_progress`) on a task. Without
+      this name a task's checklist is two-state and a thread has no plan to draw. */
+  "planBoard",
+  /** A settable journal retention window: `GET/PUT
+      /api/settings/journal-retention` (days, -1 disables the sweep) and the
+      Settings › Retention section. Without this name the sweep still runs on
+      the deployment's `sessionJournalRetentionDays`, and no page offers to
+      change it. */
+  "journalRetention",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

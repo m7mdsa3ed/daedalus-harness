@@ -440,6 +440,12 @@ export function readableStep(node: WorkflowNode, info?: NodeTypeInfo): string | 
       const v = readableExpr(c.value) ?? readablePath(str(c.value))
       return v ? `Branches on ${v}${n ? ` (${n} case${n === 1 ? "" : "s"} + default)` : ""}` : null
     }
+    case "decision": {
+      const inputs = Array.isArray(c.inputs) ? c.inputs.filter((i): i is Record<string, unknown> => !!i && typeof i === "object") : []
+      const names = inputs.map((i) => (typeof i.label === "string" && i.label ? i.label : (readableExpr(i.value) ?? str(i.id)))).filter(Boolean)
+      const rows = Array.isArray(c.rules) ? c.rules.length : 0
+      return names.length ? `Decides on ${list(names)}${rows ? ` (${rows} row${rows === 1 ? "" : "s"}, first match wins)` : ""}` : null
+    }
     case "wait.event": {
       const ev = readableEvent(c.event)
       if (!ev) return null

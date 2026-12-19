@@ -43,7 +43,7 @@ const server = new McpServer(
   { name: HARNESS_SERVER_NAME, version: "1.0.0" },
   {
     instructions:
-      "Manage this harness itself. Call harness_help to find an operation — no arguments lists them all, `search` filters by name or description, and `tool` returns one operation's exact fields — then harness_run with the operation name and every field in `args` (path, query and body together). It covers projects, profiles, agents, the library (MCP servers, skills, commands, saved prompts), rules, signals, threads and the task board, on the same routes the app calls. From a repl script both are ordinary async functions, and an answer that is JSON arrives already parsed — so a batch is one script: several harness_run calls under Promise.all, each result read directly.",
+      "Manage this harness itself. Call harness_help to find an operation — no arguments lists them all, `search` filters by name or description, and `tool` returns one operation's exact fields — then harness_run with the operation name and every field in `args` (path, query and body together). It covers projects, profiles, agents, the library (MCP servers, skills, commands, saved prompts), rules, signals, threads and the task board (but not this thread's own plan and todos — those are the plan server's), on the same routes the app calls. From a repl script both are ordinary async functions, and an answer that is JSON arrives already parsed — so a batch is one script: several harness_run calls under Promise.all, each result read directly.",
   },
 );
 

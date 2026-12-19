@@ -15,14 +15,37 @@ export type NodeDef = {
   /** Node parameters. Strings starting with "=" are expressions, "{{ }}" are templates. */
   config: Record<string, unknown>;
   position?: Position;
-  /** What a thrown error does: fail the instance (default) or follow the "error" port. */
-  onError?: "fail" | "continue";
+  /**
+   * What a failure of the step does, after its retries: fail the instance
+   * (default), follow the "error" port (continue), or go on through the step's
+   * first non-error port as if it had completed (ignore; its output is
+   * { error, failed: true }). A failure is a throw or an error-kind port.
+   * continue and ignore raise the run-local "step.error" event to the run's
+   * own handlers (definition.on).
+   */
+  onError?: "fail" | "continue" | "ignore";
+  /** Values handed to the step.error handlers as event.info: templates / =expressions over the step's scope plus `error`. */
+  errorInfo?: unknown;
+  /**
+   * State writes applied when the step completes (next or end; not when it
+   * failed or parks), before the link is followed. Same ops as the set step;
+   * expressions also see `last` / `output` (this step's output) and `port`.
+   */
+  assign?: StateOp[];
   /** Retry a failing node before applying onError. */
   retry?: RetryPolicy;
   /** Fail the step when it runs longer than this (default SIGNAL_STEP_TIMEOUT_MS, 4 minutes). Waits do not count: a parked step has returned. */
   timeoutSeconds?: number;
+  /** Editor-only: id of the section (SignalDefinition.sections) the builder groups the step under. Ignored by the runtime. */
+  section?: string;
   notes?: string;
 };
+
+/** A named part of a signal: how the builder frames, groups and focuses steps. Editor-only; the runtime ignores it. */
+export type SectionDef = { id: string; title: string; description?: string; color?: string };
+
+/** One state write (the set step's ops, NodeDef.assign). The default op is "set"; "unset" removes the path. */
+export type StateOp = { path: string; op?: "set" | "inc" | "append" | "unset" | "merge" | "setIfEmpty"; value?: unknown };
 
 /**
  * Retries of a failing step. The delay grows by `backoff` each attempt (1 =
@@ -275,6 +298,8 @@ export type SignalDefinition = {
   onFailure?: NodeDef[];
   /** A run older than this many days fails (cleanup of runs stuck on a wait nobody answers). */
   maxAgeDays?: number;
+  /** Editor-only: the sections steps belong to (NodeDef.section), in the order the canvas bands them. Ignored by the runtime. */
+  sections?: SectionDef[];
   /** Editor-only: which way the builder lays the graph out. Ignored by the runtime. */
   layout?: { direction: "right" | "down" };
 };
@@ -365,6 +390,11 @@ export type InstanceContext = {
   response?: unknown;
   /** Output the instance ended with. */
   result?: unknown;
+  /**
+   * The named outcome an End step finished the run with (end.outcome). A
+   * parent's subflow step routes on it when it lists the child's outcomes.
+   */
+  outcome?: string | null;
   /**
    * What the run was resumed with when it was taken (persisted with status
    * "running"), so a run whose process died mid-step is replayed from there.

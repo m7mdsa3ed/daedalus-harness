@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
+import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip"
 import { cn } from "cn"
 import { SURFACE_MOTION } from "@/lib/surface-motion"
 
@@ -93,16 +93,23 @@ export function TitleTooltips() {
   }, [])
 
   return (
-    /* Composed from the primitive rather than `ui/popover` because this tip has
+    /* Composed from the primitive rather than `ui/tooltip` because this tip has
        no trigger: it is anchored to whatever element the pointer found, which
-       is the positioner's `anchor` prop. The registry's `PopoverContent` takes
+       is the positioner's `anchor` prop. The registry's `TooltipContent` takes
        it from the trigger's context and does not forward it, and this file must
-       not depend on the registry file's shape anyway. */
-    <PopoverPrimitive.Root open={!!tip} modal={false}>
+       not depend on the registry file's shape anyway.
+
+       A Tooltip, never a Popover: a Popover's popup runs a focus manager that
+       moves focus into the tip on open, back on close, and re-focuses it on
+       every frame focus leaves it (`restoreFocus: "popup"`, not optional). A
+       tip over a control with a popover of its own made the two trade focus
+       once a frame — each `focus()` a forced style and layout of the whole
+       transcript — which is what dropped frames from every morph under it. */
+    <TooltipPrimitive.Root open={!!tip}>
       {tip && (
-        <PopoverPrimitive.Portal>
-          <PopoverPrimitive.Positioner anchor={tip.el} side="bottom" sideOffset={6} className="isolate z-50">
-            <PopoverPrimitive.Popup
+        <TooltipPrimitive.Portal>
+          <TooltipPrimitive.Positioner anchor={tip.el} side="bottom" sideOffset={6} className="isolate z-50">
+            <TooltipPrimitive.Popup
               data-slot="panel-content"
               className={cn(
                 "pointer-events-none z-50 flex w-fit max-w-[min(24rem,calc(var(--float-w)-1.5rem))] flex-col gap-0 rounded-2xl bg-popover px-3 py-1.5 text-xs whitespace-pre-line text-popover-foreground shadow-2xl ring-1 ring-foreground/5 outline-hidden",
@@ -111,10 +118,10 @@ export function TitleTooltips() {
               )}
             >
               {tip.text}
-            </PopoverPrimitive.Popup>
-          </PopoverPrimitive.Positioner>
-        </PopoverPrimitive.Portal>
+            </TooltipPrimitive.Popup>
+          </TooltipPrimitive.Positioner>
+        </TooltipPrimitive.Portal>
       )}
-    </PopoverPrimitive.Root>
+    </TooltipPrimitive.Root>
   )
 }

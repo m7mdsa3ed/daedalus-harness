@@ -38,7 +38,7 @@ import type {
 import { optionFor, stanceFor, type AutonomyPolicy } from "./autonomy.js";
 import type { Peer } from "./sessions.js";
 import { WEB_SEARCH_SERVER_NAME } from "./websearch.js";
-import { AGENTS_SERVER_NAME } from "./workflows/types.js";
+import { AGENTS_SERVER_NAME, PLAN_SERVER_NAME } from "./workflows/types.js";
 import type { BuiltinToolOverrides } from "./db/schema.js";
 import type { AcpConnection, ConnectionRoute } from "./acp-connection.js";
 import type { OrphanPrompt, SavedSession, WireLedger } from "./adopt-state.js";
@@ -553,16 +553,22 @@ export const RETRY_NOTIFICATION = "_daedalus/session/retry";
    `session_config.canRetryNow`. */
 const RETRY_NOW_METHOD = "_daedalus/session/retry_now";
 const RETRY_NOW_CAPABILITY = "daedalus/retry-now";
+/* A person stopping one of the agent's backgrounded shell commands
+   (`agent/src/background.ts`). Advertised beside the pause capability and
+   offered through `session_config.canKillShell`; a runtime without it draws no
+   cancel on a job row, because ACP itself has no per-job control. */
+const KILL_SHELL_METHOD = "_daedalus/session/kill_shell";
+const KILL_SHELL_CAPABILITY = "daedalus/kill-shell";
 /* A shell command the agent moved to the background when it outlived its wait
    (`agent/src/background.ts`). Absolute: `running` — how many are still going,
    which is background work on this thread — and `jobs`, those same jobs with
-   their newest output, said again as they print (`BackgroundShell`). A job's
-   *end* does not come through here. It is a journaled `user_message_chunk`
-   saying so: the client draws a card, and the model reads it next turn. The
-   harness used to be handed the notice here and re-prompt the thread with it,
-   and ACP giving an agent no way to open a turn of its own was the only thing
-   making that look necessary — the cost was a turn, billed to the person,
-   that nobody asked for. */
+   their newest output, said again as they print (`BackgroundShell`). A job
+   that ended with no turn open may ride here as `notice`, a
+   `<task-notification>` the harness prompts the thread with
+   (`BridgeHost.onBackgroundNotice`): ACP gives an agent no way to open a turn
+   of its own, and the model was told to end its turn and wait for this. The
+   agent sends none when its `DAEDALUS_AGENT_BACKGROUND_WAKE` is off; the
+   notice is then a journaled `user_message_chunk` read next turn. */
 export const BACKGROUND_SHELL_NOTIFICATION = "_daedalus/session/background_shell";
 
 /* The harness's own compaction trigger, spelled the same in
@@ -596,6 +602,8 @@ export interface BackgroundShellParams {
   /** Absent from an agent that predates the list: that says nothing about
       which jobs run, never that none do. */
   jobs?: unknown;
+  /** A `<task-notification>` to prompt the thread with. */
+  notice?: unknown;
 }
 
 export const parseBackgroundShellParams = (params: unknown): BackgroundShellParams =>
@@ -890,6 +898,9 @@ export interface BridgeHost {
   onElicitationRequest(): void;
   /** Apply an agent-authored session title to the thread row. */
   onSessionTitle(title: string): void;
+  /** Prompt the thread with words nobody typed: a background shell job's
+      `<task-notification>`, through the door a finished run's notice takes. */
+  onBackgroundNotice(text: string): void;
   /** How this session answers a permission or an elicitation for the user, or
       null for the ordinary park-and-wait (`autonomy.ts`).
 
@@ -1014,6 +1025,9 @@ export interface BridgeOptions {
       tools — its orchestration tool and its subagent launcher — for the same
       reason and with the same allow rule. */
   workflowViaMcp?: boolean;
+  /** The harness's `plan` server is this thread's todo list — the runtime's own
+      is switched off beside it, or the plan lives in two places. */
+  planViaMcp?: boolean;
   /** The thread's persona, for an agent whose `personaVia` is one of the
       bridge's doors (`BridgePersonaVia`) — see `personaRequestFields`.
       Undefined for an `"env"` agent and for a thread with no persona; an
@@ -1483,6 +1497,12 @@ export class AcpBridge implements ConnectionRoute {
     if (opts.workflowViaMcp && handOff.length) {
       disallowedTools.push(...handOff);
       allowedTools.push(`mcp__${AGENTS_SERVER_NAME}`);
+    }
+    /* The `plan` server is the thread's plan, so the runtime's own todo list is
+       closed — a second one is a plan nobody on the board can see. */
+    if (opts.planViaMcp && builtin?.plan?.length) {
+      disallowedTools.push(...builtin.plan);
+      allowedTools.push(`mcp__${PLAN_SERVER_NAME}`);
     }
     if (disallowedTools.length > 0) Object.assign(options, { disallowedTools, allowedTools });
 
@@ -2025,6 +2045,10 @@ export class AcpBridge implements ConnectionRoute {
       }
     } else if (own && update.sessionUpdate === "config_option_update") {
       this.configOptions = update.configOptions;
+      /* An option the agent moved on its own (not through `set_config_option`)
+         has to reach the row too, or a later revive and every cold menu would
+         put it back to what the row last heard. */
+      this.host.onSpawnStateChange({ configChoices: this.choices() });
       this.conn.sessionChanged();
       /* The twin is the same knob as the mode, said on the other channel: when
          it moves, the mode moves with it, so a revive restores where the
@@ -2943,6 +2967,26 @@ export class AcpBridge implements ConnectionRoute {
     return { woken: reply?.woken ?? false };
   }
 
+  /** Whether the runtime takes a per-job stop for its background shell
+      commands (`_meta["daedalus/kill-shell"]`). Absent on anything older, so
+      no cancel is drawn on a job row there. */
+  get canKillShell(): boolean {
+    const meta = this.agentCapabilities._meta as Record<string, unknown> | null | undefined;
+    return Boolean(meta?.[KILL_SHELL_CAPABILITY]);
+  }
+
+  /** Ask the runtime to stop one background shell job. Answers whether the
+      job was running; an id that already ended is `false`, never an error. */
+  async killShell(jobId: string): Promise<{ stopped: boolean }> {
+    if (!this.canKillShell) throw new Error("this agent does not take a stop for its background commands");
+    const sessionId = this.requireSession();
+    const reply = await this.connection.agent.request<{ stopped?: boolean }>(KILL_SHELL_METHOD, {
+      sessionId,
+      jobId,
+    });
+    return { stopped: reply?.stopped ?? false };
+  }
+
   async compact(): Promise<CompactReply> {
     if (!this.canCompact) throw new Error("this agent decides for itself when to compact");
     const sessionId = this.requireSession();
@@ -3118,9 +3162,10 @@ export class AcpBridge implements ConnectionRoute {
   private goalStopped = false;
 
   /** The agent's word on its backgrounded shell commands: how many still run,
-      and which. Live-only, like the rest of `background`, and absolute — a
-      job's end is the agent's journaled notice, not this. The list goes out
-      before the count, so a line that turns busy already knows what with. */
+      and which. Live-only, like the rest of `background`, and absolute. The
+      list goes out before the count, so a line that turns busy already knows
+      what with; a `notice` (a job that ended between turns) goes out last,
+      once the count no longer holds it. */
   onAgentBackgroundShell(params: BackgroundShellParams): void {
     const shells = readBackgroundShells(params.jobs);
     if (shells) this.setShells(shells);
@@ -3128,6 +3173,7 @@ export class AcpBridge implements ConnectionRoute {
       this.shellJobs = Math.max(0, Math.floor(params.running));
       this.sayBackground();
     }
+    if (typeof params.notice === "string" && params.notice.trim()) this.host.onBackgroundNotice(params.notice);
   }
 
   /** The background shell jobs as the agent last listed them (`caught_up.shells`). */
@@ -3545,6 +3591,7 @@ export class AcpBridge implements ConnectionRoute {
         ...(this.goalActionsOffered.length > 0 ? { goalActions: [...this.goalActionsOffered] } : {}),
         ...(this.canCompact ? { canCompact: true } : {}),
         ...(this.canRetryNow ? { canRetryNow: true } : {}),
+        ...(this.canKillShell ? { canKillShell: true } : {}),
         ...(this.canFork ? { canRewind: true } : {}),
         ...(this.callsVia ? { callsVia: this.callsVia } : {}),
       },

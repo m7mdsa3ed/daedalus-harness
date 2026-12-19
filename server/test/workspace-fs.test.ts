@@ -91,6 +91,42 @@ await test("absolute paths are refused, not re-rooted", async () => {
   assert.equal(await status(() => fs.resolveInProject(root, "C:\\Windows")), 400);
 });
 
+// ── Outside the project, read-only ───────────────────────────────────────────
+await test("an absolute path outside the project is readable by name", async () => {
+  const abs = join(outside, "secret.txt");
+  const file = await fs.readOutsideFile(abs);
+  assert.equal(file.content, "not yours");
+  assert.equal(file.path, abs, "the answer names the absolute path it read");
+  assert.equal(file.binary, false);
+
+  const listed = await fs.statOutsideFile(abs);
+  assert.equal(listed.type, "file");
+  assert.equal(listed.path, abs);
+  const bytes = await fs.readOutsideBytes(abs);
+  assert.equal(bytes.path, abs);
+  assert.equal(Buffer.from(bytes.bytes).toString("utf8"), "not yours");
+});
+
+await test("an outside read requires an absolute path and is never a write", async () => {
+  assert.equal(await status(() => fs.readOutsideFile("secret.txt")), 400);
+  assert.equal(await status(() => fs.readOutsideFile("")), 400);
+  assert.equal(await status(() => fs.readOutsideFile(undefined)), 400);
+  assert.equal(await status(() => fs.readOutsideFile(join(outside, "missing.txt"))), 404);
+  // No write door exists outside the project at all: the contained writers
+  // still refuse an absolute path.
+  assert.equal(await status(() => fs.writeFile(project.id, join(outside, "secret.txt"), "x")), 400);
+});
+
+await test("an outside read resolves ~ against the home directory", async () => {
+  const { homedir } = await import("node:os");
+  const stat = await fs.statOutsideFile("~/");
+  assert.equal(stat.type, "dir");
+  assert.equal(stat.path, homedir());
+  // A directory is not a file to read, whichever door asked.
+  assert.equal(await status(() => fs.readOutsideFile("~/")), 400);
+});
+
+
 await test("a symlink out of the project is not readable", async () => {
   assert.equal(await status(() => fs.resolveInProject(root, "escape")), 403);
   assert.equal(await status(() => fs.resolveInProject(root, "escape/secret.txt")), 403);

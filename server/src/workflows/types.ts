@@ -416,3 +416,6 @@ export interface GatesApi {
 export const AGENTS_SERVER_NAME = "agents";
 /** The `harness` MCP server: the agent managing this harness. */
 export const HARNESS_SERVER_NAME = "harness";
+
+/** The `plan` MCP server (`plan-mcp.ts`): a thread's plan and todos, kept on the task board. */
+export const PLAN_SERVER_NAME = "plan";

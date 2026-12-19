@@ -24,8 +24,9 @@ import { reportError } from "@/lib/errors"
 import { currentChoiceLabel, partitionSessionOptions } from "@/lib/session-options"
 import { chatModels, profileSupports, servesChat, type SessionMeta } from "@/lib/settings"
 import { useAgents, useProfiles } from "@/lib/queries/catalog"
+import { useServer } from "@/lib/server-context"
 import { useModelRoles } from "@/lib/queries/model-roles"
-import { configView, stagedPicks, useSessionMeta, useStoreSelect, type ThreadState } from "@/lib/store"
+import { configView, stagedPicks, useSessionMeta, useStoreSelect, type ComposerThread } from "@/lib/store"
 
 /** Sentinel for "whatever the profile says", which is not itself a model id. */
 const DEFAULT_CHOICE = "__default__"
@@ -72,7 +73,7 @@ export function SessionConfigPopover({
 }: {
   sessionId: string
   actions: Actions
-  thread: ThreadState
+  thread: ComposerThread
   /** Open state owned by `ConfigPopover`, so it survives the draft's swap. */
   shell?: PopoverShell
   /** Something other than the composer chip to open this menu with. One menu,
@@ -135,10 +136,14 @@ export function SessionConfigPopover({
      no use for a spawn, and neither has one still borrowing a sibling's set. */
   const unanswered =
     !!meta && thread.configOptions.length === 0 && remembered.base.length === 0
+  /* This thread's own server — the provider above points there — so a thread on
+     another install asks *that* install, and its answer is cached under the key
+     its sibling-profile fallbacks and its own menus read. */
+  const server = useServer()
   React.useEffect(() => {
     if (!unanswered || !meta) return
-    void actions.learnAgentOptions(meta.profileId, agentId, meta.projectId)
-  }, [actions, unanswered, meta?.profileId, agentId, meta?.projectId])
+    void actions.learnAgentOptions(meta.profileId, agentId, meta.projectId, false, server)
+  }, [actions, unanswered, meta?.profileId, agentId, meta?.projectId, server])
   const newProfile = useNewProfile()
   const addModel = useAddModel()
   /* The role vocabulary the helper-model rows pick from (docs/model-roles.md). */
@@ -164,10 +169,18 @@ export function SessionConfigPopover({
      length of a spawn, a load or a restart, then snap back. Reading the row
      makes it state the same thing the draft did, and stick while the process
      is replaced. */
+  /* What this thread has picked, as the row records it (or the draft holds it),
+     under what is staged for the next turn. A live session is the authority on
+     its own settings, but a thread with no process to ask — reloaded, archived,
+     closed, or on another device/server — reads its own row: the picks are not
+     a shared cache to inherit, they are this thread's. Without this a cold
+     menu showed whatever another thread on the same (profile, agent) pair was
+     last set to. */
+  const choices = { ...(meta.configChoices ?? {}), ...(thread.stagedConfig?.options ?? {}) }
   const options = partitionSessionOptions(
     live
       ? picks.configOptions
-      : shownOptions(remembered, meta.configChoices, meta.model, meta.effort),
+      : shownOptions(remembered, choices, meta.model, meta.effort),
     modeIds
   )
   const modes = picks.modes && picks.modes.availableModes.length > 1 ? picks.modes : null
@@ -533,7 +546,7 @@ export function ConfigPopover({
   meta: SessionMeta
   sessionId: string
   actions: Actions
-  thread: ThreadState
+  thread: ComposerThread
   /** Answer `changeModel` — only the composer in front of you may. */
   keys?: boolean
   /** Draw the trigger as the agent's marks only (the mini composer). */

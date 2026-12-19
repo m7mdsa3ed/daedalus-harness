@@ -252,7 +252,13 @@ export function useUpdateTask() {
             ...fields,
             archived: fields.archived ?? t.archived,
             // New items have no id until the server answers; a temporary one keeps React keys stable.
-            checklist: checklist ? checklist.map((c, i) => ({ ...c, id: c.id ?? `pending-${i}` })) : t.checklist,
+            checklist: checklist
+              ? checklist.map((c, i) => {
+                  // The server's rule, drawn before it answers: `status` wins, and `done` follows it.
+                  const status = c.status ?? (c.done ? "completed" : "pending")
+                  return { ...c, id: c.id ?? `pending-${i}`, done: status === "completed", status }
+                })
+              : t.checklist,
             custom: custom ? { ...t.custom, ...custom } : t.custom,
             completedAt: fields.statusId ? completion(t, fields.statusId, doneIds, now) : t.completedAt,
             updatedAt: now,

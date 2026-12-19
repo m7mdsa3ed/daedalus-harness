@@ -1,9 +1,9 @@
 import * as React from "react"
-import { NodeToolbar, Position } from "@xyflow/react"
 import {
   ArrowRightIcon,
   CheckIcon,
   ChevronLeftIcon,
+  ChevronRightIcon,
   ChevronsRightIcon,
   ClockIcon,
   CircleDotIcon,
@@ -28,10 +28,11 @@ import type { SimulationStep, WorkflowDefinition } from "./workflows-api"
 import { cn } from "@/lib/utils"
 
 /*
- * The review card for the step being confirmed, pinned beside that step on the
- * canvas. It says what happened in plain words first (outcome, why, what
- * changed, where it goes next), keeps raw data folded, and offers one-key
- * verdicts. Steps from a subflow have no node here; they show as a banner.
+ * The review of the step being confirmed, drawn in the Simulate panel while the
+ * canvas zooms to that step (BuilderPage). It says what happened in plain words
+ * first (outcome, why, what changed, where it goes next), keeps raw data folded,
+ * and offers one-key verdicts that stay in reach at the foot of the section.
+ * Steps from a subflow have no node on the canvas; they show as a banner.
  */
 
 function short(v: unknown): string {
@@ -43,7 +44,24 @@ function short(v: unknown): string {
 /** Inline shortcut hint inside the card's small text buttons. */
 const hintKbd = "wf-mono h-4 min-w-4 bg-[var(--wf-panel-2)] px-1 text-[10px] text-[var(--wf-ink-3)]"
 /** The card's small footer actions. */
-const footButton = cn(quietButtonClass, "h-auto gap-0.5 rounded px-1 py-0.5 text-[11px] disabled:opacity-40")
+const footButton = cn(quietButtonClass, "h-auto gap-1 rounded px-1.5 py-1 text-[11px] disabled:opacity-40")
+
+/** A raw value under a labelled fold: a bordered row with a turning chevron, so it reads as something to open. */
+function Fold({ label, value }: { label: string; value: unknown }) {
+  return (
+    <Collapsible className="rounded-md border border-[var(--wf-line)]">
+      <CollapsibleTrigger asChild>
+        <Button type="button" variant="ghost" size="xs" className="group h-7 w-full justify-start gap-1.5 rounded-md px-2 text-xs font-normal text-[var(--wf-ink-2)] hover:bg-[var(--wf-panel-2)] hover:text-[var(--wf-ink)] dark:hover:bg-[var(--wf-panel-2)]">
+          <ChevronRightIcon aria-hidden className="size-3.5 text-[var(--wf-ink-3)] transition-transform group-data-[panel-open]:rotate-90" />
+          {label}
+        </Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <CodeBlock value={value} className="mx-2 mb-2 max-h-48" />
+      </CollapsibleContent>
+    </Collapsible>
+  )
+}
 
 function StepBody({ review, step, definition, nameOf }: { review: SimulationReview; step: SimulationStep; definition: WorkflowDefinition; nameOf: (id: string) => string }) {
   const changes = React.useMemo(() => stateChanges(review.steps, step.index), [review.steps, step.index])
@@ -52,7 +70,7 @@ function StepBody({ review, step, definition, nameOf }: { review: SimulationRevi
   const tone = step.kind === "error" ? "bad" : step.kind === "wait" ? "warn" : step.kind === "end" ? "ok" : "flow"
 
   return (
-    <div className="grid gap-2.5">
+    <div className="grid gap-3">
       {jump ? (
         <p className="-mb-1 flex items-center gap-1.5 text-[11px] text-[var(--wf-ink-3)]">
           <ClockIcon className="size-3" /> {jump}
@@ -113,7 +131,7 @@ function StepBody({ review, step, definition, nameOf }: { review: SimulationRevi
 
       {changes.length > 0 ? (
         <div className="grid gap-1">
-          <p className="text-[11px] font-medium text-[var(--wf-ink-3)]">State changed</p>
+          <p className="text-xs font-medium text-[var(--wf-ink-2)]">State changed</p>
           <ul className="grid gap-0.5 rounded-md bg-[var(--wf-panel-2)] p-1.5">
             {changes.slice(0, 8).map((c) => (
               <li key={c.key} className="wf-mono grid grid-cols-[auto_1fr] items-baseline gap-x-2 text-[11px]">
@@ -132,31 +150,9 @@ function StepBody({ review, step, definition, nameOf }: { review: SimulationRevi
 
       {step.scripted ? <p className="text-[11px] text-[var(--wf-accent)]">Answered or set by the scenario, not dummy data.</p> : null}
 
-      {/* What the step was handed and what it gave back, side by side under two folds. */}
-      {step.input !== undefined && step.input !== null ? (
-        <Collapsible>
-          <CollapsibleTrigger asChild>
-            <Button type="button" variant="ghost" size="xs" className="h-auto p-0 text-[11px] font-normal text-[var(--wf-ink-3)] hover:bg-transparent hover:text-[var(--wf-ink)] dark:hover:bg-transparent">
-              Input
-            </Button>
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <CodeBlock value={step.input} className="mt-1 max-h-48" />
-          </CollapsibleContent>
-        </Collapsible>
-      ) : null}
-      {step.output !== undefined && step.output !== null ? (
-        <Collapsible>
-          <CollapsibleTrigger asChild>
-            <Button type="button" variant="ghost" size="xs" className="h-auto p-0 text-[11px] font-normal text-[var(--wf-ink-3)] hover:bg-transparent hover:text-[var(--wf-ink)] dark:hover:bg-transparent">
-              Output
-            </Button>
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <CodeBlock value={step.output} className="mt-1 max-h-48" />
-          </CollapsibleContent>
-        </Collapsible>
-      ) : null}
+      {/* What the step was handed and what it gave back, each under its own fold. */}
+      {step.input !== undefined && step.input !== null ? <Fold label="Input" value={step.input} /> : null}
+      {step.output !== undefined && step.output !== null ? <Fold label="Output" value={step.output} /> : null}
     </div>
   )
 }
@@ -205,7 +201,8 @@ function Verdicts({ review }: { review: SimulationReview }) {
   }, [cursor, review, wrong])
 
   return (
-    <div className="grid gap-2">
+    // Sticks to the bottom of the panel's scroll while the step above is long.
+    <div className="sticky bottom-0 z-10 -mx-4 -mb-4 grid gap-2 border-t border-[var(--wf-line)] bg-[var(--wf-panel)] px-4 pt-3 pb-3">
       {noting ? (
         <Input
           ref={inputRef}
@@ -225,20 +222,20 @@ function Verdicts({ review }: { review: SimulationReview }) {
         />
       ) : null}
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-1.5">
-        <Button type="button" size="sm" className="justify-between" onClick={() => review.decide("ok")}>
+        <Button type="button" className="h-9 justify-between" aria-keyshortcuts="Enter Y" onClick={() => review.decide("ok")}>
           <span className="inline-flex items-center gap-1.5">
             <CheckIcon className="size-3.5" /> Looks right
           </span>
           <Kbd className="h-4 bg-transparent text-[10px] text-current opacity-60">↵</Kbd>
         </Button>
-        <Button type="button" variant="outline" size="sm" className={cn("justify-between", noting && "border-[var(--wf-bad)] text-[var(--wf-bad)] dark:border-[var(--wf-bad)]")} onClick={wrong}>
+        <Button type="button" variant="outline" aria-keyshortcuts="N X" className={cn("h-9 justify-between", noting && "border-[var(--wf-bad)] text-[var(--wf-bad)] dark:border-[var(--wf-bad)]")} onClick={wrong}>
           <span className="inline-flex items-center gap-1.5">
             <XIcon className="size-3.5" /> {noting ? "Save" : "Wrong"}
           </span>
           <Kbd className="h-4 bg-transparent text-[10px] text-current opacity-60">N</Kbd>
         </Button>
       </div>
-      <div className="flex items-center gap-1 text-[11px] text-[var(--wf-ink-3)]">
+      <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[11px] text-[var(--wf-ink-3)]">
         <Button type="button" variant="ghost" size="xs" className={footButton} onClick={review.back} disabled={cursor === 0}>
           <ChevronLeftIcon className="size-3" /> Back <Kbd className={hintKbd}>←</Kbd>
         </Button>
@@ -266,59 +263,45 @@ function Verdicts({ review }: { review: SimulationReview }) {
 function Header({ review, step, onClose }: { review: SimulationReview; step: SimulationStep; onClose: () => void }) {
   const pct = (review.cursor / Math.max(1, review.steps.length)) * 100
   return (
-    <div className="grid gap-1.5">
-      <div className="flex items-center gap-2">
+    <div className="grid gap-2">
+      <div className="flex min-h-6 items-center gap-2">
+        <h3 className="text-[13px] leading-5 font-semibold tracking-tight text-[var(--wf-ink)]">Confirm step</h3>
         <Badge variant="secondary" className="wf-mono rounded bg-[var(--wf-panel-2)] px-1.5 py-0 text-[10.5px] font-normal text-[var(--wf-ink-2)] tabular-nums">
           {review.cursor + 1}/{review.steps.length}
         </Badge>
-        <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--wf-ink-3)]">{fmtStepTime(step.at)}</span>
-        <Button type="button" variant="ghost" size="icon-xs" aria-label="Stop reviewing" onClick={onClose} className={cn(quietButtonClass, "size-5 rounded")}>
+        <Button type="button" variant="ghost" size="icon-xs" aria-label="Stop reviewing" onClick={onClose} className={cn(quietButtonClass, "ml-auto size-6 rounded")}>
           <XIcon className="size-3.5" />
         </Button>
       </div>
-      <Progress value={pct} aria-label="Review progress" className="h-0.5 bg-[var(--wf-panel-2)] [&>[data-slot=progress-indicator]]:bg-[var(--wf-accent)] [&>[data-slot=progress-indicator]]:duration-200" />
+      <Progress value={pct} aria-label="Review progress" className="h-1 rounded-full bg-[var(--wf-panel-2)] [&>[data-slot=progress-indicator]]:rounded-full [&>[data-slot=progress-indicator]]:bg-[var(--wf-accent)] [&>[data-slot=progress-indicator]]:duration-200" />
+      <div className="grid gap-0.5">
+        <p className="min-w-0 text-sm leading-5 font-medium break-words text-[var(--wf-ink)]">{step.nodeName ?? step.nodeId}</p>
+        <p className="text-[11px] text-[var(--wf-ink-3)]">{fmtStepTime(step.at)}</p>
+      </div>
     </div>
   )
 }
 
-/** The floating card next to the step under review. */
-export function StepReviewCard({
-  review,
-  definition,
-  vertical,
-  onClose,
-}: {
-  review: SimulationReview
-  definition: WorkflowDefinition
-  vertical: boolean
-  onClose: () => void
-}) {
+/** The review of the step under confirmation, a section of the Simulate panel. */
+export function StepReview({ review, definition, onClose }: { review: SimulationReview; definition: WorkflowDefinition; onClose: () => void }) {
   const step = review.current
   const nameOf = React.useCallback((id: string) => definition.nodes.find((n) => n.id === id)?.name ?? id, [definition.nodes])
   if (!step) return null
   const inThisFlow = step.workflow === "simulated" && definition.nodes.some((n) => n.id === step.nodeId)
 
-  const card = (
-    <div className="wf-scope wf-step-card nodrag nopan nowheel w-[300px]" onPointerDown={(e) => e.stopPropagation()}>
+  return (
+    <section aria-label="Step under review" className="wf-section grid min-w-0 gap-3 p-4">
       <Header review={review} step={step} onClose={onClose} />
-      {/* Only the details scroll; the verdict buttons stay in reach. */}
-      <div className="wf-step-card-body">
+      {/* Read out as the review moves from step to step. */}
+      <div aria-live="polite" className="grid min-w-0 gap-3">
         {!inThisFlow ? (
-          <p className="mb-2 text-xs text-[var(--wf-ink-2)]">
-            In <b className="font-medium">{step.workflow}</b>: <b className="font-medium">{step.nodeName ?? step.nodeId}</b>
+          <p className="rounded-md bg-[var(--wf-panel-2)] px-2 py-1.5 text-xs text-[var(--wf-ink-2)]">
+            In subflow <b className="font-medium text-[var(--wf-ink)]">{step.workflow}</b>, so it has no step on this canvas.
           </p>
         ) : null}
         <StepBody review={review} step={step} definition={definition} nameOf={nameOf} />
       </div>
       <Verdicts review={review} />
-    </div>
-  )
-
-  // A subflow's step has no node on this canvas: float the card over the canvas instead.
-  if (!inThisFlow) return <div className="pointer-events-auto absolute top-16 left-1/2 z-10 -translate-x-1/2">{card}</div>
-  return (
-    <NodeToolbar nodeId={step.nodeId} isVisible position={vertical ? Position.Right : Position.Bottom} offset={14} align={vertical ? "start" : "start"}>
-      {card}
-    </NodeToolbar>
+    </section>
   )
 }

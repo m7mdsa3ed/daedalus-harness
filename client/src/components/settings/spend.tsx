@@ -10,6 +10,8 @@ import { DataTable, TitleCell } from "@/components/ui/data-table"
 import { ErrorNote } from "@/components/error-note"
 import { inlineFromQuery } from "@/lib/errors"
 import { SPEND_GROUPS, useSpend, type SpendGroup, type SpendGroupBy } from "@/lib/queries/model-calls"
+import { useJournalRetention } from "@/lib/queries/journal-retention"
+import { useFeature } from "@/lib/queries/surfaces"
 import type { ColumnDef } from "@/lib/table"
 import { formatTokens } from "@/lib/tokens"
 import { Section, Segmented, StatStrip } from "./primitives"
@@ -27,6 +29,11 @@ const prompt = (g: SpendGroup) => g.input + g.cacheRead + g.cacheWrite
 export function SpendTab() {
   const [groupBy, setGroupBy] = React.useState<SpendGroupBy>("profile")
   const spend = useSpend(groupBy)
+  /* The ledger is pruned on the journal retention clock, so the figures cover
+     the window that remains: say how far back it reaches rather than let a
+     total look like all of history. */
+  const offered = useFeature("journalRetention")
+  const { days } = useJournalRetention()
   const groups = spend.data ?? []
   const total = groups.reduce(
     (sum, g) => ({
@@ -103,6 +110,13 @@ export function SpendTab() {
       />
       <Section
         label="By"
+        hint={
+          offered && days >= 0
+            ? days === 0
+              ? "Only the newest calls are kept: the ledger is pruned on the journal retention clock, so figures stop at the last sweep."
+              : `Billed calls from the last ${days} day${days === 1 ? "" : "s"} only — the ledger is pruned on the journal retention clock (Settings › Retention), so older calls are gone.`
+            : undefined
+        }
         action={
           <Segmented
             label="Group spend by"

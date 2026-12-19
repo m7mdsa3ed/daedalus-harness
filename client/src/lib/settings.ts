@@ -715,9 +715,9 @@ export interface AcpRegistryPage {
 export interface McpServerBuiltin {
   type: "builtin"
   name: string
-  builtin: "web-search" | "knowledge" | "agents" | "harness" | "browser"
+  builtin: "web-search" | "knowledge" | "agents" | "harness" | "browser" | "plan"
   /** Only ever present on the rows whose server is synthesized from a *thread*
-      (`agents`, `harness`, `browser`): its connection is the
+      (`agents`, `harness`, `plan`, `browser`): its connection is the
       calling thread's own, so no session means nothing to connect to — the
       settings list explains that rather than reading a server that is not
       there. Absent on `web-search` and `knowledge`, which resolve without one. */
@@ -747,6 +747,7 @@ export function mcpSubtitle(s: McpServerDef): string {
     if (s.builtin === "web-search") return "built-in · web search + fetch"
     if (s.builtin === "agents") return "built-in · agents and workflows"
     if (s.builtin === "harness") return "built-in · manage the harness"
+    if (s.builtin === "plan") return "built-in · plan and todos on the task board"
     return "built-in · project knowledge base"
   }
   if (s.type !== "http") return [s.command, ...s.args].join(" ")
@@ -1285,8 +1286,18 @@ export interface SessionMeta {
       is read (`lib/server-map`). Never sent by a server. Absent reads as the
       primary — the only server there is with the unified view off. */
   serverId?: string
-  /** Client-only, draft-only: settings picked against the option set the agent
-      last advertised (`lib/agent-options`), replayed once session/new answers. */
+  /** This thread's own agent selectors — what the agent last confirmed for it
+      (`sessions.config_choices`), excluding model, effort and the mode twin,
+      which have channels of their own.
+
+      On a draft it is the picks made against the option set the agent last
+      advertised (`lib/agent-options`), replayed once session/new answers. On a
+      started thread it is the server's row: the authority for what THIS thread
+      is on, so a menu with no live process to ask — a reload, an archived
+      thread, a thread on another device or another server — states this
+      thread's values rather than whatever another thread on the same
+      (profile, agent) pair last picked. Optional on rows from a server that
+      predates it, which read as none. */
   configChoices?: Record<string, string | boolean>
   /** Client-only, draft-only: which classifiable picks the reader made by hand
       on this draft (`"persona"`, `"model"`). A first message never moves one
@@ -1400,6 +1411,19 @@ const isTopLevel = (s: SessionMeta): boolean => !s.parentSessionId
  */
 export const isListed = (s: SessionMeta): boolean => isTopLevel(s) && !s.draft
 
+/** Two readings of a `{id: value}` map, key for key. */
+const sameRecord = (
+  a?: Record<string, string | boolean>,
+  b?: Record<string, string | boolean>
+): boolean => {
+  if (a === b) return true
+  const left = Object.entries(a ?? {})
+  const right = b ?? {}
+  // Key count first, so a subset never reads as equal to its superset.
+  if (left.length !== Object.keys(right).length) return false
+  return left.every(([key, value]) => right[key] === value)
+}
+
 const sameIds = (a?: string[], b?: string[]): boolean =>
   a === b || (!!a && !!b && a.length === b.length && a.every((id, i) => id === b[i]))
 
@@ -1491,7 +1515,10 @@ export function sameRow(a: SessionMeta, b: SessionMeta): boolean {
     sameIds(a.mcpServerIds, b.mcpServerIds) &&
     sameIds(a.skillIds, b.skillIds) &&
     sameIds(a.commandIds, b.commandIds) &&
-    sameHelperModels(a.helperModels, b.helperModels)
+    sameHelperModels(a.helperModels, b.helperModels) &&
+    /* The thread's own agent selectors, so a menu reading them off the row is
+       redrawn when the server's row changes — and only then. */
+    sameRecord(a.configChoices, b.configChoices)
   )
 }
 

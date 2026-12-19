@@ -3,6 +3,7 @@
    flag, its own refresh button and its own idea of when to re-read. One hook
    family now owns each, with the freshness bargain from client.ts: cached
    data answered instantly, refreshed when stale or on window focus. */
+import * as React from "react"
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { errorText } from "@/lib/errors"
@@ -474,6 +475,19 @@ export function useClearInbox(source?: NotificationSource) {
     mutationFn: () => clearInbox(settings, source),
     onSuccess: () => void qc.invalidateQueries({ queryKey: notificationsKey(settings) }),
   })
+}
+
+/** One report's row: the inbox row (source `report`) whose key is `key`.
+    Reports are few and sit in the same table as notices, so this reads the
+    report slice and picks the key rather than adding a route of its own. */
+export function useReport(key: string) {
+  const settings = useServer()
+  const found = useInbox("report")
+  const report = React.useMemo(
+    () => found.inbox?.items.find((n) => n.ref?.source === "report" && n.ref.reportKey === key) ?? null,
+    [found.inbox, key]
+  )
+  return { ...found, report }
 }
 
 /** Open what a notice is about — its thread, or its signal run — and mark it

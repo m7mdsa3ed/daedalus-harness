@@ -49,8 +49,8 @@ import {
    both files read (`collectTools`, `useStepThread`, `subagentHasBody`,
    `stepUsage`, `stepNameOf`) are declared *here* and imported by thread-items,
    because the one-way edge already points this way. */
-import { AnimatePresence, m, useReducedMotion } from "motion/react"
-import { DISCLOSE_EXIT, finishedOpening, foldTiming, formatElapsed, StepMeta, useElapsed } from "@/components/step-row"
+import { useReducedMotion } from "motion/react"
+import { DISCLOSE_EXIT, foldTiming, formatElapsed, StepMeta, useElapsed } from "@/components/step-row"
 import { land, pulse, takeoff, useMarkMorph } from "@/lib/morph"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -516,7 +516,7 @@ function phaseState(states: StepState[]): StepState {
   return states.some((s) => s !== "pending") ? "running" : "pending"
 }
 
-const BADGE = {
+export const BADGE = {
   running: ["Running", "bg-primary/10 text-primary"],
   paused: ["Paused", "bg-warning/10 text-warning"],
   failed: ["Failed", "bg-destructive/10 text-destructive"],
@@ -925,7 +925,7 @@ function ExtraPill({ state, className }: { state: ExtraStepState; className?: st
 
 /** The run's closed face, which is also the first line of its card: its mark,
     name and state, its shape while it is folded, and what it is on. */
-function RunHead({
+export function RunHead({
   open,
   onToggle,
   icon: Icon,
@@ -1245,7 +1245,7 @@ function settledBy(
     toggle still have to be right), never once settled. */
 /* The run's body opening, and the same two timings as the segments' flight to
    their tiles is told them (lib/morph.ts), so both move on one clock. */
-const RUN_OPEN = { duration: 0.4, ease: [0.16, 1, 0.3, 1] as const }
+export const RUN_OPEN = { duration: 0.4, ease: [0.16, 1, 0.3, 1] as const }
 const RUN_FOLD = { open: foldTiming(RUN_OPEN), close: foldTiming(DISCLOSE_EXIT) }
 
 const POLL_OPEN_MS = 2_000
@@ -1495,7 +1495,6 @@ function RunRow({
   const systemReducedMotion = useReducedMotion()
   const reduceMotion = view.calmMotion || !!systemReducedMotion
   const capRef = React.useRef<HTMLDivElement>(null)
-  const bodyRef = React.useRef<HTMLDivElement>(null)
 
   /* ── One capsule, in the transcript or on the composer — never both ──
      (the prototypes' `runCapsule`). A run that is still going once the turn
@@ -1622,39 +1621,14 @@ function RunRow({
         </div>
       </div>
       <div data-cap-body="">
-        <AnimatePresence initial={false}>
-          {open && (
-            <m.div
-              key="run-body"
-              ref={bodyRef}
-              initial={reduceMotion ? false : { height: 0 }}
-              animate={{ height: "auto" }}
-              exit={{ height: 0, transition: reduceMotion ? { duration: 0 } : DISCLOSE_EXIT }}
-              transition={reduceMotion ? { duration: 0 } : RUN_OPEN}
-              /* The body clips while it grows, and a tile on its way in from
-                 the head starts above it: the clip is opened upward for the
-                 flight and dropped once it has landed. */
-              onAnimationStart={() => {
-                if (bodyRef.current)
-                  Object.assign(bodyRef.current.style, {
-                    overflow: "visible",
-                    clipPath: "inset(-48px -12px 0px -12px)",
-                  })
-              }}
-              onAnimationComplete={(definition) => {
-                if (!finishedOpening(definition) || !bodyRef.current) return
-                bodyRef.current.style.clipPath = ""
-                /* Docked, the board is capped to the room over the composer
-                   and scrolls inside it — once the tiles have landed, because
-                   a scroller clips what flies in over its top edge. */
-                if (docked) bodyRef.current.style.overflow = "hidden auto"
-              }}
-              className={cn("overflow-hidden", docked && "max-h-[min(60dvh,30rem)] overscroll-contain")}
-            >
-              <div className={cn("flex min-w-0 flex-col gap-3 pt-3 pb-1.5", docked && "border-t")}>{steps}</div>
-            </m.div>
-          )}
-        </AnimatePresence>
+        {open && (
+          /* The body takes its height at once, so a tile on its way in from
+             the head is never cut by a clip. Docked, the board is capped to
+             the room over the composer and scrolls inside it. */
+          <div className={cn("overflow-visible", docked && "max-h-[min(60dvh,30rem)] overflow-y-auto overscroll-contain")}>
+            <div className={cn("flex min-w-0 flex-col gap-3 pt-3 pb-1.5", docked && "border-t")}>{steps}</div>
+          </div>
+        )}
       </div>
     </div>
   )

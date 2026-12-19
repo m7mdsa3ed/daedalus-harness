@@ -57,6 +57,9 @@ const hintKey = (hint: InvalidateHint): string =>
 export class ServerEvents {
   private source: ThreadStatusSource | null = null;
   private readonly subscribers = new Set<WebSocket>();
+  /** Subscribers that said they can host a project's browser (a desktop app,
+      `?browserHost=1`): what the `/cdp` relay waits for a claim from. */
+  private readonly browserHosts = new Set<WebSocket>();
   /** The last status published per thread — what a reading is compared to. */
   private readonly last = new Map<string, ThreadStatus>();
   private readonly dirty = new Set<string>();
@@ -76,10 +79,17 @@ export class ServerEvents {
     return this.subscribers.size;
   }
 
+  /** Whether a connected device can host a project's browser natively. */
+  get hasBrowserHost(): boolean {
+    return this.browserHosts.size > 0;
+  }
+
   /** Take a socket on as a subscriber and hand it the whole picture. */
-  attach(ws: WebSocket): void {
+  attach(ws: WebSocket, { browserHost = false }: { browserHost?: boolean } = {}): void {
     this.subscribers.add(ws);
+    if (browserHost) this.browserHosts.add(ws);
     const detach = () => {
+      this.browserHosts.delete(ws);
       if (!this.subscribers.delete(ws)) return;
       if (this.subscribers.size === 0) this.forget();
     };

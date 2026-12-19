@@ -29,6 +29,7 @@ import {
   PencilIcon,
   RotateCcwIcon,
   SearchIcon,
+  SpellCheckIcon,
 } from "lucide-react"
 
 import { Shortcut } from "@/components/shortcut"
@@ -404,6 +405,32 @@ const groupHeader = (counts: Record<string, number>) => (key: string) => (
   </div>
 )
 
+/** How the box treats what is typed into it. Device-local (lib/composer-prefs):
+    the speller is this device's, and so is the keyboard. */
+function TypingGroup() {
+  const prefs = useComposerPrefs()
+  const desktop = !!window.desktop?.spelling
+  return (
+    <Group label="Typing" hint="Stored on this device">
+      <Row
+        icon={SpellCheckIcon}
+        title="Autocorrect"
+        subtitle={
+          desktop
+            ? "A misspelled word is corrected when a space ends it; Backspace right after puts it back. Code, names and anything typed twice are left alone. Right-click an underlined word for suggestions or to add it to the dictionary."
+            : "Lets a phone or tablet keyboard correct what you type. A desktop browser only underlines a misspelled word; right-click it for suggestions."
+        }
+      >
+        <Switch
+          checked={prefs.autocorrect}
+          onCheckedChange={(on: boolean) => setComposerPrefs({ autocorrect: on })}
+          aria-label="Autocorrect in the composer"
+        />
+      </Row>
+    </Group>
+  )
+}
+
 /** The desktop shell's one system-wide key: bring the app forward on a new
     thread from anywhere (lib/desktop.ts). An Electron accelerator, not one of
     the app's chords — the OS holds it — so it is typed, not recorded. */
@@ -698,6 +725,7 @@ export function KeyboardPage() {
         }
       />
       <SendingGroup />
+      <TypingGroup />
       {window.desktop?.setQuickEntry && <QuickEntryGroup />}
       <Section>
         <Notice size="md" icon={<KeyboardIcon />}>

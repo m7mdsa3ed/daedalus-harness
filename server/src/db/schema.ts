@@ -262,6 +262,8 @@ export interface BuiltinToolOverrides {
     /** Replaced by the `agents` server's own-pair subagent (`agent` with a
         `prompt` alone), switched off with `workflow` so a hand-off is one tool. */
     subagent?: string[];
+    /** Replaced by the `plan` server: the runtime's own todo list. */
+    plan?: string[];
   };
 }
 
@@ -681,7 +683,7 @@ export const projects = pgTable("projects", {
     row stores no command, env or credentials — those are synthesized at spawn
     (`sessions.ts`: config.json's search backend, the project's id) so a config
     edit is live and a token is never cached in a row. */
-export type BuiltinMcp = "web-search" | "knowledge" | "agents" | "harness" | "browser";
+export type BuiltinMcp = "web-search" | "knowledge" | "agents" | "harness" | "browser" | "plan";
 
 export const mcpServers = pgTable("mcp_servers", {
   id: text("id").primaryKey(),
@@ -690,7 +692,7 @@ export const mcpServers = pgTable("mcp_servers", {
   /** Optional registry-provided logo for the library list. */
   logoUrl: text("logo_url"),
   // builtin
-  builtin: text("builtin", { enum: ["web-search", "knowledge", "agents", "harness", "browser"] }).$type<BuiltinMcp>(),
+  builtin: text("builtin", { enum: ["web-search", "knowledge", "agents", "harness", "browser", "plan"] }).$type<BuiltinMcp>(),
   // http
   url: text("url"),
   headers: jsonb("headers").$type<NameValue[]>(),
@@ -1764,11 +1766,12 @@ export const notifications = pgTable(
         as an enum here rather than bare text so the one place that has to agree
         with it — the backup bundle's row schema — is checked by the compiler
         instead of at import time, where a bad kind is a rolled-back restore. */
-    kind: text("kind", { enum: ["permission", "question", "turn_finished", "turn_failed", "signal"] }).notNull(),
+    kind: text("kind", { enum: ["permission", "question", "turn_finished", "turn_failed", "signal", "report"] }).notNull(),
     /** Who raised it — the polymorphic half: `thread` (a session event, keyed by
-        `sessionId`) or `signal` (a Notify step or an ask, keyed by `ref`). A new
+        `sessionId`), `signal` (a Notify step or an ask, keyed by `ref`) or
+        `report` (one durable row per report key, rewritten in place). A new
         producer is a new source and its own `ref` shape, never a new table. */
-    source: text("source", { enum: ["thread", "signal"] }).notNull().default("thread"),
+    source: text("source", { enum: ["thread", "signal", "report"] }).notNull().default("thread"),
     /** How loud: drawn as the row's state and what decides a push for a source
         that pushes by level. Null for the thread kinds, which say it by kind. */
     level: text("level", { enum: ["info", "warn", "error"] }),
@@ -1794,6 +1797,11 @@ export const notifications = pgTable(
     index("notifications_created").on(t.createdAt),
     index("notifications_unread").on(t.read, t.createdAt),
     index("notifications_source").on(t.source, t.createdAt),
+    /* One report row per key: the upsert (addOrUpdateReport) conflicts on this
+       expression, so the key lives in `ref.reportKey` and nowhere else. */
+    uniqueIndex("notifications_report_key")
+      .on(sql`(${t.ref}->>'reportKey')`)
+      .where(sql`${t.source} = 'report'`),
   ],
 );
 
@@ -2033,7 +2041,13 @@ export interface ChecklistItem {
   id: string;
   text: string;
   done: boolean;
+  /** pending | in_progress | completed — the plan's three states
+      (`plan-board.ts`). `done` is always `status === "completed"` when this is
+      set; absent on rows written before it existed, which read as `done`. */
+  status?: ChecklistStatus;
 }
+
+export type ChecklistStatus = "pending" | "in_progress" | "completed";
 
 /**
  * A board — one project of work, owning its columns, sprints, lists and views.
@@ -2460,6 +2474,38 @@ export const signalSimulations = pgTable(
 );
 
 export type SignalSimulationRow = typeof signalSimulations.$inferSelect;
+
+/**
+ * What a simulation produced, kept so it can be opened again: the builder's
+ * Simulate panel saves each run of the draft here and the Runs panel lists them
+ * beside real runs, flagged as simulations. Never an instance: nothing in it
+ * ran, so it has no row in signal_instances and no schedule. The scenario is a
+ * pointer by id and name, not a foreign key, so deleting the scenario leaves
+ * what it once produced.
+ */
+export const signalSimulationRuns = pgTable(
+  "signal_simulation_runs",
+  {
+    id: text("id").primaryKey(),
+    signalId: text("signal_id")
+      .notNull()
+      .references(() => signals.id, { onDelete: "cascade" }),
+    scenarioId: text("scenario_id"),
+    /** The scenario's name when it ran; empty for a run of the editors as they stood. */
+    scenarioName: text("scenario_name").notNull().default(""),
+    /** The simulated instance's status, or "not_started" when no trigger took the event. */
+    status: text("status").notNull(),
+    /** How many steps it took, kept apart so a list never reads the result. */
+    stepCount: integer("step_count").notNull().default(0),
+    error: text("error"),
+    /** The whole answer of `POST /simulate`, as the Simulate panel reads it. */
+    result: jsonb("result").$type<Record<string, unknown>>().notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("signal_simulation_runs_signal").on(t.signalId, t.createdAt)],
+);
+
+export type SignalSimulationRunRow = typeof signalSimulationRuns.$inferSelect;
 
 export const signalInstances = pgTable(
   "signal_instances",

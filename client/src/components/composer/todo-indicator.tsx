@@ -3,10 +3,12 @@
    the checklist — a `todos` tool call, or failing that the thread's own ACP
    plan. */
 import { formatCount } from "@/components/composer-strip"
-import { useMemo, useState } from "react"
+import { useState } from "react"
 
-import { TodoChecklist } from "@/components/todo-checklist"
+import { TodoChecklistFull } from "@/components/todo-checklist"
+import { Prose } from "@/components/prose"
 import { Button } from "@/components/ui/button"
+import { SquareKanbanIcon } from "lucide-react"
 import { Panel, PanelTrigger } from "@/components/ui/panel"
 import {
   READING_MARK,
@@ -16,8 +18,10 @@ import {
   Ring,
   ReadingPopoverContent,
 } from "@/components/composer/indicator"
-import { extractTodos, toolViewOf } from "@/lib/tools"
-import { type PlanItem, type ThreadState, type ToolItem } from "@/lib/store"
+import { extractPlanBoardCall, extractTodos, planBoardTodos, toolViewOf, type TodoEntry } from "@/lib/tools"
+import { sameJson, useSessionMeta, useThreadSelect, type PlanItem, type ThreadState, type ToolItem } from "@/lib/store"
+import { boardPath, navigateTo } from "@/lib/router"
+import { useThreadPlan, type ThreadPlan } from "@/lib/queries/plan"
 import { cn } from "@/lib/utils"
 
 /**
@@ -36,6 +40,19 @@ import { cn } from "@/lib/utils"
  * reading rather than stacking one per revision.
  */
 export function threadTodos(thread: Pick<ThreadState, "items">) {
+  /* The plan server's answers each carry the whole plan as the board has it, so
+     the newest of them is the reading — a `plan_step` moves one item and its
+     input could not say how far the list has got. Newest first, and a plain
+     list call (or a plan call still running) newer than every answered one
+     hands the reading to the rule below. */
+  for (const item of [...thread.items].reverse()) {
+    if (item.kind !== "tool" || item.parentId) continue
+    if (extractPlanBoardCall(item)) {
+      const answered = planBoardTodos(item)
+      if (answered) return answered
+    }
+    if (toolViewOf(item) === "todos") break
+  }
   const todoItem = [...thread.items]
     .reverse()
     // Not a subagent's: a child's checklist is its own, drawn in its rail, and
@@ -68,10 +85,43 @@ export function threadTodos(thread: Pick<ThreadState, "items">) {
  * scrolls — a popover is a fixed surface with a viewport of its own, which is
  * the thing the shelf could not offer without taking the room from the
  * transcript.
+ *
+ * Where the list comes from, in priority order:
+ *
+ *  1. **the thread's board plan** (`GET /api/sessions/:id/plan`, feature
+ *     `planBoard`) whenever it has one — that is the task card a person follows
+ *     on the board and a restarted thread picks back up, so it is the plan;
+ *  2. a `plan`/`todos` tool call's own answer or input in this transcript;
+ *  3. the thread's own ACP `plan` update (Claude Code's adapter sends TodoWrite
+ *     that way, and Codex sends a real plan).
+ *
+ * `boardTodos` is the merge point: a thread on the board plan shows THAT, even
+ * while a runtime that still keeps its own list (Codex, OpenCode) also writes
+ * one — the board one wins and is named ("on WEB-12") so the two cannot be
+ * mistaken for each other. A thread with no board plan (a runtime with the plan
+ * server unlinked) reads the transcript as it always did.
  */
-export function TodoIndicator({ thread }: { thread: ThreadState }) {
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the one field it reads
-  const todos = useMemo(() => threadTodos(thread), [thread.items])
+/* The card's board is not in the answer — `/board?task=<id>` lands on whichever
+   board holds it, because the board workspace redirects a task from another
+   board to its own. */
+
+export function boardTodos(plan: ThreadPlan | undefined): TodoEntry[] | null {
+  if (!plan || !plan.task || plan.todos.length === 0) return null
+  return plan.todos.map((t) => ({ content: t.text, key: t.id, status: t.status }))
+}
+
+export function TodoIndicator({ sessionId }: { sessionId: string }) {
+  /* Its own subscription: the list is re-read when the items move and the
+     reading renders only when the list itself changed — not per streamed chunk. */
+  const transcript = useThreadSelect(sessionId, threadTodos, sameJson)
+  /* A started thread only: the route answers 404 for an id the server has not
+     minted, which a draft's is. In parallel with the subscription: the first
+     drawing shows the transcript's list until the answer lands, then the
+     board's. */
+  const meta = useSessionMeta(sessionId)
+  const { plan } = useThreadPlan(sessionId, !!meta)
+  const onBoard = boardTodos(plan)
+  const todos = onBoard ?? transcript
   const [open, setOpen] = useState(false)
   if (!todos) return null
 
@@ -81,6 +131,7 @@ export function TodoIndicator({ thread }: { thread: ThreadState }) {
     todos.find((todo) => todo.status === "in_progress") ??
     todos.find((todo) => todo.status !== "completed")
   const percent = Math.round((completed / total) * 100)
+  const card = onBoard ? plan!.task : null
 
   return (
     <Panel open={open} onOpenChange={setOpen}>
@@ -90,8 +141,8 @@ export function TodoIndicator({ thread }: { thread: ThreadState }) {
             variant="ghost"
             size="icon-xs"
             className={cn(READING_TRIGGER, "text-muted-foreground hover:text-foreground")}
-            title={`Checklist — ${completed} of ${total} done${current ? ` · ${current.content}` : ""}`}
-            aria-label="Checklist"
+            title={`${card ? `Plan on ${card.key}` : "Checklist"} — ${completed} of ${total} done${current ? ` · ${current.content}` : ""}`}
+            aria-label={card ? "Plan" : "Checklist"}
           >
             {/* The dial rides inside the pill — its own dress rather than a
                 generic glyph, but the same one-face bargain. The count rides
@@ -107,16 +158,41 @@ export function TodoIndicator({ thread }: { thread: ThreadState }) {
         }
       />
       <ReadingPopoverContent
-        heading="Checklist"
+        heading={card ? `Plan · ${card.key}` : "Checklist"}
         meta={`${completed}/${total}`}
+        action={
+          card ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="-mx-2 -mb-2 justify-start text-muted-foreground hover:text-foreground"
+              onClick={() => {
+                setOpen(false)
+                navigateTo(boardPath(undefined, card.id))
+              }}
+              title={`Open ${card.key} on the board`}
+            >
+              <SquareKanbanIcon aria-hidden data-icon="inline-start" />
+              Open on board
+            </Button>
+          ) : undefined
+        }
         className="max-h-[min(28rem,var(--available-height))] w-[min(26rem,calc(100vw-1.5rem))]"
       >
+        {/* The plan's prose when the board has one — a task's description is the
+            brief the plan lives in, and opening the popover is where a reader
+            looks for it. Clipped to a few lines so the todos stay in view. */}
+        {card && plan!.markdown && (
+          <div className="max-h-32 overflow-y-auto overscroll-contain rounded-lg bg-muted/40 px-2 py-1.5">
+            <Prose text={plan!.markdown} className="text-xs" />
+          </div>
+        )}
         {/* The popover shell is the one scroller: it is already capped and
             overflow-y-auto, so a capped list inside it scrolled twice. The rows
             carry their own inset, so the list reaches the card's edge and the
             marks stand under the heading. The popover is "where is it now", so
             it is always the whole list, never a revision's changes. */}
-        <TodoChecklist items={todos} className="-mx-2" />
+        <TodoChecklistFull items={todos} className="-mx-2" />
       </ReadingPopoverContent>
     </Panel>
   )

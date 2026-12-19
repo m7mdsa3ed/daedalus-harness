@@ -27,7 +27,8 @@ import { ScrollToEnd } from "@/components/thread-view/scroll-to-end"
 import { ThreadStatus } from "@/components/thread-view/thread-status"
 import { ThreadWelcome } from "@/components/thread-view/welcome"
 import { Button } from "@/components/ui/button"
-import { MessageScroller, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller"
+import { MessageScroller, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller"
+import { TranscriptContent } from "@/components/thread-view/transcript-content"
 import { Panel, PanelContent, PanelItem, PanelLabel, PanelTrigger } from "@/components/ui/panel"
 import { Spinner } from "@/components/ui/spinner"
 import { useFollowStream } from "@/hooks/use-follow-stream"
@@ -398,20 +399,9 @@ function AssistantChat({
             onPick={onPick}
           />
           <MessageScroller className="col-start-1 row-start-2 min-h-0 flex-1">
-            <MessageScrollerViewport ref={follow.viewportRef} className={cn(!empty && "[scroll-padding-bottom:var(--composer-dock-h,14rem)]")}>
+            <MessageScrollerViewport ref={follow.viewportRef} className={cn(!empty && "[scroll-padding-bottom:var(--composer-dock-h,var(--composer-reserve))]")}>
               <LayoutOptionsContext.Provider value={options}>
-                <MessageScrollerContent
-                  ref={follow.contentRef}
-                  data-density={options.compactDensity ? "compact" : undefined}
-                  data-wrap={options.codeWrap ? "on" : undefined}
-                  data-motion={options.calmMotion ? "calm" : undefined}
-                  className={cn(
-                    "thread-transcript mx-auto w-full gap-0.5 px-4 py-4",
-                    options.compactDensity && "gap-0 py-2",
-                    options.wideTranscript ? "max-w-[82rem]" : "max-w-[var(--harness-chat-width)]",
-                    !empty && "pb-[var(--composer-dock-h,13rem)]",
-                  )}
-                >
+                <TranscriptContent ref={follow.contentRef} reserve={!empty}>
                   <ToolCardContext.Provider value={renderCard}>
                     <HelperRows
                       transcript={transcript}
@@ -422,12 +412,12 @@ function AssistantChat({
                   </ToolCardContext.Provider>
                   {status && (
                     <MessageScrollerItem messageId="status" className="-mx-3 px-3">
-                      <div className="harness-item-in py-1">
+                      <div className="harness-item-in py-(--transcript-air)">
                         <ThreadStatus status={status} sessionId={`helper:${sessionId ?? "new"}`} actions={actions} />
                       </div>
                     </MessageScrollerItem>
                   )}
-                </MessageScrollerContent>
+                </TranscriptContent>
               </LayoutOptionsContext.Provider>
             </MessageScrollerViewport>
             {!empty && <ScrollToEnd pinned={follow.pinned} onClick={follow.follow} />}

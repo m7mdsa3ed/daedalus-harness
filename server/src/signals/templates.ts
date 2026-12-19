@@ -7,6 +7,7 @@
 import { DEFINITION_SCHEMA_VERSION, type SignalDefinition } from "./types.js";
 import type { Scenario } from "./scenarios.js";
 import { SDR_TEMPLATES } from "./templates-sdr.js";
+import { withSections } from "./templates-sections.js";
 
 export type SignalTemplate = {
   slug: string;
@@ -1765,17 +1766,23 @@ const SOCIAL_DAILY_POST: SignalTemplate = {
       },
       {
         id: "which",
-        type: "switch",
-        name: "Which platform fired",
-        notes: "Each trigger carries its own id as the run's input, so one shared head reaches three independent branches.",
-        config: { value: "=input", cases: [{ port: "x", equals: "x" }, { port: "linkedin", equals: "linkedin" }, { port: "facebook", equals: "facebook" }] },
-      },
-      {
-        id: "x-on",
-        type: "if",
-        name: "Post to X?",
-        notes: "settings.platforms.x switches this branch. Off ends the run before spending an agent turn.",
-        config: { condition: "=settings.platforms.x" },
+        type: "decision",
+        name: "Which platform fired, and is its lane on?",
+        notes: "Each trigger carries its own id as the run's input, so one shared head reaches three independent branches. settings.platforms switches a lane: off ends the run before spending an agent turn, and the other lanes are unaffected.",
+        config: {
+          inputs: [
+            { id: "platform", label: "Platform", value: "=input" },
+            { id: "on", label: "Lane on", value: "=settings.platforms[input] == true" },
+          ],
+          rules: [
+            { label: "X, on", when: { platform: "x", on: true }, port: "x" },
+            { label: "X, off", when: { platform: "x" }, port: "x_off" },
+            { label: "LinkedIn, on", when: { platform: "linkedin", on: true }, port: "linkedin" },
+            { label: "LinkedIn, off", when: { platform: "linkedin" }, port: "linkedin_off" },
+            { label: "Facebook, on", when: { platform: "facebook", on: true }, port: "facebook" },
+            { label: "Facebook, off", when: { platform: "facebook" }, port: "facebook_off" },
+          ],
+        },
       },
       {
         id: "x-write",
@@ -1823,13 +1830,6 @@ const SOCIAL_DAILY_POST: SignalTemplate = {
       },
       { id: "x-end", type: "end", name: "X lane off", notes: "This platform is switched off; the others are unaffected.", config: { status: "completed" } },
       {
-        id: "linkedin-on",
-        type: "if",
-        name: "Post to LinkedIn?",
-        notes: "settings.platforms.linkedin switches this branch. Off ends the run before spending an agent turn.",
-        config: { condition: "=settings.platforms.linkedin" },
-      },
-      {
         id: "linkedin-write",
         type: "agent.run",
         name: "Write for LinkedIn",
@@ -1874,13 +1874,6 @@ const SOCIAL_DAILY_POST: SignalTemplate = {
         config: { level: "info", title: "LinkedIn: today's draft", body: "{{nodes[\"linkedin-write\"].object.text}}", push: true },
       },
       { id: "linkedin-end", type: "end", name: "LinkedIn lane off", notes: "This platform is switched off; the others are unaffected.", config: { status: "completed" } },
-      {
-        id: "facebook-on",
-        type: "if",
-        name: "Post to Facebook?",
-        notes: "settings.platforms.facebook switches this branch. Off ends the run before spending an agent turn.",
-        config: { condition: "=settings.platforms.facebook" },
-      },
       {
         id: "facebook-write",
         type: "agent.run",
@@ -1932,22 +1925,19 @@ const SOCIAL_DAILY_POST: SignalTemplate = {
     ],
     edges: [
       { id: "e1", source: "day", target: "which" },
-      { id: "e2", source: "which", sourcePort: "x", target: "x-on" },
+      { id: "e2", source: "which", sourcePort: "x", target: "x-write" },
       { id: "e30", source: "which", sourcePort: "default", target: "unknown" },
-      { id: "e3", source: "x-on", sourcePort: "true", target: "x-write" },
-      { id: "e4", source: "x-on", sourcePort: "false", target: "x-end" },
+      { id: "e4", source: "which", sourcePort: "x_off", target: "x-end" },
       { id: "e5", source: "x-write", sourcePort: "completed", target: "x-draft" },
       { id: "e6", source: "x-write", sourcePort: "failed", target: "failed" },
       { id: "e7", source: "x-draft", target: "done" },
-      { id: "e8", source: "which", sourcePort: "linkedin", target: "linkedin-on" },
-      { id: "e9", source: "linkedin-on", sourcePort: "true", target: "linkedin-write" },
-      { id: "e10", source: "linkedin-on", sourcePort: "false", target: "linkedin-end" },
+      { id: "e8", source: "which", sourcePort: "linkedin", target: "linkedin-write" },
+      { id: "e10", source: "which", sourcePort: "linkedin_off", target: "linkedin-end" },
       { id: "e11", source: "linkedin-write", sourcePort: "completed", target: "linkedin-draft" },
       { id: "e12", source: "linkedin-write", sourcePort: "failed", target: "failed" },
       { id: "e13", source: "linkedin-draft", target: "done" },
-      { id: "e14", source: "which", sourcePort: "facebook", target: "facebook-on" },
-      { id: "e15", source: "facebook-on", sourcePort: "true", target: "facebook-write" },
-      { id: "e16", source: "facebook-on", sourcePort: "false", target: "facebook-end" },
+      { id: "e14", source: "which", sourcePort: "facebook", target: "facebook-write" },
+      { id: "e16", source: "which", sourcePort: "facebook_off", target: "facebook-end" },
       { id: "e17", source: "facebook-write", sourcePort: "completed", target: "facebook-draft" },
       { id: "e18", source: "facebook-write", sourcePort: "failed", target: "failed" },
       { id: "e19", source: "facebook-draft", target: "done" },
@@ -2079,7 +2069,122 @@ const ZOOM_TEAM_CHAT: SignalTemplate = {
   },
 };
 
+/** GitHub issues report: every 30 minutes, fetch open issues and keep one dashboard current. */
+const GITHUB_ISSUES_REPORT: SignalTemplate = {
+  slug: "github-issues-report",
+  name: "GitHub issues report",
+  category: "code",
+  description: "Every 30 minutes, read a repository's open issues and rewrite one dashboard from them.",
+  details: [
+    "Fetches open issues from the GitHub REST API and writes them to the report `github-issues-<owner>-<name>` — one inbox row, rewritten in place, drawn at `/reports/<key>` as a table of number, title, labels and age. It never pushes a notification: look at the report when you want the picture.",
+    "",
+    "**Set up**: set `repo` (owner/name) and `githubToken` in Settings, publish and activate, then open the report from its inbox row.",
+  ].join("\n"),
+  setup: ["A GitHub token with read access, in the `githubToken` setting"],
+  settings: { repo: "owner/name", githubToken: "", everyMinutes: 30 },
+  definition: {
+    schemaVersion: D,
+    settingsSchema: {
+      type: "object",
+      properties: {
+        repo: { type: "string" },
+        githubToken: { type: "string", format: "password" },
+        everyMinutes: { type: "number", minimum: 1 },
+      },
+      required: ["repo", "githubToken"],
+    },
+    triggers: [
+      {
+        id: "every",
+        type: "schedule",
+        everyMinutes: 30,
+        subject: { type: "repo", id: "{{settings.repo}}" },
+        input: "={ repo: settings.repo, reportKey: 'github-issues-' + replace(settings.repo, '/', '-') }",
+      },
+    ],
+    nodes: [
+      {
+        id: "fetch",
+        type: "http",
+        name: "Read open issues",
+        notes: "Fetches the repository's open issues from the GitHub REST API.",
+        config: {
+          method: "GET",
+          url: "https://api.github.com/repos/{{settings.repo}}/issues?state=open&per_page=100",
+          headers: { Accept: "application/vnd.github+json", Authorization: "Bearer {{settings.githubToken}}" },
+        },
+      },
+      {
+        id: "rows",
+        type: "script",
+        name: "Shape the rows",
+        notes: "Sorts them by age and keeps only the fields the report draws: number, title, labels, author, age in days.",
+        config: {
+          source: [
+            /* last is the http step's output: { status, body }. A pull request is
+               not an issue, and the API answers both on this endpoint. */
+            "const items = Array.isArray(last.body) ? last.body : [];",
+            "const at = Date.parse(now);",
+            "const rows = items",
+            "  .filter(function (x) { return x && x.number != null && !x.pull_request; })",
+            "  .map(function (x) {",
+            "    const opened = Date.parse(x.created_at);",
+            "    return {",
+            "      number: String(x.number),",
+            "      title: String(x.title || ''),",
+            "      labels: (x.labels || []).map(function (l) { return String(l.name || l); }).join(', '),",
+            "      author: String((x.user && x.user.login) || ''),",
+            "      ageDays: isNaN(opened) ? null : Math.floor((at - opened) / 86400000),",
+            "      url: String(x.html_url || '')",
+            "    };",
+            "  })",
+            "  .sort(function (a, b) { return (b.ageDays || 0) - (a.ageDays || 0); });",
+            "return { rows: rows };",
+          ].join("\n"),
+        },
+      },
+      {
+        id: "write",
+        type: "report.write",
+        name: "Write the report",
+        notes: "Upserts the one github-issues dashboard row: one table of open issues, rewritten on every pass.",
+        config: {
+          key: "{{input.reportKey}}",
+          title: "Open issues: {{settings.repo}}",
+          body: "{{last.rows}} open issues, newest first.",
+          rows: "=last.rows",
+          schema: {
+            type: "object",
+            properties: {
+              number: { type: "string" },
+              title: { type: "string" },
+              labels: { type: "string" },
+              author: { type: "string" },
+              ageDays: { type: "number" },
+            },
+            required: ["number", "title"],
+          },
+          /* rows is not written here: the report page prepends `rows = [...]` from
+             the document under it, so the same view draws whatever the last run wrote. */
+          view: [
+            'root = Stack([head, table])',
+            'head = Text("" + @Count(rows) + " open issues")',
+            'table = Table(["#", "Title", "Labels", "Age"], @Each(rows, "r", [r.number, r.title, r.labels, r.ageDays + "d"]), true)',
+          ].join("\n"),
+        },
+      },
+      { id: "done", type: "end", name: "Done", notes: "Ends the run; the report row is what is left behind.", config: {} },
+    ],
+    edges: [
+      { id: "e1", source: "fetch", target: "rows" },
+      { id: "e2", source: "rows", target: "write" },
+      { id: "e3", source: "write", target: "done" },
+    ],
+  },
+};
+
 const ALL_TEMPLATES: SignalTemplate[] = [
+  GITHUB_ISSUES_REPORT,
   FIX_UNTIL_GREEN,
   PR_REVIEW_PANEL,
   FEATURE_PIPELINE,
@@ -2108,4 +2213,5 @@ const ALL_TEMPLATES: SignalTemplate[] = [
   ...SDR_TEMPLATES,
 ];
 
-export const SIGNAL_TEMPLATES: SignalTemplate[] = ALL_TEMPLATES.map(withFailureHandling);
+// Sections last: withFailureHandling adds the step every unhandled failure lands on, and it belongs to one.
+export const SIGNAL_TEMPLATES: SignalTemplate[] = ALL_TEMPLATES.map(withFailureHandling).map(withSections);

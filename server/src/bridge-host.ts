@@ -6,6 +6,7 @@ import { getProfile } from "./profiles.js";
 import { bareModelId } from "./registry.js";
 import { enrichError, markTurnStderr } from "./stderr-ring.js";
 import { threadCwd, watchers, type HarnessThreadEvent, type Peer, type Session, type SessionEvents, type TurnOutcome } from "./sessions.js";
+import { serverEvents } from "./server-events.js";
 
 /**
  * What the bridge-callback adapter needs from the SessionManager — a port,
@@ -23,10 +24,21 @@ export interface BridgeHostOwner {
   persist(session: Session): Promise<void>;
   events: SessionEvents;
   sayHarness(event: HarnessThreadEvent): void;
+  /** Prompt the thread with words nobody typed (a background job's notice). */
+  promptNotice(session: Session, text: string): void;
 }
 
 /** What the bridge calls back into. One per session, reused across respawns —
     the `session` closure is stable, the bridge inside it is not. */
+/** Two readings of the thread's agent selectors, key for key. */
+function sameChoices(
+  a: Record<string, string | boolean>,
+  b: Record<string, string | boolean>,
+): boolean {
+  const left = Object.entries(a);
+  return left.length === Object.keys(b).length && left.every(([key, value]) => b[key] === value);
+}
+
 export function makeBridgeHost(session: Session, owner: BridgeHostOwner): BridgeHost {
   return {
     threadId: session.id,
@@ -78,6 +90,7 @@ export function makeBridgeHost(session: Session, owner: BridgeHostOwner): Bridge
        bookkeeping reported `continued: false` over a queue that still had
        messages in it, and nothing came back for them. */
     hasQueued: async () => (await listQueue(session.id)).length > 0,
+    onBackgroundNotice: (text) => owner.promptNotice(session, text),
     onHeldSteersChanged: () => owner.emitQueue(session),
     /* The drain runs here, synchronously after `turn_ended` was journaled,
        so the log reads turn_ended(continued) → turn_started(combined). The
@@ -190,8 +203,15 @@ export function makeBridgeHost(session: Session, owner: BridgeHostOwner): Bridge
       /* Absolute, so it replaces rather than merges: an option the user put
          back on its default has to be able to leave this map, and a merge
          could only ever add to it. */
+      const choicesMoved =
+        next.configChoices !== undefined && !sameChoices(session.configChoices, next.configChoices);
       if (next.configChoices !== undefined) session.configChoices = next.configChoices;
       owner.persist(session);
+      /* The row is what a menu reads when it has no live process to ask — a
+         thread on another device, another server, or one nobody has opened. A
+         pick that moved them is therefore a list change, said as the hint that
+         socket already carries rather than as a second event. */
+      if (choicesMoved) serverEvents.invalidate({ key: "sessions" });
     },
   };
 }

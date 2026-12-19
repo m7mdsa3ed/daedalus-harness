@@ -62,19 +62,36 @@ export function useIsMobile() {
   return !!isMobile
 }
 
+/* One `MediaQueryList` per query for the page's life. `matchMedia` builds a
+   new list (and parses the query) on every call, and the hooks below read the
+   answer in `useSyncExternalStore`'s snapshot — which React calls on every
+   render of every subscriber, and again on every check. A list's `matches` is
+   live, so one list answers every read. */
+const lists = new Map<string, MediaQueryList>()
+
+function mediaList(query: string): MediaQueryList {
+  let list = lists.get(query)
+  if (!list) {
+    list = window.matchMedia(query)
+    lists.set(query, list)
+  }
+  return list
+}
+
 /** Whether a media query matches, live. Read during render through
     `useSyncExternalStore`, so a layout that swaps a tree on a width (a docked
     column vs a sheet) does it on the same commit, with no effect-late frame. */
 export function useMediaQuery(query: string): boolean {
   const subscribe = React.useCallback(
     (onChange: () => void) => {
-      const mql = window.matchMedia(query)
+      const mql = mediaList(query)
       mql.addEventListener("change", onChange)
       return () => mql.removeEventListener("change", onChange)
     },
     [query]
   )
-  return React.useSyncExternalStore(subscribe, () => window.matchMedia(query).matches, () => false)
+  const read = React.useCallback(() => mediaList(query).matches, [query])
+  return React.useSyncExternalStore(subscribe, read, () => false)
 }
 
 /* Whether the *device's* primary pointer is a finger. Distinct from
@@ -88,15 +105,13 @@ export function useMediaQuery(query: string): boolean {
 const COARSE = "(pointer: coarse)"
 
 function subscribeCoarse(listener: () => void) {
-  const mql = window.matchMedia(COARSE)
+  const mql = mediaList(COARSE)
   mql.addEventListener("change", listener)
   return () => mql.removeEventListener("change", listener)
 }
 
+const readCoarse = () => mediaList(COARSE).matches
+
 export function useCoarsePointer(): boolean {
-  return React.useSyncExternalStore(
-    subscribeCoarse,
-    () => window.matchMedia(COARSE).matches,
-    () => false
-  )
+  return React.useSyncExternalStore(subscribeCoarse, readCoarse, () => false)
 }

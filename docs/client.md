@@ -1062,6 +1062,46 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   Measured on a 307-row, 7,562-node worker: first frame of the open 252ms (was ~1.6–1.8s), no long
   frame under the height animation, fill frames 50–99ms, whole rail in about 4s. Until it is whole,
   find-in-page and copy see only the rows mounted so far.
+- **The transcript's history mounts asleep** (`Dormant`, `thread-view/dormant.tsx`). A settled
+  row far from the viewport keeps its scroller item and swaps its contents for an empty box of
+  its height; eligible is everything before the newest two turns *or* the newest 40 rows,
+  whichever keeps fewer awake (`settledBefore`, `DORMANT_KEEP_ROWS`) — the turn rule alone left
+  a one-message, 500-step session whole. On the first fill (`firstFill`: the commit before drew
+  no rows) every eligible row more than 40 from the tail mounts asleep at 10rem, the same room
+  the scroller item gives a row it never rendered, and the observer's first answer wakes the
+  near ones; mounting the whole history only to sleep it a frame later was 0.5–1s of one
+  blocking task per open. Safe because a transcript always opens pinned to its foot; a jump
+  wakes its landing first (`useTranscriptJump`). Each row is one memoized `TranscriptRow`
+  (scroller item, dormancy box, entrance, row, footer) whose comparison skips the two props read
+  only at mount (`animate`, `asleepAtMount`): the wrappers used to re-render on every streamed
+  chunk, four components per row.
+- **The composer never takes the transcript.** ThreadView hands it `composerThreadOf`'s view
+  (`COMPOSER_FIELDS`: phase, turn, goal, commands, pause, quota, config — no `items`), selected with
+  `useThreadSelect` and kept while every field is the same value, so a streamed chunk renders
+  neither the box nor its controls. The readings that need the items — the checklist
+  (`TodoIndicator`), the running agents (`AgentsIndicator`), the context ring
+  (`ContextIndicator`) — take `sessionId` and select their own reading, compared by value
+  (`sameJson`, `sameContextReading`); FIM's recap is read when a completion is asked for; the
+  voice call subscribes to the whole thread itself, only while a call is up (`LiveVoiceCall`).
+  `useThreadSelect` re-reads only when this thread's object was replaced, and its `read`/`same`
+  must be module-level (a cached answer is not re-read when they change). The status line is the
+  same bargain: `ThreadStatus` is memoized, its `onAction` is one identity per view, and
+  `useThreadStatus`/`useThreadStatusLine` skip `statusFor` and its JSON compare when the thread
+  object did not move. A media query is one `MediaQueryList` per query (`hooks/use-device.ts`),
+  never a `matchMedia` per render. Measured on the scripted stream: 246.6 → 82.5 component renders
+  per chunk (composer subtree 153.4 → 1.4, status line 12.2 → 0.2).
+- **An arrival effect is drawn a commit at a time** (`wrapRuns`, `lib/stream-words.ts`). `fade`
+  and `typewriter` read only `[data-tail="0"]` (the caret), so the words one paced commit revealed
+  are one span (one per text node they cross) that fades in together, not a span per word. Which
+  words a commit revealed is known only across renders, so each `Prose` holds a `RunMemory`
+  (`useStreamRehype`): a render with more words starts a run at the last total, so a standing run's
+  words and element name never change and its animation is never restarted; a run folds back into
+  plain text after `RUN_LIVE_MS` (400ms, the 280ms fade plus room), the newest keeps the caret.
+  **The pacer draws at most every `COMMIT_MS` (50ms)** (`hooks/use-streamed-text.ts`): the reveal
+  position still moves every frame and the catch-up to the full text is never held, so a commit is
+  about three words. Measured on a scripted 15-chunk/s stream: 311–352 → 139–213ms of main thread a
+  second, 39 → 15 spans mounted a second, 20 → ~6 standing. Position effects (sweep, rise, blur, …)
+  keep the per-word ramp.
 - **No `:has()` on the thread's root, and no state attribute inside a `:has()`'s argument.** An
   attribute named in any `:has()` argument makes every change to it, anywhere, re-check the
   `:has()` anchors above the element; and Tailwind's `group-has-*` utilities compile to
@@ -1075,6 +1115,11 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   calm and stacking are the capsule's own attributes. Measured the same way: about 1ms each, and a
   large worker's fold paints its first frame in under 100ms instead of 413–495ms. A new `group-has-*/thread`
   or `[data-morph-scope]:has(…)` brings it straight back; measure with a long row open.
+  **Nor a descendant `:has()` on an app-wide wrapper**: an element *inserted* anywhere under the
+  anchor re-checks it, and shadcn's sidebar wrapper (around the whole app) carried one for the inset
+  variant's ground — half the cost of every word a streaming answer mounts (1.1ms to 0.55ms per
+  insert, measured on the streamed paragraph). That ground is now a class app-shell passes from
+  `sidebarVariant`. Tailwind reads comments too: spelling the utility in one re-emits the rule.
 - **An open step is its line over what it produced, not a card.** The detail's height animates
   under the title and the title takes the foreground colour; there is no `.step-ground` frame.
   `leavePlace`/`takePlace` read no rects: a row leaving runs inside the commit that removes it,
@@ -1282,14 +1327,52 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   when the connection readings left it.
 - **The readings are one cluster at the end of the footer, one shape each**
   (`ThreadToolsMenu`, then `TodoIndicator`, `AgentsIndicator`, `ChangesIndicator`,
-  `ContextIndicator` in `components/composer-status.tsx` — the first placed by the row itself,
-  the rest passed as `DraftScopeRow`'s `trailing`). They answer the same *kind* of question —
+  `PlanIndicator`, `ContextIndicator` in `components/composer-status.tsx` — the first placed by
+  the row itself, the rest passed as `DraftScopeRow`'s `trailing`). **The branch is not one of
+  them**: `RepoIndicator` draws beside the project (the scope row, and the card layout's project
+  read-out) — the directory and the checkout are the two halves of where the work lands, read
+  left to right as one location — and brings its own path chevron (`sep`) so a project with no
+  repository leaves none standing. `PlanIndicator` is what used to be the bottom half of the
+  context-window popover: what is left of the account is a different question from how full
+  *this thread's* window is, and the more urgent of the two, so it is its own reading beside the
+  ring (a gauge mark and the fullest window's percent, its popover the bars, `Unlimited`,
+  `QuotaStatusText`, or a gateway's per-account lines). They answer the same *kind* of question —
   one number that is true of the thread right now, glanced at constantly and read in full
   rarely — so each is a 24px trigger over a surface: the checklist's ring and its steps, the
   running-subagent count and their names and elapsed times, the changed-file count and the
   paths with their +/− and a "Review in source control" button, the context ring and the turn's
   numbers, and the tools the thread carries, where the surface is a **menu** — the one reading
   you can change rather than only read, which is why it is a `DropdownMenu` and not a popover.
+- **A checklist in the transcript peeks three rows and folds away.** `TodoChecklist`
+  (`components/todo-checklist.tsx`) shows at most `CHECKLIST_PEEK` (3) rows with a
+  **Show all N** toggle; a list with an in-progress step leads that peek with the
+  current step, so it answers "what is it doing now" first. The todo write's row
+  is folded by default (`opensByDefault: false` for `todos`) and a plan step does
+  not open by default either, so a plan is a single line in the transcript and
+  the full list is one click in. The pane a click opens, and the composer's
+  popover (full reading), use `TodoChecklistFull`.
+- **The plan calls draw the plan, not a JSON blob.** `plan_set` is still the
+  checklist layout, and now diffs against the last plan state whichever plan call
+  produced it (a `plan_step` or a `plan_get` answer is a checklist row too,
+  `structured.tsx`'s `isChecklistRow`), so an eight-step plan ticked one item at
+  a time draws one changed row per write and the full list is one press away. A
+  refused write (`{applied: false, plan}`) draws the plan it was refused against,
+  with a sentence saying nothing was written. `plan_step`, `plan_get` and
+  `plan_note` get a heading that names what moved ("Finish fix it", the todo read
+  off the answer because the input carries only an id or a position) and the
+  registered layout (`tool-views/plan.tsx`) draws the answer's checklist. The
+  transcript's tail carries the **board plan as a plan step** (`BoardPlanStep`,
+  `thread-cards.tsx`) when its own rows do not already end on it — a restart, a
+  journal older than the plan, or a plan edited in the detail panel — decided on
+  the plan's `rev` or an ACP plan holding the same list (`planAlreadyShown`).
+- **The checklist reading prefers the thread's board plan** (`TodoIndicator`,
+  `components/composer/todo-indicator.tsx`): with `GET /api/sessions/:id/plan` answering a card
+  (feature `planBoard`) its todos are the reading, whatever a runtime's own todo list says — the
+  ring and the popover draw those, headed `Plan · WEB-12`, with the plan's prose clipped above the
+  steps and **Open on board** leading to `?task=<id>`. A thread with no board plan reads the
+  transcript as before: a `plan`/`todos` tool call's own answer (newest first, so a one-item
+  `plan_step` moves the ring) or the runtime's ACP `plan` update. A `tasks` invalidate hint, sent
+  by every board write (`onBoardWrite`, `tasks-board.ts`), refetches it on any device.
   **What a reading wears is named once, in `composer/indicator.tsx`**: `ReadingBadge` is its
   value in words where the *panel* has room and `ReadingBubble` is the same number riding the
   mark where it does not, never both — so the tools menu prints "12 tools" beside the wrench
@@ -2226,6 +2309,23 @@ double-click on a divider evens out the views it separates — in the main dock 
   and nothing in Electron touches CDP. `parsePanel` drops a stored `web` panel that carries a
   browser-era `url`/`trust`; a `web` panel with no file is *not* one of those — it is the
   explorer alone, and it comes back.
+- **A file outside the project opens too, and read-only.** A mention, a file link or a tool
+  chip naming an absolute path, `~/`, or a relative path that climbs out (`../sibling/x.ts`)
+  opens in the Preview panel as an **absolute** path through `file-outside`,
+  `/file-outside-stat` and `/file-outside-raw` (`workspace-fs.ts`: `resolveOutside`,
+  `readOutsideFile`, `statOutsideFile`, `readOutsideBytes`), behind the `previewOutside`
+  feature so an older server keeps the path plain text. The open is **read-only on purpose**:
+  nothing outside the project's cwd is writable, renamable or deletable through the project's
+  routes, and no pencil is offered there. The reason it exists at all is the one
+  `mentions.ts` and `/api/fs/list` already give — an agent's tools run as this same user, so a
+  transcript that shows `Read /etc/hosts` is showing a file the server can already read, and
+  refusing to *draw* it would hide the agent's work rather than protect anything; the bearer
+  token stays the whole boundary. `projectPath` keeps its old rules inside the project and
+  resolves out for the rest. A file opened from outside is not a row in the project tree
+  (`marked` skips it) and is not on the project's watch stream, so the viewer does not follow
+  it or reveal it there. Checked by `client/src/lib/file-preview.check.mjs` (no package
+  script yet — run it with `tsx --tsconfig tsconfig.app.json`) and the outside cases in
+  `server/test/workspace-fs.test.ts`.
 - **The project's working tree stands beside the preview, in either dock** (`project-tree.tsx`).
   It was a thread's alone, and the gate (`useThreadDockSession()`) left a Preview opened from a
   source-control row or a mention in an outer tab a window onto one path; the project's files

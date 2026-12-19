@@ -109,14 +109,20 @@ export function grepFiles(
   )
 }
 
+/** True when a path is absolute, `~/`, or a Windows drive path — i.e. one the
+    project's routes cannot take, because they resolve nothing but relative.
+    The read-only `file-outside*` routes take those instead. */
+export const isOutsidePath = (path: string): boolean => !isProjectRelative(path)
+
 export function readFile(
   projectId: string,
   path: string,
   signal?: AbortSignal
 ): Promise<WorkspaceFile> {
+  const base = `/api/projects/${encodeURIComponent(projectId)}`
   return api<WorkspaceFile>(
     server(projectId),
-    `/api/projects/${encodeURIComponent(projectId)}/file${q({ path })}`,
+    isOutsidePath(path) ? `${base}/file-outside${q({ path })}` : `${base}/file${q({ path })}`,
     { signal }
   )
 }
@@ -150,9 +156,10 @@ export async function readFileObjectUrl(
   signal?: AbortSignal
 ): Promise<string> {
   const settings = server(projectId)
+  const route = isOutsidePath(path) ? "file-outside-raw" : "file-raw"
   const response = await fetch(
     new URL(
-      `/api/projects/${encodeURIComponent(projectId)}/file-raw${q({ path })}`,
+      `/api/projects/${encodeURIComponent(projectId)}/${route}${q({ path })}`,
       settings.url
     ),
     { headers: { authorization: `Bearer ${settings.token}` }, signal }
@@ -203,9 +210,10 @@ export interface WorkspaceListing {
 }
 
 export function statFile(projectId: string, path: string, signal?: AbortSignal): Promise<WorkspaceStat> {
+  const base = `/api/projects/${encodeURIComponent(projectId)}`
   return api<WorkspaceStat>(
     server(projectId),
-    `/api/projects/${encodeURIComponent(projectId)}/file-stat${q({ path })}`,
+    isOutsidePath(path) ? `${base}/file-outside-stat${q({ path })}` : `${base}/file-stat${q({ path })}`,
     { signal }
   )
 }
@@ -244,8 +252,9 @@ export async function readFileBytes(
   signal?: AbortSignal
 ): Promise<Uint8Array> {
   const settings = server(projectId)
+  const route = isOutsidePath(path) ? "file-outside-raw" : "file-raw"
   const response = await fetch(
-    new URL(`/api/projects/${encodeURIComponent(projectId)}/file-raw${q({ path })}`, settings.url),
+    new URL(`/api/projects/${encodeURIComponent(projectId)}/${route}${q({ path })}`, settings.url),
     { headers: { authorization: `Bearer ${settings.token}` }, signal }
   )
   if (!response.ok) {

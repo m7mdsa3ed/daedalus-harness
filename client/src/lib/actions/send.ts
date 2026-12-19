@@ -444,6 +444,18 @@ export function sendActions(
       }
     },
 
+    /** Stop one of the thread's background shell jobs. Only on a runtime whose
+        `session_config` said `canKillShell`; nothing is dispatched, because the
+        agent's own `shells` event redraws the list. */
+    async killShell(sessionId: string, jobId: string) {
+      try {
+        return await requireLive(sessionId).killShell(jobId)
+      } catch (error) {
+        recordError(sessionId, error, "Couldn't stop the background command")
+        throw error
+      }
+    },
+
     async compact(sessionId: string) {
       try {
         const reply = await requireLive(sessionId).compact()

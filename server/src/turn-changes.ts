@@ -26,7 +26,7 @@
  * failure — see CLAUDE.md, "An error a surface could render as emptiness
  * must be rendered as an error".
  */
-import { and, asc, eq, gte, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
 import { join, relative, sep } from "node:path";
 
 import { db, sessionTurnChanges, sessions as sessionsTable } from "./db/index.js";
@@ -445,6 +445,27 @@ export class TurnChangesRecorder {
     if (!target) return;
     await db.delete(sessionTurnChanges)
       .where(and(eq(sessionTurnChanges.sessionId, sessionId), gte(sessionTurnChanges.startedAt, target.startedAt)));
+  }
+
+  /**
+   * Drop every turn-changes row that started before `cutoff` (epoch ms) — the
+   * journal retention sweep's clock, so the file summary does not outlive the
+   * transcript it annotates. A running turn (`endedAt` null) is never dropped
+   * however old its start stamp: its row is what the review panel is reading
+   * live and what its `turn_ended` will write the end tree onto.
+   *
+   * The git trees the rows point at are the repository's and age out on git's
+   * own schedule; a row dropped here leaves no dangling reference a reader
+   * follows, because the scope reads that named those trees (a turn's `files`,
+   * the thread's first start tree) are gone with it and answer "not measured"
+   * rather than a stale diff.
+   */
+  async prune(cutoff: number): Promise<number> {
+    return (
+      (await db
+        .delete(sessionTurnChanges)
+        .where(and(lt(sessionTurnChanges.startedAt, cutoff), isNotNull(sessionTurnChanges.endedAt)))).rowCount ?? 0
+    );
   }
 
 

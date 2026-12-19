@@ -1152,12 +1152,13 @@ const GROW_MAX_TOTAL = 640
 const GROW = { duration: 260, easing: EMPHASIZED } as const
 
 /**
- * A box that grows while the agent is still writing: the open group a new call
- * joins, an answer being streamed. Its height arrives whole with every chunk, so
- * the rows under it used to jump by a line each time; this plays the new height
- * from the one it had, on the same curve the disagreement is written on. Every
- * self-animation is skipped — `fill: "none"` — because the element is about to
- * grow again and an animation still holding its old end would pull it back.
+ * A box that grows while the agent is still writing: the turn status line's body,
+ * where a rung change adds a row and its height arrives whole on one frame, so
+ * everything under the line stepped; this plays the new height from the one it
+ * had, on the same curve the rest of the app moves on. Transcript rows do not
+ * glide — a step takes its height at once. Every self-animation is skipped —
+ * `fill: "none"` — because the element is about to grow again and an animation
+ * still holding its old end would pull it back.
  *
  * Bounded in both directions: a step past `GROW_MAX_STEP` is a hitch (a font, a
  * measurer, a tab returning) and taken as it is, and a growth past
@@ -1172,9 +1173,8 @@ const GROW = { duration: 260, easing: EMPHASIZED } as const
  */
 /**
  * Whether something inside this box is already animating the height it would be
- * gliding. A group's list clip, a step's detail and a thought's own fold each
- * animate their box, and the row around them grows with it: gliding the row as
- * well plays one movement twice, off two clocks, which reads as lag.
+ * gliding — a thought's own fold, for one — so gliding the box as well does not
+ * play one movement twice, off two clocks, which reads as lag.
  */
 function heightBusy(el: HTMLElement): boolean {
   for (const animation of el.getAnimations({ subtree: true })) {
@@ -1252,16 +1252,6 @@ export function useGrowGlide(ref: React.RefObject<HTMLElement | null>, live: boo
     transcript inspector cannot disagree about which rows are steps. */
 export function arrivesIn(kind: Row["kind"]): boolean {
   return kind === "tool" || kind === "thought" || kind === "run" || kind === "tool-group" || kind === "script"
-}
-
-/** Whether a row of this kind is a group card whose own rows glide inside it
-    (`GrowingRow`): the run, the script, the work fold and the worker. The
-    row holding one must not glide as well - that played one movement twice,
-    and its clip cut the card's ring (its edge, its live halo) on every call
-    that landed. `heightBusy` cannot catch it: a ResizeObserver answers the
-    shallower box first, so the outer glide has begun before the inner one. */
-export function glidesOwnRows(kind: Row["kind"]): boolean {
-  return kind === "run" || kind === "tool-group" || kind === "script" || kind === "work-fold" || kind === "subagent-group"
 }
 
 /** The entrance classes a freshly arrived row wears. Undefined when it is not

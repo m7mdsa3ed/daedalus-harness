@@ -16,7 +16,7 @@ import {
   SparklesIcon,
 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
-import { TodoChecklist } from "@/components/todo-checklist"
+import { TodoChecklist, TodoChecklistFull } from "@/components/todo-checklist"
 import {
   INSET,
   LABEL,
@@ -30,7 +30,10 @@ import {
 import { Prose, ProsePreview } from "@/components/prose"
 import {
   extractFindings,
+  extractPlanBoardCall,
   extractPlanProposal,
+  planBoardTodos,
+  planWriteRefused,
   extractQuestions,
   extractSkill,
   extractTodos,
@@ -70,7 +73,7 @@ export function TodoList({ todos, previous }: { todos: TodoEntry[]; previous?: T
   return (
     <div className="flex min-w-0 flex-col gap-1">
       {full ? (
-        <TodoChecklist items={todos} />
+        <TodoChecklistFull items={todos} />
       ) : changes.length > 0 ? (
         <TodoChecklist items={changes} />
       ) : (
@@ -92,8 +95,13 @@ export function TodoList({ todos, previous }: { todos: TodoEntry[]; previous?: T
 
 type ChecklistRow = ToolItem | PlanItem
 
+/* A plan server call whose answer carries a plan is a checklist row too — even a
+   `plan_step` or `plan_get`, whose input never holds a list. That is what makes
+   the NEXT `plan_set` diff against the plan as a step left it, and the one
+   before that, rather than against the last whole-list write. */
 const isChecklistRow = (item: ThreadItem): item is ChecklistRow =>
-  (item.kind === "tool" && toolViewOf(item) === "todos") || (item.kind === "plan" && item.entries.length > 0)
+  (item.kind === "tool" && (toolViewOf(item) === "todos" || (extractPlanBoardCall(item) !== null && planBoardTodos(item) !== null))) ||
+  (item.kind === "plan" && item.entries.length > 0)
 
 /* Each row's predecessor, worked out once per items array: the array is
    replaced on every streamed token, and every mounted checklist row asking
@@ -117,9 +125,14 @@ function previousRowsOf(items: ThreadItem[]): Map<string, ChecklistRow> {
 }
 
 export function checklistEntries(item: ChecklistRow): TodoEntry[] {
-  return item.kind === "plan"
-    ? item.entries.map((entry) => ({ content: entry.content, status: entry.status, priority: entry.priority }))
-    : (extractTodos(item) ?? [])
+  if (item.kind === "plan") {
+    return item.entries.map((entry) => ({ content: entry.content, status: entry.status, priority: entry.priority }))
+  }
+  /* The answer is what the board actually holds — a refused write changed
+     nothing, and drawing its input would show a plan that does not exist. While
+     the call runs (no answer yet) its input's list is the best reading. */
+  if (extractPlanBoardCall(item)) return planBoardTodos(item) ?? extractTodos(item) ?? []
+  return extractTodos(item) ?? []
 }
 
 /** The checklist this one revised, read off the thread the row is drawn in.
@@ -136,7 +149,17 @@ export function usePreviousChecklist(item: ChecklistRow): TodoEntry[] | null {
 export function TodosDetail({ item }: { item: ToolItem }) {
   const previous = usePreviousChecklist(item)
   const todos = useMemo(() => checklistEntries(item), [item])
-  return <TodoList todos={todos} previous={previous} />
+  const refused = useMemo(() => planWriteRefused(item), [item])
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      {refused && (
+        <p className="px-2 py-1.5 text-sm text-muted-foreground">
+          Not written — the plan had changed since it was read. This is the plan as it stands.
+        </p>
+      )}
+      <TodoList todos={todos} previous={previous} />
+    </div>
+  )
 }
 
 // ─── Questions ───────────────────────────────────────────────────────────────

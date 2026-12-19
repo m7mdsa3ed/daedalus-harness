@@ -137,6 +137,9 @@ export interface ThreadCallbacks {
     canCompact: boolean | undefined,
     /** Whether the runtime takes a "retry now" request. Absent means unchanged. */
     canRetryNow: boolean | undefined,
+    /** Whether the runtime takes a per-job stop for its background shell
+        commands (`canKillShell`). Absent means unchanged. */
+    canKillShell: boolean | undefined,
     /** Which door the process's model calls come through. Absent means unchanged. */
     callsVia: CallsVia | undefined,
     /** Which `_session/goal` actions the runtime takes. Unlike the fields
@@ -326,7 +329,7 @@ export interface ThreadCallbacks {
   /** This thread's agent drove the project browser and landed on `tabId`.
       Live-only, said once per thread per server boot (the `/bm` route), so
       the thread dock can bring its browser panel forward on that tab. */
-  onBrowserActivity: (projectId: string, tabId: string) => void
+  onBrowserActivity: (projectId: string, tabId: string | null) => void
   /** The journal position this device has folded up to, as it moves — so the
       cursor a reconnect resumes from describes what is actually on screen and
       not merely what was there when this socket attached. Raised on every
@@ -750,6 +753,7 @@ export class ThreadSocket {
           event.canPause,
           event.canCompact,
           event.canRetryNow,
+          event.canKillShell,
           event.callsVia,
           event.goalActions
         )
@@ -857,6 +861,13 @@ export class ThreadSocket {
       state clears when the next attempt starts, as it does on its own. */
   async retryNow(): Promise<{ woken: boolean }> {
     return (await this.request((id) => ({ id, cmd: "retry_now" }))) as { woken: boolean }
+  }
+
+  /** Stop one of the agent's background shell jobs — only on a runtime whose
+      `session_config` said `canKillShell`. Answers whether it was running; the
+      agent's own `shells` event redraws the list. */
+  async killShell(jobId: string): Promise<{ stopped: boolean }> {
+    return (await this.request((id) => ({ id, cmd: "kill_shell", jobId }))) as { stopped: boolean }
   }
 
   /** Drive the session's goal — only an action `session_config.goalActions`

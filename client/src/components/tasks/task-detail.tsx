@@ -63,7 +63,7 @@ import { AgentIcon } from "@/components/entity-icon"
 import { boardPath, navigateTo, threadPath } from "@/lib/router"
 import { isListed } from "@/lib/settings"
 import { useStoreSelect } from "@/lib/store"
-import { checklistProgress, dueLabel, isOverdue } from "@/lib/tasks-view"
+import { checklistProgress, checklistStatusOf, dueLabel, isOverdue } from "@/lib/tasks-view"
 import {
   useAddComment,
   useAddLink,
@@ -487,11 +487,18 @@ export function TaskDetailDialog({
     if (next && next !== task.title) await patch({ title: next })
   }
 
+  /* Both fields travel: the server lets `status` win, so a toggle that sent only
+     `done` would be read against the status it left behind. A started item is
+     finished by its checkbox; a finished one is reopened as pending. */
   const toggleChecklist = (id: string) =>
-    patch({ checklist: task.checklist.map((c) => (c.id === id ? { ...c, done: !c.done } : c)) })
+    patch({
+      checklist: task.checklist.map((c) =>
+        c.id === id ? { ...c, done: !c.done, status: c.done ? "pending" : "completed" } : c,
+      ),
+    })
   const removeChecklist = (id: string) => patch({ checklist: task.checklist.filter((c) => c.id !== id) })
   const addChecklist = async (text: string) => {
-    await patch({ checklist: [...task.checklist, { text, done: false }] })
+    await patch({ checklist: [...task.checklist, { text, done: false, status: "pending" }] })
   }
 
   const extraRows = (
@@ -823,6 +830,7 @@ export function TaskDetailDialog({
                 progress.total > 0 ? (
                   <Count>
                     {progress.done}/{progress.total}
+                    {progress.active > 0 && ` · ${progress.active} in progress`}
                   </Count>
                 ) : null
               }
@@ -838,7 +846,15 @@ export function TaskDetailDialog({
                 {task.checklist.map((item) => (
                   <li key={item.id} className="group/item flex min-h-9 items-center gap-2 rounded-lg px-1 hover:bg-muted/50 pointer-coarse:min-h-11">
                     <Checkbox checked={item.done} onCheckedChange={() => void toggleChecklist(item.id)} aria-label={item.text} />
-                    <span className={cn("min-w-0 flex-1 text-sm", item.done && "text-muted-foreground line-through")}>{item.text}</span>
+                    {checklistStatusOf(item) === "in_progress" && (
+                      <span
+                        className="size-1.5 shrink-0 animate-pulse rounded-full bg-primary"
+                        role="img"
+                        aria-label="In progress"
+                        title="In progress"
+                      />
+                    )}
+                    <span className={cn("min-w-0 flex-1 text-sm", item.done && "text-muted-foreground line-through", checklistStatusOf(item) === "in_progress" && "font-medium")}>{item.text}</span>
                     <Button
                       type="button"
                       variant="ghost"

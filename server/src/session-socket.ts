@@ -575,6 +575,9 @@ export class SessionSocket {
       case "retry_now":
         this.run(session, peer, command.id, () => bridge.retryNow());
         return;
+      case "kill_shell":
+        this.run(session, peer, command.id, () => bridge.killShell(command.jobId));
+        return;
       case "set_mode":
         this.run(session, peer, command.id, () => bridge.setMode(command.modeId, peer));
         return;

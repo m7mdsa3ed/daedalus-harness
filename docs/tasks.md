@@ -96,6 +96,48 @@ is.
   and the detail's Threads section is a read of the sessions the client already
   holds.
 
+## Plans on tasks
+
+A thread's plan and todos are one task, kept through the `plan` MCP server
+(`builtin:plan`, `server/src/plan-mcp.ts`; design and deviations in
+`docs/plans/plan-mcp.md`). `server/src/plan-board.ts` is the one file that holds
+both ends of the seam, beside `task-threads.ts`; `tasks-board.ts` still never
+learns what a thread is.
+
+- **The anchor.** A thread started on a task plans on that card. Any other thread
+  gets one the first time it writes a plan: titled from the thread, labelled
+  `plan`, in a `Plans` list on its project's board (else the default one), in the
+  board's first in-progress column — the thread is already working, and
+  `noteTurnStarted` only moves a card waiting in a to-do one. It is adopted into
+  `sessions.taskId` (`SessionManager.setTaskId`), so the next spawn, "Work on this"
+  and the Threads section treat it like a hand-made card. A deleted anchor is no
+  plan, and the next write makes a new one.
+- **The checklist has a third state.** `ChecklistItem.status` is `pending |
+  in_progress | completed`; `done` is `status === "completed"`. Both are stored, a
+  write that names `status` wins over `done`, and a row from before it reads as
+  its `done`. The checkbox on the board sends both.
+- **The prose is a section.** `## Plan` in the description, to the next level 1 or
+  2 heading outside a code fence; the plan's own headings are lowered to level 3 so
+  it cannot end itself. A person's text above and below is never replaced.
+- **A plan has a `rev`** — a hash of the todos and the prose, nothing else — and a
+  `plan_set` that names an `expectedRev` which is no longer current is refused as
+  `{applied: false, plan}` with nothing written. A comment or a column move does
+  not change it; a step does.
+- **Routes.** `GET/PUT /api/sessions/:id/plan`, `POST …/plan/step` and
+  `…/plan/notes` (feature `planBoard`); a subagent has no plan (409). Writes
+  carry the loopback's actor like every other task write. Every board write also
+  emits a `tasks` invalidate hint (`onBoardWrite`, `tasks-board.ts`), which
+  refreshes the composer's checklist reading on every connected device.
+- **The composer shows it.** `TodoIndicator` reads the plan from the board when a
+  thread has one (the ring, the popover headed `Plan · KEY`, the prose, and
+  **Open on board**) and falls back to the transcript's own list otherwise.
+- **It rides every runtime, replaces the runtime's own list where it can.**
+  Claude Code's `TodoWrite` is `builtinTools.tools.plan` (disallowed, with an
+  allow rule for `mcp__plan`); the Daedalus agent drops `write_todos` and never
+  defers the four tools. A runtime that declares no built-ins is told in the spawn
+  trailer (`planInstructions`, `personas.ts`), which carries the todos as they
+  stand at every spawn.
+
 ## API
 
 `GET /api/boards` answers everything the switcher needs in one request —

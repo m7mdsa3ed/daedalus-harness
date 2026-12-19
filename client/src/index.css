@@ -483,6 +483,25 @@
      (At -48px the composer landed 8px right of every message.) */
   --harness-composer-width: calc(var(--harness-chat-width) - 2rem);
 
+  /* ── The transcript's row rhythm ──
+     The air above and below a row, and nothing else: a message, a notice, the
+     working line and every row at the tail read this one number, so two rows of
+     different kinds can never be a different distance apart than two of the
+     same kind. It used to be three unrelated layers — the content's gap-0.5,
+     a message row's py-2 and a tail row's py-1, with the working line at
+     py-0.5 — so changing any one of them changed nothing visible. The content's
+     own gap stays the scroller's stacking minimum (and gap-0 when dense),
+     because that is the scroller's business, not the row's.
+     Off --spacing rather than a literal, so the density scale moves it with
+     every other gap in the app: 8px at the default, 4px on a compact theme. */
+  --transcript-air: calc(var(--spacing) * 2);
+
+  /* The docked composer's height until the first measurement lands. Read by the
+     transcript's foot padding, its scroll-padding and the scroll-to-end lift, so
+     the three cannot disagree about where the shelf is — they used to, at 13rem
+     for the padding against 14rem for the other two. */
+  --composer-reserve: 13rem;
+
   /* ── The device insets the shell pads by ──
      `--app-inset-top` is the full safe-area inset. With `viewport-fit=cover`,
      content draws behind the status bar; shell controls, tabs and panels must
@@ -2236,9 +2255,9 @@ html.dark[data-desktop-vibrancy="true"] {
 html[data-desktop-vibrancy="true"] body::before {
   background-color: color-mix(in oklab, var(--background) var(--app-veil), transparent);
 }
-/* The wrapper is the third ground, and the `inset` variant paints it: shadcn's
-   `has-data-[variant=inset]:bg-sidebar` is what the card floats on, and it is
-   opaque. Left standing under vibrancy it seals the window one level below the
+/* The wrapper is the third ground, and the `inset` variant paints it: the
+   `bg-sidebar` app-shell gives the wrapper for that variant is what the card
+   floats on, and it is opaque. Left standing under vibrancy it seals the window one level below the
    two rules above — the sidebar's `backdrop-filter` then blurs a flat colour
    into the same flat colour and its brightness lift is all that is left, so the
    panel reads as a washed-out copy of the very gutters it should match, and the
@@ -3300,7 +3319,7 @@ html[data-window-controls-overlay="true"] {
    bare, as the ribbon's glyphs and a nested row's trailing chevron are. A
    chevron in a disc read as a round button set off-centre, because a ">"
    carries its weight to the right of the circle's centre. */
-.step-group > [data-group-head] > .step-node::before {
+.step-group > [data-group-head] .step-node::before {
   display: none;
 }
 /* A grey glyph (a plan) gets a quieter disc. */
@@ -3382,12 +3401,10 @@ html[data-window-controls-overlay="true"] {
 }
 
 /* ── Opened, a step is a card ──
-   One morph on one clock (`DISCLOSE_OPEN`/`DISCLOSE_EXIT` in step-row.tsx,
-   repeated here): the line's ground becomes the theme's card - its fill, its
-   ring, its lift - and takes its room from its neighbours while the box grows
-   round the detail, and the same happens backwards while it folds
-   (`data-closing`, held until the fold has finished), so the frame is never
-   ahead of the box or gone before it. */
+   No fold and no height transition: the box takes its height in the commit
+   that opens it and the transcript below follows at once. The line's ground
+   still eases into the theme's card - its fill, its ring, its lift - on the
+   same clock the glyphs fly home on. */
 :root {
   --step-fold-open: 340ms;
   --step-fold-close: 260ms;
@@ -3403,14 +3420,6 @@ html[data-window-controls-overlay="true"] {
     background-color var(--step-fold-open) var(--ease-emphasized),
     box-shadow var(--step-fold-open) var(--ease-emphasized),
     margin var(--step-fold-open) var(--ease-emphasized);
-}
-.step[data-closing] {
-  position: relative;
-  z-index: 1;
-  transition:
-    background-color var(--step-fold-close) var(--step-fold-close-ease),
-    box-shadow var(--step-fold-close) var(--step-fold-close-ease),
-    margin var(--step-fold-close) var(--step-fold-close-ease);
 }
 .step[data-open][data-state="failed"] {
   box-shadow: var(--step-card-failed), 0 8px 20px -12px rgb(0 0 0 / 0.22);
@@ -3511,8 +3520,11 @@ html[data-window-controls-overlay="true"] {
    the nested card's ground and its rows' hover wash ran out to the parent
    card's edge, and the two edges met as one. `--step-pad` is the line's own
    padding, so the nested card stands in exactly as far as the header above it
-   puts its glyph, and its rows keep their own columns inside it. */
-:is(.steps, .step-detail-flush) .step[data-open]:has(> div > .step-detail-flush) {
+   puts its glyph, and its rows keep their own columns inside it. It holds for
+   any opened row of a group's list - a tool call's card (a todo list, a diff)
+   as much as a nested group's - because the card's edge, not what it holds, is
+   what must not run out to the parent's. */
+:is(.steps, .step-detail-flush) .step[data-open] {
   margin-inline: var(--step-pad);
   background: color-mix(in oklab, var(--foreground) 3%, var(--card));
 }
@@ -3581,14 +3593,14 @@ html[data-window-controls-overlay="true"] {
 [data-motion="calm"] .step-smoke > i {
   animation: none;
 }
-[data-motion="calm"] :is(.step, .step[data-open], .step[data-closing]) {
+[data-motion="calm"] :is(.step, .step[data-open]) {
   transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .step-node::before {
     animation: none;
   }
-  :is(.step, .step[data-open], .step[data-closing]) {
+  :is(.step, .step[data-open]) {
     transition: none;
   }
 }

@@ -46,6 +46,12 @@ export interface ComposerPrefs extends ScreenRecordPrefs {
       rest still waits for the next send. null = never by itself, only Steer now.
       Sent with every pick as `steerDelayMs` (feature `stagedSteer`). */
   configSteerMs: number | null
+  /** Correct a misspelled word when a space ends it. In the desktop app the
+      composer does it with the OS spellchecker (Backspace takes it back); on a
+      phone it is the keyboard's own autocorrect, which this turns on or off. A
+      desktop browser has no spellchecker a page can ask, so there it is the
+      browser's right-click suggestions and nothing more. */
+  autocorrect: boolean
 }
 
 /** The grace windows offered in settings, in ms. 5s is the server's own default. */
@@ -61,6 +67,7 @@ export const COMPOSER_DEFAULTS: ComposerPrefs = {
   busySend: "queue",
   steerGraceMs: 5_000,
   configSteerMs: 5_000,
+  autocorrect: true,
   ...SCREEN_RECORD_DEFAULTS,
 }
 
@@ -79,6 +86,7 @@ const store = createLocalStore<ComposerPrefs>(
       configSteerMs: CONFIG_STEER_CHOICES.includes(obj.configSteerMs as (typeof CONFIG_STEER_CHOICES)[number])
         ? (obj.configSteerMs as number | null)
         : COMPOSER_DEFAULTS.configSteerMs,
+      autocorrect: typeof obj.autocorrect === "boolean" ? obj.autocorrect : COMPOSER_DEFAULTS.autocorrect,
       screenQuality: SCREEN_QUALITIES.some((q) => q.id === obj.screenQuality)
         ? (obj.screenQuality as ScreenQuality)
         : COMPOSER_DEFAULTS.screenQuality,

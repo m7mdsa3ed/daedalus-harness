@@ -26,6 +26,7 @@ import { durable, sandbox } from "./sandbox/index.js";
 import { WorkflowEngine } from "./workflows/engine.js";
 import { workflowRoutes } from "./workflows/routes.js";
 import { harnessRoutes } from "./routes/harness.js";
+import { planRoutes } from "./routes/plan.js";
 import { sqlRoutes } from "./routes/sql.js";
 import { signalRoutes } from "./routes/signals.js";
 import { SignalService } from "./signals/service.js";
@@ -38,6 +39,7 @@ import { BROWSER_CLOSE, BROWSER_SOCKET_PATH } from "./browser-protocol.js";
 import { attachCdpRelay, parseCdpRelayPath, relaySessions } from "./browser-cdp.js";
 import { BROWSER_HOST_CLOSE, BROWSER_HOST_PATH, attachBrowserHost, closeBrowserHosts, recheckClaims, setClaimGate } from "./browser-hosts.js";
 import { serverEvents } from "./server-events.js";
+import { onBoardWrite } from "./tasks-board.js";
 import { getProject } from "./projects.js";
 import { configureGatewayShim } from "./gateway-shim.js";
 import { configureMcpShim } from "./mcp-shim.js";
@@ -230,6 +232,11 @@ const sessions = new SessionManager(
 );
 /* The events socket reads every thread's status from here. */
 serverEvents.bind(sessions);
+/* Every write to the board — a task, a comment, a link, a plan's todos — asks
+   the connected clients to reread it. The plan reading in the composer hangs off
+   the same key (`tasks`), so a plan updated from another device or by a plan_*
+   tool refreshes here without anyone asking. */
+onBoardWrite(() => serverEvents.invalidate({ key: "tasks" }));
 /* A desktop app's browser claim never moves an agent mid-turn: it waits while
    a thread with a relay on the project has a turn running (browser-hosts.ts). */
 setClaimGate({
@@ -264,11 +271,14 @@ signals = new SignalService({ sessions });
    `path` is what the worker's tap opens (the run), since there is no thread. */
 signals.store.onNotified = (n, options) => {
   if (n.level !== "warn" && n.level !== "error" && !options.push) return;
-  if (n.ref?.dryRun) return;
-  const where = n.ref?.signalName ? `${n.ref.signalName} — ` : "";
-  const path = n.ref?.signalId
-    ? `/signals/${encodeURIComponent(n.ref.signalId)}${n.ref.runId ? `/runs/${encodeURIComponent(n.ref.runId)}` : ""}`
-    : "/inbox";
+  const ref = n.ref?.source === "signal" ? n.ref : null;
+  if (ref?.dryRun) return;
+  const where = ref?.signalName ? `${ref.signalName} — ` : "";
+  const path = ref?.signalId
+    ? `/signals/${encodeURIComponent(ref.signalId)}${ref.runId ? `/runs/${encodeURIComponent(ref.runId)}` : ""}`
+    : n.ref?.source === "report"
+      ? `/reports/${encodeURIComponent(n.ref.reportKey)}`
+      : "/inbox";
   push.send(`${where}${n.title ?? "Signal"}`, n.body ?? "", { event: n.level === "error" ? "signalError" : "signalWarn", path, notificationId: n.id }).catch(console.error);
 };
 /* A thread an Agent turn step spawned gets the `signals` MCP server, keyed to
@@ -381,6 +391,7 @@ voiceRoutes(app, { sessions });
 searchProviderRoutes(app);
 transcriptionRoutes(app);
 taskRoutes(app, { sessions, tasks });
+planRoutes(app, { sessions });
 mentionRoutes(app, { sessions });
 workflowRoutes(app, { engine: workflows, sessions });
 harnessRoutes(app, { runner: workflows });
@@ -489,6 +500,7 @@ server.on("upgrade", (req, socket, head) => {
         {
           isPaused: (sessionId) => sessions.get(sessionId)?.bridge?.paused === true,
           announce: (sessionId, projectId, tabId) => sessions.browserActivity(sessionId, projectId, tabId),
+          awaitHost: () => serverEvents.hasBrowserHost,
         },
       );
     });
@@ -515,7 +527,7 @@ server.on("upgrade", (req, socket, head) => {
     /* The server-wide events socket (server-events.ts): a subscriber to the
        whole server, never a peer of any thread — a peer would silence push. */
     if (url.pathname === "/events") {
-      serverEvents.attach(ws);
+      serverEvents.attach(ws, { browserHost: url.searchParams.get("browserHost") === "1" });
       return;
     }
     // The refusal reason rides the close frame — the client shows it verbatim

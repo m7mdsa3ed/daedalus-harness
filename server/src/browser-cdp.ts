@@ -39,14 +39,28 @@ export const ACTIVITY_LINGER_MS = 1500;
 /** The CDP error a paused thread's input is answered with. */
 export const PAUSED_INPUT_ERROR = { code: -32000, message: "Input refused: the person watching paused this agent. Wait for the turn to resume." };
 
+/** How long a relay holds its frames for a desktop app's claim before it
+    launches the server's Chrome (feature `browserHostWait`): long enough for
+    the panel to mount and its host socket to land. */
+export const HOST_CLAIM_WAIT_MS = 5000;
+let hostClaimWaitMs = HOST_CLAIM_WAIT_MS;
+/** Tests: shorten the wait (null restores it). */
+export function _setHostClaimWaitForTest(ms: number | null): void {
+  hostClaimWaitMs = ms ?? HOST_CLAIM_WAIT_MS;
+}
+
 /** Larger than any screenshot or trace chunk Chrome sends. */
 const MAX_FRAME = 256 * 1024 * 1024;
 
 export interface CdpRelayDeps {
   /** Whether the thread is held (`bridge.paused`), read per input frame. */
   isPaused(sessionId: string): boolean;
-  /** The thread's first frame that names a tab: opens its browser panel. */
-  announce(sessionId: string, projectId: string, tabId: BrowserTabId): void;
+  /** The thread's first frame that names a tab: opens its browser panel. A
+      null tab is the relay asking for the panel before it has a browser. */
+  announce(sessionId: string, projectId: string, tabId: BrowserTabId | null): void;
+  /** Whether a desktop app that could claim the project's browser is
+      connected (`/events?browserHost=1`). Absent or false: never wait. */
+  awaitHost?(): boolean;
 }
 
 interface CdpFrame {
@@ -88,11 +102,18 @@ interface Relay {
   /** Counted against the host's `relays` (once the browser is up). */
   counted: boolean;
   closed: boolean;
+  /** Set while the relay holds its frames for a desktop claim; firing it
+      gives up and launches the server's Chrome. */
+  awaitingHost: ReturnType<typeof setTimeout> | null;
 }
 
 const relays = new Set<Relay>();
 /** Threads already told they are driving, this boot (one panel open each). */
 const announced = new Set<string>();
+/** Threads whose relay already waited for a desktop claim, this boot: a
+    reader who did not open the panel the first time is not made to wait (or
+    shown the panel) again on every reconnect. */
+const hostAsked = new Set<string>();
 
 onBrowserGone((projectId) => {
   for (const relay of [...relays]) {
@@ -102,7 +123,18 @@ onBrowserGone((projectId) => {
 /* The project's browser moved between the server and a desktop app: every
    client reconnects, and lands on whichever holds it now. */
 onClaimChange((projectId) => {
-  for (const relay of [...relays]) if (relay.projectId === projectId) close(relay, 1001, "the project's browser moved");
+  for (const relay of [...relays]) {
+    if (relay.projectId !== projectId) continue;
+    // A relay still waiting has no browser to move off: the claim is what it waits for.
+    if (relay.awaitingHost) {
+      if (connectDesktop(relay)) {
+        clearTimeout(relay.awaitingHost);
+        relay.awaitingHost = null;
+      }
+      continue;
+    }
+    close(relay, 1001, "the project's browser moved");
+  }
 });
 
 /** The path's key and session id, or null when it is not a relay path. */
@@ -127,6 +159,7 @@ export function attachCdpRelay(client: WebSocket, caller: { projectId: string; s
     claimed: new Set(),
     counted: false,
     closed: false,
+    awaitingHost: null,
   };
   relays.add(relay);
 
@@ -136,21 +169,48 @@ export function attachCdpRelay(client: WebSocket, caller: { projectId: string; s
 
   /* A desktop app holding the project is the browser; the server's Chrome is
      not launched for a client that will never use it. */
+  if (connectDesktop(relay)) return;
+
+  /* No claim yet, but a desktop app that could make one is connected: the
+     agent opening the browser is what opens the panel, so ask for it now and
+     hold the frames until its claim lands. Waiting after dialing would not do:
+     a claim made while this thread's turn runs waits for the turn
+     (browser-hosts.ts), which ran the whole turn on the headless Chrome. */
+  if (!hostAsked.has(relay.sessionId) && deps.awaitHost?.()) {
+    hostAsked.add(relay.sessionId);
+    relay.awaitingHost = setTimeout(() => {
+      relay.awaitingHost = null;
+      if (!relay.closed) connectServer(relay);
+    }, hostClaimWaitMs);
+    deps.announce(relay.sessionId, relay.projectId, null);
+    return;
+  }
+
+  connectServer(relay);
+}
+
+/** Route the relay through the desktop app holding its project, if one does. */
+function connectDesktop(relay: Relay): boolean {
   const desktop = openHostChannel(relay.projectId, {
     onFrame: (frame) => onUpstreamFrame(relay, frame),
     onClose: (reason) => close(relay, 1001, reason.slice(0, 120)),
   });
-  if (desktop) {
-    relay.upstream = {
-      kind: "desktop",
-      ready: true,
-      send: (frame) => desktop.send(frame),
-      activity: (tabId, activity) => desktop.activity(tabId, activity),
-      close: () => desktop.close(),
-    };
-    return;
-  }
+  if (!desktop) return false;
+  relay.upstream = {
+    kind: "desktop",
+    ready: true,
+    send: (frame) => desktop.send(frame),
+    activity: (tabId, activity) => desktop.activity(tabId, activity),
+    close: () => desktop.close(),
+  };
+  // Frames held while the relay waited for the claim.
+  for (const frame of relay.backlog) desktop.send(frame);
+  relay.backlog = [];
+  return true;
+}
 
+/** Launch (or reuse) the project's Chrome on the server and dial it. */
+function connectServer(relay: Relay): void {
   void cdpEndpointFor(relay.projectId).then(
     (endpoint) => {
       if (relay.closed) return;
@@ -363,6 +423,8 @@ function close(relay: Relay, code: number, reason: string): void {
   if (relay.closed) return;
   relay.closed = true;
   relays.delete(relay);
+  if (relay.awaitingHost) clearTimeout(relay.awaitingHost);
+  relay.awaitingHost = null;
   if (relay.counted) countRelay(relay.projectId, -1);
   for (const [tabId, timer] of relay.activity) {
     clearTimeout(timer);
@@ -385,9 +447,10 @@ function close(relay: Relay, code: number, reason: string): void {
   recheckClaims(relay.projectId);
 }
 
-/** The threads with a relay open on this project (the claim gate reads it). */
+/** The threads with a relay open on this project (the claim gate reads it).
+    A relay still waiting for a claim holds no browser, so it never holds one back. */
 export function relaySessions(projectId: string): string[] {
-  return [...new Set([...relays].filter((relay) => relay.projectId === projectId).map((relay) => relay.sessionId))];
+  return [...new Set([...relays].filter((relay) => relay.projectId === projectId && !relay.awaitingHost).map((relay) => relay.sessionId))];
 }
 
 /** How many relays are open (tests). */

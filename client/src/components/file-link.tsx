@@ -1,8 +1,10 @@
 /* ── A path the thread names, as something to open ──
-   `FileLink` is the one face: a path that resolves into the thread's project
-   (`projectPath`) is a button that opens it in the Preview panel, and anything
-   else — outside the project, or no thread in reach — is drawn as it was
-   written. A user bubble's `@path` is a chip instead (`thread-items/user-chips.tsx`). */
+   `FileLink` is the one face: a path that resolves (`projectPath`) is a button
+   that opens it in the Preview panel — project-relative inside the
+   project, absolute (read-only) outside it — and anything else, which is no
+   thread in reach or an outside path a server without `previewOutside` cannot
+   read, is drawn as it was written. A user bubble's `@path` is a chip instead
+   (`thread-items/user-chips.tsx`). */
 import * as React from "react"
 
 import { FilePreviewContext, projectPath } from "@/lib/file-preview"

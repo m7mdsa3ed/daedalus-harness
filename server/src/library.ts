@@ -48,7 +48,13 @@ export const BUILTIN_MCP: Record<BuiltinMcp, { id: string; name: string; descrip
     id: "builtin:harness",
     name: "Harness",
     description:
-      "Manage this harness from the agent — projects, spaces, profiles and agents, the task board, the library (MCP servers, skills, commands, model prompts), rules, themes, knowledge, signals and threads, on the same routes the app itself calls.",
+      "Manage this harness from the agent — projects, spaces, profiles and agents, the task board, the library (MCP servers, skills, commands, model prompts), rules, themes, knowledge, signals and threads, on the same routes the app itself calls. A thread's own plan and todos are the plan server's, not this one's.",
+  },
+  plan: {
+    id: "builtin:plan",
+    name: "Plan",
+    description:
+      "Keep this thread's plan and todos where a person can follow them: four tools (plan_get, plan_set, plan_step, plan_note) that write to a task on the board — the thread's own, or one made for the plan — so it survives a respawn and shows beside the work. Replaces the runtime's own todo list where it can be switched off; the Daedalus agent always has this server.",
   },
   browser: {
     id: "builtin:browser",
@@ -60,7 +66,7 @@ export const BUILTIN_MCP: Record<BuiltinMcp, { id: string; name: string; descrip
 
 /**
  * The built-ins whose stdio server is synthesized from a *thread*: its env
- * names the calling session's own loopback URL (`agents`, `harness`, and
+ * names the calling session's own loopback URL (`agents`, `harness`, `plan` and
  * `browser`, whose `/cdp` relay maps the thread to its project's browser). There is no such
  * server without a thread, so a settings screen — or any caller with no session
  * behind it — can neither connect to one nor list its tools. The two that
@@ -68,7 +74,7 @@ export const BUILTIN_MCP: Record<BuiltinMcp, { id: string; name: string; descrip
  * `knowledge` (on the project). Kept here, beside `BUILTIN_MCP`, in the module
  * that owns the built-in kinds and low enough that nothing imports it upward.
  */
-const THREAD_SCOPED_BUILTINS = new Set<BuiltinMcp>(["agents", "harness", "browser"]);
+const THREAD_SCOPED_BUILTINS = new Set<BuiltinMcp>(["agents", "harness", "browser", "plan"]);
 
 /** Whether a built-in only exists as a thread's own server — see above. */
 export function isThreadScopedBuiltin(kind: BuiltinMcp): boolean {
@@ -95,6 +101,11 @@ export async function retitleBuiltinMcp(): Promise<void> {
   }
 }
 
+/** The built-in kind a library row id names (`builtin:plan` → `plan`), or undefined. */
+export function builtinKindOfId(id: string): BuiltinMcp | undefined {
+  return (Object.keys(BUILTIN_MCP) as BuiltinMcp[]).find((kind) => BUILTIN_MCP[kind].id === id);
+}
+
 export function isBuiltinMcp(kind: string): kind is BuiltinMcp {
   return Object.hasOwn(BUILTIN_MCP, kind);
 }
@@ -103,7 +114,7 @@ export const McpServerInputSchema = z.union([
   z.object({
     type: z.literal("builtin"),
     name: z.string().min(1),
-    builtin: z.enum(["web-search", "knowledge", "agents", "harness", "browser"]),
+    builtin: z.enum(["web-search", "knowledge", "agents", "harness", "browser", "plan"]),
   }),
   z.object({
     type: z.literal("http"),

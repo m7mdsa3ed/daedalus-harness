@@ -140,7 +140,7 @@ function TaskCardBody({ task, ctx }: { task: Task; ctx: CardContext }) {
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <DueChip task={task} />
           {progress.total > 0 && (
-            <span className="inline-flex items-center gap-1 tabular-nums" title={`${progress.done}/${progress.total} checklist items done`}>
+            <span className="inline-flex items-center gap-1 tabular-nums" title={`${progress.done}/${progress.total} checklist items done${progress.active ? `, ${progress.active} in progress` : ""}`}>
               <ListChecks className="size-3" />
               {progress.done}/{progress.total}
             </span>

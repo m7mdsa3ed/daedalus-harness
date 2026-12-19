@@ -621,6 +621,11 @@ export function AppShell({
   return (
     <DockHostContext.Provider value={dockHost}>
     <PersistedSidebarProvider
+      /* The ground the inset card floats on, said from the option rather than
+         found by shadcn's has-data utility for the inset variant — a descendant
+         `:has()` on the wrapper of the whole app made every element inserted
+         anywhere re-check it (see `ui/sidebar.tsx`). */
+      className={variant === "inset" ? "bg-sidebar" : undefined}
       style={{
         "--sidebar-width": sidebar.width,
         height: "100dvh",

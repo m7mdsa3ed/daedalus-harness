@@ -30,6 +30,7 @@ import {
 import { flushIdleNotices } from "./background.js";
 import type { Session } from "./session.js";
 import { buildTools, delegationTool, HARNESS_AGENT_TOOL, metaFor, type ToolMeta, type ToolRuntime } from "./tools/index.js";
+import { HARNESS_PLAN_TOOL } from "./tools/plan.js";
 import { deferMcpTools, SEARCH_TOOL } from "./tools/tool-search.js";
 import { generateTitle } from "./title.js";
 import {
@@ -716,10 +717,9 @@ export async function handlePrompt(
       deps.store.appendMessages(session.id, leftover);
     }
     /* A background job that ended after the turn's last step boundary is not
-       folded in like a steer: nothing would act on it. It is said as history,
-       as one ending between turns is — the model reads it next turn, and this
-       one does not start to chase it. */
-    if (session.backgroundNotices.length) flushIdleNotices(session, emit);
+       folded in like a steer: nothing would act on it. It goes out as one
+       ending between turns does — a prompt of its own, or history. */
+    if (session.backgroundNotices.length) void flushIdleNotices(session, ctx, emit);
   }
 }
 
@@ -1505,6 +1505,28 @@ export interface SystemSection {
   text: string;
 }
 
+/** The Planning section. With the harness's `plan` server the plan is on the
+    task board, where the user follows it and a restarted thread picks it up;
+    without it, it is `write_todos`, drawn in this thread's transcript and
+    nowhere else. The rules are the same either way — only where the list lives
+    and what writes it differ. */
+export function planningSection(onBoard: boolean): string {
+  const tools = onBoard
+    ? `You have ${HARNESS_PLAN_TOOL}, mcp__plan__plan_step, mcp__plan__plan_get and mcp__plan__plan_note, which keep your plan on the harness's task board: the user follows it there, and a restarted thread picks it up from it. Use them instead of any todo list of your own, and instead of a plan file. ${HARNESS_PLAN_TOOL} writes the whole list (and the plan's prose, as \`markdown\`); mcp__plan__plan_step moves one item; mcp__plan__plan_note comments on the plan's card.`
+    : "You have write_todos, and its list is drawn in the transcript for the user.";
+  const set = onBoard ? HARNESS_PLAN_TOOL : "write_todos";
+  return `## Planning
+
+${tools}
+- Skip the plan for straightforward work — roughly the easiest quarter of tasks — and never write a single-step plan.
+- Use it for multi-step, long-running or ambiguous work: short, verifiable steps, ordered, with no filler item like "explore the codebase".
+- Keep exactly one item in progress, and mark an item completed the moment it is done rather than batching updates at the end${onBoard ? " — mcp__plan__plan_step is the cheap call for it" : ""}.
+- When the plan turns out to be wrong, rewrite it with ${set}. A stale plan is worse than none.
+- Close the plan before you finish: every item done, blocked with a one-sentence reason and the question it needs${onBoard ? " (said in a mcp__plan__plan_note)" : ""}, or dropped with a reason. Never leave one in progress.
+- Unless the plan is the deliverable you were asked for — plan mode, or an explicit "make me a plan" — never end a turn holding only a plan.
+`;
+}
+
 export function systemSections(
   session: Session,
   env: AgentEnv,
@@ -1566,16 +1588,7 @@ Before a batch of tool calls, send one short sentence saying what you are about 
 - Build on what you have already said instead of restating the request.
 - Skip it for a single trivial call, and never write one just to fill the silence.
 
-## Planning
-
-You have write_todos, and its list is drawn in the transcript for the user.
-- Skip the plan for straightforward work — roughly the easiest quarter of tasks — and never write a single-step plan.
-- Use it for multi-step, long-running or ambiguous work: short, verifiable steps, ordered, with no filler item like "explore the codebase".
-- Keep exactly one item in progress, and mark an item completed the moment it is done rather than batching updates at the end.
-- When the plan turns out to be wrong, rewrite it. A stale plan is worse than none.
-- Close the plan before you finish: every item done, blocked with a one-sentence reason and the question it needs, or dropped with a reason. Never leave one in progress.
-- Unless the plan is the deliverable you were asked for — plan mode, or an explicit "make me a plan" — never end a turn holding only a plan.
-
+${planningSection(toolNames.includes(HARNESS_PLAN_TOOL))}
 ## Task execution
 
 Keep going until the request is completely resolved. Finish the whole task before you hand it back.

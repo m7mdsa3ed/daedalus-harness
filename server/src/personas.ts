@@ -4,6 +4,7 @@ import { DATA_DIR } from "./config.js";
 import { OPENUI_FRAME_HEAD, OPENUI_FRAME_TAIL, OPENUI_GROUP_ORDER, OPENUI_GROUPS } from "./openui-prompt.js";
 import { personaMayUseEnv, usesPersonaFile, type AgentDef } from "./registry.js";
 import { globalRules, projectRules, type Rule } from "./rules.js";
+import type { Plan } from "./plan-board.js";
 import type { TaskBrief } from "./task-threads.js";
 
 /**
@@ -341,6 +342,11 @@ export interface ThreadBehaviour {
   /** The task the thread was started on, resolved at spawn so a respawn sees
       the card as it is now. */
   task?: TaskBrief | null;
+  /** The thread's plan as it stands, when it links the `plan` server
+      (`plan-board.ts`) — resolved at spawn like `task`. Its presence is what
+      says the plan tools exist, so the plan trailer is only ever written for a
+      thread that can call them. */
+  plan?: Plan | null;
 }
 
 /**
@@ -356,6 +362,30 @@ This thread is working on task ${task.key}, "${task.title}" (id ${task.id}), now
 - tasks_comment {id, body} reports to the task: a short note when you hit something that changes the plan, and always one summary of what you did when you finish. Your name is added for you.
 - tasks_update {id, statusId, ...} moves it. Columns: ${columns}. It moves to in-progress when you start; when the work is finished, move it to a done column, and never mark it done if you were stopped or are blocked (comment why instead).
 Keep to this task. File a new one with tasks_create only for work you found that it does not cover.`;
+}
+
+const PLAN_MARK = { pending: " ", in_progress: "~", completed: "x" } as const;
+
+/**
+ * Trailer for a thread that links the `plan` server: where its plan and todos
+ * live, what is on them now, and the rules for keeping them. It replaces the
+ * task trailer's reading half rather than sitting beside it, and still carries
+ * that trailer when the thread has a card it can reach through the harness MCP
+ * (`task`) — a thread started on a task is told to finish it, as before.
+ */
+export function planInstructions(plan: Plan, task: TaskBrief | null): string {
+  const state = plan.task
+    ? `Your plan is on task ${plan.task.key}, "${plan.task.title}" (now in "${plan.task.status}"), ${plan.progress.done} of ${plan.progress.total} todos done${
+        plan.todos.length ? ":\n" + plan.todos.map((t) => `- [${PLAN_MARK[t.status]}] ${t.text} (id ${t.id})`).join("\n") : "."
+      }`
+    : "You have no plan yet; the first plan_set makes the task card it lives on.";
+  const text = `## Your plan
+Your plan and todos are kept on the harness's task board, through the plan MCP server (plan_get, plan_set, plan_step, plan_note) — use them instead of a todo list of your own, and instead of a plan file. ${state}
+- plan_set writes the whole list: do it when the work has several steps, with one item in_progress, and put the reasoning in \`markdown\` (### for subheadings). Rewrite it when it turns out wrong.
+- plan_step moves one item the moment it is done, by id or by its 1-based position. Never stop with an item left in_progress.
+- plan_note says something on the card: a finding that changes the plan or a blocker, and once, when you finish, a summary of what you did. Close the plan before you finish: every item completed, or blocked with a one-sentence reason in a plan_note.
+- Another thread may be on the same card. Pass plan_set the \`rev\` you last read as expectedRev; a refused write comes back as {applied: false, plan} with nothing written — read it and write again.`;
+  return task ? `${text}\n\n${taskInstructions(task)}` : text;
 }
 
 /** The component groups a thread may be taught, in the order the prompt lists
@@ -432,7 +462,8 @@ export function withInstructionTrailers(
   behaviour: ThreadBehaviour,
 ): PersonaSpawn | undefined {
   const trailers: { id: string; text: string }[] = [];
-  if (behaviour.task) trailers.push({ id: "task", text: taskInstructions(behaviour.task) });
+  if (behaviour.plan) trailers.push({ id: "plan", text: planInstructions(behaviour.plan, behaviour.task ?? null) });
+  else if (behaviour.task) trailers.push({ id: "task", text: taskInstructions(behaviour.task) });
   if (normalizeUiGroups(behaviour.uiGroups).length > 0) trailers.push({ id: "openui", text: openuiInstructions(behaviour.uiGroups) });
   for (const kind of normalizeSuggestKinds(behaviour.suggestKinds).reverse()) {
     const text = SUGGEST_REGISTRY[kind].trailer(behaviour.suggestData?.[kind]);

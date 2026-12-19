@@ -21,6 +21,8 @@
    alternative was `lib/tokens.ts` spelling the namespace a second time. */
 export { stepIdOf, stepLeadOf, vendorMeta, type StepLead } from "./tools/helpers"
 
+export { extractPlanBoardCall, latestPlanRev, planAlreadyShown, planBoardTodos, planWriteRefused, type PlanBoardCall } from "./tools/plan-board"
+
 export type { ToolKind } from "./tools/naming"
 export {
   toolNameOf,

@@ -176,8 +176,10 @@ export function useFimCompletion({
   /** A short recap of the thread (`thread/recap.ts`), so the gap can be finished
       as a *reply* and not only as a line. Capped there; the server caps it again.
       Read when a request is made, never a reason to make one: it moves on every
-      streamed token, and a ghost must not flicker while a turn runs. */
-  context?: string
+      streamed token, and a ghost must not flicker while a turn runs — which is
+      why it is a function, called at that moment, rather than a value a render
+      would have to compute. */
+  context?: () => string | undefined
   /** The caret as an offset, or null when it is not a plain insertion point (a
       selection, an IME composition). Memoise it: it is an effect dependency. */
   caret: () => number | null
@@ -280,7 +282,7 @@ export function useFimCompletion({
     /* A `!` line gets no recap: a shell command does not depend on the
        conversation, and a recap in front of it is what makes a code model
        continue the recap instead of the command. */
-    const recap = !slice.shell ? contextRef.current || undefined : undefined
+    const recap = !slice.shell ? contextRef.current?.() || undefined : undefined
     const key = JSON.stringify([slice.prompt, slice.suffix ?? "", slice.maxTokens, slice.shell, recap ?? ""])
     const hit = cache.current.get(key)
     if (hit !== undefined) {

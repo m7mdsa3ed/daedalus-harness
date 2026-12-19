@@ -30,6 +30,7 @@
  */
 import { DEFINITION_SCHEMA_VERSION, type EdgeDef, type NodeDef, type RetryPolicy } from "./types.js";
 import type { Scenario } from "./scenarios.js";
+import { withExpect } from "./templates-sdr-expect.js";
 import type { SignalTemplate } from "./templates.js";
 
 const D = DEFINITION_SCHEMA_VERSION;
@@ -239,7 +240,7 @@ const OUTREACH: SignalTemplate = {
   setup: ["A CRM MCP server in the library (Settings > MCP servers)", "A telephony MCP server whose place_call reports the call's result when it ends", "The AI agent's CRM user id in this signal's settings"],
   requires: ["sdr-call-attempt", "sdr-no-answer", "sdr-busy-retry", "sdr-conversation", "sdr-line-drop", "sdr-wrong-contact", "sdr-handoff", "sdr-demo-booking", "sdr-inbound-call", "sdr-missed-call"],
   settings: { crmServer: "crm", aiAgentId: "ai-sdr", defaultTz: CAIRO, calendar: CALENDAR },
-  scenarios: OUTREACH_SCENARIOS,
+  scenarios: withExpect("sdr-lead-outreach", OUTREACH_SCENARIOS),
   definition: {
     schemaVersion: D,
     settingsSchema: {
@@ -410,7 +411,7 @@ const CALL_ATTEMPT: SignalTemplate = {
   ].join("\n"),
   setup: ["A telephony MCP server with place_call (starts a call, reports its result when it ends)", "A CRM MCP server with get_call_context and log_activity"],
   settings: { crmServer: "crm", voiceServer: "voice", line: "line:ai-sdr", defaultLanguage: "ar-EG" },
-  scenarios: [
+  scenarios: withExpect("sdr-call-attempt", [
     {
       name: "Answered inside calling hours",
       description: "Queued at noon with the line free: the call goes out at once and its conversation is the answer.",
@@ -456,7 +457,7 @@ const CALL_ATTEMPT: SignalTemplate = {
       setup: { startAt: at("12:00"), subject: { type: "lead", id: LEAD.id } },
       overrides: { dial: { error: "SIP gateway unreachable" } },
     },
-  ],
+  ]),
   definition: {
     schemaVersion: D,
     settingsSchema: {
@@ -614,7 +615,7 @@ const NO_ANSWER: SignalTemplate = {
   ].join("\n"),
   setup: ["A CRM MCP server with update_lead and log_activity", "Run by AI SDR: lead outreach with its state shared"],
   settings: { crmServer: "crm", followUpCadence: FOLLOW_UP_CADENCE, unreachableCadence: UNREACHABLE_CADENCE, ghostedAfter: 10 },
-  scenarios: [
+  scenarios: withExpect("sdr-no-answer", [
     {
       name: "A fresh lead rings out: Unreachable 1",
       description: "Called in the late morning. The lead becomes Unreachable 1 with a reminder tomorrow at 13:00, the start of the early afternoon.",
@@ -645,7 +646,7 @@ const NO_ANSWER: SignalTemplate = {
       input: { call: { result: "no_answer" } },
       setup: { startAt: at("11:00", "2026-12-14"), subject: { type: "lead", id: LEAD.id }, state: { ...SHARED, lead: { ...LEAD, status: "Unreachable 6" }, tier: 5, cadences: { unreachable: { ...followUpCursor(7), index: 7 } } } },
     },
-  ],
+  ]),
   definition: {
     schemaVersion: D,
     settingsSchema: {
@@ -740,7 +741,7 @@ const BUSY_RETRY: SignalTemplate = {
   setup: ["A CRM MCP server with update_lead", "Run by AI SDR: lead outreach with its state shared"],
   requires: ["sdr-handoff"],
   settings: { crmServer: "crm", busyCadence: BUSY_CADENCE, notConnecting: { attempts: 15, days: 3 } },
-  scenarios: [
+  scenarios: withExpect("sdr-busy-retry", [
     {
       name: "First busy of the day: again in 5 minutes",
       description: "Busy at 11:10. The lead is held until 11:15 and comes back fourth in the queue; nothing else on its record changes.",
@@ -770,7 +771,7 @@ const BUSY_RETRY: SignalTemplate = {
       },
       overrides: { "sdr-handoff/pool": { results: [POOL] } },
     },
-  ],
+  ]),
   definition: {
     schemaVersion: D,
     settingsSchema: {
@@ -848,7 +849,7 @@ const CONVERSATION: SignalTemplate = {
   setup: ["A CRM MCP server with update_lead and log_activity", "Run by AI SDR: lead outreach with its state shared"],
   requires: ["sdr-line-drop", "sdr-wrong-contact", "sdr-handoff"],
   settings: { crmServer: "crm", subStatuses: { not_interested: "Not interested", do_not_call: "Do not call", wrong_number: "Misunderstood" } },
-  scenarios: [
+  scenarios: withExpect("sdr-conversation", [
     {
       name: "Wants a demo",
       description: "A slot is already held with a closer. The record and the note are written, the lead is handed to an available SDR as Demo Booked, and the agent stops.",
@@ -887,7 +888,7 @@ const CONVERSATION: SignalTemplate = {
       input: answered({ outcome: "line_drop", stage: "going_well", callback: "no_answer", endedAt: at("14:00") }),
       setup: { startAt: at("14:01"), subject: { type: "lead", id: LEAD.id }, state: SHARED },
     },
-  ],
+  ]),
   definition: {
     schemaVersion: D,
     settingsSchema: { type: "object", properties: { crmServer: CRM_SETTING, subStatuses: { type: "object", title: "Not Interested sub-statuses", description: "The sub-status each closing outcome uses when the agent did not pick one from the CRM's list." } } },
@@ -1013,7 +1014,7 @@ const LINE_DROP: SignalTemplate = {
   ].join("\n"),
   setup: ["A CRM MCP server with update_lead", "Run by AI SDR: conversation outcome with its state shared"],
   settings: { crmServer: "crm", sameDayRetry: SAME_DAY_RETRY, recallMinutes: 5 },
-  scenarios: [
+  scenarios: withExpect("sdr-line-drop", [
     {
       name: "At the beginning, the callback rang out",
       description: "Nothing was said yet. The lead's status is unchanged and the call counts as a normal rang-no-answer result.",
@@ -1050,7 +1051,7 @@ const LINE_DROP: SignalTemplate = {
       input: dropInput("going_well", "busy", at("15:00")),
       setup: { startAt: at("15:01"), subject: { type: "lead", id: LEAD.id }, state: SHARED },
     },
-  ],
+  ]),
   definition: {
     schemaVersion: D,
     settingsSchema: {
@@ -1065,14 +1066,18 @@ const LINE_DROP: SignalTemplate = {
     nodes: [
       {
         id: "how",
-        type: "switch",
+        type: "decision",
         name: "How far, and how did the callback end?",
-        notes: "Going well: the lead agreed to talk and answered at least one question, and had not said it is not interested. Anything short of that is the beginning.",
+        notes: "Going well: the lead agreed to talk and answered at least one question, and had not said it is not interested. Anything short of that is the beginning. The table is the one in the description; the first row that fits wins.",
         config: {
-          cases: [
-            { port: "early_ring", label: "at the start, callback rang out", when: 'input.call.stage != "going_well" && input.call.callback == "no_answer"' },
-            { port: "early_busy", label: "at the start, callback busy / no ring", when: 'input.call.stage != "going_well"' },
-            { port: "well_ring", label: "going well, callback rang out", when: 'input.call.callback == "no_answer"' },
+          inputs: [
+            { id: "stage", label: "Line dropped", value: "=input.call.stage" },
+            { id: "callback", label: "Callback", value: "=input.call.callback" },
+          ],
+          rules: [
+            { label: "At the start, callback rang out", when: { stage: '=value != "going_well"', callback: "no_answer" }, port: "early_ring" },
+            { label: "At the start, callback busy / no ring", when: { stage: '=value != "going_well"' }, port: "early_busy" },
+            { label: "Going well, callback rang out", when: { stage: "going_well", callback: "no_answer" }, port: "well_ring" },
           ],
         },
       },
@@ -1141,7 +1146,7 @@ const WRONG_CONTACT: SignalTemplate = {
   setup: ["A CRM MCP server with add_contact and update_lead", "Run by AI SDR: conversation outcome with its state shared"],
   requires: ["sdr-handoff"],
   settings: { crmServer: "crm", wrongNumberSubStatus: "Misunderstood" },
-  scenarios: [
+  scenarios: withExpect("sdr-wrong-contact", [
     {
       name: "They give the right person's number",
       description: "The contact is added to the same lead and becomes the number called next, inside calling hours; the next call names who referred the agent.",
@@ -1161,7 +1166,7 @@ const WRONG_CONTACT: SignalTemplate = {
       input: answered({ outcome: "wrong_person", note: "You have the wrong number." }),
       setup: { startAt: at("12:10"), subject: { type: "lead", id: LEAD.id }, state: SHARED },
     },
-  ],
+  ]),
   definition: {
     schemaVersion: D,
     settingsSchema: { type: "object", properties: { crmServer: CRM_SETTING, wrongNumberSubStatus: { type: "string", title: "Wrong-number sub-status", description: "The Not Interested sub-status for a plain wrong number." } } },
@@ -1250,7 +1255,7 @@ const HANDOFF: SignalTemplate = {
       wrong_contact_directions: { status: "Follow Up", subStatus: null },
     },
   },
-  scenarios: [
+  scenarios: withExpect("sdr-handoff", [
     {
       name: "Someone is available: the least loaded",
       description: "Two pool SDRs are available and one is on leave. The lead goes to one of the two available (at random among the fewest handoffs today), as Follow Up and high intent, with a follow-up within the hour.",
@@ -1286,7 +1291,7 @@ const HANDOFF: SignalTemplate = {
       setup: { startAt: at("12:15"), subject: { type: "lead", id: LEAD.id } },
       overrides: { pool: { results: [POOL] } },
     },
-  ],
+  ]),
   definition: {
     schemaVersion: D,
     settingsSchema: {
@@ -1459,7 +1464,7 @@ const DEMO_BOOKING: SignalTemplate = {
   ].join("\n"),
   setup: ["A CRM MCP server with list_closer_slots and book_slot", "The voice agent raises demo.slots_requested and demo.slot_chosen through POST /api/signals/events"],
   settings: { crmServer: "crm", tz: CAIRO, offerCount: 3, lookaheadDays: 7 },
-  scenarios: [
+  scenarios: withExpect("sdr-demo-booking", [
     {
       name: "Offer free slots in the lead's time",
       description: "A lead in Riyadh asks for a demo. The next three slots with a free closer are answered, each said in Riyadh time; the slot nobody is free for is left out.",
@@ -1478,7 +1483,7 @@ const DEMO_BOOKING: SignalTemplate = {
       setup: { startAt: at("12:07"), startEvent: { name: "demo.slot_chosen", payload: { leadId: LEAD.id, tz: CAIRO, at: "2026-12-02T14:00:00+02:00" } } },
       overrides: { fresh: { results: [{ closers: SLOTS.slots[0].closers }] }, book: { results: [{ ok: false, reason: "taken" }] }, another: { results: [{ slots: SLOTS.slots.slice(2) }] } },
     },
-  ],
+  ]),
   definition: {
     schemaVersion: D,
     settingsSchema: {
@@ -1574,7 +1579,7 @@ const INBOUND: SignalTemplate = {
   setup: ["A CRM MCP server with find_by_phone, list_pool_sdrs, create_lead, update_lead, log_activity, create_opportunity and notify_user", "The telephony side raises call.inbound (answered synchronously) and call.ended keyed by the call id"],
   requires: ["sdr-handoff", "sdr-lead-outreach"],
   settings: { crmServer: "crm", aiAgentId: "ai-sdr", followUpWithinMinutes: 60 },
-  scenarios: [
+  scenarios: withExpect("sdr-inbound-call", [
     {
       name: "The agent's own lead calls back",
       description: "The number belongs to a lead assigned to the AI agent. The call is taken with its history, and the conversation is passed to that lead's run, which resets its retry counts and acts on the outcome.",
@@ -1638,7 +1643,7 @@ const INBOUND: SignalTemplate = {
         ended: { results: [{ result: "answered", about: "other", reason: "Existing client asking for support with payroll export" }] },
       },
     },
-  ],
+  ]),
   definition: {
     schemaVersion: D,
     settingsSchema: {
@@ -1671,14 +1676,29 @@ const INBOUND: SignalTemplate = {
       { id: "settle", type: "compute", name: "Who called and how it went", notes: "The caller and the finished call, whether the agent answered it or called it back.", config: { value: { who: "=coalesce(input.who, nodes.who)", call: "=coalesce(input.call, nodes.ended)" } } },
       {
         id: "caller",
-        type: "switch",
-        name: "Who was it?",
-        notes: "Three kinds of caller, three different jobs after the call.",
-        config: { value: "last.who.kind", cases: [{ port: "ai_lead", label: "the agent's own lead", equals: "ai_lead" }, { port: "sdr_lead", label: "a human SDR's lead", equals: "sdr_lead" }] },
+        type: "decision",
+        name: "Who called, and what did they need?",
+        notes: "Three kinds of caller, three different jobs after the call. A human SDR's lead was asked whether it wanted help now or a callback from its SDR; the first row that fits wins.",
+        config: {
+          inputs: [
+            { id: "who", label: "Caller", value: "=nodes.settle.who.kind" },
+            { id: "wants", label: "Asked for", value: "=nodes.settle.call.choice" },
+            { id: "ownerFree", label: "Owner available", value: "=nodes.settle.who.owner.available == true" },
+            { id: "demo", label: "Demo booked", value: '=nodes.settle.call.outcome == "demo_booked"' },
+            { id: "system", label: "Asked about the system", value: '=nodes.settle.call.about == "system"' },
+          ],
+          rules: [
+            { label: "The agent's own lead", when: { who: "ai_lead" }, port: "ai_lead" },
+            { label: "A human SDR's lead, a callback, the owner is in", when: { who: "sdr_lead", wants: "callback", ownerFree: true }, port: "callback" },
+            { label: "A human SDR's lead, a callback, the owner is off", when: { who: "sdr_lead", wants: "callback", ownerFree: false }, port: "reassign" },
+            { label: "A human SDR's lead, help now, a demo booked", when: { who: "sdr_lead", demo: true }, port: "help_demo" },
+            { label: "A human SDR's lead, help now", when: { who: "sdr_lead" }, port: "help" },
+            { label: "An unknown number asking about the system", when: { system: true }, port: "new_lead" },
+            { label: "An unknown number with another reason", port: "other" },
+          ],
+        },
       },
       { id: "pass", type: "emit", name: "Give the conversation to the lead's run", notes: "The lead's outreach run is waiting for its next call: it takes this conversation instead, which also resets its retry counts.", config: { event: "lead.inbound_call", subject: '={ type: "lead", id: nodes.settle.who.lead.id }', payload: "={ call: nodes.settle.call }" } },
-      { id: "choice", type: "switch", name: "Help now or a callback?", notes: "The agent asked a human SDR's lead which it wanted.", config: { value: "nodes.settle.call.choice", cases: [{ port: "callback", label: "a callback from their SDR", equals: "callback" }] } },
-      { id: "ownerFree", type: "if", name: "Is the owner available?", notes: "Available: signed in and checked in, not on leave or a day off.", config: { condition: "nodes.settle.who.owner.available == true" } },
       crm("cbMark", "Mark for a callback", "The lead stays with its owner: Follow Up, high intent, due within the hour.", "update_lead", { id: "=nodes.settle.who.lead.id", status: "Follow Up", subStatus: "High Intent", followUpAt: "=addMinutes(now(), settings.followUpWithinMinutes)" }, true),
       crm("cbTell", "Tell the owner", "A note of what the caller wanted goes to the owner.", "notify_user", { userId: "=nodes.settle.who.owner.id", title: "{{nodes.settle.who.lead.name}} called and wants a callback", body: "{{nodes.settle.call.wanted}}" }, true),
       {
@@ -1692,7 +1712,6 @@ const INBOUND: SignalTemplate = {
           input: '={ lead: nodes.settle.who.lead, reason: "owner_unavailable", said: nodes.settle.call.wanted, summary: nodes.settle.call.summary, language: nodes.settle.call.language, previousOwner: nodes.settle.who.owner.name }',
         },
       },
-      { id: "booked", type: "if", name: "Was a demo booked on the call?", notes: "Helping now, the agent may book a demo for a lead it does not own.", config: { condition: 'nodes.settle.call.outcome == "demo_booked"' } },
       crm(
         "opp",
         "Create the opportunity",
@@ -1702,7 +1721,6 @@ const INBOUND: SignalTemplate = {
         true,
       ),
       crm("helpTell", "Tell the owner about the call", "The lead stays with its owner, who is notified of the call and its outcome.", "notify_user", { userId: "=nodes.settle.who.owner.id", title: "{{nodes.settle.who.lead.name}} called the AI agent", body: "{{nodes.settle.call.summary}} Outcome: {{nodes.settle.call.outcome}}." }, true),
-      { id: "about", type: "if", name: "Were they asking about the system?", notes: "An unknown caller is either a new lead or somebody with another reason: an existing client, a job seeker, a supplier, a wrong number.", config: { condition: 'nodes.settle.call.about == "system"' } },
       crm(
         "create",
         "Create the lead",
@@ -1731,22 +1749,18 @@ const INBOUND: SignalTemplate = {
       link("ended", "lost", "timeout"),
       link("settle", "caller"),
       link("caller", "pass", "ai_lead"),
-      link("caller", "choice", "sdr_lead"),
-      link("caller", "about", "default", "an unknown number"),
+      link("caller", "cbMark", "callback"),
+      link("caller", "reassign", "reassign"),
+      link("caller", "opp", "help_demo"),
+      link("caller", "helpTell", "help"),
+      link("caller", "create", "new_lead"),
+      link("caller", "other", "other"),
       link("pass", "done"),
-      link("choice", "ownerFree", "callback"),
-      link("choice", "booked", "default", "help now"),
-      link("ownerFree", "cbMark", "true"),
-      link("ownerFree", "reassign", "false"),
       link("cbMark", "cbTell"),
       link("cbTell", "done"),
       link("reassign", "done"),
-      link("booked", "opp", "true"),
-      link("booked", "helpTell", "false"),
       link("opp", "helpTell"),
       link("helpTell", "done"),
-      link("about", "create", "true"),
-      link("about", "other", "false", "another reason"),
       link("create", "work"),
       link("work", "done"),
       link("other", "done"),
@@ -1774,7 +1788,7 @@ const MISSED: SignalTemplate = {
   setup: ["A CRM MCP server with find_by_phone and log_activity", "The gateway raises call.missed for every call that arrives while the line is busy"],
   requires: ["sdr-call-attempt", "sdr-inbound-call"],
   settings: { crmServer: "crm" },
-  scenarios: [
+  scenarios: withExpect("sdr-missed-call", [
     {
       name: "The agent's own lead rang",
       description: "The lead's own run is told and calls back next; this run does not place a call.",
@@ -1796,7 +1810,7 @@ const MISSED: SignalTemplate = {
       setup: { startAt: at("15:02"), startEvent: { ...MISSED_START, payload: { ...MISSED_START.payload, from: "+201555000333" } } },
       overrides: { who: { results: [{ kind: "unknown" }] }, "sdr-call-attempt/dial": { results: [{ result: "no_answer" }] } },
     },
-  ],
+  ]),
   definition: {
     schemaVersion: D,
     settingsSchema: { type: "object", properties: { crmServer: CRM_SETTING } },

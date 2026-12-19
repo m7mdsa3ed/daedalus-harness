@@ -4,7 +4,7 @@
    (thread-cards) and the recursive row cluster (thread-items) can both use it
    without importing each other. */
 import * as React from "react"
-import { AnimatePresence, m, useReducedMotion } from "motion/react"
+import { m, useReducedMotion } from "motion/react"
 import { ChevronRightIcon } from "lucide-react"
 import { toast } from "@/lib/toast"
 import { reportError } from "@/lib/errors"
@@ -69,32 +69,17 @@ export const GLYPH = "step-mark shrink-0"
 
 export const BATCH_CHIP = "shrink-0 bg-primary/10 font-medium tabular-nums text-primary"
 
-/* ── The fold's one clock ──
-   Opening a step is one morph: the line's ground becomes the card (its fill,
-   its ring, its lift, the room it takes from its neighbours), the box grows to
-   hold the detail, and the detail rises in - all on these two timings, which
-   index.css repeats as `--step-fold-open` / `--step-fold-close` for the frame.
-   On three clocks (a 200ms fill, a 260ms height, a 320ms margin) the frame was
-   finished before the box was, and on close it vanished at once while the
-   detail was still folding. Closing is quicker and symmetric: the opening
-   ease-out run backwards dropped most of the height in the first frame. */
+/* ── The fold's clock ──
+   A step's box takes its height at once — there is no fold to wait on — so
+   this timing is what the line's ground and the glyphs' flight still run on:
+   the frame's fill, ring and lift ease in over the same duration the marks
+   carry home (lib/morph.ts uses `foldTiming`). */
 export const DISCLOSE_EXIT = { duration: 0.26, ease: [0.4, 0, 0.2, 1] as const }
-/** The open half of the same fold. Exported because the thought drawn as prose
-    (`ThoughtBlock`) is the same disclosure by another shape, and the two must
-    open on one clock rather than two that nearly agree. */
-export const DISCLOSE_OPEN = { duration: 0.34, ease: [0.16, 1, 0.3, 1] as const }
 /** A disclosure's motion timing, as the morph's (WAAPI: ms and a CSS curve). */
 export const foldTiming = (motion: { duration: number; ease: readonly number[] }): FoldTiming => ({
   duration: motion.duration * 1000,
   easing: `cubic-bezier(${motion.ease.join(", ")})`,
 })
-
-/** Whether a finished animation was the *open* one. `onAnimationComplete` also
-    fires for the exit, and restoring `overflow: visible` there painted every
-    row at full size for the frame between "height reached 0" and removal —
-    the flash on close. framer passes the target object, never "animate". */
-export const finishedOpening = (definition: unknown) =>
-  typeof definition === "object" && definition !== null && (definition as { height?: unknown }).height === "auto"
 
 /**
  * A step's disclosure: the reader's answer when they have given one, else the
@@ -215,22 +200,18 @@ export function settleMark(el: HTMLElement | null) {
   }, SETTLE_MS)
 }
 
-/** What an opened step shows, under its title. A detail the reader opened
-    rises into the card a beat behind the box growing round it, and on close
-    leaves first and quickly, so the box folds empty rather than cutting
-    through content; one the row mounted with stands still. `enter` is read
-    once, when it mounts. */
-function StepDetail({ enter, go, flush, children }: { enter: boolean; go: boolean; flush: boolean; children: React.ReactNode }) {
-  const [rises] = React.useState(enter)
-  const hidden = { opacity: 0, y: -8, scale: 0.985 }
+/** What an opened step shows, under its title. The box takes its height at
+    once — a step is not grown open — so a detail the reader opened only fades
+    in where it stands, and one the row mounted with stands still. `enter` is
+    read once, when it mounts. */
+function StepDetail({ enter, flush, children }: { enter: boolean; flush: boolean; children: React.ReactNode }) {
+  const [fades] = React.useState(enter)
   return (
     <m.div
       className={flush ? "step-detail step-detail-flush" : "step-detail"}
-      initial={rises ? hidden : false}
-      animate={go || !rises ? { opacity: 1, y: 0, scale: 1 } : hidden}
-      exit={{ opacity: 0, y: -4, scale: 0.99, transition: { duration: 0.14, ease: [0.4, 0, 1, 1] } }}
-      transition={{ duration: 0.3, delay: 0.06, ease: [0.16, 1, 0.3, 1] }}
-      style={{ transformOrigin: "top" }}
+      initial={fades ? { opacity: 0 } : false}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.18, ease: "easeOut" }}
     >
       {children}
     </m.div>
@@ -471,10 +452,8 @@ export const StepRow = React.memo(function StepRow({
   const { calmMotion } = useLayoutOptionsContext()
   const systemReducedMotion = useReducedMotion()
   const reduceMotion = calmMotion || systemReducedMotion
-  const detailClipRef = React.useRef<HTMLDivElement>(null)
-  /* The detail opens as a plain reveal — its height, then its content fading
-     in a beat behind — not grown out of the mark: a box scaling out of a 20px
-     glyph while its height also animated read as two effects fighting. */
+  /* The detail opens as a plain reveal — its content fading in place; the box
+     takes its height at once, so the transcript below never waits on a fold. */
   const markRef = React.useRef<HTMLSpanElement>(null)
   /* The same step, regrouped: it travels from where it stood rather than
      rising in again (lib/morph.ts, "The same row, somewhere else"). */
@@ -507,28 +486,6 @@ export const StepRow = React.memo(function StepRow({
   React.useEffect(() => {
     mounted.current = true
   }, [])
-  /* While the detail folds away the card is still a card, shrinking with it
-     (`data-closing`, index.css): its frame eases back to a line on the fold's
-     clock rather than the pointer's. Cleared when the fold has finished. */
-  const [closing, setClosing] = React.useState(false)
-  /* Opening mounts the whole detail - a diff, a highlighted command output -
-     and that commit is a long frame (measured at 130-580ms). Started in it,
-     the morph's clock ran out before the first frame was painted: the box
-     appeared at 90% of its height and the card's fill was already done. So
-     the card and the box start together on the first frame *after* the detail
-     has painted (`grown`); the detail is mounted, folded, in between. */
-  const [grown, setGrown] = React.useState(open)
-  React.useEffect(() => {
-    if (!open || reduceMotion) return setGrown(open)
-    const frame = requestAnimationFrame(() => setGrown(true))
-    return () => cancelAnimationFrame(frame)
-  }, [open, reduceMotion])
-  const wasOpen = React.useRef(open)
-  React.useLayoutEffect(() => {
-    if (wasOpen.current === open) return
-    wasOpen.current = open
-    setClosing(!open && !reduceMotion)
-  }, [open, reduceMotion])
   const belowContent = typeof below === "function" ? below(open, setOpen) : below
   const active = status === "in_progress" || status === "pending"
   /* The title is one element for as long as the step runs, so a command
@@ -571,8 +528,7 @@ export const StepRow = React.memo(function StepRow({
     <div
       ref={rootRef}
       dir={d}
-      data-open={!plain && expandable && open && grown ? "" : undefined}
-      data-closing={!plain && closing ? "" : undefined}
+      data-open={!plain && expandable && open ? "" : undefined}
       data-tone={failed ? "failed" : undefined}
       data-state={plain ? undefined : state}
       data-framed={!plain && framed ? "" : undefined}
@@ -749,48 +705,14 @@ export const StepRow = React.memo(function StepRow({
            still kept its `mb-1`, 4px of blank under every such row. */
         <div className={cn("harness-fade-in mb-1 min-w-0 empty:hidden", !belowFlush && !plain && "step-below")}>{belowContent}</div>
       )}
-      {/* The disclosure animates its own height so the surrounding transcript
-          follows the content into place rather than jumping. Content is
-          clipped only during this short transition; once open it returns to
-          natural height and can stream or scroll normally. */}
-      <AnimatePresence initial={false} onExitComplete={() => setClosing(false)}>
-        {expandable && open && !plain && (
-          <m.div
-            key="step-detail-clip"
-            ref={detailClipRef}
-            /* The box only: the detail inside fades and rises on its own
-               (`StepDetail`), so the height reads as the card growing. */
-            initial={reduceMotion ? false : { height: 0 }}
-            animate={{ height: grown ? "auto" : 0 }}
-            exit={{ height: 0, transition: reduceMotion ? { duration: 0 } : DISCLOSE_EXIT }}
-            transition={reduceMotion ? { duration: 0 } : DISCLOSE_OPEN}
-            onAnimationStart={() => {
-              const el = detailClipRef.current
-              if (!el) return
-              /* The glyphs an open group's row carries home fly in over this
-                 box's top edge (`useMarkMorph`), which `overflow: hidden`
-                 would clip — `StepListClip` solves the same thing the same
-                 way (over the top by the flight's room, never below). */
-              if (detailFlush) Object.assign(el.style, { overflow: "visible", clipPath: "inset(-56px 0px 0px 0px)" })
-              else el.style.overflow = "hidden"
-            }}
-            onAnimationComplete={(definition) => {
-              const el = detailClipRef.current
-              if (!finishedOpening(definition) || !el) return
-              el.style.overflow = "visible"
-              if (detailFlush) el.style.clipPath = ""
-            }}
-            className="overflow-hidden"
-          >
-            {/* Spacing lives inside the clip (`.step-detail`'s padding): a
-                margin on the animated box is outside its height and snapped
-                away after every collapse. */}
-            <StepDetail enter={mounted.current && !reduceMotion} go={grown} flush={detailFlush}>
-              {detail}
-            </StepDetail>
-          </m.div>
-        )}
-      </AnimatePresence>
+      {/* The detail takes its height at once: the surrounding transcript
+          follows the content without a fold, and an open step can stream or
+          scroll normally. */}
+      {expandable && open && !plain && (
+        <StepDetail enter={mounted.current && !reduceMotion} flush={detailFlush}>
+          {detail}
+        </StepDetail>
+      )}
     </div>
   )
 })

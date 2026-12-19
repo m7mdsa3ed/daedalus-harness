@@ -224,7 +224,7 @@ const McpServerRow = z.object({
      its three tools moved under the `agents` server, so a bundle written before
      that carries a library entry this install can no longer have. Reading it is
      the difference between an old backup restoring and an old backup failing. */
-  builtin: z.enum(["web-search", "knowledge", "workflow", "agents", "harness", "browser"]).nullish(),
+  builtin: z.enum(["web-search", "knowledge", "workflow", "agents", "harness", "browser", "plan"]).nullish(),
   /** Absent in a bundle written before OAuth existed, which read as "none". */
   auth: z.enum(["none", "oauth"]).default("none"),
   /** A pre-registered OAuth client (see mcp_servers.oauth_client_*). The id
@@ -952,7 +952,7 @@ const TaskRow = z.preprocess(
     completedAt: int.nullish(),
     archived: z.boolean().nullable().default(false),
     checklist: z
-      .array(z.object({ id: str.min(1), text: str, done: z.boolean().default(false) }))
+      .array(z.object({ id: str.min(1), text: str, done: z.boolean().default(false), status: z.enum(["pending", "in_progress", "completed"]).optional() }))
       .default([]),
     custom: z.record(z.string(), z.unknown()).default({}),
     note: optStr,
@@ -981,9 +981,9 @@ const PushTokenRow = z.object({ token: str.min(1), createdAt: int });
 
 const NotificationRow = z.object({
   id: str.min(1),
-  kind: z.enum(["permission", "question", "turn_finished", "turn_failed", "signal"]),
+  kind: z.enum(["permission", "question", "turn_finished", "turn_failed", "signal", "report"]),
   /* A backup from before the inbox was polymorphic has neither: a thread notice. */
-  source: z.enum(["thread", "signal"]).default("thread"),
+  source: z.enum(["thread", "signal", "report"]).default("thread"),
   level: z.enum(["info", "warn", "error"]).nullish(),
   title: optStr,
   sessionId: optStr,

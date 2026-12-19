@@ -2,8 +2,10 @@ import crypto from "node:crypto";
 import { evaluate, resolveValue } from "../expr.js";
 import type { Instance, NodeDef, ScheduleJob, SignalRecord, SignalVersionRecord } from "../types.js";
 import type { NodeContext, NodeResult, NodeServices, Resume } from "../nodes/types.js";
-import { getNodeType } from "../nodes/registry.js";
+import { getNodeType, portsOf } from "../nodes/registry.js";
 import { bindCapability, MissingCapabilityError } from "../capabilities.js";
+import { STEP_ERROR_EVENT } from "../events.js";
+import { applyStateOps } from "../stateOps.js";
 import { RuntimeBase, type EffectCaller, seededRandom, resolveConfig, truthy, summarize, redactSecrets } from "./base.js";
 
 /**
@@ -39,7 +41,9 @@ export abstract class RuntimeServices extends RuntimeBase {
             const result = await this.executeNode(inst, signal, version, step, null);
             if (result.kind !== "next") throw new Error(`handler steps cannot wait or end (got ${result.kind})`);
             if (result.output !== undefined) inst.context.outputs[step.id] = result.output;
-            await this.timeline(inst, step.id, "node.done", { port: result.port ?? "out", output: summarize(result.output), handler: handler.id });
+            const port = result.port ?? "out";
+            const assigned = this.isErrorPort(step, port) ? [] : this.applyAssign(inst, version, step, result.output, port);
+            await this.timeline(inst, step.id, "node.done", { port, output: summarize(result.output), handler: handler.id, ...(assigned.length ? { assigned } : {}) });
           } catch (err) {
             await this.timeline(inst, step.id, "node.error", { error: err instanceof Error ? err.message : String(err), handler: handler.id });
             break;
@@ -51,6 +55,46 @@ export abstract class RuntimeServices extends RuntimeBase {
       inst.context.last = saved.last;
     }
     return ran;
+  }
+
+  /**
+   * A step's error was continued or ignored: run the run's own step.error
+   * handlers inline, before the run moves on. `info` is the step's errorInfo
+   * resolved in the run's scope plus `error` (null when it has none).
+   */
+  protected async raiseStepError(inst: Instance, signal: SignalRecord, version: SignalVersionRecord, node: NodeDef, error: string, ignored: boolean): Promise<void> {
+    if (!(version.definition.on ?? []).some((h) => h.event === STEP_ERROR_EVENT)) return;
+    let info: unknown = null;
+    if (node.errorInfo !== undefined && node.errorInfo !== null) {
+      try {
+        info = resolveValue(node.errorInfo, this.scope(inst, version.settings, { error }));
+      } catch (err) {
+        await this.timeline(inst, node.id, "log.warn", { message: `errorInfo could not be resolved: ${err instanceof Error ? err.message : String(err)}`, data: null });
+      }
+    }
+    await this.runHandlers(inst, signal, STEP_ERROR_EVENT, { node: { id: node.id, name: node.name ?? null, type: node.type }, error, ignored, info });
+  }
+
+  protected isErrorPort(node: NodeDef, port: string | undefined): boolean {
+    if (!port) return false;
+    if (port === "error") return true;
+    return portsOf(node.type, node.config ?? {}).find((p) => p.id === port)?.kind === "error";
+  }
+
+  /** The port a step whose failure is ignored goes on through: its first non-error port, or null when it has none. */
+  protected firstOkPort(node: NodeDef): string | null {
+    return portsOf(node.type, node.config ?? {}).find((p) => p.id !== "error" && p.kind !== "error")?.id ?? null;
+  }
+
+  /**
+   * Apply a completed step's `assign` ops to the run's state. Expressions see
+   * the run's scope with `last` and `output` = the step's output and `port` =
+   * the port taken (null for a step that ends the run). Returns the paths written.
+   */
+  protected applyAssign(inst: Instance, version: SignalVersionRecord, node: NodeDef, output: unknown, port: string | null): string[] {
+    if (node.assign === undefined || node.assign === null) return [];
+    const scope = this.scope(inst, version.settings, { last: output === undefined ? inst.context.last : output, output: output ?? null, port });
+    return Object.keys(applyStateOps(inst.state, node.assign, (value, extra) => resolveValue(value, { ...scope, ...extra })));
   }
 
   protected async executeNode(

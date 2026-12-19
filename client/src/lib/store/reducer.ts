@@ -148,8 +148,9 @@ export type Action =
       `session_config.goalActions` is the replay's word, this is the server's. */
   | { type: "goal-actions"; id: string; goalActions: GoalAction[] }
   /** The thread's agent is on this tab of its project's browser
-      (`browser_activity`). Live-only: never journaled, never replayed. */
-  | { type: "browser-activity"; id: string; projectId: string; tabId: string }
+      (`browser_activity`); null when the relay asks for the panel before any
+      tab exists. Live-only: never journaled, never replayed. */
+  | { type: "browser-activity"; id: string; projectId: string; tabId: string | null }
   /** How the turn that just ended went, onto the *session* row rather than the
       thread: it is what a list draws about a thread nothing is looking at, and
       the server records the same verdict on its own row. `error` is the
@@ -262,6 +263,7 @@ export type Action =
       canPause?: boolean
       canCompact?: boolean
       canRetryNow?: boolean
+      canKillShell?: boolean
       callsVia?: CallsVia
       /** Not the hole above: absent means no goal controls. */
       goalActions?: GoalAction[]
@@ -869,6 +871,7 @@ export function reducer(state: State, action: Action): State {
         canPause: action.canPause ?? thread(state, action.id).canPause,
         canCompact: action.canCompact ?? thread(state, action.id).canCompact,
         canRetryNow: action.canRetryNow ?? thread(state, action.id).canRetryNow,
+        canKillShell: action.canKillShell ?? thread(state, action.id).canKillShell,
         callsVia: action.callsVia ?? thread(state, action.id).callsVia,
         goalActions: action.goalActions ?? [],
       })

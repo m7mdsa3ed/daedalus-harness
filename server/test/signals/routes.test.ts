@@ -35,7 +35,7 @@ const OWNER = { projectId: "p" };
 
 test.before(async () => {
   await db.execute(
-    sql`truncate signal_schedule, signal_mailbox, signal_resource_holders, signal_resources, signal_outbox, signal_counters, signal_events, signal_asks, signal_event_log, signal_instances, signal_versions, signal_simulations, signal_trigger_state, signals restart identity cascade`,
+    sql`truncate signal_schedule, signal_mailbox, signal_resource_holders, signal_resources, signal_outbox, signal_counters, signal_events, signal_asks, signal_event_log, signal_instances, signal_versions, signal_simulations, signal_simulation_runs, signal_trigger_state, signals restart identity cascade`,
   );
 });
 test.after(async () => {
@@ -248,6 +248,41 @@ test("saved simulations: create, list, edit and delete a scenario per signal", a
   assert.equal((await call("GET", `/api/signals/${id}/simulations`)).body.simulations.length, 0);
 });
 
+test("simulation runs: kept on request, listed without their result, opened whole, deleted, capped", async () => {
+  const definition = { triggers: [{ id: "manual", type: "manual" }], nodes: [{ id: "done", type: "end", config: { output: "={ n: input.n }" } }], edges: [] };
+  const created = await call("POST", "/api/signals", { slug: "sim-runs", name: "Sim runs", definition, ...OWNER });
+  const id = created.body.signal.id as string;
+
+  const unsaved = await call("POST", `/api/signals/${id}/simulate`, { input: { n: 1 } });
+  assert.equal(unsaved.body.runId, undefined, "a run is kept only when it asks");
+  assert.equal((await call("GET", `/api/signals/${id}/simulation-runs`)).body.runs.length, 0);
+
+  const saved = await call("POST", `/api/signals/${id}/simulate`, { input: { n: 2 }, save: { scenarioName: "Two" } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const runId = saved.body.runId as string;
+  assert.match(runId, /^simrun/);
+
+  const list = (await call("GET", `/api/signals/${id}/simulation-runs`)).body.runs as Array<Record<string, unknown>>;
+  assert.equal(list.length, 1);
+  assert.equal(list[0].scenarioName, "Two");
+  assert.equal(list[0].status, "completed");
+  assert.equal(list[0].stepCount, saved.body.steps.length);
+  assert.equal(list[0].result, undefined, "the list never carries the result");
+
+  const opened = await call("GET", `/api/signals/${id}/simulation-runs/${runId}`);
+  assert.deepEqual(opened.body.run.result.instance.context.result, { n: 2 });
+  assert.equal((await call("GET", `/api/signals/${id}/simulation-runs/nope`)).status, 404);
+
+  for (let i = 0; i < 31; i++) await call("POST", `/api/signals/${id}/simulate`, { input: { n: i }, save: {} });
+  const capped = (await call("GET", `/api/signals/${id}/simulation-runs`)).body.runs as Array<{ id: string }>;
+  assert.equal(capped.length, 30, "the newest 30 are kept");
+  assert.ok(!capped.some((r) => r.id === runId), "the oldest went first");
+
+  const keep = capped[0].id;
+  assert.equal((await call("DELETE", `/api/signals/${id}/simulation-runs/${keep}`)).status, 200);
+  assert.equal((await call("DELETE", `/api/signals/${id}/simulation-runs/${keep}`)).status, 404);
+});
+
 test("a scenario keeps its run setup and its step scripts, and runs by id", async () => {
   // A wait and an ask: the two kinds of step a scenario answers instead of an outside call.
   const definition = {
@@ -281,6 +316,19 @@ test("a scenario keeps its run setup and its step scripts, and runs by id", asyn
   assert.deepEqual(ran.body.instance.context.result, { text: "yes please", lead: "42", tz: "Africa/Cairo", at: "12:02" });
   assert.ok(ran.body.steps.find((s: { nodeId: string; kind: string }) => s.nodeId === "wait" && s.kind === "done").scripted);
   assert.equal((await call("POST", `/api/signals/${id}/simulations/nope/run`, {})).status, 404);
+  assert.equal(ran.body.checks, undefined, "a scenario that says nothing about its outcome answers with the run alone");
+
+  // A scenario that says what must come out answers with one check per statement; a wrong one shows as failing.
+  const withExpect = (expect: unknown) => call("POST", `/api/signals/${id}/simulations`, { name: `Expect ${JSON.stringify(expect)}`.slice(0, 60), setup: { ...setup, expect }, overrides: { wait: { results: [{ text: "yes please" }] }, ok: { results: ["approve"] } } });
+  const right = await withExpect({ status: "completed", result: { text: "yes please", lead: "42" }, visits: ["sent"] });
+  assert.equal(right.status, 201, JSON.stringify(right.body));
+  assert.deepEqual(right.body.simulation.setup.expect, { status: "completed", result: { text: "yes please", lead: "42" }, visits: ["sent"] }, "the expectation is stored with the setup");
+  const rightRun = await call("POST", `/api/signals/${id}/simulations/${right.body.simulation.id}/run`, {});
+  assert.deepEqual(rightRun.body.checks.map((c: { ok: boolean }) => c.ok), [true, true, true, true], rightRun.body.checks.map((c: { label: string }) => c.label).join("; "));
+  const wrongOne = await withExpect({ status: "cancelled", visits: ["quiet"] });
+  const wrongRun = await call("POST", `/api/signals/${id}/simulations/${wrongOne.body.simulation.id}/run`, {});
+  assert.deepEqual(wrongRun.body.checks.filter((c: { ok: boolean }) => !c.ok).map((c: { label: string }) => c.label), ["the run cancelled", "quiet ran"]);
+  assert.equal((await withExpect({ status: "completed", statuss: 1 })).status, 400, "an unknown key in expect is refused, not left unchecked");
 
   // The same request as one call, with a starting state.
   const direct = await call("POST", `/api/signals/${id}/simulate`, { state: { tz: "Asia/Riyadh" }, startAt: setup.startAt, script: { nodes: { wait: { visits: [{ port: "out", output: { text: "forced" } }] }, ok: { visits: [{ port: "approve" }] } } } });
@@ -316,6 +364,8 @@ test("a template installs with its scenarios and the templates it requires", asy
   const ran = await call("POST", `/api/signals/${id}/simulations/${fifteenth.id}/run`, {});
   assert.equal(ran.status, 200, JSON.stringify(ran.body));
   assert.deepEqual(ran.body.instance.context.result, { next: "end", reason: "not_connecting" });
+  // The scenario brings what must come out with it, and the run says it did.
+  assert.ok(ran.body.checks.length > 1 && ran.body.checks.every((c: { ok: boolean }) => c.ok), JSON.stringify(ran.body.checks));
   assert.ok(ran.body.steps.some((s: { signal: string; nodeId: string }) => s.signal === "sdr-handoff" && s.nodeId === "assign"));
 
   // A required template already in the workspace is left as it is.

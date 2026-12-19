@@ -10,6 +10,8 @@
 import type { BoardStatus, BoardViewConfig, Sprint, ViewKind } from "./boards"
 import {
   PRIORITY_RANK,
+  type ChecklistItem,
+  type ChecklistStatus,
   type Task,
   type TaskPriority,
   type TaskType,
@@ -380,8 +382,18 @@ export function groupTasks(tasks: Task[], by: GroupBy, ctx: GroupContext): TaskG
 
 // ---- derived facts ----
 
-export function checklistProgress(task: Pick<Task, "checklist">): { done: number; total: number } {
-  return { done: task.checklist.filter((c) => c.done).length, total: task.checklist.length }
+/** An item's state: its `status`, else what its checkbox says. */
+export function checklistStatusOf(item: Pick<ChecklistItem, "done" | "status">): ChecklistStatus {
+  return item.status ?? (item.done ? "completed" : "pending")
+}
+
+/** How far a checklist has got, and how many items are being worked on now. */
+export function checklistProgress(task: Pick<Task, "checklist">): { done: number; total: number; active: number } {
+  return {
+    done: task.checklist.filter((c) => c.done).length,
+    total: task.checklist.length,
+    active: task.checklist.filter((c) => checklistStatusOf(c) === "in_progress").length,
+  }
 }
 
 /** Distinct assignees and labels in use on a list, for pickers and filters. */

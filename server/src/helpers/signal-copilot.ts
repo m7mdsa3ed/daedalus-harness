@@ -66,6 +66,7 @@ function describeDraft(draft: Draft) {
     onFailure: def.onFailure ?? [],
     ...(def.maxAgeDays ? { maxAgeDays: def.maxAgeDays } : {}),
     ...(def.settingsSchema ? { settingsSchema: def.settingsSchema } : {}),
+    ...(def.sections?.length ? { sections: def.sections } : {}),
     settings,
     steps: def.nodes.map((n) => {
       const next = Object.fromEntries(def.edges.filter((e) => e.source === n.id).map((e) => [e.sourcePort ?? "out", e.target]));
@@ -76,7 +77,10 @@ function describeDraft(draft: Draft) {
         config: n.config ?? {},
         ...(n.notes ? { notes: n.notes } : {}),
         ...(n.onError ? { onError: n.onError } : {}),
+        ...(n.errorInfo !== undefined && n.errorInfo !== null ? { errorInfo: n.errorInfo } : {}),
+        ...(n.assign?.length ? { assign: n.assign } : {}),
         ...(n.retry ? { retry: n.retry } : {}),
+        ...(n.section ? { section: n.section } : {}),
         ports: portsOf(n.type, n.config ?? {}).map((p) => p.id),
         next,
       };
@@ -104,7 +108,7 @@ async function tools(ctx: HelperContext): Promise<Record<string, HelperTool>> {
   return {
     get_workflow: {
       description:
-        "Read the signal being edited, as it is on screen (including proposals made earlier in this turn): triggers, interrupts, event handlers, on-failure steps, run age limit, settings and their schema, every step with its config, ports and where each port leads (`next`), and the validation issues. Call this before proposing changes.",
+        "Read the signal being edited, as it is on screen (including proposals made earlier in this turn): triggers, interrupts, event handlers, on-failure steps, run age limit, settings and their schema, every step with its config, failure policy (onError, errorInfo, retry), state writes (assign), ports and where each port leads (`next`), and the validation issues. Call this before proposing changes.",
       inputSchema: OBJECT(),
       execute: () => ({
         signal: { slug: row.slug, name: row.name, description: row.description, status: row.status, published: row.activeVersionId !== null },
@@ -206,7 +210,7 @@ async function tools(ctx: HelperContext): Promise<Record<string, HelperTool>> {
 
     propose_changes: {
       description:
-        "Propose edits to the signal. They are NOT applied: the person sees them as a card and applies or discards them. Ops run in order on the draft as it stands after your earlier proposals in this turn. Keep each proposal to one coherent change. Ops: add_node {node:{id,type,name?,config?}}, update_node {id, name?, config?, replaceConfig?}, remove_node {id}, connect {from, port?, to}, disconnect {from, port?}, set_triggers {triggers}, set_interrupts {interrupts}, set_handler {handler:{id,event,when?,steps}}, remove_handler {id}, set_on_failure {steps}, set_options {maxAgeDays?, settingsSchema?}, set_settings {settings, replace?}. Returns the change list and the validation issues of the result; fix errors with another proposal.",
+        "Propose edits to the signal. They are NOT applied: the person sees them as a card and applies or discards them. Ops run in order on the draft as it stands after your earlier proposals in this turn. Keep each proposal to one coherent change. Ops: add_node {node:{id,type,name?,config?}}, update_node {id, name?, config?, replaceConfig?}, remove_node {id}, connect {from, port?, to}, disconnect {from, port?}, set_triggers {triggers}, set_interrupts {interrupts}, set_handler {handler:{id,event,when?,steps}}, remove_handler {id}, set_on_failure {steps}, set_options {maxAgeDays?, settingsSchema?, sections?}, set_settings {settings, replace?}. Any step (add_node node, update_node) can also set: retry; onError (continue: take its error port; ignore: go on as if it had completed, for a write that must not stop the run), with errorInfo for the handler on the step.error event that reports such failures in one place; assign (state writes from its output when it completes, instead of a Set state step after it). Returns the change list and the validation issues of the result; fix errors with another proposal.",
       inputSchema: OBJECT(
         {
           summary: { type: "string", minLength: 1, maxLength: 500, description: "One sentence for the person: what this proposal does and why" },

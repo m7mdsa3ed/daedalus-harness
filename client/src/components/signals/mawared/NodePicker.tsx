@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Popover, PopoverAnchor, PopoverContent } from "./ui-compat"
+import { Popover, PopoverContent, pointAnchor } from "./ui-compat"
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { CATEGORY_LABEL, CATEGORY_ORDER, TRIGGER_ICON, TRIGGER_KINDS } from "./node-meta"
 import { StepIcon } from "./StepIcon"
@@ -100,12 +100,12 @@ export function NodePickerPopover({
     onClose()
   }
   const showSteps = !triggersOnly
+  // Opens where it was asked: a point anchor, not a fixed span (see pointAnchor).
+  const anchor = React.useMemo(() => pointAnchor(at ?? { x: 0, y: 0 }), [at?.x, at?.y])
   return (
     <Popover open={open} onOpenChange={(v) => !v && onClose()}>
-      <PopoverAnchor asChild>
-        <span aria-hidden className="pointer-events-none fixed size-0" style={{ left: at?.x ?? 0, top: at?.y ?? 0 }} />
-      </PopoverAnchor>
       <PopoverContent
+        anchor={anchor}
         className="wf-scope w-[min(360px,calc(100vw-24px))] overflow-hidden p-0"
         side="bottom"
         align="start"

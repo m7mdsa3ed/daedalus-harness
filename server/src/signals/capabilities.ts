@@ -49,6 +49,8 @@ export type StartAgentTurnInput = {
   /** Events the agent may report back through `emit_event` while the turn runs. */
   events?: Array<{ name: string; description: string; schema?: Record<string, unknown> | null }>;
   dryRun?: boolean;
+  /** A simulation's "Run for real" of one step (simLive.ts): its dry turn does not count as the signal's completed dry run. */
+  simulation?: boolean;
 };
 
 /** started: wait for `turn.completed` keyed by `turnId`. skipped: why no turn ran. */
@@ -81,6 +83,8 @@ export type ThreadCapability = {
 export type RecordsCapability = {
   addKnowledge(input: { title: string; content: string; tags: string[] }, caller?: CapabilityCaller): Promise<{ id: string }>;
   createTask(input: { title: string; description: string | null; boardId?: string; statusId?: string; labels: string[] }, caller?: CapabilityCaller): Promise<{ id: string }>;
+  /** Upsert the one durable inbox row for a report key (notifications.ts addOrUpdateReport). */
+  writeReport(input: { key: string; title: string; body?: string | null; data?: unknown }, caller?: CapabilityCaller): Promise<{ id: string; key: string }>;
 };
 
 export type Capabilities = {

@@ -1,9 +1,11 @@
 import { checkExpression, evaluate } from "../expr.js";
 import { toMs } from "../expr.js";
 import { SCHEDULE_DUE_EVENT, scheduleTimeoutAt, scheduleTimeoutExpired } from "./schedule.js";
-import type { NodeContext, NodeResult, NodeTypeSpec } from "./types.js";
+import type { NodeContext, NodeResult, NodeTypeSpec, PortDef } from "./types.js";
 import { externalEmitProblem } from "../events.js";
 import { checkScript, runScript, SCRIPT_PARAMS, type ScriptData } from "../script.js";
+import { applyStateOps, BLOCKED_KEYS, getPath, setPath } from "../stateOps.js";
+import type { StateOp } from "../types.js";
 
 function truthy(v: unknown): boolean {
   return Array.isArray(v) ? v.length > 0 : Boolean(v);
@@ -14,41 +16,10 @@ function asExpr(v: unknown): string {
   return v.startsWith("=") ? v.slice(1) : v;
 }
 
-// ─── State paths ─────────────────────────────────────────────────────────────
+// State paths live in stateOps.ts; step files that keep a cursor in state import them from here.
+export { getPath, setPath };
 
-const BLOCKED = new Set(["__proto__", "prototype", "constructor"]);
-
-function splitPath(path: string): string[] {
-  const parts = path.replace(/^state\./, "").split(".").filter(Boolean);
-  if (parts.length === 0 || parts.some((p) => BLOCKED.has(p))) throw new Error(`Invalid state path "${path}"`);
-  return parts;
-}
-
-export function getPath(obj: Record<string, unknown>, path: string): unknown {
-  let cur: unknown = obj;
-  for (const p of splitPath(path)) {
-    if (!cur || typeof cur !== "object") return null;
-    cur = (cur as Record<string, unknown>)[p];
-  }
-  return cur ?? null;
-}
-
-export function setPath(obj: Record<string, unknown>, path: string, value: unknown): void {
-  const parts = splitPath(path);
-  let cur = obj;
-  for (const p of parts.slice(0, -1)) {
-    const next = cur[p];
-    if (!next || typeof next !== "object" || Array.isArray(next)) cur[p] = {};
-    cur = cur[p] as Record<string, unknown>;
-  }
-  const last = parts[parts.length - 1];
-  if (value === undefined) delete cur[last];
-  else cur[last] = value;
-}
-
-type StateOp = { path: string; op?: "set" | "inc" | "append" | "unset" | "merge" | "setIfEmpty"; value?: unknown };
-
-/** set: assign state values. Ops run in order; each sees the previous ones. */
+/** set: assign state values. Ops run in order; each sees the previous ones (shared with NodeDef.assign: stateOps.ts). */
 const setNode: NodeTypeSpec = {
   type: "set",
   lazy: "all",
@@ -70,36 +41,7 @@ const setNode: NodeTypeSpec = {
   ],
   async execute(ctx) {
     const ops = (ctx.rawConfig.ops ?? []) as StateOp[];
-    if (!Array.isArray(ops)) throw new Error("ops must be a list");
-    const state = ctx.instance.state;
-    const changed: Record<string, unknown> = {};
-    for (const op of ops) {
-      const value = op.value === undefined ? null : ctx.evaluate(op.value, { state });
-      const current = getPath(state, op.path);
-      let next: unknown;
-      switch (op.op ?? "set") {
-        case "inc":
-          next = Number(current ?? 0) + Number(value ?? 1);
-          break;
-        case "append":
-          next = [...(Array.isArray(current) ? current : []), value];
-          break;
-        case "merge":
-          next = { ...((current && typeof current === "object" ? current : {}) as object), ...((value ?? {}) as object) };
-          break;
-        case "unset":
-          next = undefined;
-          break;
-        case "setIfEmpty":
-          next = current === null || current === undefined || current === "" ? value : current;
-          break;
-        default:
-          next = value;
-      }
-      setPath(state, op.path, next);
-      changed[op.path] = next ?? null;
-    }
-    return { kind: "next", output: changed };
+    return { kind: "next", output: applyStateOps(ctx.instance.state, ops, (value, extra) => ctx.evaluate(value, extra)) };
   },
 };
 
@@ -398,13 +340,65 @@ function sharesState(config: Record<string, unknown>): boolean {
   return config.state === "share";
 }
 
+const slugOf = (ctx: NodeContext) => String(ctx.config.signal);
+
+/** The outcome names a subflow step routes on (config.outcomes): strings, or { id } objects. */
+export function subflowOutcomes(config: Record<string, unknown>): string[] {
+  const raw = Array.isArray(config.outcomes) ? config.outcomes : [];
+  return raw.map((o) => (typeof o === "string" ? o : o && typeof o === "object" ? String((o as { id?: unknown }).id ?? "") : "")).filter(Boolean);
+}
+
+/**
+ * The child outcomes that end the parent run (config.return), as child outcome
+ * -> the outcome the parent ends with. A list maps each to itself.
+ */
+export function subflowReturns(config: Record<string, unknown>): Record<string, string> {
+  const raw = config.return;
+  const out: Record<string, string> = {};
+  if (Array.isArray(raw)) {
+    for (const o of raw) if (typeof o === "string" && o && !BLOCKED_KEYS.has(o)) out[o] = o;
+  } else if (raw && typeof raw === "object") {
+    for (const [from, to] of Object.entries(raw)) if (from && !BLOCKED_KEYS.has(from) && typeof to === "string" && to) out[from] = to;
+  }
+  return out;
+}
+
+/**
+ * With outcomes: one port per outcome the run continues on, then error. With
+ * neither outcomes nor return: completed (out) and error. Returned outcomes are
+ * not ports, so a step that only returns has the error port alone.
+ */
+function subflowPorts(config: Record<string, unknown>): PortDef[] {
+  const returns = subflowReturns(config);
+  const outcomes = subflowOutcomes(config).filter((o) => !Object.hasOwn(returns, o));
+  const head = outcomes.length ? outcomes.map((o) => ({ id: o, label: o })) : Object.keys(returns).length ? [] : [{ id: "out", label: "completed" }];
+  return [...head, { id: "error", label: "failed", kind: "error" }];
+}
+
+/**
+ * What a child that shared this run's state changed, applied back: every
+ * top-level key whose value differs from the copy the child started with is
+ * set (or removed), so keys this run changed meanwhile (its event handlers run
+ * while it waits) are kept.
+ */
+function mergeSharedState(target: Record<string, unknown>, base: Record<string, unknown>, final: Record<string, unknown>): string[] {
+  const changed: string[] = [];
+  for (const key of new Set([...Object.keys(base), ...Object.keys(final)])) {
+    if (BLOCKED_KEYS.has(key) || JSON.stringify(base[key] ?? null) === JSON.stringify(final[key] ?? null)) continue;
+    if (key in final) target[key] = structuredClone(final[key]);
+    else delete target[key];
+    changed.push(key);
+  }
+  return changed;
+}
+
 /**
  * subflow: run another signal for a subject, waiting for it or not. With
  * State "shared" the child is a part of this flow drawn on its own canvas: it
- * starts with a copy of this run's state and, when it completes, its state
- * replaces this run's. The parent is parked meanwhile, so nothing else writes
- * the state the child took; a child that fails or is cancelled leaves it as
- * it was.
+ * starts with a copy of this run's state and, when it completes, the keys it
+ * changed come back (mergeSharedState); a child that fails or is cancelled
+ * changes nothing. With outcomes the step routes on how the child ended (its
+ * End step's outcome), and with return some of those outcomes end this run too.
  */
 const subflowNode: NodeTypeSpec = {
   type: "subflow",
@@ -412,24 +406,47 @@ const subflowNode: NodeTypeSpec = {
   signalsUsed: (config) => (typeof config.signal === "string" && config.signal && !config.signal.startsWith("=") ? [config.signal] : []),
   validate: (node) => {
     const c = node.config ?? {};
-    if (!sharesState(c)) return [];
-    const hasItems = c.items !== undefined && c.items !== null && c.items !== "";
-    return c.wait === false || hasItems ? [{ level: "error", message: "Shared state needs Wait for it on and no For each item: the state comes back when the one child completes" }] : [];
+    const out: Array<{ level: "error"; message: string }> = [];
+    const waits = c.wait !== false && (c.items === undefined || c.items === null || c.items === "");
+    if (sharesState(c) && !waits) out.push({ level: "error", message: "Shared state needs Wait for it on and no For each item: the state comes back when the one child completes" });
+    const outcomes = subflowOutcomes(c);
+    if (outcomes.length && !waits) out.push({ level: "error", message: "Outcomes need Wait for it on and no For each item: the step routes on how the child ended" });
+    if (outcomes.includes("error")) out.push({ level: "error", message: 'An outcome cannot be named "error": that port is the child failing' });
+    if (new Set(outcomes).size !== outcomes.length) out.push({ level: "error", message: "Outcomes must be unique" });
+    const returned = Object.keys(subflowReturns(c));
+    if (c.return !== undefined && c.return !== null && (typeof c.return !== "object" || (returned.length === 0 && Object.keys(c.return).length > 0))) {
+      out.push({ level: "error", message: 'Return must be a list of outcome names or a map of the child\'s outcome to this run\'s, e.g. { "closed": "closed" }' });
+    }
+    if (returned.length && !waits) out.push({ level: "error", message: "Return needs Wait for it on and no For each item: the run ends on how the child ended" });
+    const both = returned.filter((o) => outcomes.includes(o));
+    if (both.length) out.push({ level: "error", message: `${both.join(", ")}: an outcome either ends this run (return) or is a port (outcomes), not both` });
+    return out;
   },
-  ui: { icon: "signal", summary: "{{signal}}" },
+  ui: { icon: "signal", summary: "{{signal}}", ports: { from: "outcomes", fallback: [{ id: "out", label: "completed" }], fallbackUnless: "return", append: [{ id: "error", label: "failed" }] } },
   category: "flow",
   label: "Run signal",
-  description: "Start another signal (handoff, book demo...). Wait for it to finish (out / error) or fire and forget. With `items`, starts one per item and never waits. With State shared, the child reads and writes this run's state: one long flow split into parts.",
-  ports: [
-    { id: "out", label: "completed" },
-    { id: "error", label: "failed" },
-  ],
+  description:
+    "Start another signal (handoff, book demo...). Wait for it to finish (out / error) or fire and forget. With `items`, starts one per item and never waits. With outcomes it routes on how the child ended (its End step's outcome), and return ends this run on some of them. With State shared, the child reads and writes this run's state: one long flow split into parts.",
+  ports: subflowPorts,
   fields: [
     { key: "signal", label: "Signal slug", kind: "text", required: true },
     { key: "subject", label: "Subject", kind: "expression", help: 'Defaults to this subject. { "type": "lead", "id": item.id }' },
     { key: "input", label: "Input", kind: "json", editor: "subflowInput" },
     { key: "wait", label: "Wait for it", kind: "boolean" },
     { key: "items", label: "For each item", kind: "expression" },
+    {
+      key: "outcomes",
+      label: "Route on its outcomes",
+      kind: "list",
+      help: "The outcome names the child's End steps finish with; each becomes a port. A child ending with another outcome (or none) takes the error port.",
+      example: ["call_again", "closed", "handed_off"],
+    },
+    {
+      key: "return",
+      label: "End this run on its outcomes",
+      kind: "json",
+      help: 'Outcomes of the child that end this run too: a list (["closed", "handed_off"]: this run ends with the same outcome) or a map of the child\'s outcome to this run\'s ({ "booked": "handed_off" }). The run completes with the child\'s result as its output.',
+    },
     {
       key: "state",
       label: "State",
@@ -454,14 +471,33 @@ const subflowNode: NodeTypeSpec = {
   ],
   async execute(ctx) {
     if (ctx.resume?.kind === "child") {
-      const completed = ctx.resume.status === "completed";
-      if (completed && sharesState(ctx.config) && ctx.resume.state) {
-        // Replace, not merge: a key the child removed is removed here too.
-        const state = ctx.instance.state;
-        for (const key of Object.keys(state)) delete state[key];
-        Object.assign(state, structuredClone(ctx.resume.state));
+      const r = ctx.resume;
+      if (r.status !== "completed") return { kind: "next", port: "error", output: r.result ?? { error: r.error ?? `${slugOf(ctx)} ${r.status}`, status: r.status } };
+      if (sharesState(ctx.config) && r.state) {
+        const base = r.data?.base;
+        if (base && typeof base === "object") {
+          const changed = mergeSharedState(ctx.instance.state, base as Record<string, unknown>, r.state);
+          if (changed.length) await ctx.services.log("info", `${slugOf(ctx)} changed state: ${changed.join(", ")}`);
+        } else {
+          // A run parked before the start copy was kept: the child's state replaces this run's, as it did then.
+          const state = ctx.instance.state;
+          for (const key of Object.keys(state)) delete state[key];
+          Object.assign(state, structuredClone(r.state));
+        }
       }
-      return { kind: "next", port: completed ? "out" : "error", output: ctx.resume.result };
+      // A returned outcome ends this run with the mapped outcome and the child's result (shared state is merged above).
+      const returns = subflowReturns(ctx.config);
+      if (r.outcome && Object.hasOwn(returns, r.outcome)) return { kind: "end", status: "completed", output: r.result, outcome: returns[r.outcome] };
+      const outcomes = subflowOutcomes(ctx.config).filter((o) => !Object.hasOwn(returns, o));
+      const returned = Object.keys(returns);
+      if (!outcomes.length && !returned.length) return { kind: "next", port: "out", output: r.result };
+      if (r.outcome && outcomes.includes(r.outcome)) return { kind: "next", port: r.outcome, output: r.result };
+      // The step routes on the child's outcome (it continues on some, returns others): any other outcome, or none, is an error.
+      const known = [...outcomes, ...returned].join(", ");
+      const error = r.outcome
+        ? `${slugOf(ctx)} ended with outcome "${r.outcome}", which this step does not route (${known})`
+        : `${slugOf(ctx)} ended without an outcome; this step routes on ${known}`;
+      return { kind: "next", port: "error", output: { error, outcome: r.outcome ?? null, result: r.result } };
     }
     const slug = String(ctx.config.signal);
     const defaultSubject = { type: ctx.instance.subjectType, id: ctx.instance.subjectId };
@@ -479,7 +515,8 @@ const subflowNode: NodeTypeSpec = {
     const shared = sharesState(ctx.config) && ctx.config.wait !== false;
     const childId = await ctx.services.startChild({ signal: slug, subject: { type: subject.type, id: String(subject.id) }, input: ctx.evaluate(ctx.rawConfig.input ?? null), parent: ctx.instance, nodeId: ctx.node.id, detach: ctx.config.onParentEnd === "detach", ...(shared ? { state: ctx.instance.state } : {}) });
     if (ctx.config.wait === false) return { kind: "next", port: "out", output: { childId } };
-    return { kind: "wait.child", childId };
+    // The copy the child starts from, so only what the child changed comes back.
+    return { kind: "wait.child", childId, ...(shared ? { data: { base: structuredClone(ctx.instance.state) } } : {}) };
   },
 };
 
@@ -564,12 +601,19 @@ const respondNode: NodeTypeSpec = {
 const endNode: NodeTypeSpec = {
   type: "end",
   lazy: "all",
-  ui: { icon: "circle-stop", summary: "{{status}}" },
+  ui: { icon: "circle-stop", summary: "{{outcome}}" },
   category: "flow",
   label: "End",
-  description: "Finish the instance with a status and an output. Held resources are released.",
+  description: "Finish the instance with a status, an output and optionally a named outcome (a parent's Run signal step routes on it). Held resources are released.",
   ports: [],
   fields: [
+    {
+      key: "outcome",
+      label: "Outcome",
+      kind: "text",
+      placeholder: "call_again",
+      help: "A short name for how this run ended. A parent that runs this signal and lists its outcomes continues on the port of the same name.",
+    },
     {
       key: "status",
       label: "Status",
@@ -587,7 +631,8 @@ const endNode: NodeTypeSpec = {
     const status = (ctx.rawConfig.status as "completed" | "failed" | "cancelled" | undefined) ?? "completed";
     const output = ctx.rawConfig.output === undefined ? ctx.instance.context.last : ctx.evaluate(ctx.rawConfig.output);
     const reason = ctx.rawConfig.reason ? String(ctx.evaluate(ctx.rawConfig.reason)) : undefined;
-    return { kind: "end", status, output, error: status === "completed" ? undefined : reason };
+    const outcome = ctx.rawConfig.outcome ? String(ctx.evaluate(ctx.rawConfig.outcome)) : undefined;
+    return { kind: "end", status, output, error: status === "completed" ? undefined : reason, ...(outcome ? { outcome } : {}) };
   },
 };
 

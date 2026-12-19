@@ -28,6 +28,10 @@ export const DESC_FONT_PX = 11.5
 export const DESC_PAD_B = 8
 /** The card's facts row: the step's kind and its badges (writes, retries, on error). */
 export const FACTS_H = 26
+/** A decision table's rows on its card (.wf-node-rules): one line each, at most RULES_MAX lines, between RULES_PAD_Y insets and a 1px top rule. */
+export const RULE_ROW_H = 16
+export const RULES_PAD_Y = 5
+export const RULES_MAX = 8
 /** Text width inside the card: NODE_W minus 2px of border and px-3 on each side. */
 export const TEXT_W = NODE_W - 2 - 24
 
@@ -109,11 +113,44 @@ export function descriptionHeight(node: WorkflowNode): number {
   return descriptionBlockHeight(node.type === "note" ? 0 : descriptionLines(node.notes))
 }
 
-/** Everything a card shows between its header and its ports: the description, then the facts row. */
+/** Everything a card shows between its header and its ports: the description, a decision table's rows, then the facts row. */
 export function bodyHeight(node: WorkflowNode, info: NodeTypeInfo | undefined): number {
   if (node.type === "note") return 0
   // The facts row is drawn only when the step has facts: an empty reserved band was dead space.
-  return descriptionHeight(node) + (nodeFacts(node, info).length > 0 ? FACTS_H : 0)
+  return descriptionHeight(node) + rulesHeight(node) + (nodeFacts(node, info).length > 0 ? FACTS_H : 0)
+}
+
+export type RuleRow = { label: string; port: string }
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
+
+/** A row's cells in short when it has no label: "stage beginning, callback busy/didnt_ring". */
+function cellsText(when: unknown): string {
+  if (!isRecord(when)) return ""
+  const cell = (v: unknown) => (Array.isArray(v) ? v.map(String).join("/") : typeof v === "string" ? v.replace(/^=/, "") : JSON.stringify(v))
+  return Object.entries(when)
+    .filter(([, v]) => v !== undefined && !(typeof v === "string" && ["", "*", "-"].includes(v.trim())))
+    .map(([k, v]) => `${k} ${cell(v)}`)
+    .join(", ")
+}
+
+/** The rows a decision step draws on its card (label -> port); past RULES_MAX the last line says how many more. */
+export function ruleRows(node: WorkflowNode): { rows: RuleRow[]; more: number } {
+  if (node.type !== "decision") return { rows: [], more: 0 }
+  const rules = Array.isArray(node.config?.rules) ? node.config.rules.filter(isRecord) : []
+  const all = rules.map((r, i) => ({
+    label: typeof r.label === "string" && r.label.trim() ? r.label.trim() : cellsText(r.when) || `Row ${i + 1}`,
+    port: typeof r.port === "string" ? r.port : "",
+  }))
+  if (all.length <= RULES_MAX) return { rows: all, more: 0 }
+  return { rows: all.slice(0, RULES_MAX - 1), more: all.length - (RULES_MAX - 1) }
+}
+
+/** Height of a decision table's rows block; 0 for every other step. */
+export function rulesHeight(node: WorkflowNode): number {
+  const { rows, more } = ruleRows(node)
+  const lines = rows.length + (more ? 1 : 0)
+  return lines ? 1 + RULES_PAD_Y * 2 + lines * RULE_ROW_H : 0
 }
 
 /** A step card's header height: its title and summary, as WfNode draws them. */
@@ -169,18 +206,22 @@ export function nodePorts(node: WorkflowNode, info: NodeTypeInfo | undefined): P
 function dynamicPorts(config: Record<string, unknown>, rule: NonNullable<NodeTypeInfo["ui"]>["ports"]): PortDef[] {
   if (!rule) return [{ id: "out" }]
   const list = Array.isArray(config[rule.from]) ? (config[rule.from] as unknown[]) : []
-  let ports: PortDef[] = list
-    .map((item): PortDef | null => {
-      if (typeof item === "string") return item ? { id: item, label: item } : null
-      if (!item || typeof item !== "object") return null
-      const o = item as Record<string, unknown>
-      const id = o[rule.idKey ?? "id"]
-      if (typeof id !== "string" || !id) return null
-      const label = rule.labelKey && typeof o[rule.labelKey] === "string" ? (o[rule.labelKey] as string) : id
-      return { id, label }
-    })
-    .filter((p): p is PortDef => p !== null)
-  if (ports.length === 0) {
+  const toPort = (item: unknown): PortDef | null => {
+    if (typeof item === "string") return item ? { id: item, label: item } : null
+    if (!item || typeof item !== "object") return null
+    const o = item as Record<string, unknown>
+    const id = o[rule.idKey ?? "id"]
+    if (typeof id !== "string" || !id) return null
+    return { id, label: rule.labelKey && typeof o[rule.labelKey] === "string" ? (o[rule.labelKey] as string) : id }
+  }
+  let ports: PortDef[] = []
+  for (const port of list.map(toPort)) {
+    // Several items may lead to one port (decision rows): the port is drawn once.
+    if (port && !ports.some((p) => p.id === port.id)) ports.push(port)
+  }
+  const held = rule.fallbackUnless ? config[rule.fallbackUnless] : null
+  const suppressed = !!held && typeof held === "object" && Object.keys(held).length > 0
+  if (ports.length === 0 && !suppressed) {
     const by = rule.fallbackBy ? rule.fallbackBy.values[String(config[rule.fallbackBy.key] ?? "")] : undefined
     ports = [...(by ?? rule.fallback ?? [])]
   }

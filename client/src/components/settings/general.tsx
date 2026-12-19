@@ -275,6 +275,16 @@ function AboutStrip() {
         <Row title="Client" subtitle="The build this device is running.">
           <StatusBadge tone="info" dot={false}>{__APP_VERSION__}</StatusBadge>
         </Row>
+        {__APP_COMMIT__ && (
+          <Row
+            title="Commit"
+            subtitle={[__APP_COMMIT__.subject, __APP_COMMIT__.date && new Date(__APP_COMMIT__.date).toLocaleDateString()]
+              .filter(Boolean)
+              .join(" · ")}
+          >
+            <code className="rounded-md bg-muted px-2 py-0.5 font-mono text-sm">{__APP_COMMIT__.hash}</code>
+          </Row>
+        )}
         {hasDesktopUpdater() && <ClientSourceRows />}
         {hasDesktopUpdater() && <DesktopUpdateRow />}
         <PwaUpdateRow />

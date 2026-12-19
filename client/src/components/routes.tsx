@@ -65,6 +65,7 @@ const NotificationsInboxPage = lazyPage(
   () => import("@/components/notifications/page"),
   "NotificationsInboxPage"
 )
+const ReportPage = lazyPage(() => import("@/components/reports/page"), "ReportPage")
 /* The board has two doors — this route and the dock's tasks panel — so both
    have to be lazy or neither is: a static import from either one puts the
    whole `components/tasks` tree back in the entry chunk. The panel's binding
@@ -118,6 +119,7 @@ export function usePageHeading(): (path: string) => PageHeading | null {
     }
     if (first === "board") return { crumb: "Workspace", title: "Tasks" }
     if (first === "notifications") return { crumb: "Workspace", title: "Inbox" }
+    if (first === "reports") return { crumb: "Inbox", title: "Report" }
     if (first === "graph") return { crumb: "Workspace", title: "Thread graph" }
     if (first === "signals") {
       if (!seg) return { crumb: "Workspace", title: "Signals" }
@@ -214,6 +216,15 @@ export function pageRoutes({
         element={
           <PageFrame width="wide">
             <NotificationsInboxPage />
+          </PageFrame>
+        }
+      />
+      {/* One report: the inbox's own durable row, drawn as the view it carries. */}
+      <Route
+        path="/reports/:reportKey"
+        element={
+          <PageFrame width="wide">
+            <ReportPage />
           </PageFrame>
         }
       />

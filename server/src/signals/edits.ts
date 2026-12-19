@@ -14,6 +14,18 @@ const NODE_ID = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 
 const configSchema = z.record(z.string(), z.unknown());
 const retrySchema = z.object({ max: z.number().int().min(1).max(20), delaySeconds: z.number().min(0) });
+const onErrorSchema = z
+  .enum(["fail", "continue", "ignore"])
+  .describe('When the step fails after its retries (a throw or an error-kind port): fail the run (default), continue on its error port, or ignore (go on through its first non-error port; its output is { error, failed: true }). continue and ignore run the signal\'s "step.error" handler');
+const errorInfoSchema = z.unknown().describe('Values the step.error handler reads as event.info, e.g. { "problem": "Update the record by hand" }; templates and =expressions see the step\'s scope plus error');
+const stateOpSchema = z.object({
+  path: z.string().min(1).describe("State path, e.g. lead or followUp.attempts"),
+  op: z.enum(["set", "inc", "append", "unset", "merge", "setIfEmpty"]).optional(),
+  value: z.unknown().optional().describe("A value or =expression; sees last / output (this step's output) and port"),
+});
+const sectionIdSchema = z.string().min(1).describe("Id of one of the signal's sections (set_options sections): the builder groups the step under it");
+const sectionSchema = z.object({ id: z.string().min(1), title: z.string().min(1), description: z.string().optional(), color: z.string().optional() });
+const assignSchema = z.array(stateOpSchema).describe("State writes applied when the step completes (not when it fails): keeps what the step produced without a Set state step after it");
 const portSchema = z.string().describe('Output port of the source step; "out" when omitted. Branching steps name theirs (true/false, switch cases, call outcomes, timeout, error).');
 
 /** A quick step of an event handler or of onFailure: no wiring, runs in list order. */
@@ -23,6 +35,7 @@ const quickStepSchema = z.object({
   name: z.string().optional(),
   config: configSchema.optional(),
   notes: z.string().optional(),
+  assign: assignSchema.optional(),
 });
 
 export const editOpSchema = z.discriminatedUnion("op", [
@@ -34,8 +47,11 @@ export const editOpSchema = z.discriminatedUnion("op", [
       name: z.string().optional().describe("Label a non-technical reader understands"),
       config: configSchema.optional().describe("Field values by field key (describe_node_type)"),
       notes: z.string().optional(),
-      onError: z.enum(["fail", "continue"]).optional(),
+      onError: onErrorSchema.optional(),
+      errorInfo: errorInfoSchema.optional(),
+      assign: assignSchema.optional(),
       retry: retrySchema.optional(),
+      section: sectionIdSchema.optional(),
     }),
   }),
   z.object({
@@ -45,8 +61,11 @@ export const editOpSchema = z.discriminatedUnion("op", [
     notes: z.string().nullable().optional().describe("null removes the notes"),
     config: configSchema.optional().describe("Keys to set; a null value removes that key. Other keys are kept unless replaceConfig is true."),
     replaceConfig: z.boolean().optional(),
-    onError: z.enum(["fail", "continue"]).optional(),
+    onError: onErrorSchema.optional(),
+    errorInfo: errorInfoSchema.optional().describe("Values the step.error handler reads as event.info; null removes them"),
+    assign: assignSchema.nullable().optional().describe("The whole list of state writes applied when the step completes; null removes it"),
     retry: retrySchema.nullable().optional().describe("null removes retries"),
+    section: sectionIdSchema.nullable().optional().describe("Section id; null takes the step out of its section"),
   }),
   z.object({ op: z.literal("remove_node"), id: z.string().describe("Also removes the step's edges") }),
   z.object({ op: z.literal("connect"), from: z.string(), port: portSchema.optional(), to: z.string() }).describe("Replaces whatever that port was connected to"),
@@ -68,6 +87,7 @@ export const editOpSchema = z.discriminatedUnion("op", [
     op: z.literal("set_options"),
     maxAgeDays: z.number().positive().nullable().optional().describe("Fail runs still parked after this many days; null removes the limit"),
     settingsSchema: configSchema.nullable().optional().describe("JSON Schema the settings must match at publish (also drives the settings form); null removes it"),
+    sections: z.array(sectionSchema).nullable().optional().describe("The whole list of sections the builder groups steps under (a step names one with section); null removes them"),
   }),
   z.object({
     op: z.literal("set_settings"),
@@ -143,6 +163,7 @@ export function applyEdits(definition: SignalDefinition, settings: Record<string
       const step: NodeDef = { id: s.id, type: s.type, config: s.config ?? {} };
       if (s.name) step.name = s.name;
       if (s.notes) step.notes = s.notes;
+      if (s.assign?.length) step.assign = s.assign;
       return step;
     });
   };
@@ -159,7 +180,10 @@ export function applyEdits(definition: SignalDefinition, settings: Record<string
         if (op.node.name) added.name = op.node.name;
         if (op.node.notes) added.notes = op.node.notes;
         if (op.node.onError) added.onError = op.node.onError;
+        if (op.node.errorInfo !== undefined && op.node.errorInfo !== null) added.errorInfo = op.node.errorInfo;
+        if (op.node.assign?.length) added.assign = op.node.assign;
         if (op.node.retry) added.retry = op.node.retry;
+        if (op.node.section) added.section = op.node.section;
         def.nodes.push(added);
         touched.add(id);
         changes.push(`Add ${label(added)} (${type})`);
@@ -196,6 +220,21 @@ export function applyEdits(definition: SignalDefinition, settings: Record<string
           if (op.retry === null) delete target.retry;
           else target.retry = op.retry;
           parts.push(op.retry === null ? "no retries" : `retry ${op.retry.max}x`);
+        }
+        if (op.errorInfo !== undefined) {
+          if (op.errorInfo === null) delete target.errorInfo;
+          else target.errorInfo = op.errorInfo;
+          parts.push(op.errorInfo === null ? "remove error info" : "set error info");
+        }
+        if (op.assign !== undefined) {
+          if (op.assign === null || op.assign.length === 0) delete target.assign;
+          else target.assign = op.assign;
+          parts.push(target.assign ? `assign ${target.assign.map((a) => a.path).join(", ")}` : "no assign");
+        }
+        if (op.section !== undefined) {
+          if (op.section === null) delete target.section;
+          else target.section = op.section;
+          parts.push(op.section === null ? "no section" : `section ${op.section}`);
         }
         touched.add(target.id);
         changes.push(`Update ${label(target)}${parts.length ? `: ${parts.join("; ")}` : ""}`);
@@ -302,7 +341,12 @@ export function applyEdits(definition: SignalDefinition, settings: Record<string
           else def.settingsSchema = op.settingsSchema;
           parts.push(def.settingsSchema ? "set settings schema" : "remove settings schema");
         }
-        if (!parts.length) throw new EditError(index, "set_options needs maxAgeDays or settingsSchema");
+        if (op.sections !== undefined) {
+          if (op.sections === null || op.sections.length === 0) delete def.sections;
+          else def.sections = op.sections;
+          parts.push(def.sections ? `sections: ${def.sections.map((x) => x.title).join(", ")}` : "no sections");
+        }
+        if (!parts.length) throw new EditError(index, "set_options needs maxAgeDays, settingsSchema or sections");
         changes.push(`Options: ${parts.join("; ")}`);
         break;
       }

@@ -138,6 +138,45 @@ export function useThread(sessionId: string): ThreadState {
   })
 }
 
+/**
+ * One reading of this thread, re-rendering only when the reading changes —
+ * for a consumer that draws a few fields, or something derived from the items,
+ * where `useThread` would wake it on every streamed chunk.
+ *
+ * `read` runs only when this thread's object was replaced (another thread's
+ * chunk costs one identity check), and its answer is kept while `same` says it
+ * is unchanged. `read` and `same` must be pure over their arguments — a
+ * module-level function, not a closure over render state — because a cached
+ * answer is not re-read when they change. Frozen under `StoreFrozenContext`,
+ * like `useThread`.
+ */
+/** `useThreadSelect`'s comparator for a small derived reading (a checklist,
+    a list of workers): equal when it would serialise the same. */
+export function sameJson(a: unknown, b: unknown): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b)
+}
+
+export function useThreadSelect<T>(
+  sessionId: string,
+  read: (thread: ThreadState) => T,
+  same: (a: T, b: T) => boolean = Object.is
+): T {
+  const frozen = React.useContext(StoreFrozenContext)
+  const held = React.useRef<{ id: string; thread: ThreadState; value: T } | null>(null)
+  const fns = React.useRef({ read, same })
+  fns.current = { read, same }
+  return useStoreSelect((state) => {
+    const last = held.current?.id === sessionId ? held.current : null
+    if (frozen && last) return last.value
+    const thread = state.threads[sessionId] ?? emptyThread
+    if (last && last.thread === thread) return last.value
+    const next = fns.current.read(thread)
+    const value = last && fns.current.same(last.value, next) ? last.value : next
+    held.current = { id: sessionId, thread, value }
+    return value
+  })
+}
+
 /** One session's row. Stable across other sessions' changes: every reducer
     case that edits the list maps `s.id === id ? {…s} : s`, so an untouched
     row keeps its identity and only a full list refresh replaces them all. */

@@ -1173,11 +1173,12 @@ export function ShellPane({
     path rides in the tooltip.
 
     **The chip is the door to the file, not a label with an eye beside it.** A
-    path that resolves into the thread's project (`projectPath`) is drawn as a
-    button that opens the Preview panel, exactly as a `FileLink` in prose and a
-    user bubble's `@` mention do; anything else — outside the project, or no
-    thread in reach — is the plain chip it always was, because a control that
-    can only fail is worse than none.
+    path that resolves (`projectPath`) is drawn as a button that opens the
+    Preview panel, exactly as a `FileLink` in prose and a user bubble's `@`
+    mention do — project-relative inside the project, absolute and read-only
+    outside it. Anything else — no thread in reach, or an outside path a server
+    without `previewOutside` cannot read — is the plain chip it always was,
+    because a control that can only fail is worse than none.
 
     It cannot be a real `<button>`: the chip sits inside the row's disclosure
     button, and a button may not hold a button. It is a `role="button"` span

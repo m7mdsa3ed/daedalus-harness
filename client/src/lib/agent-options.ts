@@ -27,8 +27,11 @@ import { loadSettings } from "./settings"
 
 /* v4: sets remembered before the AIR `recommendedValue` upgrade carry Claude
    Code's `default` model and effort rows, which a live agent no longer offers.
-   v5: sets remembered before the probe carried `commands` would never be re-asked. */
-const STORAGE_KEY = "ui.agentOptions.v5"
+   v5: sets remembered before the probe carried `commands` would never be re-asked.
+   v6: sets remembered before the probe's `defaults` existed cannot say what the
+   agent itself starts on, only what the last thread was set to, so they are
+   dropped and re-probed (`shownOptions` reads `defaults`). */
+const STORAGE_KEY = "ui.agentOptions.v6"
 
 /** The store's key for one (profile, agent) pair. Every reader and writer
     below takes this rather than a bare profile id.
@@ -51,6 +54,16 @@ export interface AgentOptionSet {
   /** Model value -> the set advertised while it is selected. Some options only
       exist for some models, so the menu picks the entry for the chosen one. */
   byModel: Record<string, acp.SessionConfigOption[]>
+  /** What the agent came up on in a *fresh* session — the probe's answer, and
+      the only values in this store that mean "the agent's default".
+
+      `base` cannot say that: `saveAgentOptions` fills it from a live session,
+      where every `currentValue` is that one thread's pick. Keeping those apart
+      is what stops a new draft — or a thread with no live process — from
+      inheriting whatever the last thread on this pair happened to be set to.
+      Absent on a set only a live session has written, which reads as "no
+      known default" and leaves the row's own value alone. */
+  defaults?: ConfigChoices
   /** What the runtime can carry in a prompt — the agent's half of the
       attachment decision (`resolveDelivery`). It rides this store for the
       reason everything else here does: a draft has no process to ask, and the
@@ -83,6 +96,10 @@ export const freshAgentOptions = (key: string): boolean => {
 }
 
 const EMPTY: AgentOptionSet = { base: [], byModel: {} }
+
+/** The `{id: value}` reading of an option set — what `defaults` stores. */
+const valuesOf = (options: acp.SessionConfigOption[]): ConfigChoices =>
+  Object.fromEntries(options.map((option) => [option.id, option.currentValue]))
 
 const isSet = (value: unknown): value is AgentOptionSet =>
   !!value && typeof value === "object" && Array.isArray((value as AgentOptionSet).base)
@@ -150,6 +167,7 @@ export function saveAgentOptions(
       base,
       byModel: model ? { ...known.byModel, [model]: base } : known.byModel,
       ...(modes ? { modes } : {}),
+      ...(known.defaults ? { defaults: known.defaults } : {}),
       ...(known.promptCapabilities ? { promptCapabilities: known.promptCapabilities } : {}),
       ...(known.commands ? { commands: known.commands } : {}),
       // A live session restates the set, not its age: the probe's clock stands.
@@ -169,6 +187,9 @@ export function saveProbedOptions(key: string, probed: AgentOptionSet, replace =
       ...known,
       base: probed.base,
       byModel: { ...known.byModel, ...probed.byModel },
+      /* The one writer of `defaults`: a probe opens a fresh session, so what it
+         reports is the agent's own starting point rather than a thread's pick. */
+      defaults: { ...known.defaults, ...valuesOf(probed.base) },
       ...(probed.modes ? { modes: probed.modes } : {}),
       ...(probed.promptCapabilities ? { promptCapabilities: probed.promptCapabilities } : {}),
       ...(probed.commands ? { commands: probed.commands } : {}),
@@ -316,8 +337,17 @@ export function shownOptions(
 ): acp.SessionConfigOption[] {
   const modelOption = known.base.find((o) => o.category === "model" && o.type === "select")
   const chosen = model || (modelOption ? choices?.[modelOption.id] : undefined)
+  /* The shared set's values are the last *thread's* picks (`saveAgentOptions`
+     stores a live session's set), so they are not a starting point for this
+     thread — the agent's own defaults are, and they may only come from a
+     probe. This thread's picks then sit on top, and anything this thread has
+     not picked reads as what a fresh session would run rather than as whatever
+     the last thread on this pair happened to be set to. */
   const shown = withChoices(
-    optionsForModel(known, typeof chosen === "string" && chosen ? chosen : undefined),
+    withChoices(
+      optionsForModel(known, typeof chosen === "string" && chosen ? chosen : undefined),
+      known.defaults
+    ),
     choices
   )
   /* Absolute for the two settings the row names: the remembered set may have
@@ -343,11 +373,16 @@ export function shownOptions(
     as the tab is open. The server evicts its own probe cache on the same event
     (`updateProfile`); this is the device-local half of it. */
 export function dropAgentOptions(profileId: string): void {
-  const prefix = `${profileId}:`
-  forgetProbes((key) => key.startsWith(prefix))
-  const kept = Object.fromEntries(
-    Object.entries(store.get()).filter(([key]) => !key.startsWith(prefix))
-  )
+  /* Either the primary's key (`<profileId>:<agentId>`) or another server's
+     (`<serverId>/<profileId>:<agentId>`): the prefix stands after the optional
+     server segment, so a profile edited on one server evicts its sets there
+     and only there. */
+  const owns = (key: string) => {
+    const pair = key.includes("/") ? key.slice(key.indexOf("/") + 1) : key
+    return pair.startsWith(`${profileId}:`)
+  }
+  forgetProbes(owns)
+  const kept = Object.fromEntries(Object.entries(store.get()).filter(([key]) => !owns(key)))
   if (Object.keys(kept).length !== Object.keys(store.get()).length) store.set(kept)
 }
 

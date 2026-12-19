@@ -33,6 +33,8 @@ export type ScenarioSetup = {
   startEvent?: ScenarioEvent
   maxDays?: number
   events?: Array<{ at: string; event: ScenarioEvent }>
+  /** What must come out of the run (server scenarios.ts `scenarioExpectSchema`). The panel does not edit it yet, but it must survive an edit of the rest. */
+  expect?: Record<string, unknown>
 }
 
 /** What a step's `results` are, in words, by the simulate kind its type declares. */
@@ -153,6 +155,7 @@ export function tidySetup(setup: ScenarioSetup): ScenarioSetup | null {
   if (setup.startEvent?.name) out.startEvent = setup.startEvent
   if (setup.maxDays && setup.maxDays > 0) out.maxDays = setup.maxDays
   if (setup.events?.length) out.events = setup.events
+  if (setup.expect && !isEmptyObject(setup.expect)) out.expect = setup.expect
   return Object.keys(out).length > 0 ? out : null
 }
 

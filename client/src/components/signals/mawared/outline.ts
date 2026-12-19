@@ -9,6 +9,7 @@
    exactly as it does on its card. */
 import { nodePorts } from "./node-meta"
 import { readableEvent, readableExpr, readableStep, readableTrigger } from "./readable"
+import { sectionsOf, type SectionInfo } from "./structure"
 import type { NodeTypeInfo, WorkflowDefinition, WorkflowEdge, WorkflowNode } from "./workflows-api"
 
 export type OutlineLine =
@@ -121,6 +122,69 @@ export function buildOutline(definition: WorkflowDefinition, nodeInfo: Map<strin
   // Anything no trigger or interrupt reaches is still part of the draft.
   for (const id of nodes.keys()) if (!numbers.has(id)) walk(id, 0)
   return lines
+}
+
+/** One heading of a grouped outline and the lines under it. */
+export type OutlineGroup = {
+  id: string
+  /** `starts`: the triggers; `section`: one of the signal's sections; `steps`: steps in none; `events`: interrupts and handlers. */
+  kind: "starts" | "section" | "steps" | "events"
+  title: string
+  section: SectionInfo | null
+  lines: OutlineLine[]
+}
+
+/**
+ * The outline under its sections: what starts the signal, each section in the
+ * order the signal lists them, the steps in none, then the events. The lines
+ * and their numbers are buildOutline's, untouched: a step is still the Nth the
+ * walk reached, so a section reads 2, 3, 7 when the flow leaves and comes back.
+ * Each line goes where its step is: a branch, a stop and a jump stay under the
+ * step that makes them, a jump after a trigger under the trigger. Each group's
+ * depths start from its own shallowest line, so it is not indented by the
+ * steps that lie above it in another section. Null when the signal has no
+ * sections: the plain outline is the whole story then.
+ */
+export function groupOutline(lines: OutlineLine[], definition: Pick<WorkflowDefinition, "nodes" | "sections">): OutlineGroup[] | null {
+  const sections = sectionsOf(definition)
+  if (sections.length === 0) return null
+  const known = new Set(sections.map((s) => s.id))
+  const sectionOf = new Map(definition.nodes.map((n) => [n.id, n.section !== undefined && known.has(n.section) ? `section:${n.section}` : "steps"]))
+  const groupOf = (nodeId: string) => sectionOf.get(nodeId) ?? "steps"
+  const buckets = new Map<string, OutlineLine[]>()
+  let current = "starts"
+  for (const line of lines) {
+    switch (line.kind) {
+      case "trigger":
+        current = "starts"
+        break
+      case "interrupt":
+      case "handler":
+        current = "events"
+        break
+      case "step":
+      case "branch":
+      case "stop":
+        current = groupOf(line.nodeId)
+        break
+      case "jump":
+        // Continues the line above it, whichever group that is: its own node is where it points, not where it sits.
+        break
+    }
+    buckets.set(current, [...(buckets.get(current) ?? []), line])
+  }
+  const group = (id: string, kind: OutlineGroup["kind"], title: string, section: SectionInfo | null): OutlineGroup[] => {
+    const own = buckets.get(id)
+    if (!own?.length) return []
+    const base = Math.min(...own.map((l) => l.depth))
+    return [{ id, kind, title, section, lines: own.map((l) => ({ ...l, depth: l.depth - base })) }]
+  }
+  return [
+    ...group("starts", "starts", "Starts", null),
+    ...sections.flatMap((s) => group(`section:${s.id}`, "section", s.title, s)),
+    ...group("steps", "steps", "No section", null),
+    ...group("events", "events", "Events", null),
+  ]
 }
 
 /** What a "stop" line says: a plain exit that leads nowhere, or the named ways out nobody connected. */

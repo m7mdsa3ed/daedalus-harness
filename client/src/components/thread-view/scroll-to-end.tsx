@@ -31,7 +31,7 @@ export function ScrollToEnd({ pinned, away, onClick }: { pinned: boolean; away?:
       title="Scroll to end"
       data-pinned={pinned || undefined}
       data-away={away || undefined}
-      className="composer-pill absolute bottom-[calc(var(--composer-dock-h,14rem)+0.75rem)] start-1/2 z-30 -translate-x-1/2 transition-opacity duration-300 ease-out delay-300 data-pinned:delay-0 data-away:bottom-[max(0.75rem,var(--safe-bottom))] data-away:start-auto data-away:translate-x-0 data-away:end-[calc(max(1rem,calc((100%_-_var(--harness-composer-width))/2))+var(--composer-pill)+0.5rem)] data-pinned:invisible data-pinned:opacity-0"
+      className="composer-pill absolute bottom-[calc(var(--composer-dock-h,var(--composer-reserve))+0.75rem)] start-1/2 z-30 -translate-x-1/2 transition-opacity duration-300 ease-out delay-300 data-pinned:delay-0 data-away:bottom-[max(0.75rem,var(--safe-bottom))] data-away:start-auto data-away:translate-x-0 data-away:end-[calc(max(1rem,calc((100%_-_var(--harness-composer-width))/2))+var(--composer-pill)+0.5rem)] data-pinned:invisible data-pinned:opacity-0"
     >
       <ArrowDownIcon className="size-4" />
     </button>

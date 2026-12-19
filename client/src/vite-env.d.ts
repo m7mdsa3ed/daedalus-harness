@@ -38,3 +38,8 @@ interface NotificationAction {
     the build this device is running, shown beside the server's in Settings ›
     General's About group. */
 declare const __APP_VERSION__: string
+
+/** The latest commit this bundle was built from, defined by vite.config.ts from
+    `git log -1`; null where the tree has no git history. Drawn beside the
+    wordmark in the sidebar's brand row. */
+declare const __APP_COMMIT__: { hash: string; subject: string; date: string } | null

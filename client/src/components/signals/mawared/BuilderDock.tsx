@@ -19,7 +19,7 @@ import { PanelContainer } from "@/components/workspace/panel-container"
 import { useIsMobile } from "@/hooks/use-device"
 import { useTheme } from "@/lib/theme"
 
-export type DockPanelId = "node" | "assistant" | "outline" | "events" | "settings" | "runs" | "simulate" | "versions"
+export type DockPanelId = "node" | "assistant" | "outline" | "state" | "events" | "settings" | "runs" | "simulate" | "versions"
 export type DockPanelMeta = { title: string; icon: LucideIcon }
 
 export type BuilderDockHandle = {

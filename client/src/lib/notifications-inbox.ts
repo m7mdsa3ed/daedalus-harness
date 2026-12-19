@@ -12,8 +12,8 @@ import { api, type ServerSettings } from "./settings"
 export type { NotificationRef }
 
 export type ThreadNotificationKind = "permission" | "question" | "turn_finished" | "turn_failed"
-export type NotificationKind = ThreadNotificationKind | "signal"
-export type NotificationSource = "thread" | "signal"
+export type NotificationKind = ThreadNotificationKind | "signal" | "report"
+export type NotificationSource = "thread" | "signal" | "report"
 export type NotificationLevel = "info" | "warn" | "error"
 
 export interface AppNotification {

@@ -1,5 +1,6 @@
 import * as React from "react"
 import { AgentPairEditor } from "./agent-pair"
+import { DecisionTableEditor } from "./DecisionTable"
 import { LightbulbIcon } from "lucide-react"
 import { Button } from "./ui-compat"
 import { Input } from "@/components/ui/input"
@@ -222,6 +223,7 @@ function RefLink({ env, onPick }: { env: CompletionEnv; onPick: (path: string) =
 
 export function Field(props: { field: FieldSpec; node: WorkflowNode; nodes: WorkflowNode[]; onChange: (v: unknown) => void; onPatch?: (patch: Record<string, unknown>) => void; readOnly?: boolean }) {
   if (props.field.editor === "agentPair" && props.onPatch) return <AgentPairEditor node={props.node} onPatch={props.onPatch} readOnly={props.readOnly} />
+  if (props.field.editor === "decisionTable" && props.onPatch) return <DecisionTableEditor node={props.node} nodes={props.nodes} onPatch={props.onPatch} readOnly={props.readOnly} />
   return <PlainField {...props} />
 }
 

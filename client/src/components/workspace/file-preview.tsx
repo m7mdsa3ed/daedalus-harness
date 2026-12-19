@@ -40,7 +40,7 @@ import { captureError, type InlineError } from "@/lib/errors"
 import { previewKind } from "@/lib/file-preview"
 import { csvHtml, officeHtml, renderSlides } from "@/lib/office-preview"
 import { isDirty, useDraft } from "@/lib/workspace/edit-drafts"
-import { readFile, readFileBytes, type WorkspaceFile } from "@/lib/workspace/fs-api"
+import { isOutsidePath, readFile, readFileBytes, type WorkspaceFile } from "@/lib/workspace/fs-api"
 import { watchProject } from "@/lib/workspace/watch"
 
 const VIDEO_MIME: Record<string, string> = { mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm", ogv: "video/ogg" }
@@ -121,9 +121,12 @@ export function FilePreview({
   }, [projectId, path, kind, reads, editing])
 
   /* The disk moving under the viewer. Only a text file is followed: re-reading
-     a video or a PDF on every write to it would restart the player. */
+     a video or a PDF on every write to it would restart the player. A file
+     outside the project is not on the project's watch stream, so it is not
+     followed. */
+  const outside = isOutsidePath(path)
   React.useEffect(() => {
-    if (editing || bytesKind(kind)) return
+    if (editing || bytesKind(kind) || outside) return
     let timer: ReturnType<typeof setTimeout> | null = null
     const stop = watchProject(projectId, (batch) => {
       if (!batch.overflow && !batch.events.some((event) => event.path === path)) return
@@ -134,10 +137,12 @@ export function FilePreview({
       if (timer) clearTimeout(timer)
       stop()
     }
-  }, [projectId, path, kind, editing])
+  }, [projectId, path, kind, editing, outside])
 
   const name = path.slice(path.lastIndexOf("/") + 1)
-  const editable = !!onEditingChange && !bytesKind(kind)
+  /* Outside the project the panel is a reader: the outside routes are
+     read-only, so no pencil is offered where a save could only fail. */
+  const editable = !!onEditingChange && !bytesKind(kind) && !outside
   const unsaved = isDirty(draft)
   return (
     <div className="flex h-full min-h-0 flex-col">

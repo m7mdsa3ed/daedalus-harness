@@ -2,7 +2,8 @@ import { MemoryStore } from "./memoryStore.js";
 import { SignalRuntime, type EffectCaller, type RuntimeAdapters } from "./runtime.js";
 import type { AgentTurnCompleted, StartAgentTurnInput, StartAgentTurnResult } from "./capabilities.js";
 import type { ClassifyAnswer, ClassifyQuestion, ClassifyResult } from "./classify.js";
-import { portsOf } from "./nodes/registry.js";
+import { getNodeType, portsOf } from "./nodes/registry.js";
+import { redactSecrets, resolveConfig, type Drive } from "./runtime/base.js";
 import { toolAsyncSpec } from "./nodes/integration.js";
 import type { NodeResult, Resume } from "./nodes/types.js";
 import type { EngineEvent, Instance, NodeDef, SubjectRef, SignalDefinition, SignalEventRecord, SignalRecord, SignalVersionRecord } from "./types.js";
@@ -105,6 +106,70 @@ export type StepVisitScript = {
   afterMinutes?: number;
 };
 
+/**
+ * What a driven simulation stops at and asks about. step: a step being entered
+ * (walks only, `drive.steps`). tool / http / ai / classify / reply: an outside
+ * call. person: an Ask step waiting on `ask.answered`. event: a Wait for event.
+ * operation: the job a tool step started (`async`), waiting on `operation.completed`.
+ */
+export type DriveKind = "step" | "tool" | "http" | "ai" | "classify" | "reply" | "person" | "event" | "operation";
+
+/**
+ * One answer in a driven simulation, in the order the questions came. The
+ * value per kind: step a StepVisitScript (`{}` runs the step as it is), tool
+ * the tool's result, http `{ status, body }`, ai the output, classify answers
+ * by question id, reply a ScriptedReply, event the payload, person an outcome
+ * or `{ outcome, values }`, operation the job's output. `{ timeout: true }` (that
+ * key alone) leaves a wait to its own timeout. `error` fails the step (not
+ * accepted for event and person; an operation's error fails the job).
+ * `visit`, `at` and `on` are filled in by the simulator and never matched.
+ */
+export type DriveAnswer = {
+  kind: DriveKind;
+  nodeId: string;
+  /** Slug of the signal the step is in; absent (or "simulated") for the one simulated. */
+  signal?: string;
+  value?: unknown;
+  error?: string;
+  /** The run's visit of the step (1 the first time; a retry or a resume is the same visit). */
+  visit?: number;
+  /** Simulated time the answer was taken. */
+  at?: string;
+  /** Waits: the event and key the step waited for. */
+  on?: { event: string; key: string | null };
+};
+
+/** A step question's request: what the step would be handed on this visit, before any answer. */
+export type StepPreview = {
+  visit: number;
+  /** Its settings with expressions resolved, as node.start records them (null when they did not resolve). */
+  config: Record<string, unknown> | null;
+  /** Why the settings did not resolve; the step will fail the same way when it runs. */
+  error?: string;
+  last: unknown;
+  event: unknown;
+  state: Record<string, unknown>;
+  /** The starting scenario's own script for this visit; an answer is laid over it key by key. */
+  scripted?: StepVisitScript;
+};
+
+/** What a driven simulation stopped at: the step and the exact request its effect made. */
+export type DriveQuestion = {
+  index: number;
+  kind: DriveKind;
+  at: string;
+  instanceId: string;
+  signal: string;
+  nodeId: string;
+  nodeName: string | null;
+  nodeType: string | null;
+  visit: number;
+  /** step: StepPreview; tool: { server, tool, args }; http / ai / classify: the input; reply: the StartAgentTurnInput; waits: { event, key, timeoutAt }. */
+  request: unknown;
+  /** The answer given at this index was for another question (the draft changed): it and every later one were dropped. */
+  diverged?: boolean;
+};
+
 export type SimulationInput = {
   definition: SignalDefinition;
   settings: Record<string, unknown>;
@@ -128,6 +193,16 @@ export type SimulationInput = {
    * are left out so only the simulated signal starts.
    */
   startEvent?: EngineEvent;
+  /**
+   * Drive the run by hand: every outside effect takes the next answer, and the
+   * run stops at the first one with none, returning it as `question`. The
+   * script's answers are ignored (its per-visit `visits` and timed `events`
+   * still apply). Replaying the answers is deterministic (fake clock), so undo
+   * is dropping the last one. With `steps` every step entry is a question too
+   * (a walk); `skipSteps` answers step questions past the given answers with
+   * `{}` (recorded) and stops at the next effect instead.
+   */
+  drive?: { answers: DriveAnswer[]; steps?: boolean; skipSteps?: boolean };
 };
 
 /** An agent turn the run asked for (agent.run). */
@@ -173,6 +248,12 @@ export type SimulationResult = {
   endedAt: string;
   /** With startEvent: set when no trigger of the draft started a run for it. */
   notStarted?: string;
+  /** Driven runs: the question waiting for an answer, or null when the run went as far as it can. */
+  question?: DriveQuestion | null;
+  /** Driven runs: how many answers were used. */
+  answered?: number;
+  /** Driven runs: the answers the run used, in order, with `visit`, `at` (and `on` for waits) filled in. Send these back to go on. */
+  answers?: DriveAnswer[];
 };
 
 /** What each outside effect returns when the script says nothing about it. */
@@ -213,6 +294,11 @@ function waitPayload(event: string, key: string | null, value: unknown): unknown
   if (event === OPERATION_EVENT) return { operationId: key, status: "completed", output: value ?? null, error: null };
   if (event === ASK_EVENT) return typeof value === "string" ? { askId: key, outcome: value, by: "simulation" } : { askId: key, by: "simulation", ...((value ?? {}) as Record<string, unknown>) };
   return value ?? null;
+}
+
+/** A driven wait's answer that sends nothing, so the wait's own timeout decides: `{ timeout: true }`, that key alone. */
+export function isTimeoutAnswer(value: unknown): boolean {
+  return !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 1 && (value as { timeout?: unknown }).timeout === true;
 }
 
 function stepKind(type: string): SimulationStep["kind"] | null {
@@ -262,10 +348,24 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
   const scriptKey = (signalId: string, nodeId: string) => (signalId === ROOT ? nodeId : `${slugById.get(signalId)}/${nodeId}`);
   const scriptOf = (signalId: string, nodeId: string | null): NodeScript | null => (nodeId ? (script.nodes?.[scriptKey(signalId, nodeId)] ?? null) : null);
 
+  // Driven runs: each effect takes the next answer or halts the run with a question.
+  // Halting leaves the runtime awaiting a promise that never settles; the run
+  // below races against `halted`, and the abandoned chain is cut off from
+  // everything shared (every later effect and step entry also never settles).
+  const drive = input.drive ?? null;
+  let answerN = 0;
+  const used: DriveAnswer[] = [];
+  let question: DriveQuestion | null = null;
+  let halt: () => void = () => {};
+  const halted = new Promise<void>((resolve) => (halt = resolve));
+  const never = <T>() => new Promise<T>(() => {});
+
   const steps: SimulationStep[] = [];
   // The run loop saves an instance only when it parks or ends, so the store
   // lags behind; timeline() sees the live instance, so take state from there.
   const liveState = new Map<string, Record<string, unknown>>();
+  // The same live instances whole: a driven answer reads the run's visit of its step from them.
+  const liveInst = new Map<string, Instance>();
   // What each step was handed on its current visit (node.start), and whether the scenario answered or replaced it.
   const stepInput = new Map<string, unknown>();
   const scriptedSteps = new Set<string>();
@@ -275,6 +375,8 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
   const appendEvent = store.appendEvent.bind(store);
   store.appendEvent = async (event: SignalEventRecord) => {
     await appendEvent(event);
+    // A halted run's abandoned chain (a step timing out much later) adds nothing to the answer.
+    if (question) return;
     if (event.type === "node.start" && event.nodeId) {
       stepInput.set(stepId(event.instanceId, event.nodeId), (event.data as { config?: unknown } | null)?.config ?? null);
       return;
@@ -340,16 +442,83 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
   };
   const nodeOf = (caller: EffectCaller | undefined): NodeDef | null => (caller?.nodeId ? (defById.get(caller.signalId)?.nodes.find((n) => n.id === caller.nodeId) ?? null) : null);
 
+  /**
+   * Driven runs: the answer at the next index when it is for this question,
+   * recorded with its visit and time; else the run halts on the question and
+   * this answers null. Past the given answers a walk with skipSteps runs a
+   * step as it is.
+   */
+  const answerFor = (kind: DriveKind, signalId: string, instanceId: string, nodeId: string, request: unknown, visit: number, on?: DriveAnswer["on"]): DriveAnswer | null => {
+    if (question) return null;
+    const signal = slugById.get(signalId) ?? signalId;
+    const given: DriveAnswer | undefined = drive!.answers[answerN];
+    const record = (a: Pick<DriveAnswer, "value" | "error">): DriveAnswer => {
+      const out: DriveAnswer = {
+        kind,
+        nodeId,
+        ...(signal !== "simulated" ? { signal } : {}),
+        ...(a.value !== undefined ? { value: structuredClone(a.value) } : {}),
+        ...(a.error !== undefined ? { error: a.error } : {}),
+        visit,
+        at: new Date(now).toISOString(),
+        ...(on ? { on } : {}),
+      };
+      used.push(out);
+      return out;
+    };
+    if (given && given.kind === kind && given.nodeId === nodeId && (given.signal ?? "simulated") === signal) {
+      answerN++;
+      return record(given);
+    }
+    if (!given && kind === "step" && drive!.skipSteps) return record({ value: {} });
+    const node = defById.get(signalId)?.nodes.find((n) => n.id === nodeId) ?? null;
+    question = {
+      index: used.length,
+      kind,
+      at: new Date(now).toISOString(),
+      instanceId,
+      signal,
+      nodeId,
+      nodeName: node?.name ?? null,
+      nodeType: node?.type ?? null,
+      visit,
+      request: structuredClone(request),
+      ...(given ? { diverged: true } : {}),
+    };
+    halt();
+    return null;
+  };
+  /** A driven effect's answer for the calling step, or null when the run halted on it. */
+  const driven = (kind: DriveKind, caller: EffectCaller | undefined, request: unknown): DriveAnswer | null => {
+    if (!caller?.nodeId) throw new Error(`A ${kind} effect ran with no step to ask about`);
+    const visit = liveInst.get(caller.instanceId)?.context.visits[caller.nodeId] ?? 1;
+    const a = answerFor(kind, caller.signalId, caller.instanceId, caller.nodeId, request, visit);
+    if (a) scriptedSteps.add(stepId(caller.instanceId, caller.nodeId));
+    return a;
+  };
+
   const adapters: RuntimeAdapters = {
     async callTool(server, tool, args, caller) {
+      const job = toolAsyncSpec(nodeOf(caller)?.config?.async);
+      if (drive && !job) {
+        // Asked first, recorded once answered: a halted call never happened.
+        const a = driven("tool", caller, { server, tool, args });
+        if (!a) return never();
+        toolCalls.push({ at: new Date(now).toISOString(), server, tool, args });
+        pendingTools.push({ server, tool, args });
+        if (a.error !== undefined) throw new Error(a.error);
+        const value = a.value === undefined ? DUMMY.tool : a.value;
+        return typeof value === "string" ? value : JSON.stringify(value);
+      }
+      if (drive && question) return never();
       // Recorded before the scripted tool runs, so a tool that throws still shows as called.
       toolCalls.push({ at: new Date(now).toISOString(), server, tool, args });
       pendingTools.push({ server, tool, args });
       // A tool that starts a job answers with the job's id now; the job's output is the step's
       // result, delivered when the step is parked on it (answerWaits), so the list is not spent here.
-      const job = toolAsyncSpec(nodeOf(caller)?.config?.async);
+      // Driven, the job is the question (operation), not its start.
       if (job) {
-        const failing = scriptOf(caller!.signalId, caller!.nodeId)?.error;
+        const failing = drive ? undefined : scriptOf(caller!.signalId, caller!.nodeId)?.error;
         if (failing) throw new Error(failing);
         return JSON.stringify(atPath(job.idPath, `sim-job-${++operationN}`));
       }
@@ -358,26 +527,54 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
       const value = (own.found ? own.value : typeof entry === "function" ? (entry as (a: Record<string, unknown>) => unknown)(args) : entry) ?? DUMMY.tool;
       return typeof value === "string" ? value : JSON.stringify(value);
     },
-    async generate(_genInput, caller) {
+    async generate(genInput, caller) {
+      if (drive) {
+        const a = driven("ai", caller, genInput);
+        if (!a) return never();
+        if (a.error !== undefined) throw new Error(a.error);
+        const value = a.value === undefined ? DUMMY.ai : a.value;
+        return { text: typeof value === "string" ? value : JSON.stringify(value), object: value };
+      }
       const own = fromNode(caller);
       const list = script.ai?.length ? script.ai : [DUMMY.ai];
       const value = own.found ? own.value : list[Math.min(aiN++, list.length - 1)];
       return { text: typeof value === "string" ? value : JSON.stringify(value), object: value };
     },
     async classify(classifyInput, caller) {
+      if (drive) {
+        const a = driven("classify", caller, classifyInput);
+        if (!a) return never();
+        if (a.error !== undefined) throw new Error(a.error);
+        return simulatedClassification(classifyInput.questions, a.value ?? null);
+      }
       const own = fromNode(caller);
       return simulatedClassification(classifyInput.questions, own.found ? own.value : null);
     },
-    async http(_httpInput, caller) {
+    async http(httpInput, caller) {
+      if (drive) {
+        const a = driven("http", caller, httpInput);
+        if (!a) return never();
+        if (a.error !== undefined) throw new Error(a.error);
+        const res = (a.value ?? {}) as { status?: number; body?: unknown };
+        return { status: Number(res.status ?? 200), body: res.body ?? {} };
+      }
       const own = fromNode(caller);
       const res = (own.found ? (own.value ?? {}) : DUMMY.http) as { status?: number; body?: unknown };
       return { status: Number(res.status ?? 200), body: res.body ?? {} };
     },
   };
   const startTurn = async (turn: StartAgentTurnInput, caller?: EffectCaller): Promise<StartAgentTurnResult> => {
-    const own = fromNode(caller);
-    const list: ScriptedReply[] = script.replies?.length ? script.replies : [DUMMY.reply];
-    const scripted = own.found ? (own.value as ScriptedReply) : list[Math.min(replyN, list.length - 1)];
+    let scripted: ScriptedReply;
+    if (drive) {
+      const a = driven("reply", caller, turn);
+      if (!a) return never();
+      if (a.error !== undefined) throw new Error(a.error);
+      scripted = (a.value ?? DUMMY.reply) as ScriptedReply;
+    } else {
+      const own = fromNode(caller);
+      const list: ScriptedReply[] = script.replies?.length ? script.replies : [DUMMY.reply];
+      scripted = own.found ? (own.value as ScriptedReply) : list[Math.min(replyN, list.length - 1)];
+    }
     replyN++;
     const reply = typeof scripted === "string" ? { text: scripted } : (scripted ?? {});
     if (reply.skipped) return { skipped: reply.skipped };
@@ -404,19 +601,84 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
   const records = {
     addKnowledge: async () => ({ id: `sim-knowledge-${++recordN}` }),
     createTask: async () => ({ id: `sim-task-${++recordN}` }),
+    writeReport: async (input: { key: string }) => ({ id: `sim-report-${++recordN}`, key: input.key }),
   };
   adapters.capabilities = { thread: { startTurn }, records };
+
+  // Walks: each visit's answer to its step question. A retry and a resume are the same visit and take it again.
+  const stepAnswers = new Map<string, { error: string } | { script: StepVisitScript }>();
 
   class SimRuntime extends SignalRuntime {
     override async timeline(inst: Instance, nodeId: string | null, type: string, data: unknown): Promise<void> {
       liveState.set(inst.id, inst.state);
+      liveInst.set(inst.id, inst);
       return super.timeline(inst, nodeId, type, data);
+    }
+
+    /**
+     * Driven runs: a step the run halted in never settles, and the guard's real
+     * timers (lease heartbeat, step timeout) would keep the abandoned run alive
+     * and wake it minutes later. The halt ends the guard; the step stays parked
+     * outside it, with no timer.
+     */
+    protected override async withStepGuard<T>(d: Drive, node: NodeDef, run: () => Promise<T>): Promise<T> {
+      if (!drive) return super.withStepGuard(d, node, run);
+      if (question) return never();
+      try {
+        const result = await super.withStepGuard(d, node, () =>
+          Promise.race([
+            run(),
+            halted.then((): never => {
+              throw new Error("simulation halted");
+            }),
+          ]),
+        );
+        return question ? never() : result;
+      } catch (err) {
+        if (question) return never();
+        throw err;
+      }
+    }
+
+    /** What a step question shows: the step's settings resolved as node.start records them, and what it reads. */
+    private preview(inst: Instance, version: SignalVersionRecord, node: NodeDef, visit: number, scripted: StepVisitScript | null): StepPreview {
+      let config: Record<string, unknown> | null = null;
+      let error: string | undefined;
+      try {
+        config = redactSecrets(resolveConfig(node, getNodeType(node.type)?.lazy, this.scope(inst, version.settings))) as Record<string, unknown>;
+      } catch (err) {
+        error = err instanceof Error ? err.message : String(err);
+      }
+      return {
+        visit,
+        config,
+        ...(error !== undefined ? { error } : {}),
+        last: inst.context.last ?? null,
+        event: inst.context.event ?? null,
+        state: inst.state,
+        ...(scripted ? { scripted } : {}),
+      };
     }
 
     /** The scenario's say on this visit of the step: what it reads, and whether it runs at all. */
     protected override async executeNode(inst: Instance, signal: SignalRecord, version: SignalVersionRecord, node: NodeDef, resume: Resume | null): Promise<NodeResult> {
+      if (drive && question) return never();
       const visit = (inst.context.visits[node.id] ?? 1) - 1;
-      const scripted = scriptOf(inst.signalId, node.id)?.visits?.[visit] ?? null;
+      let scripted = scriptOf(inst.signalId, node.id)?.visits?.[visit] ?? null;
+      // A walk asks at every entry of a step of the graph (handler steps run as they are).
+      if (drive?.steps && version.definition.nodes.includes(node)) {
+        const spot = `${inst.id}:${node.id}:${visit + 1}`;
+        let given = stepAnswers.get(spot);
+        if (given === undefined && resume === null) {
+          const a = answerFor("step", inst.signalId, inst.id, node.id, this.preview(inst, version, node, visit + 1, scripted), visit + 1);
+          if (!a) return never();
+          given = a.error !== undefined ? { error: a.error } : { script: (a.value ?? {}) as StepVisitScript };
+          stepAnswers.set(spot, given);
+        }
+        if (given && "error" in given) throw new Error(given.error);
+        // Laid over the scenario's own script for the visit, key by key: `{}` leaves it as it is.
+        if (given && Object.keys(given.script).length > 0) scripted = { ...(scripted ?? {}), ...given.script };
+      }
       if (!scripted) return super.executeNode(inst, signal, version, node, resume);
       const id = stepId(inst.id, node.id);
       if (resume === null && scripted.input) {
@@ -439,9 +701,10 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
   const scheduled = (script.events ?? []).map((e) => ({ at: Date.parse(e.at), event: e.event })).sort((a, b) => a.at - b.at);
 
   // Steps parked on an event take their script's next result as what they resume with, each wait once.
+  // Driven, each parked spot asks once instead. Returns false when the run halted on a question.
   const waitCursor = new Map<string, number>();
   const answered = new Map<string, string>();
-  const answerWaits = () => {
+  const answerWaits = (): boolean => {
     for (const inst of store.instances.values()) {
       const wait = inst.status === "waiting" ? inst.wait : null;
       if (!wait || wait.kind !== "event") {
@@ -452,6 +715,30 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
       const identity = `${wait.node}:${inst.context.visits[wait.node] ?? 0}:${wait.event}:${wait.key ?? ""}`;
       if (answered.get(inst.id) === identity) continue;
       const key = scriptKey(inst.signalId, wait.node);
+      if (drive) {
+        // Something already on its way answers it (an agent reply's completion, an earlier answer).
+        if (pendingCallEnds.some((c) => c.event.instanceId === inst.id && c.event.name === wait.event && (c.event.key ?? null) === (wait.key ?? null))) continue;
+        const kind: DriveKind = wait.event === ASK_EVENT ? "person" : wait.event === OPERATION_EVENT ? "operation" : "event";
+        const on = { event: wait.event, key: wait.key ?? null };
+        const request = { ...on, timeoutAt: wait.timeoutAt ? new Date(wait.timeoutAt).toISOString() : null };
+        const a = answerFor(kind, inst.signalId, inst.id, wait.node, request, inst.context.visits[wait.node] ?? 1, on);
+        if (!a) return false;
+        answered.set(inst.id, identity);
+        scriptedSteps.add(stepId(inst.id, wait.node));
+        let payload: unknown;
+        if (a.error !== undefined) {
+          if (kind !== "operation") throw new Error(`${key}: a ${kind === "person" ? "person's answer" : "waited-for event"} cannot fail; answer with ${kind === "person" ? "an outcome" : "the payload"}, or { "timeout": true }`);
+          payload = { operationId: wait.key ?? null, status: "failed", output: null, error: a.error };
+        } else if (isTimeoutAnswer(a.value)) {
+          // Nobody answers: the wait's own timeout decides.
+          continue;
+        } else {
+          payload = waitPayload(wait.event, wait.key ?? null, a.value ?? null);
+        }
+        // A minute later, as a scripted result arrives, so the walk saved as a scenario keeps its times.
+        pendingCallEnds.push({ at: now + 60_000, event: { name: wait.event, key: wait.key ?? null, instanceId: inst.id, payload } });
+        continue;
+      }
       const entry = script.nodes?.[key];
       const n = waitCursor.get(key) ?? 0;
       let value: unknown;
@@ -473,6 +760,7 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
       const minutes = Number(entry?.afterMinutes ?? 1);
       pendingCallEnds.push({ at: now + (minutes > 0 ? minutes : 0) * 60_000, event: { name: wait.event, key: wait.key ?? null, instanceId: inst.id, payload: waitPayload(wait.event, wait.key ?? null, value) } });
     }
+    return true;
   };
 
   let root: Instance | null = null;
@@ -496,7 +784,7 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
       await runtime.dispatchResources();
       const inst = await store.getInstance(root.id);
       if (!inst || !["running", "waiting"].includes(inst.status)) break;
-      answerWaits();
+      if (!answerWaits()) return;
 
       // Next thing that happens: a timer, a turn result, an injected event, or a resource window opening.
       const candidates: number[] = [];
@@ -524,10 +812,12 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
       await runtime.tick(100, 1);
     }
   };
-  await run();
+  await Promise.race([run(), halted]);
 
   const rootId = (root as Instance | null)?.id ?? [...store.instances.keys()][0] ?? null;
-  const instance = rootId ? await store.getInstance(rootId) : null;
+  const stored = rootId ? await store.getInstance(rootId) : null;
+  // A halted run stopped mid-step, before the store saw it: take the live state.
+  const instance = stored && question ? { ...stored, state: structuredClone(liveState.get(stored.id) ?? stored.state) } : stored;
   return {
     instance,
     steps,
@@ -537,5 +827,6 @@ export async function simulate(input: SimulationInput): Promise<SimulationResult
     notifications: store.notifications.map((n) => ({ at: new Date(n.at).toISOString(), title: n.title, level: n.level })),
     endedAt: new Date(now).toISOString(),
     ...(notStarted ? { notStarted } : {}),
+    ...(drive ? { question, answered: used.length, answers: used } : {}),
   };
 }

@@ -8,6 +8,7 @@
  * take them.
  */
 import { randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { Context, Hono } from "hono";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, like, lt, ne, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -21,6 +22,7 @@ import {
   signalResources,
   signalSchedule,
   signals as signalsTable,
+  signalSimulationRuns,
   signalSimulations,
   signalTriggerState,
   signalVersions,
@@ -40,8 +42,11 @@ import { toSignalRecord } from "../signals/pgStore.js";
 import { signalSlugsUsed } from "../signals/references.js";
 import { newId, type SignalService } from "../signals/service.js";
 import { schemaProblems, validateSettings } from "../signals/settingsSchema.js";
-import { simulate, type NodeScript } from "../signals/simulate.js";
-import { scenarioRun, scenarioSetupSchema, type Scenario } from "../signals/scenarios.js";
+import { simulate, type DriveKind, type NodeScript } from "../signals/simulate.js";
+import { checkScenario, scenarioRun, scenarioSetupSchema, type Scenario } from "../signals/scenarios.js";
+import { LIVE_KINDS } from "../signals/simLive.js";
+import { runPath, scenarioFromWalk } from "../signals/walk.js";
+import { comparablePath, scenarioFromRun, type RunRecord } from "../signals/fromRun.js";
 import { SignalThreads } from "../signals/threads.js";
 import { DEFINITION_SCHEMA_VERSION, readDefinition, type SignalDefinition } from "../signals/types.js";
 import { validateDefinition } from "../signals/validate.js";
@@ -60,6 +65,8 @@ const definitionSchema = z.object({
   // Event handlers (SignalDefinition.on). Listed so a save keeps them: zod drops unknown keys.
   on: z.array(z.record(z.string(), z.unknown())).optional(),
   onFailure: z.array(z.record(z.string(), z.unknown())).optional(),
+  // Builder sections (SignalDefinition.sections); a step's own `section` passes with its record.
+  sections: z.array(z.object({ id: z.string().min(1), title: z.string(), description: z.string().optional(), color: z.string().optional() })).optional(),
   layout: z.object({ direction: z.enum(["right", "down"]) }).optional(),
 });
 
@@ -148,6 +155,52 @@ const eventSchema = z.object({
   payload: z.unknown().optional(),
 });
 
+/** A saved simulation scenario: the Simulate panel's input, run setup and per-step scripts (signals/scenarios.ts). */
+const simulationSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  description: z.string().max(1000).optional(),
+  input: z.unknown().optional(),
+  setup: scenarioSetupSchema.nullish(),
+  overrides: z.record(z.string(), z.unknown()).optional(),
+});
+
+/** How a saved scenario starts a run (its name aside): what `/simulate` takes to start like one. */
+const scenarioStartSchema = simulationSchema.pick({ input: true, setup: true, overrides: true });
+
+const DRIVE_KINDS = ["step", "tool", "http", "ai", "classify", "reply", "person", "event", "operation"] as const satisfies readonly DriveKind[];
+
+/** A step question's answer: one visit's script (simulate.ts StepVisitScript). */
+const stepVisitSchema = z.strictObject({
+  input: z.strictObject({ state: z.record(z.string(), z.unknown()).optional(), last: z.unknown().optional(), event: z.unknown().optional() }).optional(),
+  port: z.string().min(1).optional(),
+  output: z.unknown().optional(),
+  afterMinutes: z.number().min(0).optional(),
+});
+
+/** One answer of a driven run. What the simulator fills in (visit, at, on) is accepted back and never matched. */
+const driveAnswerSchema = z
+  .object({
+    kind: z.enum(DRIVE_KINDS),
+    nodeId: z.string().min(1),
+    signal: z.string().min(1).optional(),
+    value: z.unknown().optional(),
+    error: z.string().min(1).optional(),
+    visit: z.number().int().positive().optional(),
+    at: z.string().optional(),
+    on: z.object({ event: z.string(), key: z.string().nullable() }).optional(),
+  })
+  .superRefine((a, ctx) => {
+    if (a.kind === "step" && a.value !== undefined) {
+      const parsed = stepVisitSchema.safeParse(a.value);
+      if (!parsed.success) for (const issue of parsed.error.issues) ctx.addIssue({ code: "custom", path: ["value", ...issue.path.map((k) => (typeof k === "symbol" ? String(k) : k))], message: issue.message });
+    }
+    if ((a.kind === "event" || a.kind === "person") && a.error !== undefined) {
+      ctx.addIssue({ code: "custom", path: ["error"], message: 'a waited-for event or a person\'s answer cannot fail: answer with the payload or outcome, or { "timeout": true }' });
+    }
+  });
+
+const driveSchema = z.object({ answers: z.array(driveAnswerSchema).max(2000), steps: z.boolean().optional(), skipSteps: z.boolean().optional() });
+
 const simulateSchema = z.object({
   definition: definitionSchema.optional(),
   settings: z.record(z.string(), z.unknown()).optional(),
@@ -159,16 +212,35 @@ const simulateSchema = z.object({
   script: z.record(z.string(), z.unknown()).default({}),
   entry: z.string().optional(),
   startEvent: z.object({ name: z.string().min(1), key: z.string().nullish(), subject: subjectSchema.nullish(), payload: z.unknown().optional() }).optional(),
+  /** Start as this saved scenario would (its input, setup and overrides) instead of the fields above; the answer carries its checks. */
+  scenario: scenarioStartSchema.optional(),
+  /** Drive the run answer by answer (simulate.ts SimulationInput.drive). */
+  drive: driveSchema.optional(),
+  /** Keep what this run produced (signal_simulation_runs) and answer its `runId`; the scenario it came from is named for the list. */
+  save: z.object({ scenarioId: z.string().max(200).optional(), scenarioName: z.string().max(200).optional() }).optional(),
 });
 
-/** A saved simulation scenario: the Simulate panel's input, run setup and per-step scripts (signals/scenarios.ts). */
-const simulationSchema = z.object({
-  name: z.string().trim().min(1).max(120),
-  description: z.string().max(1000).optional(),
-  input: z.unknown().optional(),
-  setup: scenarioSetupSchema.nullish(),
-  overrides: z.record(z.string(), z.unknown()).optional(),
-});
+/** Newest simulation runs kept per signal; older ones go when a new one is saved. */
+const SIMULATION_RUNS_KEPT = 30;
+
+/** What an answer to each kind of driven question looks like (DriveAnswer.value), as the suggest route tells the model. */
+const SIM_ANSWER_SHAPES: Record<DriveKind, string> = {
+  step: '{} to run the step as it is; { "input": { "state"?, "last"?, "event"? } } to set what it reads (state merged key by key, last and event replaced); add "port" and/or "output" to skip running it and leave on that port with that output',
+  tool: "the tool's result exactly as the following steps read it (an object, a list or a string)",
+  http: '{ "status": <number>, "body": <the response body> }',
+  ai: "the model's output: an object matching the step's schema when it has one, else a string",
+  classify: "{ <question id>: a 0..1 score (yes/no questions), an option value (choice) or a level number (score) }",
+  reply: 'the agent\'s reply text as a string, or { "text"?, "object"? (for a step with an output schema), "durationSeconds"? }, or { "skipped": "<why>" }, or { "status": "failed", "error": "<why>" }',
+  event: 'the event\'s payload as the step reads it (event.*), or { "timeout": true } to let the wait time out',
+  person: 'the outcome the person picks (e.g. "approve"), or { "outcome", "values" } for a form, or { "timeout": true } to let the ask time out',
+  operation: 'the job\'s output as the step reads it, or { "timeout": true } to let the wait time out',
+};
+
+/** JSON of a value, cut to n characters for a prompt. */
+const clip = (v: unknown, n: number) => {
+  const s = JSON.stringify(v ?? null);
+  return s.length > n ? `${s.slice(0, n)}...(truncated)` : s;
+};
 
 export function signalRoutes(app: Hono, deps: { service: SignalService }): void {
   const { service } = deps;
@@ -382,6 +454,76 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
     ]);
     const version = await store.getVersion(inst.versionId);
     return c.json({ run: inst, timeline, held, jobs, threads, asks, notifications, definition: version?.definition ?? null, version: version?.version ?? null });
+  });
+
+  /**
+   * Save a real run as a scenario of its signal (signals/fromRun.ts): its
+   * effect steps pinned to what they gave, what its waits resumed with, the
+   * runs it started. The scenario is run once on the version and settings the
+   * run ran, so the answer says whether it takes the run's path.
+   */
+  app.post("/api/signals/runs/:runId/scenario", async (c) => {
+    const inst = await store.getInstance(c.req.param("runId"));
+    if (!inst) return json(c, 404, "Run not found");
+    const parsed = z
+      .object({ name: z.string().trim().min(1).max(120), description: z.string().max(1000).optional(), expect: z.boolean().default(true) })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    const [row] = await db.select().from(signalsTable).where(eq(signalsTable.id, inst.signalId)).limit(1);
+    if (!row) return json(c, 404, "Signal not found");
+
+    // The run and every run below it, each with the version it ran.
+    const tree = [inst];
+    for (let level = [inst.id]; level.length > 0; ) {
+      const ids = (await db.select({ id: signalInstances.id }).from(signalInstances).where(inArray(signalInstances.parentId, level)).orderBy(asc(signalInstances.createdAt))).map((r) => r.id);
+      const found = (await Promise.all(ids.map((id) => store.getInstance(id)))).filter((i): i is NonNullable<typeof i> => i !== null);
+      tree.push(...found);
+      level = found.map((i) => i.id);
+    }
+    const versions = new Map<string, Awaited<ReturnType<typeof store.getVersion>>>();
+    for (const id of new Set(tree.map((i) => i.versionId))) versions.set(id, await store.getVersion(id));
+    const records: RunRecord[] = tree.flatMap((i) => {
+      const v = versions.get(i.versionId);
+      return v ? [{ instance: i, slug: i.signalSlug, definition: readDefinition(v.definition) }] : [];
+    });
+    const [main, ...children] = records;
+    const version = versions.get(inst.versionId);
+    if (!main || main.instance.id !== inst.id || !version) return json(c, 409, "The version this run ran is gone: it cannot be made into a scenario");
+    const events = await db
+      .select({ instanceId: signalEvents.instanceId, nodeId: signalEvents.nodeId, type: signalEvents.type, data: signalEvents.data, at: signalEvents.at })
+      .from(signalEvents)
+      .where(inArray(signalEvents.instanceId, tree.map((i) => i.id)))
+      .orderBy(asc(signalEvents.id))
+      .limit(20000);
+
+    const made = scenarioFromRun({ name: parsed.data.name, description: parsed.data.description }, main, children, events, { expect: parsed.data.expect });
+    const notes = [...made.notes];
+    if (records.length < tree.length) notes.push("A run under this one has no version left: its steps are not in the scenario.");
+    if (events.length >= 20000) notes.push("The run's timeline is longer than 20000 entries: only the first are read.");
+    if (!isDeepStrictEqual(version.settings ?? {}, row.settings ?? {})) notes.push("The signal's settings changed since this run: the scenario runs with the draft's (the check below used the run's).");
+    const scenario = simulationSchema.safeParse(made.scenario);
+    if (!scenario.success) return json(c, 422, "The run does not make a valid scenario", scenario.error.issues);
+    const simulation = await insertSimulation(row.id, scenario.data);
+
+    // On what the run ran: its version and settings, and the versions of the runs it started (drafts for the signals it did not reach).
+    // The first run of each slug, as scenarioFromRun keeps.
+    const ran = new Map<string, { definition: SignalDefinition; settings: Record<string, unknown> }>();
+    for (const ch of children) if (!ran.has(ch.slug)) ran.set(ch.slug, { definition: ch.definition, settings: versions.get(ch.instance.versionId)?.settings ?? {} });
+    const definition = readDefinition(version.definition);
+    const subflows = (await subflowDrafts(definition)).map((s) => ({ slug: s.slug, ...(ran.get(s.slug) ?? { definition: s.definition, settings: s.settings }) }));
+    for (const [slug, child] of ran) if (!subflows.some((s) => s.slug === slug)) subflows.push({ slug, ...child });
+    let replay: Awaited<ReturnType<typeof simulate>>;
+    try {
+      replay = await simulate({ definition, settings: version.settings ?? {}, subflows, ...scenarioRun({ input: scenario.data.input, setup: scenario.data.setup ?? null, overrides: scenario.data.overrides as Record<string, NodeScript> | undefined }) });
+    } catch (err) {
+      notes.push(`The scenario was saved but did not run: ${err instanceof Error ? err.message : String(err)}`);
+      return c.json({ simulation, notes, checks: [], reproduces: false }, 201);
+    }
+    const real = comparablePath(made.path);
+    const replayed = comparablePath(runPath(replay));
+    // A run still going is the start of the replay: past where it is now, the scenario takes the default answers.
+    const reproduces = inst.status === "running" || inst.status === "waiting" ? real.every((p, i) => replayed[i] === p) : isDeepStrictEqual(real, replayed);
+    return c.json({ simulation, notes, checks: checkScenario(scenario.data.setup?.expect, replay), reproduces }, 201);
   });
 
   app.post("/api/signals/runs/:runId/cancel", async (c) => {
@@ -1022,7 +1164,23 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
     const definition = parsed.data.definition ? readDefinition(parsed.data.definition) : readDefinition(row.draft);
     const errors = validateDefinition(definition).filter((i) => i.level === "error");
     if (errors.length > 0) return json(c, 422, "Fix the errors before simulating", errors);
+    const drive = parsed.data.drive ? { drive: parsed.data.drive } : {};
     try {
+      const scenario = parsed.data.scenario;
+      if (scenario) {
+        // Started as the scenario would be; a driven run keeps only its visits and setup (simulate.ts).
+        const result = await simulate({
+          definition,
+          settings: parsed.data.settings ?? row.settings,
+          subflows: await subflowDrafts(definition),
+          ...scenarioRun({ input: scenario.input, setup: scenario.setup ?? null, overrides: scenario.overrides as Record<string, NodeScript> | undefined }),
+          ...drive,
+        });
+        // A run stopped at a question has not come to anything yet: no checks until it does.
+        const checks = result.question ? [] : checkScenario(scenario.setup?.expect, result);
+        const answer = checks.length > 0 ? { ...result, checks } : result;
+        return c.json(parsed.data.save ? { ...answer, runId: await saveSimulationRun(row.id, answer, parsed.data.save) } : answer);
+      }
       const result = await simulate({
         definition,
         settings: parsed.data.settings ?? row.settings,
@@ -1035,14 +1193,244 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
         script: parsed.data.script as never,
         entry: parsed.data.entry,
         startEvent: parsed.data.startEvent,
+        ...drive,
       });
-      return c.json(result);
+      return c.json(parsed.data.save ? { ...result, runId: await saveSimulationRun(row.id, result, parsed.data.save) } : result);
     } catch (err) {
       return json(c, 422, err instanceof Error ? err.message : String(err));
     }
   });
 
+  // ─── Walks ─────────────────────────────────────────────────────────────────
+  // A walked (driven) simulation saved as a scenario, its effects run for real, and values a model suggests.
+
+  /**
+   * Save a walk as a scenario: the walk is replayed to read each answer's
+   * visit and time (walk.ts), saved, and run again as the scenario, so the
+   * answer says whether the saved scenario takes the walk's path. A walk that
+   * stopped at a question is the start of the saved run: past it the scenario
+   * takes the default answers.
+   */
+  app.post("/api/signals/:id/simulate/save-walk", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const parsed = z
+      .object({
+        definition: definitionSchema.optional(),
+        settings: z.record(z.string(), z.unknown()).optional(),
+        walk: simulationSchema.pick({ name: true, description: true, input: true, setup: true, overrides: true }),
+        answers: z.array(driveAnswerSchema).max(2000),
+        /** Whether the walk asked at every step; default: it did when an answer is a step's. */
+        steps: z.boolean().optional(),
+        /** Add what the run came to (status, outcome, steps run) as the scenario's expectation. */
+        expect: z.boolean().default(true),
+      })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    const definition = parsed.data.definition ? readDefinition(parsed.data.definition) : readDefinition(row.draft);
+    const errors = validateDefinition(definition).filter((i) => i.level === "error");
+    if (errors.length > 0) return json(c, 422, "Fix the errors before saving a simulation", errors);
+    const base = { definition, settings: parsed.data.settings ?? row.settings, subflows: await subflowDrafts(definition) };
+    const { walk, answers } = parsed.data;
+    const notes: string[] = [];
+    // A scenario with no start time starts "now" on every run: pin the walk's, so the saved run keeps its times.
+    const setup = { ...(walk.setup ?? {}), startAt: walk.setup?.startAt ?? new Date().toISOString() };
+    if (!walk.setup?.startAt) notes.push(`The walk had no start time: the scenario starts at ${setup.startAt}, so its times repeat.`);
+    const overrides = walk.overrides as Record<string, NodeScript> | undefined;
+
+    let walked: Awaited<ReturnType<typeof simulate>>;
+    try {
+      walked = await simulate({ ...base, ...scenarioRun({ input: walk.input, setup, overrides }), drive: { answers, steps: parsed.data.steps ?? answers.some((a) => a.kind === "step") } });
+    } catch (err) {
+      return json(c, 422, err instanceof Error ? err.message : String(err));
+    }
+    if (walked.question?.diverged) return json(c, 409, `The draft changed since this walk: answer #${walked.question.index + 1} no longer fits. Walk again from there before saving.`, { question: walked.question });
+
+    const made = scenarioFromWalk({ name: walk.name, description: walk.description, input: walk.input, setup, overrides }, walked.answers ?? [], walked, parsed.data.expect);
+    notes.push(...made.notes);
+    const scenario = simulationSchema.safeParse(made.scenario);
+    if (!scenario.success) return json(c, 422, "The walk does not make a valid scenario", scenario.error.issues);
+    const simulation = await insertSimulation(row.id, scenario.data);
+    let replay: Awaited<ReturnType<typeof simulate>>;
+    try {
+      replay = await simulate({ ...base, ...scenarioRun({ input: scenario.data.input, setup: scenario.data.setup ?? null, overrides: scenario.data.overrides as Record<string, NodeScript> | undefined }) });
+    } catch (err) {
+      notes.push(`The scenario was saved but did not run: ${err instanceof Error ? err.message : String(err)}`);
+      return c.json({ simulation, notes, checks: [], reproduces: false }, 201);
+    }
+    const walkedPath = runPath(walked);
+    const replayPath = runPath(replay);
+    const reproduces = walked.question ? walkedPath.every((s, i) => replayPath[i] === s) : isDeepStrictEqual(walkedPath, replayPath);
+    return c.json({ simulation, notes, checks: checkScenario(scenario.data.setup?.expect, replay), reproduces }, 201);
+  });
+
+  /** Run one effect a walk stopped at for real (signals/simLive.ts): answers a job to read until it is done. */
+  app.post("/api/signals/:id/simulate/live", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const parsed = z
+      .object({ kind: z.enum(LIVE_KINDS), request: z.record(z.string(), z.unknown()), allowWrites: z.boolean().optional() })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    const job = service.live.start(parsed.data.kind, parsed.data.request, { signalId: row.id, allowWrites: parsed.data.allowWrites === true });
+    console.log(`[signals] ${row.slug}: simulation ${job.kind} run for real (${job.id})`);
+    return c.json({ job }, 202);
+  });
+
+  app.get("/api/signals/:id/simulate/live/:jobId", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const job = service.live.get(c.req.param("jobId"), row.id);
+    if (!job) return json(c, 404, "Live run not found (it ended over an hour ago, or the server restarted)");
+    return c.json({ job });
+  });
+
+  app.delete("/api/signals/:id/simulate/live/:jobId", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const job = service.live.cancel(c.req.param("jobId"), row.id);
+    if (!job) return json(c, 404, "Live run not found");
+    return c.json({ job });
+  });
+
+  /**
+   * A value for a simulation from the builder's helper model: the input a run
+   * starts with, the payload of the event that starts it, or the answer to the
+   * question a driven run stopped at. The value travels as JSON text and is
+   * parsed here, as `/simulations/generate` does.
+   */
+  app.post("/api/signals/:id/simulate/suggest", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const parsed = z
+      .object({
+        definition: definitionSchema.optional(),
+        settings: z.record(z.string(), z.unknown()).optional(),
+        brief: z.string().max(4000).default(""),
+        target: z.enum(["input", "event", "answer"]),
+        /** target answer: the DriveQuestion the run stopped at. */
+        question: z.record(z.string(), z.unknown()).optional(),
+        /** The run so far (SimulationStep[]), so an answer fits what came before. */
+        steps: z.array(z.unknown()).max(500).optional(),
+        /** target event: the start event's name (default: the draft's event triggers). target input: the entry it starts at. */
+        event: z.string().optional(),
+        entry: z.string().optional(),
+      })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return json(c, 400, "Invalid request", parsed.error.issues);
+    const { target, question, steps, brief, event, entry } = parsed.data;
+    if (target === "answer" && !question) return json(c, 400, "question is required for an answer");
+    const definition = parsed.data.definition ? readDefinition(parsed.data.definition) : readDefinition(row.draft);
+    const settings = parsed.data.settings ?? row.settings;
+    const kind = String(question?.kind ?? "");
+    const canFail = target === "answer" && kind !== "event" && kind !== "person";
+    const nodes = definition.nodes.map((n) => ({ id: n.id, type: n.type, name: n.name, simulate: getNodeType(n.type)?.simulate?.kind ?? null, config: n.config }));
+    const manual = definition.triggers.flatMap((t) => (t.type === "manual" && t.inputSchema ? [t.inputSchema] : []));
+    const eventTriggers = definition.triggers.filter((t) => t.type === "event");
+    const ask =
+      target === "input"
+        ? `Produce the input object the run starts with (what the steps read as input.*)${entry ? `, starting at step "${entry}"` : ""}.${manual.length ? ` It must match this schema: ${clip(manual[0], 4000)}` : ""}`
+        : target === "event"
+          ? `Produce the payload of the start event${event ? ` "${event}"` : ""}, so the matching event trigger's condition passes and the steps get every field they read (event.*). The event triggers: ${clip(eventTriggers, 6000)}`
+          : `The run stopped at this ${kind} question and needs its answer:\n${clip(question, 6000)}\nShape of the value: ${SIM_ANSWER_SHAPES[kind as DriveKind] ?? "any JSON"}${canFail ? "" : "\nThis kind cannot fail: leave error empty."}`;
+    let answer: { valueJson?: unknown; reason?: unknown; error?: unknown };
+    try {
+      const result = await callHelper(
+        "simulation-answer",
+        {
+          text: [
+            `Signal: ${row.name} (${row.slug})${row.description ? ` - ${row.description}` : ""}`,
+            `What the user wants to try: ${brief.trim() || "(nothing said: the happy path)"}`,
+            `Steps: ${clip(nodes, 20000)}`,
+            `Connections: ${definition.edges.map((e) => `${e.source}${e.sourcePort ? "." + e.sourcePort : ""} -> ${e.target}`).join(", ").slice(0, 4000)}`,
+            `Settings: ${clip(settings, 4000)}`,
+            steps?.length ? `The run so far: ${clip(steps, 12000)}` : "",
+            ask,
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+        },
+        { scope: `signal:${row.id}`, signalId: row.id, signal: c.req.raw.signal },
+      );
+      answer = (result.object ?? {}) as typeof answer;
+    } catch (err) {
+      return json(c, 502, `Could not suggest a value: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const reason = typeof answer.reason === "string" ? answer.reason : "";
+    if (canFail && typeof answer.error === "string" && answer.error.trim()) return c.json({ error: answer.error.trim(), reason });
+    if (typeof answer.valueJson !== "string" || !answer.valueJson.trim()) return json(c, 502, "Could not suggest a value: the model answered no value");
+    try {
+      return c.json({ value: JSON.parse(answer.valueJson), reason });
+    } catch {
+      return json(c, 502, "Could not suggest a value: the model answered invalid JSON");
+    }
+  });
+
   // ─── Saved simulations ─────────────────────────────────────────────────────
+
+  /** Keep a simulation's answer for the Runs panel; the oldest past the cap go. Answers the new run's id. */
+  async function saveSimulationRun(signalId: string, result: Awaited<ReturnType<typeof simulate>>, from: { scenarioId?: string; scenarioName?: string }): Promise<string> {
+    const id = newId("simrun");
+    await db.insert(signalSimulationRuns).values({
+      id,
+      signalId,
+      scenarioId: from.scenarioId ?? null,
+      scenarioName: from.scenarioName ?? "",
+      status: result.instance?.status ?? "not_started",
+      stepCount: result.steps.length,
+      error: result.instance?.error ?? result.notStarted ?? null,
+      result: result as unknown as Record<string, unknown>,
+      createdAt: Date.now(),
+    });
+    const stale = await db
+      .select({ id: signalSimulationRuns.id })
+      .from(signalSimulationRuns)
+      .where(eq(signalSimulationRuns.signalId, signalId))
+      .orderBy(desc(signalSimulationRuns.createdAt))
+      .offset(SIMULATION_RUNS_KEPT);
+    if (stale.length > 0) await db.delete(signalSimulationRuns).where(inArray(signalSimulationRuns.id, stale.map((r) => r.id)));
+    return id;
+  }
+
+  /** A signal's saved simulation runs, newest first, without their results: what the Runs panel lists as simulations. */
+  app.get("/api/signals/:id/simulation-runs", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const runs = await db
+      .select({
+        id: signalSimulationRuns.id,
+        scenarioId: signalSimulationRuns.scenarioId,
+        scenarioName: signalSimulationRuns.scenarioName,
+        status: signalSimulationRuns.status,
+        stepCount: signalSimulationRuns.stepCount,
+        error: signalSimulationRuns.error,
+        createdAt: signalSimulationRuns.createdAt,
+      })
+      .from(signalSimulationRuns)
+      .where(eq(signalSimulationRuns.signalId, row.id))
+      .orderBy(desc(signalSimulationRuns.createdAt));
+    return c.json({ runs });
+  });
+
+  /** One saved run with its whole result, the shape `/simulate` answered. */
+  app.get("/api/signals/:id/simulation-runs/:runId", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const run = (await db.select().from(signalSimulationRuns).where(and(eq(signalSimulationRuns.signalId, row.id), eq(signalSimulationRuns.id, c.req.param("runId")))).limit(1))[0];
+    if (!run) return json(c, 404, "Simulation run not found");
+    return c.json({ run });
+  });
+
+  app.delete("/api/signals/:id/simulation-runs/:runId", async (c) => {
+    const row = await signalByParam(c);
+    if (!row) return json(c, 404, "Signal not found");
+    const deleted = await db
+      .delete(signalSimulationRuns)
+      .where(and(eq(signalSimulationRuns.signalId, row.id), eq(signalSimulationRuns.id, c.req.param("runId"))))
+      .returning({ id: signalSimulationRuns.id });
+    if (deleted.length === 0) return json(c, 404, "Simulation run not found");
+    return c.json({ deleted: true });
+  });
 
   const simulationsOf = (signalId: string) =>
     db.select().from(signalSimulations).where(eq(signalSimulations.signalId, signalId)).orderBy(asc(signalSimulations.createdAt));
@@ -1127,7 +1515,9 @@ export function signalRoutes(app: Hono, deps: { service: SignalService }): void 
         subflows: await subflowDrafts(definition),
         ...scenarioRun({ input: scenario.input, setup: setup.data, overrides: scenario.overrides as Record<string, NodeScript> }),
       });
-      return c.json(result);
+      // A scenario that says what must come out answers with what did: one check per statement.
+      const checks = checkScenario(setup.data.expect, result);
+      return c.json(checks.length > 0 ? { ...result, checks } : result);
     } catch (err) {
       return json(c, 422, err instanceof Error ? err.message : String(err));
     }

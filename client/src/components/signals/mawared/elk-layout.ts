@@ -8,6 +8,10 @@ import type { LayoutDirection, NodeTypeInfo, WorkflowDefinition, WorkflowNode } 
  * overlapping, and routes each edge orthogonally around the other nodes. The
  * routes come back as bend points and are stored on the edge, so the canvas
  * draws exactly what was laid out until a node is moved.
+ *
+ * A signal with sections is laid out in bands: one ELK partition per section,
+ * in the order of definition.sections, so a section's steps never sit before
+ * those of an earlier one. Steps without a section go where their links put them.
  */
 
 const elk = new ELK()
@@ -97,6 +101,7 @@ export async function elkLayout(
 ): Promise<WorkflowDefinition> {
   const s = SPACING[direction]
   const ids = new Set(def.nodes.map((n) => n.id))
+  const partition = new Map((def.sections ?? []).map((s, i) => [s.id, i]))
   const valid = def.edges.filter((e) => ids.has(e.source) && ids.has(e.target))
   // Left to right the input side is one header tall: loop-back edges enter
   // through the top edge instead so incoming edges stay apart.
@@ -132,6 +137,8 @@ export async function elkLayout(
       "elk.layered.cycleBreaking.strategy": "DEPTH_FIRST",
       "elk.layered.mergeEdges": "false",
       "elk.separateConnectedComponents": "true",
+      // Sections as consecutive bands. Components are kept together then: packed apart, each would start its own bands.
+      ...(partition.size > 0 ? { "elk.partitioning.activate": "true", "elk.separateConnectedComponents": "false" } : {}),
       "elk.spacing.componentComponent": String(s.layer),
     },
     children: [
@@ -176,12 +183,13 @@ export async function elkLayout(
       ...def.nodes.map((n) => {
         const nodeInfo = info.get(n.type)
         const height = nodeHeight(n, nodeInfo, direction)
+        const band = n.section !== undefined ? partition.get(n.section) : undefined
         return {
           id: n.id,
           width: NODE_W,
           height,
           ports: n.type === "note" ? [] : portsFor(n, nodeInfo, direction, incoming.get(n.id) ?? [], feedback.get(n.id) ?? []),
-          layoutOptions: { "elk.portConstraints": "FIXED_POS" },
+          layoutOptions: { "elk.portConstraints": "FIXED_POS", ...(band !== undefined ? { "elk.partitioning.partition": String(band) } : {}) },
         }
       }),
     ],

@@ -3,7 +3,7 @@ import { evaluate } from "../expr.js";
 import type { Instance, MailRecord, NodeDef, SubjectRef, TriggerDef, WaitSpec, SignalRecord } from "../types.js";
 import { ExclusiveConflictError, isRunnableStatus } from "../types.js";
 import type { NodeResult, Resume } from "../nodes/types.js";
-import { getNodeType, portsOf } from "../nodes/registry.js";
+import { getNodeType } from "../nodes/registry.js";
 import { normalizePriority } from "../priority.js";
 import { SCHEDULE_DUE_EVENT } from "../nodes/schedule.js";
 import { RuntimeServices } from "./services.js";
@@ -77,7 +77,8 @@ export abstract class RuntimeRun extends RuntimeServices {
     };
     const owner = runNow ? this.token() : null;
     await this.store.createInstance(instance, owner ? { owner, until: now + LOCK_MS } : undefined);
-    await this.timeline(instance, null, "started", { subject: input.subject, input: input.input ?? null, entry, ...(dryRun ? { dryRun: true } : {}) });
+    // The event it started with too: a wait later replaces context.event, and a run made into a scenario (fromRun.ts) needs the first.
+    await this.timeline(instance, null, "started", { subject: input.subject, input: input.input ?? null, entry, ...(input.event !== undefined && input.event !== null ? { event: summarize(input.event) } : {}), ...(dryRun ? { dryRun: true } : {}) });
     return { instance, owner };
   }
 
@@ -252,17 +253,27 @@ export abstract class RuntimeRun extends RuntimeServices {
         return (await this.store.heldBy(inst.id)).includes(wait.resource) ? { kind: "resource", data: wait.data } : undefined;
       case "child": {
         const ids = wait.childIds ?? [wait.childId];
-        const children: Array<{ id: string; status: string; result: unknown }> = [];
+        const children: Array<{ id: string; status: string; result: unknown; outcome: string | null; error: string | null }> = [];
         // A lone child's state travels back with its result, for a step that shares state with it (subflow).
         let state: Record<string, unknown> | null = null;
         for (const id of ids) {
           const child = await this.store.getInstance(id);
           if (child && ACTIVE.has(child.status)) return undefined;
-          children.push({ id, status: child?.status ?? "failed", result: child?.context.result ?? null });
+          children.push({ id, status: child?.status ?? "failed", result: child?.context.result ?? null, outcome: child?.context.outcome ?? null, error: child?.error ?? (child ? null : "the child run is gone") });
           if (!wait.childIds && child) state = child.state;
         }
         const failed = children.find((c) => c.status !== "completed");
-        return { kind: "child", status: failed ? failed.status : "completed", result: children.length === 1 ? children[0].result : null, ...(wait.childIds ? { children } : {}), ...(state ? { state } : {}), ...(wait.data ? { data: wait.data } : {}) };
+        const single = children.length === 1 ? children[0] : null;
+        return {
+          kind: "child",
+          status: failed ? failed.status : "completed",
+          result: single ? single.result : null,
+          outcome: single ? single.outcome : null,
+          error: failed ? failed.error : null,
+          ...(wait.childIds ? { children } : {}),
+          ...(state ? { state } : {}),
+          ...(wait.data ? { data: wait.data } : {}),
+        };
       }
     }
   }
@@ -429,6 +440,7 @@ export abstract class RuntimeRun extends RuntimeServices {
       await this.renewIfNeeded(d);
       if (await this.expireIfTooOld(d)) return;
       let result: NodeResult;
+      let thrown: string | null = null;
       try {
         result = await this.withStepGuard(d, node, () => this.executeNode(inst, signal, version, node, pendingResume));
         // An error-kind port retries like a throw when the step's policy says so (HTTP 5xx, a tool error port).
@@ -439,39 +451,64 @@ export abstract class RuntimeRun extends RuntimeServices {
             return;
           }
         }
-        inst.context.retries[node.id] = 0;
       } catch (err) {
         if (err instanceof LeaseLostError) throw err;
-        const message = err instanceof Error ? err.message : String(err);
+        thrown = err instanceof Error ? err.message : String(err);
         const used = inst.context.retries[node.id] ?? 0;
         if (node.retry && used < node.retry.max && (node.retry.on ?? ["throw"]).includes("throw")) {
-          await this.retryLater(d, node, used, message);
+          await this.retryLater(d, node, used, thrown);
           return;
         }
-        await this.timeline(inst, node.id, "node.error", { error: message });
-        if (node.onError === "continue") {
-          result = { kind: "next", port: "error", output: { error: message } };
-        } else {
-          await this.finish(d, "failed", null, `${node.name ?? node.id}: ${message}`);
-          return;
-        }
+        result = { kind: "next", port: "error", output: { error: thrown } };
       }
+      // The retries are spent or not needed: the next visit of this step starts with all of them.
+      inst.context.retries[node.id] = 0;
       pendingResume = null;
       inst.context.pending = null;
 
-      if (result.kind === "end") {
-        if (result.output !== undefined) {
-          inst.context.outputs[node.id] = result.output;
-          inst.context.last = result.output;
+      // The step's failure policy, after its retries: a throw or an error-kind port is a failure.
+      const failed = thrown !== null || (result.kind === "next" && this.isErrorPort(node, result.port));
+      if (failed && result.kind === "next") {
+        const message = thrown ?? String((result.output as { error?: unknown } | null)?.error ?? `${node.name ?? node.id} took its ${result.port} port`);
+        const okPort = node.onError === "ignore" ? this.firstOkPort(node) : null;
+        if (okPort !== null) {
+          // Ignored: the path does not change, the run goes on as if the step had completed.
+          await this.timeline(inst, node.id, "node.error", { error: message, ignored: true });
+          await this.raiseStepError(inst, signal, version, node, message, true);
+          result = { kind: "next", port: okPort, output: { error: message, failed: true } };
+        } else if (thrown !== null && node.onError !== "continue") {
+          await this.timeline(inst, node.id, "node.error", { error: message });
+          await this.finish(d, "failed", null, `${node.name ?? node.id}: ${message}`);
+          return;
+        } else {
+          if (thrown !== null) await this.timeline(inst, node.id, "node.error", { error: message });
+          if (node.onError === "continue") await this.raiseStepError(inst, signal, version, node, message, false);
         }
-        await this.timeline(inst, node.id, "node.end", { status: result.status ?? "completed", output: result.output ?? null });
-        await this.finish(d, result.status ?? "completed", result.output ?? inst.context.last, result.error ?? null);
-        return;
       }
 
       if ("output" in result && result.output !== undefined) {
         inst.context.outputs[node.id] = result.output;
         inst.context.last = result.output;
+      }
+
+      // assign: the step keeps what it produced, before the link is followed or the run ends.
+      let assigned: string[] = [];
+      if (!failed && (result.kind === "next" || result.kind === "end")) {
+        try {
+          assigned = this.applyAssign(inst, version, node, result.output, result.kind === "next" ? (result.port ?? "out") : null);
+        } catch (err) {
+          const message = `assign: ${err instanceof Error ? err.message : String(err)}`;
+          await this.timeline(inst, node.id, "node.error", { error: message });
+          await this.finish(d, "failed", null, `${node.name ?? node.id}: ${message}`);
+          return;
+        }
+      }
+      const assignedData = assigned.length ? { assigned } : {};
+
+      if (result.kind === "end") {
+        await this.timeline(inst, node.id, "node.end", { status: result.status ?? "completed", output: result.output ?? null, ...(result.outcome ? { outcome: result.outcome } : {}), ...assignedData });
+        await this.finish(d, result.status ?? "completed", result.output ?? inst.context.last, result.error ?? null, result.outcome ?? null);
+        return;
       }
 
       // Safe point: mail that arrived during the step.
@@ -480,7 +517,7 @@ export abstract class RuntimeRun extends RuntimeServices {
         const jumped = await this.applyListeners(d, mail);
         if (!ACTIVE.has(inst.status)) return;
         if (jumped) {
-          await this.timeline(inst, node.id, "node.done", { port: result.kind === "next" ? (result.port ?? "out") : result.kind, output: summarize("output" in result ? result.output : null), interrupted: true });
+          await this.timeline(inst, node.id, "node.done", { port: result.kind === "next" ? (result.port ?? "out") : result.kind, output: summarize("output" in result ? result.output : null), interrupted: true, ...assignedData });
           // A step that started an operation and was jumped away from still holds it: its wait is gone, the result will be dropped.
           continue;
         }
@@ -517,7 +554,7 @@ export abstract class RuntimeRun extends RuntimeServices {
       }
 
       const port = result.port ?? "out";
-      await this.timeline(inst, node.id, "node.done", { port, output: summarize(result.output) });
+      await this.timeline(inst, node.id, "node.done", { port, output: summarize(result.output), ...assignedData });
       const nextNode = nextFrom(d.version.definition, node.id, port);
       if (!nextNode && port === "error") {
         await this.finish(d, "failed", null, String((result.output as { error?: string })?.error ?? "error"));
@@ -536,12 +573,6 @@ export abstract class RuntimeRun extends RuntimeServices {
     if (!days || this.now() - d.inst.createdAt <= days * 86_400_000) return false;
     await this.finish(d, "failed", null, `Run is older than ${days} days (maxAgeDays)`);
     return true;
-  }
-
-  protected isErrorPort(node: NodeDef, port: string | undefined): boolean {
-    if (!port) return false;
-    if (port === "error") return true;
-    return portsOf(node.type, node.config ?? {}).find((p) => p.id === port)?.kind === "error";
   }
 
   /** Park the step for another attempt, after a delay that grows by the policy's backoff. */
@@ -664,12 +695,13 @@ export abstract class RuntimeRun extends RuntimeServices {
     await this.save(d);
   }
 
-  protected async finish(d: Drive, status: "completed" | "failed" | "cancelled", result: unknown, error: string | null): Promise<void> {
+  protected async finish(d: Drive, status: "completed" | "failed" | "cancelled", result: unknown, error: string | null, outcome: string | null = null): Promise<void> {
     const { inst } = d;
     if (status === "failed" && d.version.definition.onFailure?.length) await this.runFailureSteps(d, error);
     await this.releaseAll(inst);
     inst.status = status;
     inst.context.result = result ?? null;
+    inst.context.outcome = outcome;
     inst.context.pending = null;
     inst.context.lastWait = null;
     inst.error = error;
@@ -687,7 +719,7 @@ export abstract class RuntimeRun extends RuntimeServices {
     await this.cancelJobsOnEnd(inst);
     const asks = await this.store.cancelAsks(inst.id, this.now());
     if (asks > 0) await this.timeline(inst, null, "ask.cancelled", { count: asks, reason: "run_ended" });
-    await this.timeline(inst, null, status, error ? { error } : { result: summarize(result) });
+    await this.timeline(inst, null, status, error ? { error } : { result: summarize(result), ...(outcome ? { outcome } : {}) });
     if (status === "failed") {
       await this.store.notify(
         { signalId: inst.signalId, instanceId: inst.id, level: "error", title: `${inst.signalSlug} failed for ${inst.subjectType} ${inst.subjectId}`, body: error ?? "" },
@@ -744,7 +776,9 @@ export abstract class RuntimeRun extends RuntimeServices {
           const res = await this.executeNode(inst, signal, version, step, null);
           if (res.kind !== "next") throw new Error(`failure steps cannot wait or end (got ${res.kind})`);
           if (res.output !== undefined) inst.context.outputs[step.id] = res.output;
-          await this.timeline(inst, step.id, "node.done", { port: res.port ?? "out", output: summarize(res.output), onFailure: true });
+          const port = res.port ?? "out";
+          const assigned = this.isErrorPort(step, port) ? [] : this.applyAssign(inst, version, step, res.output, port);
+          await this.timeline(inst, step.id, "node.done", { port, output: summarize(res.output), onFailure: true, ...(assigned.length ? { assigned } : {}) });
         } catch (err) {
           await this.timeline(inst, step.id, "node.error", { error: err instanceof Error ? err.message : String(err), onFailure: true });
         }

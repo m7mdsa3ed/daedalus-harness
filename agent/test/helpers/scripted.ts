@@ -52,6 +52,7 @@ export function testEnv(overrides: Partial<AgentEnv> = {}): AgentEnv {
     goalMaxIterations: 25,
     /* The runtime's own defaults; tools.test.ts shortens the wait. */
     backgroundShell: true,
+    backgroundWake: true,
     backgroundAfterMs: 10_000,
     backgroundMinMs: 1_000,
     backgroundMaxMs: 600_000,

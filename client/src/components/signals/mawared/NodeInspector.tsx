@@ -1,5 +1,6 @@
 import * as React from "react"
 import { fieldsWithoutPair } from "./agent-pair"
+import { fieldsWithoutTable } from "./DecisionTable"
 import { dropInapplicable, fieldApplies, useDropInapplicable } from "./field-when"
 import {
   BracesIcon,
@@ -7,6 +8,7 @@ import {
   ChevronRightIcon,
   CodeIcon,
   CopyIcon,
+  DatabaseIcon,
   HashIcon,
   ListIcon,
   ListTreeIcon,
@@ -21,22 +23,28 @@ import {
   SettingsIcon,
   ShieldAlertIcon,
   SlidersHorizontalIcon,
+  TableIcon,
   type LucideIcon,
 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "./ui-compat"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Switch } from "@/components/ui/switch"
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Textarea } from "@/components/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui-compat"
 import { toast } from "@/lib/toast"
+import { useCompletionEnv, type JsonSchema } from "./completion"
 import { Field } from "./fields"
+import { useNodeTypes } from "./hooks"
+import { SchemaValueEditor } from "./schema-form"
 import { StepGuidePanel } from "./StepGuide"
 import { nodePorts } from "./node-meta"
+import type { SectionInfo } from "./structure"
+import { WfSelect } from "./wf-select"
 import { StepIcon } from "./StepIcon"
 import { fieldClass, quietButtonClass, textButtonClass } from "./styles"
-import type { FieldSpec, NodeTypeInfo, WorkflowNode } from "./workflows-api"
+import type { FieldSpec, NodeTypeInfo, PortDef, StateOp, WorkflowNode } from "./workflows-api"
 import { cn } from "@/lib/utils"
 
 /** What each section holds, said under its title. */
@@ -45,6 +53,7 @@ const SECTION_HINTS: Record<string, string> = {
   Settings: "How the step behaves.",
   Agent: "Which agent, profile and model answer the turn.",
   Advanced: "Optional settings with sensible defaults.",
+  "Keep in state": "What the step writes to the run's state when it completes.",
   "Errors & retries": "What happens when the step fails.",
 }
 
@@ -54,10 +63,26 @@ const SECTION_ICONS: Record<string, LucideIcon> = {
   Agent: BotIcon,
   Request: GlobeIcon,
   Advanced: SettingsIcon,
+  "Keep in state": DatabaseIcon,
   "Errors & retries": ShieldAlertIcon,
 }
 
+/** The three things a failure of a step can do, after its retries (WorkflowNode.onError). */
+const ON_ERROR: Array<{ value: NonNullable<WorkflowNode["onError"]>; label: string; help: string }> = [
+  { value: "fail", label: "Fail the run", help: "The run stops with the error." },
+  { value: "continue", label: "Follow the error port", help: "The step gets an error exit: link it to what should happen instead." },
+  { value: "ignore", label: "Report it and go on", help: "The run goes on by the step's first exit as if it had completed; its output is { error, failed: true }." },
+]
+
+const FREE_OBJECT: JsonSchema = { type: "object", additionalProperties: true }
+/** The state-operations field of the Set step, for a step's own writes, when the step types have none to borrow. */
+const ASSIGN_FIELD: FieldSpec = { key: "ops", label: "State writes", kind: "json", editor: "stateOps" }
+
+const isErrorPort = (p: PortDef) => p.id === "error" || p.kind === "error"
+
 /** A titled group, always open, headed like the form designer's: icon tile, title, one line of purpose, count. */
+const NO_SECTION = "__none"
+
 function Section({ title, children, count, bare }: { title: string; children: React.ReactNode; count?: number; bare?: boolean }) {
   const hint = SECTION_HINTS[title]
   const Icon = SECTION_ICONS[title] ?? LayersIcon
@@ -80,6 +105,7 @@ function Section({ title, children, count, bare }: { title: string; children: Re
 
 function fieldIcon(f: FieldSpec): LucideIcon {
   if (f.editor === "jsonSchema") return ListTreeIcon
+  if (f.editor === "decisionTable") return TableIcon
   if (f.source || f.kind === "select" || f.editor === "agentPair") return CheckSquareIcon
   switch (f.kind) {
     case "textarea":
@@ -172,10 +198,13 @@ export function NodeInspector({
   onDelete,
   onDuplicate,
   readOnly,
+  sections = [],
 }: {
   node: WorkflowNode
   info: NodeTypeInfo | undefined
   nodes: WorkflowNode[]
+  /** The signal's sections, for the step's Section pick (structure.ts sectionsOf). Empty: no pick. */
+  sections?: SectionInfo[]
   issues: string[]
   onChange: (node: WorkflowNode) => void
   onDelete: () => void
@@ -184,6 +213,12 @@ export function NodeInspector({
 }) {
   const allFields = info?.fields ?? []
   useDropInapplicable(node, allFields, onChange, readOnly)
+  // The Set step's state-operations field edits a step's own writes too: same editor, same completion.
+  const setOps = useNodeTypes().data?.nodeTypes.find((t) => t.type === "set")?.fields.find((f) => f.editor === "stateOps")
+  const assignField = React.useMemo<FieldSpec>(() => ({ ...(setOps ?? ASSIGN_FIELD), key: "ops", label: "State writes", required: false, section: undefined, help: undefined }), [setOps])
+  const assignNode = React.useMemo<WorkflowNode>(() => ({ ...node, config: { ops: node.assign } }), [node])
+  const env = useCompletionEnv(node, nodes)
+  const onError = node.onError ?? "fail"
   const setConfig = (key: string, value: unknown) => {
     const config = { ...node.config }
     if (value === undefined) delete config[key]
@@ -199,7 +234,7 @@ export function NodeInspector({
     onChange({ ...node, config: dropInapplicable(allFields, config) })
   }
 
-  const fields = fieldsWithoutPair(allFields).filter((f) => fieldApplies(f, node.config))
+  const fields = fieldsWithoutTable(fieldsWithoutPair(allFields)).filter((f) => fieldApplies(f, node.config))
   const groups = new Map<string, FieldSpec[]>()
   for (const f of fields) {
     const key = f.section ?? (f.required ? "Required" : "Settings")
@@ -280,6 +315,32 @@ export function NodeInspector({
             ))}
           </div>
         ) : null}
+        {sections.length > 0 ? (
+          <Label className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 font-normal">
+            <span className="text-[13px] font-medium">Section</span>
+            <WfSelect
+              aria-label="Section"
+              disabled={readOnly}
+              value={node.section !== undefined && sections.some((s) => s.id === node.section) ? node.section : NO_SECTION}
+              onChange={(v) => {
+                const { section: _drop, ...rest } = node
+                onChange(v === NO_SECTION ? rest : { ...rest, section: v })
+              }}
+              options={[
+                { value: NO_SECTION, label: <span className="text-[var(--wf-ink-3)]">No section</span> },
+                ...sections.map((s) => ({
+                  value: s.id,
+                  label: (
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="wf-section-dot" style={{ "--wf-sec": s.css } as React.CSSProperties} />
+                      <span className="truncate">{s.title}</span>
+                    </span>
+                  ),
+                })),
+              ]}
+            />
+          </Label>
+        ) : null}
         {issues.length > 0 ? (
           <ul className="grid gap-1 rounded-lg border border-[color-mix(in_oklch,var(--wf-bad)_35%,transparent)] bg-[color-mix(in_oklch,var(--wf-bad)_7%,transparent)] p-2.5 text-xs text-[var(--wf-bad)]">
             {issues.map((i) => (
@@ -304,14 +365,66 @@ export function NodeInspector({
             </Section>
           ))}
 
+        {node.type !== "note" ? (
+          <Section title="Keep in state" count={node.assign?.length || undefined}>
+            <Field
+              field={assignField}
+              node={assignNode}
+              nodes={nodes}
+              readOnly={readOnly}
+              onChange={(v) => {
+                const ops = Array.isArray(v) ? (v as StateOp[]) : []
+                onChange({ ...node, assign: ops.length ? ops : undefined })
+              }}
+            />
+            <p className="text-xs leading-snug text-[var(--wf-ink-3)]">
+              Applied when the step completes, before its link is followed; not when it fails or waits. In a value, <span className="wf-mono">last</span> and <span className="wf-mono">output</span> are this
+              step's output and <span className="wf-mono">port</span> is the exit it took.
+            </p>
+          </Section>
+        ) : null}
+
         <Section title="Errors & retries">
-          <Label className="items-start gap-3 font-normal leading-normal">
-            <Switch checked={node.onError === "continue"} onCheckedChange={(v) => onChange({ ...node, onError: v ? "continue" : undefined })} />
-            <span className="grid gap-0.5">
-              <span className="text-[13px] font-medium">Continue on error</span>
-              <span className="text-xs text-[var(--wf-ink-3)]">Adds an error port instead of failing the run. Use it when a failure has a sensible fallback.</span>
-            </span>
-          </Label>
+          <div className="grid gap-2">
+            <span className="text-[13px] font-medium">On error</span>
+            <RadioGroup
+              aria-label="On error"
+              className="gap-2"
+              value={onError}
+              disabled={readOnly}
+              onValueChange={(v) => onChange({ ...node, onError: v === "fail" ? undefined : (v as WorkflowNode["onError"]), ...(v === "fail" ? { errorInfo: undefined } : {}) })}
+            >
+              {ON_ERROR.map((o) => (
+                <Label key={o.value} className="items-start gap-2.5 font-normal leading-normal">
+                  <RadioGroupItem value={o.value} className="mt-0.5" />
+                  <span className="grid gap-0.5">
+                    <span className="text-[13px]">{o.label}</span>
+                    <span className="text-xs text-[var(--wf-ink-3)]">{o.help}</span>
+                  </span>
+                </Label>
+              ))}
+            </RadioGroup>
+            {onError === "ignore" && !ports.some((p) => !isErrorPort(p)) ? <p className="text-xs text-[var(--wf-bad)]">This step has no exit to go on by: publishing will refuse it.</p> : null}
+          </div>
+          {onError !== "fail" ? (
+            <div className="grid gap-1.5">
+              <span className="text-[13px] font-medium">Report with</span>
+              <p className="text-xs leading-snug text-[var(--wf-ink-3)]">
+                Handed to this signal's <span className="wf-mono">step.error</span> handler (Events) as <span className="wf-mono">event.info</span>: say what a person must do. Values can read the step's
+                data and <span className="wf-mono">error</span>.
+              </p>
+              <SchemaValueEditor
+                schema={FREE_OBJECT}
+                value={node.errorInfo}
+                env={env}
+                readOnly={readOnly}
+                selfId={node.id}
+                placeholder={'{ "problem": "Update the record by hand" }'}
+                minLines={3}
+                onChange={(v) => onChange({ ...node, errorInfo: v === undefined || v === null || (typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0) ? undefined : v })}
+              />
+            </div>
+          ) : null}
           <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
             <Label className="grid gap-1.5 font-normal leading-normal">
               <span className="text-[13px] font-medium">Retries</span>

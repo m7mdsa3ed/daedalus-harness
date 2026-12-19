@@ -197,7 +197,7 @@ export function GoalIndicator({
   sessionId,
   actions,
 }: {
-  thread: ThreadState
+  thread: Pick<ThreadState, "goal" | "goalActions">
   sessionId: string
   actions: GoalActions
 }) {

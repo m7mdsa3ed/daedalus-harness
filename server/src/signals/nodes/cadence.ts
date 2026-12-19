@@ -20,7 +20,11 @@ import type { SlotDef, WindowDef } from "../calendar.js";
  *   it), the attempt is recorded automatically, so the next plan moves on.
  * - cadence.reset: start the cadence over (the customer replied).
  * - cadence.record: count an attempt that already happened and return when
- *   the next is due, for retries a step times itself (a line queue).
+ *   the next is due, for retries a step times itself (a line queue). A cadence
+ *   with a stop rule ({ total, distinctDays }) leaves by the stop port once
+ *   the attempts are enough.
+ * - cadence.adjust: correct the count without an attempt: discount attempts
+ *   that should not count toward the stop rule, or add to the total.
  *
  * Times use the subject's timezone (tz setting, else the contact's country or
  * phone, else the default), so quiet hours and day budgets mean the contact's
@@ -164,6 +168,19 @@ const resetNode: NodeTypeSpec = {
   },
 };
 
+/** A cursor no attempt was counted on yet: never used, or reset. */
+function isNewCursor(state: CadenceState | null): boolean {
+  return !state || (!state.startedAt && !state.total);
+}
+
+/** A count from config (seed, adjust): empty is 0; anything that is not a number is an error naming the field. */
+function countOf(value: unknown, field: string): number {
+  if (value === undefined || value === null || value === "") return 0;
+  const n = Number(value);
+  if (!Number.isFinite(n)) throw new Error(`${field} must be a number, got ${JSON.stringify(value)}`);
+  return n;
+}
+
 /**
  * cadence.record: an attempt happened (a call rang out, a line was busy):
  * count it and return when the next one is due, for steps that time their
@@ -175,35 +192,48 @@ const recordNode: NodeTypeSpec = {
   category: "time",
   label: "Record cadence attempt",
   description:
-    "Count an attempt of a cadence (at the attempt's time) and get the next item and when it is due, without scheduling a job. Output: at, item, index, total, distinctDays, exhausted. Ports: next, exhausted.",
-  optionalPorts: ["exhausted"],
+    "Count an attempt of a cadence (at the attempt's time) and get the next item and when it is due, without scheduling a job. A cadence with a stop rule leaves by stop once the attempts are enough. Output: at, item, index, label, total, counted, distinctDays, stop, exhausted. Ports: next, stop, exhausted.",
+  optionalPorts: ["stop", "exhausted"],
   ui: { icon: "repeat", summary: "{{key}}" },
   outputs: {
     fields: [
       { name: "at", description: "When the next attempt is due (ISO), null when exhausted" },
       { name: "item", description: "The next item of the cadence" },
       { name: "index", description: "Its position (0-based)" },
-      { name: "total", description: "Attempts recorded since the last reset" },
+      { name: "slot", description: "Slot of the next attempt, or null" },
+      { name: "label", description: "Label of the item this attempt was (e.g. Third Call), or null" },
+      { name: "total", description: "Attempts recorded since the last reset (with the seed)" },
+      { name: "counted", description: "Attempts that count toward the stop rule: total - discounted" },
       { name: "distinctDays", description: "Local days with an attempt" },
+      { name: "stop", description: "The cadence's stop rule holds" },
       { name: "exhausted", description: "No item left" },
     ],
   },
   guide: {
-    why: "Retries that queue on a shared line need the next time as a value (the queue's start time), not a job; this keeps their count and timing in one cadence, reset with cadence.reset like any other.",
-    useCases: ["Busy line: retry after 5, 10, 20 minutes, 5 a day", "Unanswered follow-up calls on days 1, 2, 4, 8", "Count the busy streak for a Not Connecting rule"],
+    why: "Retries that queue on a shared line need the next time as a value (the queue's start time), not a job; this keeps their count, their timing and the rule that ends them in one cadence, reset with cadence.reset like any other.",
+    useCases: ["Busy line: retry after 5, 10, 20 minutes, 5 a day", "Unanswered follow-up calls on days 1, 2, 4, 8", "Stop after 15 busy attempts over 3 days (the stop port)", "Continue a count the CRM already keeps (seed)"],
     example: {
-      scenario: "A call came back busy: count it and hold the lead until the busy cadence's next time.",
-      config: { cadence: "=settings.cadences.busy", key: "busy", at: "=state.lastCall.startedAt", tz: "=state.tz", calendar: "=settings.calendar" },
+      scenario: "A call came back busy: count it and hold the lead until the busy cadence's next time. The stop port (the cadence's stop rule) marks the lead Not Connecting.",
+      config: { cadence: "=settings.cadences.busy", key: "busy", at: "=state.lastCall.startedAt", tz: "=state.tz", calendar: "=settings.calendar", seed: { total: "=state.crmBusyAttempts" } },
     },
   },
   ports: [
     { id: "out", label: "next" },
+    { id: "stop", label: "stop" },
     { id: "exhausted", label: "exhausted" },
   ],
   fields: [
-    { key: "cadence", label: "Cadence", kind: "expression", required: true, placeholder: "settings.cadences.busy" },
+    {
+      key: "cadence",
+      label: "Cadence",
+      kind: "expression",
+      required: true,
+      placeholder: "settings.cadences.busy",
+      help: 'Items with a when rule; an item may carry a label ("Third Call") and when.day (the day counted from the first attempt). stop: { total, distinctDays } ends it by the stop port when every given number is reached.',
+    },
     { key: "key", label: "Key", kind: "text", required: true, placeholder: "busy", help: "Names the cadence: its cursor is kept at state.cadences.<key>." },
     { key: "at", label: "Attempt time", kind: "expression", help: "Default now. Use the call's start time so slots and days count right." },
+    { key: "seed", label: "Start the count from", kind: "json", help: '{ "total": 3 }: on a new or reset cursor the count starts from this (a count another system keeps), then this attempt is added.' },
     { key: "base", label: "Count from", kind: "expression", section: "Advanced", help: "Time a timed item counts from; default the attempt." },
     { key: "tz", label: "Timezone", kind: "expression", section: "Advanced", help: "Default: state.tz, then SIGNAL_DEFAULT_TZ (the server zone)." },
     { key: "calendar", label: "Calendar", kind: "expression", section: "Advanced", placeholder: "settings.calendar", help: "{ window, slots } for slot rules and day budgets." },
@@ -220,10 +250,60 @@ const recordNode: NodeTypeSpec = {
     if (c.base && base === null) throw new Error(`Invalid count-from time: ${JSON.stringify(c.base)}`);
     const path = statePathOf(key);
     const prev = (getPath(ctx.instance.state, path) as CadenceState | null) ?? null;
-    const res = stepSequence(seq, prev, "recordAndNext", at, tz, calendar, base);
+    const seed = c.seed && typeof c.seed === "object" ? Math.max(0, countOf((c.seed as { total?: unknown }).total, "seed.total")) : 0;
+    const from = seed > 0 && isNewCursor(prev) ? { ...emptySequenceState(), ...prev, total: seed } : prev;
+    const res = stepSequence(seq, from, "recordAndNext", at, tz, calendar, base);
     setPath(ctx.instance.state, path, { ...res.state, ...(prev?.countedUntil !== undefined ? { countedUntil: prev.countedUntil } : {}) });
-    return { kind: "next", port: res.exhausted ? "exhausted" : "out", output: res };
+    return { kind: "next", port: res.stop ? "stop" : res.exhausted ? "exhausted" : "out", output: res };
   },
 };
 
-export const cadenceNodes: NodeTypeSpec[] = [planNode, resetNode, recordNode];
+/**
+ * cadence.adjust: correct a cadence's count without an attempt. Attempts that
+ * should not count toward the stop rule (a fault on our side, a call the lead
+ * asked for) are discounted; a count another system reports is added to the
+ * total. Same cursor as the other cadence steps; cadence.reset clears both.
+ */
+const adjustNode: NodeTypeSpec = {
+  type: "cadence.adjust",
+  category: "time",
+  label: "Adjust cadence count",
+  description:
+    "Correct a cadence's count without recording an attempt: discount attempts that should not count toward its stop rule, or add to (take from) its total. Output: key, total, discounted, counted, distinctDays.",
+  handlerSafe: true,
+  ui: { icon: "calculator", summary: "{{key}}" },
+  outputs: {
+    fields: [
+      { name: "key", description: "The cadence's key" },
+      { name: "total", description: "Attempts recorded since the last reset, after the change" },
+      { name: "discounted", description: "Attempts that do not count toward the stop rule" },
+      { name: "counted", description: "total - discounted: what the stop rule compares" },
+      { name: "distinctDays", description: "Local days with an attempt" },
+    ],
+  },
+  guide: {
+    why: "A stop rule counts attempts, but not every attempt is the contact's: a dropped line or a failed trunk should not bring a lead closer to being given up on. Discounting keeps the attempt in the history and out of the rule.",
+    useCases: ["A line fault on our side: the busy attempt does not count toward Not Connecting", "The CRM reports attempts made elsewhere: add them to the total", "Take one attempt back after it was recorded by mistake"],
+    example: {
+      scenario: "The call failed on our trunk after it was recorded as busy: keep it out of the busy cadence's stop rule.",
+      config: { key: "busy", discount: 1 },
+    },
+  },
+  ports: [{ id: "out" }],
+  fields: [
+    { key: "key", label: "Key", kind: "text", required: true, placeholder: "busy", help: "The cadence to adjust: the key of its Record or Plan step (state.cadences.<key>)." },
+    { key: "discount", label: "Discount", kind: "number", expression: true, placeholder: "1", help: "Added to the attempts that do not count toward the cadence's stop rule (never below 0). The total stays." },
+    { key: "total", label: "Add to total", kind: "number", expression: true, placeholder: "0", help: "Added to the total; negative takes away (never below 0)." },
+  ],
+  async execute(ctx) {
+    const key = String(ctx.config.key);
+    const path = statePathOf(key);
+    const state: CadenceState = { ...emptySequenceState(), ...((getPath(ctx.instance.state, path) as CadenceState | null) ?? {}) };
+    state.discounted = Math.max(0, (Number(state.discounted) || 0) + countOf(ctx.config.discount, "discount"));
+    state.total = Math.max(0, state.total + countOf(ctx.config.total, "total"));
+    setPath(ctx.instance.state, path, state);
+    return { kind: "next", output: { key, total: state.total, discounted: state.discounted, counted: Math.max(0, state.total - state.discounted), distinctDays: state.days.length } };
+  },
+};
+
+export const cadenceNodes: NodeTypeSpec[] = [planNode, resetNode, recordNode, adjustNode];

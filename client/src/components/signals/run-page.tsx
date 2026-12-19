@@ -485,7 +485,7 @@ export function SignalRunPage({ signalId, runId }: { signalId: string; runId: st
   const placed = new Set<string>()
   const noticesFor = (v: StepVisit) =>
     notices.filter((n) => {
-      if (placed.has(n.id) || n.ref?.nodeId !== v.nodeId) return false
+      if (placed.has(n.id) || (n.ref?.source === "signal" ? n.ref.nodeId : null) !== v.nodeId) return false
       if (n.createdAt < v.startedAt - 1000 || (v.endedAt !== null && n.createdAt > v.endedAt + 1000)) return false
       placed.add(n.id)
       return true
@@ -601,7 +601,7 @@ export function SignalRunPage({ signalId, runId }: { signalId: string; runId: st
         <Section label="Notifications" count={strayNotices.length}>
           <div className="space-y-3">
             {strayNotices.map((n) => (
-              <NoticeCard key={n.id} notice={n} nodeName={nodeOf(n.ref?.nodeId)?.name ?? undefined} />
+              <NoticeCard key={n.id} notice={n} nodeName={nodeOf(n.ref?.source === "signal" ? n.ref.nodeId : null)?.name ?? undefined} />
             ))}
           </div>
         </Section>

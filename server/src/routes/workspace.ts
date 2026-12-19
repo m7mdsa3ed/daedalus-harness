@@ -26,10 +26,13 @@ import {
   projectRoot,
   readFile as readWorkspaceFile,
   readFileBytes,
+  readOutsideBytes,
+  readOutsideFile,
   renameEntry,
   searchContents,
   searchEntries,
   statFile,
+  statOutsideFile,
   writeFile as writeWorkspaceFile,
 } from "../workspace-fs.js";
 import { stopWatching, watchProject, type WatchBatch } from "../workspace-watch.js";
@@ -250,6 +253,39 @@ export function workspaceRoutes(app: Hono): void {
   app.get("/api/projects/:projectId/file-stat", (c) =>
     workspace(c, async () => await statFile(c.req.param("projectId"), c.req.query("path") ?? "")),
   );
+
+  /* The same three reads for a path **outside** the project: a file the agent
+     read or wrote somewhere else (`/etc/hosts`, `~/notes.md`, a sibling
+     checkout) and a transcript's chip wants to open. Read-only on purpose —
+     every write above stays contained, since nothing out there is this panel's
+     to change. `mentions.ts` and `/api/fs/list` already make exactly this
+     bargain for the same reason: the tools that named the path run as this
+     user, so the token is the boundary and drawing the file is not a new one. */
+  app.get("/api/projects/:projectId/file-outside", (c) =>
+    workspace(c, async () => await readOutsideFile(c.req.query("path"))),
+  );
+
+  app.get("/api/projects/:projectId/file-outside-stat", (c) =>
+    workspace(c, async () => await statOutsideFile(c.req.query("path"))),
+  );
+
+  app.get("/api/projects/:projectId/file-outside-raw", async (c) => {
+    try {
+      const { bytes, contentType } = await readOutsideBytes(c.req.query("path"));
+      return c.body(bytes as unknown as ArrayBuffer, 200, {
+        "Content-Type": contentType,
+        "Content-Disposition": "inline",
+        "Cache-Control": "no-store",
+        // The same belt-and-braces as `/file-raw`: these are bytes from a path
+        // nobody vetted, so nothing here may be drawn as a document.
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        "X-Content-Type-Options": "nosniff",
+      });
+    } catch (err) {
+      if (err instanceof WorkspaceError) return c.json({ error: err.message }, err.status);
+      throw err;
+    }
+  });
 
   app.put("/api/projects/:projectId/file", async (c) => {
     const body = (await c.req.json()) as {
