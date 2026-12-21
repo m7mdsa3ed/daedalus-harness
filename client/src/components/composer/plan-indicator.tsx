@@ -92,6 +92,130 @@ function WindowBar({ window, label }: { window: QuotaWindow; label: string }) {
   )
 }
 
+/** The plan's reading for a thread: whether there is one to read, the quota
+    once asked for, and whether the ask is in flight. Fetched on first use rather
+    than with the thread — it costs a process on the server. */
+export function usePlanReading({
+  thread,
+  meta,
+  actions,
+  enabled = true,
+}: {
+  thread: Pick<ThreadState, "quota">
+  meta?: SessionMeta
+  actions: Actions
+  enabled?: boolean
+}) {
+  const profileId = meta?.profileId
+  const agentId = meta?.agentId
+  const profile = useProfiles().find((p) => p.id === profileId) ?? null
+  const agent = useAgents().find((a) => a.id === agentId) ?? null
+  const readable = planReadable(profile, agent)
+  const { quota } = thread
+  const asked = React.useRef(false)
+  /* True from the ask until the answer: the probe spawns a CLI on the server,
+     which can take seconds, and the reading should say so rather than appear
+     from nowhere once it lands. Cleared on failure too — a swallowed error
+     leaves `quota` null, and a spinner that never stops is worse than no row. */
+  const [pending, setPending] = React.useState(false)
+  React.useEffect(() => {
+    if (!enabled || asked.current || quota || !meta || !readable) return
+    asked.current = true
+    setPending(true)
+    void actions.loadQuota(meta).finally(() => setPending(false))
+  }, [enabled, quota, meta, actions, readable])
+  const hidden = !readable || quota?.status === "unsupported"
+  return { quota, pending, hidden }
+}
+
+/** The plan's windows or accounts — the popover's body and the Details panel's
+    Plan usage section. */
+export function PlanBody({ quota, pending }: { quota: ThreadState["quota"]; pending: boolean }) {
+  const peak = quota ? peakWindow(quota) : null
+  const accounts = quota?.accounts ?? []
+  const windowsByGroup = new Map<string, QuotaWindow[]>()
+  for (const window of quota?.windows ?? []) {
+    if (!window.group) continue
+    const grouped = windowsByGroup.get(window.group)
+    if (grouped) grouped.push(window)
+    else windowsByGroup.set(window.group, [window])
+  }
+  return (
+    <>
+    {!quota ? (
+      <p className="flex items-center gap-1 text-xs text-muted-foreground" aria-live="polite">
+        {pending ? (
+          <>
+            <Spinner aria-hidden className="size-3" />
+            Reading plan usage…
+          </>
+        ) : (
+          "No reading yet."
+        )}
+      </p>
+    ) : quota.windows.length === 0 && accounts.length === 0 ? (
+      <p className="text-xs text-muted-foreground">{quotaStatusText(quota)}</p>
+    ) : accounts.length > 0 ? (
+      /* A gateway's reading, at a glance's measure: the *provider* is the
+         heading, because that is the choice a person makes ("I am out of
+         Claude, is a Command Code seat free?"), and each account is one
+         compact line under it with its own worst window's number. Folded
+         per account would ask a tap per line to learn what one number
+         already says, in a popover with room for about eight of them. */
+      <div className="max-h-64 space-y-2 overflow-y-auto overscroll-contain pr-1">
+        {accountsByProvider(accounts).map((group) => (
+          <div key={group.label}>
+            <p className="text-xs font-medium text-muted-foreground">
+              {group.label}
+              <span className="ps-1.5 font-normal tabular-nums text-muted-foreground/70">
+                {group.accounts.length === 1 ? "1 account" : `${group.accounts.length} accounts`}
+              </span>
+            </p>
+            <div className="mt-1 space-y-1.5">
+              {group.accounts.map((account) => {
+                const windows = windowsByGroup.get(account.group) ?? []
+                const accountPeak = windows.reduce<QuotaWindow | null>(
+                  (worst, window) => (!worst || window.usedPercent > worst.usedPercent ? window : worst),
+                  null
+                )
+                const share = accountPeak ? Math.min(100, Math.max(0, Math.round(accountPeak.usedPercent))) : null
+                const accountTone = share === null || account.disabled ? null : quotaTone(share)
+                return (
+                  <div key={account.id} className="flex min-w-0 items-baseline gap-2">
+                    <span className="min-w-0 flex-1 truncate text-sm">{account.name}</span>
+                    {account.disabled ? (
+                      <span className="shrink-0 text-xs text-muted-foreground">off</span>
+                    ) : share === null ? (
+                      <span className="shrink-0 text-xs text-muted-foreground">no reading</span>
+                    ) : (
+                      <span className={cn("shrink-0 text-sm font-medium tabular-nums", accountTone?.text)}>{share}%</span>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+    ) : (
+      <div className="space-y-3">
+        {quota.windows.map((window) => (
+          <WindowBar key={window.id} window={window} label={windowTitle(window)} />
+        ))}
+        {peak && peak.usedPercent >= 90 && (
+          <Notice
+            tone="error"
+            copy={`Nearly out of plan — ${windowTitle(peak).toLowerCase()} is ${Math.round(peak.usedPercent)}% used.`}
+          >
+            Nearly out of plan — {windowTitle(peak).toLowerCase()} is {Math.round(peak.usedPercent)}% used.
+          </Notice>
+        )}
+      </div>
+    )}
+    </>
+  )
+}
+
 /**
  * The plan behind the turn.
  *
@@ -110,44 +234,17 @@ export function PlanIndicator({
   meta?: SessionMeta
   actions: Actions
 }) {
-  const profileId = meta?.profileId
-  const agentId = meta?.agentId
-  const profile = useProfiles().find((p) => p.id === profileId) ?? null
-  const agent = useAgents().find((a) => a.id === agentId) ?? null
-  const readable = planReadable(profile, agent)
-  const { quota } = thread
-  const asked = React.useRef(false)
-  /* True from the ask until the answer: the probe spawns a CLI on the server,
-     which can take seconds, and the reading should say so rather than appear
-     from nowhere once it lands. Cleared on failure too — a swallowed error
-     leaves `quota` null, and a spinner that never stops is worse than no row. */
-  const [pending, setPending] = React.useState(false)
-  React.useEffect(() => {
-    if (asked.current || quota || !meta || !readable) return
-    asked.current = true
-    setPending(true)
-    void actions.loadQuota(meta).finally(() => setPending(false))
-  }, [quota, meta, actions, readable])
-
+  const { quota, pending, hidden } = usePlanReading({ thread, meta, actions })
   /* A thread on a stored profile with no plan of its own draws nothing: the
      reading an agent probe would give back belongs to the machine's login,
      which that thread never spent, and Settings › Usage is where that answer
      lives. */
-  if (!readable) return null
-  if (quota?.status === "unsupported") return null
+  if (hidden) return null
   /* Nothing yet and nothing asked for: the trigger is the mark alone, so the
      cluster keeps its row rather than the reading popping in on the answer. */
   const peak = quota ? peakWindow(quota) : null
   const percent = peak ? Math.min(100, Math.max(0, Math.round(peak.usedPercent))) : null
   const tone = percent === null ? "text-muted-foreground" : quotaTone(percent).text
-  const accounts = quota?.accounts ?? []
-  const windowsByGroup = new Map<string, QuotaWindow[]>()
-  for (const window of quota?.windows ?? []) {
-    if (!window.group) continue
-    const grouped = windowsByGroup.get(window.group)
-    if (grouped) grouped.push(window)
-    else windowsByGroup.set(window.group, [window])
-  }
 
   return (
     <Panel>
@@ -178,76 +275,7 @@ export function PlanIndicator({
         meta={quota?.planName ?? undefined}
         className="w-80 max-w-[calc(100vw-2rem)]"
       >
-        {!quota ? (
-          <p className="flex items-center gap-1 text-xs text-muted-foreground" aria-live="polite">
-            {pending ? (
-              <>
-                <Spinner aria-hidden className="size-3" />
-                Reading plan usage…
-              </>
-            ) : (
-              "No reading yet."
-            )}
-          </p>
-        ) : quota.windows.length === 0 && accounts.length === 0 ? (
-          <p className="text-xs text-muted-foreground">{quotaStatusText(quota)}</p>
-        ) : accounts.length > 0 ? (
-          /* A gateway's reading, at a glance's measure: the *provider* is the
-             heading, because that is the choice a person makes ("I am out of
-             Claude, is a Command Code seat free?"), and each account is one
-             compact line under it with its own worst window's number. Folded
-             per account would ask a tap per line to learn what one number
-             already says, in a popover with room for about eight of them. */
-          <div className="max-h-64 space-y-2 overflow-y-auto overscroll-contain pr-1">
-            {accountsByProvider(accounts).map((group) => (
-              <div key={group.label}>
-                <p className="text-xs font-medium text-muted-foreground">
-                  {group.label}
-                  <span className="ps-1.5 font-normal tabular-nums text-muted-foreground/70">
-                    {group.accounts.length === 1 ? "1 account" : `${group.accounts.length} accounts`}
-                  </span>
-                </p>
-                <div className="mt-1 space-y-1.5">
-                  {group.accounts.map((account) => {
-                    const windows = windowsByGroup.get(account.group) ?? []
-                    const accountPeak = windows.reduce<QuotaWindow | null>(
-                      (worst, window) => (!worst || window.usedPercent > worst.usedPercent ? window : worst),
-                      null
-                    )
-                    const share = accountPeak ? Math.min(100, Math.max(0, Math.round(accountPeak.usedPercent))) : null
-                    const accountTone = share === null || account.disabled ? null : quotaTone(share)
-                    return (
-                      <div key={account.id} className="flex min-w-0 items-baseline gap-2">
-                        <span className="min-w-0 flex-1 truncate text-sm">{account.name}</span>
-                        {account.disabled ? (
-                          <span className="shrink-0 text-xs text-muted-foreground">off</span>
-                        ) : share === null ? (
-                          <span className="shrink-0 text-xs text-muted-foreground">no reading</span>
-                        ) : (
-                          <span className={cn("shrink-0 text-sm font-medium tabular-nums", accountTone?.text)}>{share}%</span>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {quota.windows.map((window) => (
-              <WindowBar key={window.id} window={window} label={windowTitle(window)} />
-            ))}
-            {peak && peak.usedPercent >= 90 && (
-              <Notice
-                tone="error"
-                copy={`Nearly out of plan — ${windowTitle(peak).toLowerCase()} is ${Math.round(peak.usedPercent)}% used.`}
-              >
-                Nearly out of plan — {windowTitle(peak).toLowerCase()} is {Math.round(peak.usedPercent)}% used.
-              </Notice>
-            )}
-          </div>
-        )}
+        <PlanBody quota={quota} pending={pending} />
       </ReadingPopoverContent>
     </Panel>
   )

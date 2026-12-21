@@ -20,7 +20,6 @@
    terminal's restart, its close guard and a preview's helper run all land in
    here instead of the outer dock. */
 import { MENU_WIDTH } from "@/components/menu-row"
-import "@/components/workspace/card-dock.css"
 import { watchSashReset } from "@/components/workspace/dock-sizes"
 import * as React from "react"
 import {
@@ -34,7 +33,6 @@ import {
 } from "dockview-react"
 import {
   AppWindowIcon,
-  BotIcon,
   FolderTreeIcon,
   GitCompareIcon,
   GlobeIcon,
@@ -50,6 +48,8 @@ import {
 
 import { AgentIcon } from "@/components/entity-icon"
 import { useIsMobile } from "@/hooks/use-device"
+import { TabControl } from "@/components/workspace/tab-control"
+import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Panel, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { ThreadSection, type ThreadSectionKind } from "@/components/thread-view/thread-inspector"
@@ -101,7 +101,6 @@ const BrowserPanel = React.lazy(async () => ({
 const KINDS: Record<ThreadPanelKind, { title: string; icon: LucideIcon | null }> = {
   transcript: { title: "Thread", icon: null },
   changes: { title: "Source Control", icon: GitCompareIcon },
-  agents: { title: "Agents", icon: BotIcon },
   details: { title: "Details", icon: InfoIcon },
   trace: { title: "Trace", icon: ActivityIcon },
   terminal: { title: "Terminal", icon: SquareTerminalIcon },
@@ -110,7 +109,7 @@ const KINDS: Record<ThreadPanelKind, { title: string; icon: LucideIcon | null }>
 }
 
 /** The readings — one panel each, the id is the kind. */
-const SECTIONS: ThreadSectionKind[] = ["changes", "agents", "details", "trace"]
+const SECTIONS: ThreadSectionKind[] = ["changes", "details", "trace"]
 
 /* ── Where each kind lives ──
    A panel opens at its kind's own place, not wherever the focus happens to be:
@@ -121,7 +120,6 @@ const SECTIONS: ThreadSectionKind[] = ["changes", "agents", "details", "trace"]
 type Slot = "side" | "beside" | "below"
 const SLOT: Record<Exclude<ThreadPanelKind, "transcript">, Slot> = {
   changes: "side",
-  agents: "side",
   details: "side",
   trace: "side",
   web: "beside",
@@ -206,7 +204,7 @@ function syncStrips(api: DockviewApi) {
   for (const group of api.groups) {
     const bare = group.panels.length === 1 && group.panels[0].id === "transcript"
     if (group.header.hidden !== bare) group.header.hidden = bare
-    /* The transcript's group is the ground; every other group is a card (card-dock.css). */
+    /* The transcript's group is the ground the other panes are cut from (only `scm-dock`'s card look reads it). */
     group.element.toggleAttribute("data-ground", group.panels.some((p) => p.id === "transcript"))
   }
 }
@@ -227,7 +225,17 @@ function clearHeader(api: DockviewApi) {
 
 export { useThreadDockHandle, useThreadDockSession }
 
-export function ThreadDock({ sessionId, actions }: { sessionId: string; actions: Actions }) {
+export function ThreadDock({
+  sessionId,
+  actions,
+  details = true,
+}: {
+  sessionId: string
+  actions: Actions
+  /** Open beside the Details panel when the thread has no arrangement of its
+      own (a wide screen). The landing console has nothing to read yet. */
+  details?: boolean
+}) {
   const outer = useDock()
   const meta = useSessionMeta(sessionId)
   const projects = useAllProjects()
@@ -363,6 +371,7 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
     (api: DockviewApi) => {
       apiRef.current = api
       const layout = threadLayout(sessionId)
+      const unarranged = !layout
       if (layout) {
         try {
           api.fromJSON(layout)
@@ -381,6 +390,10 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
           ...(first ? { position: { referencePanel: first.id, direction: "left" as const } } : {}),
         })
       }
+      /* A thread nobody has arranged reads itself: Details beside the
+         transcript. Said once, here — a layout that has since closed it is a
+         layout, and is saved as one. */
+      if (unarranged && details && !stackedRef.current) place(api, "details", "details", undefined, false)
       if (stackedRef.current) stack(api)
       api.getPanel("transcript")?.api.setActive()
       syncStrips(api)
@@ -388,6 +401,10 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
       /* A divider resets on a double-click. A new pane is *not* evened out here:
          each kind opens at the width it was given (`place`), a readings column
          narrower than a preview. */
+      /* A draft is a throwaway: its arrangement is the default's. */
+      const keepLayout = (target: DockviewApi) => {
+        if (!metaRef.current?.draft) saveThreadLayout(sessionId, target.toJSON())
+      }
       const stopReset = watchSashReset(api)
       let timer: ReturnType<typeof setTimeout> | undefined
       /* Measured a frame late: a rect read inside the event that moved a group
@@ -408,7 +425,7 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
       const disposables = [
         api.onDidLayoutChange(() => {
           clearTimeout(timer)
-          timer = setTimeout(() => saveThreadLayout(sessionId, api.toJSON()), 400)
+          timer = setTimeout(() => keepLayout(api), 400)
         }),
         api.onDidAddPanel(strips),
         api.onDidRemovePanel(strips),
@@ -421,13 +438,13 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
       return () => {
         clearTimeout(timer)
         if (frame !== undefined) cancelAnimationFrame(frame)
-        saveThreadLayout(sessionId, api.toJSON())
+        keepLayout(api)
         stopReset()
         disposables.forEach((disposable) => disposable.dispose())
         if (apiRef.current === api) apiRef.current = null
       }
     },
-    [sessionId]
+    [sessionId, details]
   )
 
   const components = React.useMemo(() => {
@@ -452,7 +469,7 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
       browser: contained((props) => <BrowserPanel {...props} actions={actions} />),
     }
     for (const section of SECTIONS)
-      map[section] = contained(() => <SectionPanel section={section} sessionId={sessionId} />)
+      map[section] = contained(() => <SectionPanel section={section} sessionId={sessionId} actions={actions} />)
     return map
   }, [sessionId, actions])
 
@@ -486,7 +503,7 @@ export function ThreadDock({ sessionId, actions }: { sessionId: string; actions:
           <ThreadJumpContext.Provider value={jumpRef}>
             <div className="relative isolate flex h-full min-h-0 flex-1 flex-col">
             <DockviewReact
-              className="dock-nested card-dock h-full min-h-0 flex-1"
+              className="dock-nested thread-dock h-full min-h-0 flex-1"
               components={components}
               defaultRenderer="always"
               defaultTabComponent={ThreadTab}
@@ -528,9 +545,11 @@ function useBrowserAutoOpen(sessionId: string, handle: ThreadDockHandle) {
 function SectionPanel({
   section,
   sessionId,
+  actions,
 }: {
   section: ThreadSectionKind
   sessionId: string
+  actions: Actions
 }) {
   const meta = useSessionMeta(sessionId)
   const thread = useThread(sessionId)
@@ -546,6 +565,7 @@ function SectionPanel({
         section={section}
         thread={thread}
         meta={meta}
+        actions={actions}
         onJump={(id) => {
           dock?.handle.open("transcript", true)
           jump?.current?.(id)
@@ -567,7 +587,8 @@ function useApiValue<T>(subscribe: (onChange: () => void) => { dispose: () => vo
   return React.useSyncExternalStore(sub, read, read)
 }
 
-/** The inner tab: the outer tab's material (`.dock-tab`), without its menu —
+/** The inner tab: the outer tab's markup (`.dock-tab`), which `.dock-nested`
+    draws as bare text with the one in front underlined, without its menu —
     every row of that menu is about the outer dock. Nothing inside it is
     focusable, for the reason `panel-tab.tsx` gives. */
 function ThreadTab({ api, containerApi }: IDockviewPanelHeaderProps) {
@@ -591,56 +612,42 @@ function ThreadTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   /* Only worth offering where there is another group to fill over. */
   const canFill = useApiValue(onLayout, () => containerApi.hasMaximizedGroup() || containerApi.groups.length > 1)
   const filled = useApiValue(onLayout, () => !!containerApi.getPanel(api.id)?.api.isMaximized())
+  const filling = () => {
+    const panel = containerApi.getPanel(api.id)
+    if (containerApi.hasMaximizedGroup()) containerApi.exitMaximizedGroup()
+    else if (panel) containerApi.maximizeGroup(panel)
+  }
   return (
-    <div className="flex h-full min-w-0 items-center">
-      <div
-        data-active={active || undefined}
-        className="cd-tab"
-        onKeyDown={(event) => {
-          if (closable && (event.key === "Delete" || event.key === "Backspace")) void dock.closePanel(api.id)
-        }}
-      >
-        <span data-tab-mark aria-hidden className="cd-tab-mark">
-          {Icon ? <Icon className="size-3" /> : <AgentIcon agentId={meta?.agentId} className="size-3" />}
-        </span>
-        <span data-tab-title className="truncate">{title}</span>
+    <div
+      data-active={active || undefined}
+      className={cn(
+        "dock-tab relative flex h-full w-full min-w-0 items-center gap-2 px-3 text-xs leading-4 font-medium",
+        active ? "text-foreground" : "text-muted-foreground hover:text-foreground"
+      )}
+      onKeyDown={(event) => {
+        if (closable && (event.key === "Delete" || event.key === "Backspace")) void dock.closePanel(api.id)
+      }}
+    >
+      <span data-tab-mark aria-hidden className="flex shrink-0 items-center">
+        {Icon ? <Icon className="size-3.5" /> : <AgentIcon agentId={meta?.agentId} className="size-3.5" />}
+      </span>
+      <span data-tab-title className="flex min-w-0 flex-1 flex-col justify-center">
+        <span className="min-w-0 truncate">{title}</span>
+      </span>
+      {/* Floating over the title's end, like the outer strip's (index.css). */}
+      <span data-tab-controls className="absolute inset-y-0 right-(--frame-p) flex items-center">
         {canFill && (
-          <button
-            type="button"
-            tabIndex={-1}
+          <TabControl
             data-tab-action="maximize"
-            aria-label={filled ? "Restore the columns" : "Fill the thread"}
-            title={filled ? "Restore the columns" : "Fill the thread"}
-            className="cd-tab-action"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation()
-              const panel = containerApi.getPanel(api.id)
-              if (containerApi.hasMaximizedGroup()) containerApi.exitMaximizedGroup()
-              else if (panel) containerApi.maximizeGroup(panel)
-            }}
-          >
-            {filled ? <Minimize2Icon className="size-3" /> : <Maximize2Icon className="size-3" />}
-          </button>
+            label={filled ? "Restore the columns" : "Fill the thread"}
+            icon={filled ? Minimize2Icon : Maximize2Icon}
+            onClick={filling}
+          />
         )}
         {closable && (
-          <button
-            type="button"
-            tabIndex={-1}
-            data-tab-action="close"
-            aria-label={`Close ${title}`}
-            title={`Close ${title}`}
-            className="cd-tab-close"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation()
-              void dock.closePanel(api.id)
-            }}
-          >
-            <XIcon className="size-3" />
-          </button>
+          <TabControl data-tab-action="close" label={`Close ${title}`} icon={XIcon} onClick={() => void dock.closePanel(api.id)} />
         )}
-      </div>
+      </span>
     </div>
   )
 }

@@ -6,6 +6,7 @@ import { HttpError } from "../http-error.js";
 import { profileHasAgent } from "../registry.js";
 import { getProfile } from "../profiles.js";
 import {
+  ProjectCreateSchema,
   ProjectDefaultsPatchSchema,
   ProjectInputSchema,
   createProject,
@@ -48,6 +49,7 @@ import {
   updateHelper,
 } from "../project-helpers.js";
 import { listProjectScripts } from "../project-scripts.js";
+import { listProjectTemplates } from "../project-templates.js";
 import { clearShellHistory, listShellHistory } from "../shell-history.js";
 import { crud, flag, workspace } from "./helpers.js";
 
@@ -58,8 +60,14 @@ export function workspaceRoutes(app: Hono): void {
      whole catalog and filters, because the same projects are needed for lookups
      a space filter would hide, but a scoped reader is a plain query. */
   app.get("/api/projects", async (c) => c.json(await listProjects(c.req.query("spaceId") || undefined)));
+  /* The scaffolding templates a new project can start from (`project-templates.ts`).
+     A catalogue, read like the agent and profile presets: the ids are the
+     server build's, and the client gates on the `projectTemplates` feature. */
+  app.get("/api/project-templates", (c) => c.json(listProjectTemplates()));
   const projectCrud = crud(ProjectInputSchema);
-  app.post("/api/projects", projectCrud.create(createProject));
+  /* Create takes the template id as well as the project's fields; an unknown
+     template is a 400 and a non-empty directory a 409, both from `createProject`. */
+  app.post("/api/projects", crud(ProjectCreateSchema).create(createProject));
   /* Declared before `:id` so the literal wins the match, and answering with
      the reordered list means the client's invalidate has the truth already. */
   app.post("/api/projects/reorder", async (c) => {

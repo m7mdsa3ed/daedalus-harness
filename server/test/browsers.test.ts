@@ -384,6 +384,41 @@ test("viewer protocol on the fake: hello, tabs, front, bad commands, tab select"
   await until(() => s.json.some((m) => m.type === "error" && m.code === "no_tab" && m.command === "navigate"));
 });
 
+test("a tab the page opens comes to the front of the viewers watching its opener", async () => {
+  await resetFake();
+  const watching = socket();
+  const elsewhere = socket();
+  await attachBrowserViewer("popup", "sess-p", asWs(watching));
+  const openerId = (watching.json.find((m) => m.type === "front") as Extract<BrowserServerMessage, { type: "front" }>).tabId!;
+  const fake = launched.find((entry) => entry.projectId === "popup")!.browser;
+  const lastFront = (s: FakeSocket) => (s.json.filter((m) => m.type === "front").at(-1) as { tabId: string | null } | undefined)?.tabId;
+  const created = (page: FakePage, opener: FakePage | null) =>
+    fake.emit("targetcreated", { type: () => "page", page: async () => page, opener: () => (opener ? { page: async () => opener } : undefined) });
+
+  // A second viewer on another tab is not moved by a popup it is not looking at.
+  const other = await openTab("popup");
+  await attachBrowserViewer("popup", null, asWs(elsewhere));
+  elsewhere.command({ type: "watch", tabId: other.id });
+  await until(() => lastFront(elsewhere) === other.id);
+
+  // A tab with no opener (an agent's `Target.createTarget`) moves nobody.
+  const plain = await fake.newPage();
+  created(plain, null);
+  await until(() => listTabs("popup").tabs.some((t) => t.id === plain.cdp.targetId));
+  await sleep(50);
+  assert.equal(lastFront(watching), openerId);
+
+  const popup = await fake.newPage();
+  created(popup, findTab("popup", openerId)!.page as unknown as FakePage);
+  await until(() => lastFront(watching) === popup.cdp.targetId);
+  assert.equal(lastFront(elsewhere), other.id);
+
+  // The thread's remembered tab follows, so its next panel opens on the popup.
+  const again = socket();
+  await attachBrowserViewer("popup", "sess-p", asWs(again));
+  assert.equal(lastFront(again), popup.cdp.targetId);
+});
+
 /** A viewer on the fake's launch tab, with that tab's CDP session. */
 async function watchedTab(projectId: string) {
   const s = socket();
@@ -506,7 +541,8 @@ test("real Chrome: status, frames to a viewer, input, tabs.json reopen", { skip,
     res.setHeader("content-type", "text/html");
     res.end(`<!doctype html><title>Spike ${req.url}</title><input id="i" autofocus>
       <button id="b" style="position:absolute;left:10px;top:60px;width:200px;height:40px"
-        onclick="document.title='clicked'">Press</button>`);
+        onclick="document.title='clicked'">Press</button>
+      <a id="l" href="/popup" target="_blank" style="position:absolute;left:10px;top:120px">Open</a>`);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -545,6 +581,29 @@ test("real Chrome: status, frames to a viewer, input, tabs.json reopen", { skip,
     s.command({ type: "text", tabId, text: "hello" });
     await sleep(300);
     assert.equal(await tab.page.$eval("#i", (el) => (el as HTMLInputElement).value), "hello");
+
+    // A target=_blank link (noopener by default) opens a tab that comes to the front.
+    s.command({ type: "mouse", tabId, event: "mousePressed", x: 20, y: 128, button: "left", buttons: 1, clickCount: 1, modifiers: 0 });
+    s.command({ type: "mouse", tabId, event: "mouseReleased", x: 20, y: 128, button: "left", buttons: 0, clickCount: 1, modifiers: 0 });
+    const popupId = await until(() => {
+      const front = (s.json.filter((m) => m.type === "front").at(-1) as { tabId: string } | undefined)?.tabId;
+      return front && front !== tabId ? front : null;
+    }, 15_000);
+    await until(() => findTab("real", popupId)?.url === `${base}/popup`, 15_000);
+    s.command({ type: "tab", action: "select", tabId });
+    await until(() => (s.json.filter((m) => m.type === "front").at(-1) as { tabId: string } | undefined)?.tabId === tabId);
+
+    // A middle-click and a Ctrl+click open a background tab: listed, never in front.
+    for (const [button, buttons, modifiers] of [["middle", 4, 0], ["left", 1, 2]] as const) {
+      const before = new Set(listTabs("real").tabs.map((t) => t.id));
+      const fronts = s.json.filter((m) => m.type === "front").length;
+      s.command({ type: "mouse", tabId, event: "mousePressed", x: 20, y: 128, button, buttons, clickCount: 1, modifiers });
+      s.command({ type: "mouse", tabId, event: "mouseReleased", x: 20, y: 128, button, buttons: 0, clickCount: 1, modifiers });
+      await until(() => listTabs("real").tabs.some((t) => !before.has(t.id) && t.url === `${base}/popup`), 15_000);
+      await sleep(300);
+      assert.equal(s.json.filter((m) => m.type === "front").length, fronts, `${button} ${modifiers}: the front moved`);
+      assert.equal(tab.page.url(), `${base}/page`, `${button} ${modifiers}: the page navigated in place`);
+    }
 
     // A second viewer gets the cached frame immediately.
     const late = socket();

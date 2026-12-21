@@ -56,16 +56,15 @@ assert.ok(out, "the layout survives")
 const main = out.grid.root.data[0].data
 assert.deepStrictEqual(main.views, ["thread:a", "thread:b", "thread:c", "thread:d"])
 assert.strictEqual(main.activeView, "thread:b", "the group was in front, so its first tab is")
-assert.deepStrictEqual(main.tabGroups.map((group) => group.panelIds), [["thread:b", "thread:c"]])
 assert.ok(!("group:g" in out.panels) && "thread:c" in out.panels)
+assert.ok(!("tabGroups" in main), "old tab groups are dropped")
 
-// ── A tab group and the bottom panel keep only what parsed ──
+// ── The bottom panel keeps only what parsed, and old tab groups are dropped ──
 const current = {
   grid: grid(
     leaf("1", ["thread:a", "thread:x"], {
       tabGroups: [
         { id: "tg1", label: "Work", collapsed: false, panelIds: ["thread:a", "thread:x"] },
-        { id: "tg2", collapsed: false, panelIds: ["thread:x"] },
       ],
     })
   ),
@@ -84,7 +83,7 @@ const pruned = pruneLayout(current)
 assert.ok(pruned)
 const only = pruned.grid.root.data[0].data
 assert.deepStrictEqual(only.views, ["thread:a"])
-assert.deepStrictEqual(only.tabGroups, [{ id: "tg1", label: "Work", collapsed: false, panelIds: ["thread:a"] }])
+assert.ok(!("tabGroups" in only), "old tab groups are dropped")
 assert.deepStrictEqual(Object.keys(pruned.edgeGroups ?? {}), ["bottom"], "an edge group left empty is dropped")
 
 console.log("layout.check: ok")

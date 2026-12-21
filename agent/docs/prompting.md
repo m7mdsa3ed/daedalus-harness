@@ -68,9 +68,10 @@ question. Knowing the layers is most of knowing where to put an instruction.
    judge it") covered almost every step and left the tool unused. Read off the
    tool list, so a thread that switches code mode off gets the plain
    one-message batching line back on its next turn.
-2. **The engine under this agent.** Which model the thread is running on, and
-   how that model is best driven — an assigned row from the model-prompt
-   library, or the built-in family calibration, whichever applies. See below.
+2. **The engine under this agent (removed).** The runtime used to append a
+   model-guidance layer naming the engine and its family calibration. That line,
+   the model-prompt library and the family table are gone; the base prompt and
+   the sections below stand alone.
 3. **The tool inventory and the rules for calling one.** The names of the
    tools this turn actually built, stated as exhaustive, followed by the four
    rules the transcripts say are worth stating: one complete arguments object
@@ -130,39 +131,12 @@ Nothing is prepended to the user's message. What you type is exactly what is
 sent and exactly what is journaled — every instruction here rides in the system
 prompt, which is why the transcript never has to be un-doctored on replay.
 
-## The model layer (auto-detect + assigned rows)
+## The model layer (removed)
 
-Layer 2 tells the agent what engine is under it and how to work with that
-engine. Two halves, in precedence order:
-
-**Assigned rows** — the model-prompt library (`model_prompts` in the harness,
-materialized to one JSON file and handed to the runtime through
-`DAEDALUS_AGENT_MODEL_PROMPTS_FILE`). A row matches by glob over the model id
-(`gemini-2.5-pro` exact, `qwen*` family); this is the "this text, for that
-model" surface the harness offers in Settings › Model prompts. The file is
-re-read every turn, which is how a live model change swaps the guidance with
-no respawn — and why a library edit reaches a running thread on its next pass.
-
-The harness **seeds four built-in rows** (`server/src/model-prompts.ts`,
-`SEED_MODEL_PROMPTS`) — DeepSeek, Google Gemini, Meta Muse Spark and Zhipu GLM —
-under the same two-version rules as the built-in personas and agents: never over
-a row you have edited, and never back after you delete one. Their `match` is
-wrapped in `*` on both sides (`*deepseek*`) because the same engine arrives both
-as `deepseek-v4-pro` and as `deepseek/deepseek-v4-pro` through a gateway; your
-own longer pattern still wins, since the longest glob is the most specific.
-
-**Built-in family calibrations** — the table in `src/model-prompts.ts`,
-matched by substring when no row matches. Short, honest defaults about how a
-family behaves through an OpenAI-compatible endpoint (e.g. Qwen: one tool call
-per message; Gemini: lean answers; GPT: watch verbosity). The four families the
-seeded rows cover are here too, as the answer for an install that deleted or
-disabled a row. A row beats them,
-always, and every family text here is something you can override with a library
-row, which is the point of the rows.
-
-The layer header always names the model id. A session whose model is empty
-(a spawn that has not been told one yet) is told nothing, and the layer is
-included for subagents as well as root turns — same engine, same calibration.
+The engine-under-the-agent layer — the `model_prompts` library, its JSON file
+and `DAEDALUS_AGENT_MODEL_PROMPTS_FILE`, the seeded rows, and the built-in
+family calibrations — was removed. A turn no longer appends a model-guidance
+section: the base prompt and everything below apply to every model alike.
 
 ## Lever 1 — rules (the main one)
 

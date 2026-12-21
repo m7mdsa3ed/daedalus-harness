@@ -328,7 +328,6 @@ await test("a project's start defaults survive export and import", async () => {
     personaId: "persona1",
     classifyPersona: true,
     classifyModel: true,
-    voiceProvider: "",
     askProfiles: { fake: { profileId: "p1", model: "m1" } },
   });
   // Both classifier switches travel too, off as well as on.

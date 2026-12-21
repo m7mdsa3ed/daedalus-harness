@@ -708,26 +708,6 @@ export interface ShellCommand {
   _meta?: Record<string, unknown> | null;
 }
 
-/**
- * One finished line of a voice conversation held in front of this thread —
- * what the person said, or what the voice model said back.
- *
- * The `!` row's bargain: journaled, so it is part of the conversation and comes
- * back on a reload, but not a prompt — no turn runs and the agent never reads
- * it. What the voice model handed the agent arrived as an ordinary message.
- * One update per line, said once the line is whole; the live caption is the
- * call card's and is never journaled. The audio itself is never kept.
- */
-export interface VoiceLine {
-  sessionUpdate: "_daedalus/voice";
-  /** The caller's id for the line, so the fan-out and the caller's own
-      dispatch of the same line are one row. */
-  voiceId: string;
-  role: "user" | "assistant";
-  text: string;
-  _meta?: Record<string, unknown> | null;
-}
-
 /* ── Model calls ──
  *
  * One record per provider request, whoever observed it (docs/protocol.md
@@ -886,7 +866,6 @@ export type SessionUpdate =
   | WorkflowStateUpdate
   | AutonomyAnswer
   | ShellCommand
-  | VoiceLine
   | ModelCallUpdate;
 
 export interface SessionInfoUpdate {

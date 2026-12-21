@@ -18,10 +18,10 @@ import {
   type McpCheckResult,
   type ThreadMcpServer,
   type McpServerDef,
-  type ModelPrompt,
   type Profile,
   type ProfilePreset,
   type Project,
+  type ProjectTemplate,
   type ServerSettings,
   type SkillContent,
   type SkillDef,
@@ -38,9 +38,9 @@ import {
   mcpCatalogKey,
   threadMcpKey,
   mcpServersKey,
-  modelPromptsKey,
   profilePresetsKey,
   profilesKey,
+  projectTemplatesKey,
   projectsKey,
   rulesKey,
   scope,
@@ -48,6 +48,7 @@ import {
   spacesKey,
 } from "./keys"
 import { useApiQuery, useApiMutation } from "./helpers"
+import { useFeature } from "./surfaces"
 
 const EMPTY = [] as never[]
 
@@ -84,13 +85,30 @@ export function useProfilesOn(server: ServerSettings): Profile[] {
     must not have to mean "keep the stored key". One route, either field. */
 export function useSetProfileFlags() {
   const settings = useServer()
-  return useApiMutation<{ id: string; hidden?: boolean; disabled?: boolean; smallModel?: string; voiceProvider?: string }, Profile>(
+  return useApiMutation<{ id: string; hidden?: boolean; disabled?: boolean; smallModel?: string }, Profile>(
     [profilesKey(settings), agentsKey(settings)],
     (s, { id, ...flags }) =>
       api<Profile>(s, `/api/profiles/${encodeURIComponent(id)}`, {
         method: "PATCH",
         body: JSON.stringify({ ...flags }),
       }),
+  )
+}
+
+/** The app scaffolding templates, read once per session like the profile
+    presets: the list is the server build's, not something a person edits.
+    Empty on a server that predates the `projectTemplates` feature, which is
+    what keeps the new-project form's picker off that build. */
+export function useProjectTemplates(): ProjectTemplate[] {
+  const settings = useServer()
+  /* Gated on the feature inside the hook: a server from before it has no
+     route to answer, and asking would be a 404 for a list it cannot draw. */
+  const enabled = useFeature("projectTemplates", settings)
+  return list<ProjectTemplate>(
+    useApiQuery<ProjectTemplate[]>(projectTemplatesKey(settings), "/api/project-templates", {
+      staleTime: 10 * 60_000,
+      enabled,
+    }).data,
   )
 }
 
@@ -372,13 +390,6 @@ export function usePersonas(): Persona[] {
   }).data)
 }
 
-export function useModelPrompts(): ModelPrompt[] {
-  const settings = useServer()
-  return list<ModelPrompt>(useApiQuery<ModelPrompt[]>(modelPromptsKey(settings), "/api/model-prompts", {
-    staleTime: CATALOG_STALE_MS,
-  }).data)
-}
-
 /** A single rule row. */
 export interface Rule {
   id: string
@@ -465,7 +476,6 @@ export type CatalogSlice =
   | "skills"
   | "commands"
   | "personas"
-  | "model-prompts"
 
 /** Whether one catalog slice has answered, and how it failed — for a page
     that has to tell "no rows" from "not yet" and from "could not read". The

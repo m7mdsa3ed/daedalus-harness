@@ -128,14 +128,7 @@ export function ChatPanel({
      the row). That is the longest blank this panel ever shows — a cold boot
      waiting on the server — so it is the one that gets the stand-in. Once the
      row arrives the transcript's own gate takes over (`skeletonShown`). */
-  if (!meta)
-    return (
-      <div className="flex h-full min-h-0 flex-col pt-[var(--dock-content-overlap,var(--app-header-h))]">
-        <div className="mx-auto w-full max-w-[var(--harness-chat-width)] px-4 py-4">
-          <ThreadSkeleton />
-        </div>
-      </div>
-    )
+  if (!meta) return <ThreadSkeleton className="h-full" />
 
   return (
     /* Kept mounted and hidden with `display: none`, never unmounted. Dockview

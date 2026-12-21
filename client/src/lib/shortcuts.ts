@@ -222,9 +222,7 @@ export type ShortcutId =
   | "threadSearch"
   | "sendReview"
   | "viewOptions"
-  | "voiceCall"
   | "voiceNote"
-  | "voiceMute"
   | "sidebarFilter"
   | "send"
   | "steer"
@@ -355,17 +353,8 @@ export const KEYS = {
   chooseMcp: "alt+s",
   threadSearch: "mod+f",
   viewOptions: "alt+v",
-  /**
-   * Start or end a voice call on the thread in front of you: C for call. The
-   * row has one voice key, so this *picks* the call before it runs it — a chord
-   * that did nothing until you had found the fold would be the key not
-   * answering for the mode it names.
-   */
-  voiceCall: "alt+c",
   /** Start or stop a dictated note: D for dictation. */
   voiceNote: "alt+d",
-  /** Mute and unmute the mic during a call: U for the unmute you reach for. */
-  voiceMute: "alt+u",
   /** Filter the sidebar's loaded threads. Alt+T for Threads: ⌘F is the transcript's find, and ⌘⇧F the file search. */
   sidebarFilter: "alt+t",
   /** Send the pending review comments — answered only while the focus is in
@@ -551,28 +540,12 @@ export const SHORTCUTS: ShortcutDef[] = [
   },
 
   {
-    id: "voiceCall",
-    scope: "Thread",
-    label: "Start or end a voice call",
-    chords: [KEYS.voiceCall],
-    rebindable: true,
-    note: "On the thread in front of you, once a voice backend is set up in Settings › Voice. Picks the call as what the composer's voice key runs, then starts it.",
-  },
-  {
     id: "voiceNote",
     scope: "Thread",
     label: "Start or stop a voice note",
     chords: [KEYS.voiceNote],
     rebindable: true,
-    note: "Dictates into the composer with the browser's own speech recognition, and picks the note as what the composer's voice key runs.",
-  },
-  {
-    id: "voiceMute",
-    scope: "Thread",
-    label: "Mute or unmute the microphone",
-    chords: [KEYS.voiceMute],
-    rebindable: true,
-    note: "Only during a voice call. Not with push-to-talk on, where the mic is the Hold to talk button.",
+    note: "Dictates into the composer with the browser's own speech recognition, and points the composer's voice key at the note.",
   },
   {
     id: "changeModel",

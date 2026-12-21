@@ -56,7 +56,6 @@ export function testEnv(overrides: Partial<AgentEnv> = {}): AgentEnv {
     backgroundAfterMs: 10_000,
     backgroundMinMs: 1_000,
     backgroundMaxMs: 600_000,
-    modelPromptsFile: null,
     home: mkdtempSync(join(tmpdir(), "daedalus-agent-test-")),
     ...overrides,
   };

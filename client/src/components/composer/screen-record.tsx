@@ -131,8 +131,16 @@ function ReviewBody({
   onEdited?: (file: File) => void
 }) {
   const prefs = useComposerPrefs()
-  const url = React.useMemo(() => URL.createObjectURL(file), [file])
-  React.useEffect(() => () => URL.revokeObjectURL(url), [url])
+  /* The URL is made in the effect, not in `useMemo`: a memo survives StrictMode's
+     remount while its cleanup runs, so the revoke in the cleanup took away the
+     URL the video was still on and the preview failed to load. Made per effect
+     run, the remount gets its own live URL. */
+  const [url, setUrl] = React.useState<string | null>(null)
+  React.useEffect(() => {
+    const next = URL.createObjectURL(file)
+    setUrl(next)
+    return () => URL.revokeObjectURL(next)
+  }, [file])
 
   const videoRef = React.useRef<HTMLVideoElement>(null)
   const abortRef = React.useRef<AbortController | null>(null)
@@ -208,19 +216,21 @@ function ReviewBody({
           {`${formatBytes(file.size)} \u00b7 attached only if you choose Attach`}
         </ResponsiveDialogDescription>
       </ResponsiveDialogHeader>
-      <video
-        ref={videoRef}
-        key={url}
-        src={url}
-        controls
-        autoPlay
-        playsInline
-        muted={mute}
-        onLoadedMetadata={onMeta}
-        onTimeUpdate={onTime}
-        onPlay={onPlay}
-        className="max-h-[60svh] w-full rounded-md bg-black"
-      />
+      {url && (
+        <video
+          ref={videoRef}
+          key={url}
+          src={url}
+          controls
+          autoPlay
+          playsInline
+          muted={mute}
+          onLoadedMetadata={onMeta}
+          onTimeUpdate={onTime}
+          onPlay={onPlay}
+          className="max-h-[60svh] w-full rounded-md bg-black"
+        />
+      )}
       {editable && duration !== null && (
         <div className="flex flex-col gap-3 text-xs">
           <div className="flex items-center justify-between gap-3">

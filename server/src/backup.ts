@@ -15,7 +15,6 @@ import {
   knowledge as knowledgeTable,
   mcpOauth as mcpOauthTable,
   mcpServers as mcpServersTable,
-  modelPrompts as modelPromptsTable,
   personas as personasTable,
   notifications as notificationsTable,
   composerHistory as composerHistoryTable,
@@ -49,7 +48,6 @@ import {
   rules as rulesTable,
   modelRoles as modelRolesTable,
   threadTags as threadTagsTable,
-  voiceProviders as voiceTable,
   searchProviders as searchProvidersTable,
   themes as themesTable,
   type NameValue,
@@ -68,7 +66,6 @@ import { newId } from "./signals/service.js";
 import { validateDefinition } from "./signals/validate.js";
 import { applyLegacyPair, type LegacySignalPair } from "./signals/legacy-pair.js";
 import { readWebSearch, saveWebSearch, type WebSearchConfig } from "./config.js";
-import { writeModelPromptsLibrary } from "./model-prompts.js";
 import { ensureDefaultBoard, reconcileTaskStatuses } from "./boards.js";
 
 /*
@@ -208,7 +205,6 @@ const ProfileRow = z.object({
   /** Optional like `hidden` so an old bundle's `disabled: true` restores as
       exactly that — disabled — rather than being dropped by a rename. */
   disabled: z.boolean().optional(),
-  voiceProvider: optStr,
   // Older bundles may still carry profile links; accepted and ignored.
   mcpServerIds: z.array(str).default([]).optional(),
   skillIds: z.array(str).default([]).optional(),
@@ -309,22 +305,6 @@ const PersonaRow = z.object({
   sortOrder: int.default(0),
 });
 
-/* Model prompts travel whole: a restored row
-   without its prompt would be an assignment that does nothing, and the seed
-   would never repair it — a built-in the importer brought back is stamped as
-   already carried, so `seedModelPrompts` will not rewrite it. `seededVersion`
-   defaults to 0 so a bundle written before the built-ins existed still imports,
-   as a set of rows the seed then treats as the user's own. */
-const ModelPromptRow = z.object({
-  id: str.min(1),
-  name: str,
-  match: str,
-  prompt: str,
-  enabled: z.boolean().default(true),
-  sortOrder: int.default(0),
-  seededVersion: int.default(0),
-});
-
 /** A project's start defaults — the fields a bundle from before them has
     none of, which is why every one is optional and every one defaults to the
     empty pick. Folding them into the row (rather than exporting the columns
@@ -356,8 +336,6 @@ const ProjectDefaultsRow = z.object({
   classifyPersona: z.boolean().default(true),
   /** Absent in a bundle from before it: on, the column's own default. */
   classifyModel: z.boolean().default(true),
-  /** A provider this install lacks is harmless: voiceSetup falls through. */
-  voiceProvider: str.default(""),
   /** Absent in a bundle from before it: ask each time, as every thread did. */
   askProfiles: z.record(z.string(), z.object({ profileId: z.string(), model: z.string().optional() })).default({}),
 });
@@ -432,8 +410,6 @@ const ThreadTagsRow = z.object({
   updatedAt: int,
 });
 
-/** A voice backend. `apiKey` is absent under `secrets=0`, and a blank one
-    keeps the install's own — the profile-key rule. */
 /** A web-search backend. `apiKey` is absent under `secrets=0`, and a blank
     one keeps the install's own — the profile-key rule again. */
 const SearchProviderRow = z.object({
@@ -447,17 +423,6 @@ const SearchProviderRow = z.object({
   fetchModel: str.default(""),
   isDefault: z.boolean().default(false),
   createdAt: int,
-  updatedAt: int,
-});
-
-const VoiceRow = z.object({
-  provider: z.enum(["openai", "google"]),
-  apiKey: str.optional(),
-  model: str,
-  voice: str,
-  isDefault: z.boolean(),
-  mcpServerIds: z.array(str).default([]),
-  instructions: str.default(""),
   updatedAt: int,
 });
 
@@ -1028,7 +993,6 @@ export const BundleSchema = z.object({
   /** Legacy key (bundles written while saved prompts existed). */
   prompts: z.array(PromptRow).optional(),
   personas: z.array(PersonaRow).default([]),
-  modelPrompts: z.array(ModelPromptRow).default([]),
   spaces: z.array(SpaceRow).default([]),
   projects: z.array(ProjectRow).default([]),
   projectHelpers: z.array(HelperRow).default([]),
@@ -1068,8 +1032,6 @@ export const BundleSchema = z.object({
   threadTags: z.array(ThreadTagsRow).default([]),
   /** User-made themes from the studio, whole rows. */
   themes: z.array(ThemeRow).default([]),
-  /** Realtime voice backends (Settings › Voice). */
-  voiceProviders: z.array(VoiceRow).default([]),
   searchProviders: z.array(SearchProviderRow).default([]),
   /** `app_settings` as a record. */
   settings: z.record(str, str).default({}),
@@ -1130,7 +1092,6 @@ export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
     skills: await db.select().from(skillsTable),
     commands: await db.select().from(commandsTable),
     personas: await db.select().from(personasTable),
-    modelPrompts: await db.select().from(modelPromptsTable),
     spaces: await db.select().from(spacesTable),
     projects: (await db.select().from(projectsTable)).map((row) => ({
       ...withoutDefaults(row),
@@ -1177,9 +1138,6 @@ export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
     modelRoles: await db.select().from(modelRolesTable),
     threadTags: await db.select().from(threadTagsTable),
     themes: await db.select().from(themesTable),
-    voiceProviders: (await db.select().from(voiceTable)).map(({ apiKey, ...row }) =>
-      opts.includeSecrets ? { ...row, apiKey } : row,
-    ),
     searchProviders: (await db.select().from(searchProvidersTable)).map(({ apiKey, ...row }) =>
       opts.includeSecrets ? { ...row, apiKey } : row,
     ),
@@ -1197,8 +1155,8 @@ export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
 export type ImportMode = "merge" | "replace";
 
 export type ImportSummary = Record<
-  | "agents" | "profiles" | "mcpServers" | "mcpOauth" | "skills" | "commands" | "personas" | "modelPrompts" | "spaces" | "projects" | "projectHelpers" | "knowledge" | "settings"
-  | "rules" | "modelRoles" | "threadTags" | "themes" | "voiceProviders" | "sessions" | "queue" | "scheduled" | "wfRuns" | "wfEvents" | "wfSaved" | "events" | "boards" | "boardStatuses" | "sprints" | "boardViews" | "boardLists" | "tasks" | "taskComments" | "taskActivity" | "taskLinks"
+  | "agents" | "profiles" | "mcpServers" | "mcpOauth" | "skills" | "commands" | "personas" | "spaces" | "projects" | "projectHelpers" | "knowledge" | "settings"
+  | "rules" | "modelRoles" | "threadTags" | "themes" | "sessions" | "queue" | "scheduled" | "wfRuns" | "wfEvents" | "wfSaved" | "events" | "boards" | "boardStatuses" | "sprints" | "boardViews" | "boardLists" | "tasks" | "taskComments" | "taskActivity" | "taskLinks"
   | "routines" | "routineTriggers" | "routineRuns" | "signals" | "signalVersions" | "signalSimulations"
   | "webSearchUsage" | "searchProviders" | "pushTokens" | "notifications" | "composerHistory",
   number
@@ -1413,8 +1371,8 @@ function convertRoutines(legacy: LegacyRoutine[], takenSlugs: Set<string>, summa
  */
 export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<ImportSummary> {
   const summary: ImportSummary = {
-    agents: 0, profiles: 0, mcpServers: 0, mcpOauth: 0, skills: 0, commands: 0, personas: 0, modelPrompts: 0, spaces: 0, projects: 0, projectHelpers: 0, knowledge: 0, settings: 0,
-    rules: 0, modelRoles: 0, threadTags: 0, themes: 0, voiceProviders: 0, searchProviders: 0, sessions: 0, queue: 0, scheduled: 0, wfRuns: 0, wfEvents: 0, wfSaved: 0, events: 0, boards: 0, boardStatuses: 0, sprints: 0, boardViews: 0, boardLists: 0, tasks: 0, taskComments: 0, taskActivity: 0, taskLinks: 0,
+    agents: 0, profiles: 0, mcpServers: 0, mcpOauth: 0, skills: 0, commands: 0, personas: 0, spaces: 0, projects: 0, projectHelpers: 0, knowledge: 0, settings: 0,
+    rules: 0, modelRoles: 0, threadTags: 0, themes: 0, searchProviders: 0, sessions: 0, queue: 0, scheduled: 0, wfRuns: 0, wfEvents: 0, wfSaved: 0, events: 0, boards: 0, boardStatuses: 0, sprints: 0, boardViews: 0, boardLists: 0, tasks: 0, taskComments: 0, taskActivity: 0, taskLinks: 0,
     routines: 0, routineTriggers: 0, routineRuns: 0, signals: 0, signalVersions: 0, signalSimulations: 0,
     webSearchUsage: 0, pushTokens: 0, notifications: 0, composerHistory: 0,
     orphaned: 0, missingSecrets: false, notes: [],
@@ -1433,7 +1391,6 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
   ]);
   const routineSignals = convertRoutines(legacy, takenSlugs, summary);
   const existingWebSearch = readWebSearch();
-  const existingVoice = new Map((await db.select().from(voiceTable)).map((v) => [v.provider, v]));
   const existingSearch = new Map((await db.select().from(searchProvidersTable)).map((s) => [s.id, s]));
 
   await db.transaction(async (tx) => {
@@ -1444,7 +1401,7 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
         // `mcp_oauth` cascades off `mcp_servers`, and is named here anyway so
         // the list reads as the whole of what `replace` empties.
         sessionsTable, profilesTable, spacesTable, projectsTable, mcpOauthTable, mcpServersTable, skillsTable, commandsTable,
-        personasTable, modelPromptsTable,
+        personasTable,
         // Also a root: versions, runs and links cascade from it.
         signalsTable,
         // The saved-workflow library is a root; runs and their events cascade off sessions.
@@ -1453,7 +1410,6 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
         notificationsTable,
         composerHistoryTable,
         agentOptionsTable,
-        voiceTable,
         searchProvidersTable,
       ]) {
         await tx.delete(table);
@@ -1476,7 +1432,6 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
         disabled: columns.disabled ?? false,
         smallModel: columns.smallModel ?? "",
         logoUrl: columns.logoUrl ?? "",
-        voiceProvider: columns.voiceProvider ?? null,
         usage: columns.usage ?? null,
       };
     });
@@ -1578,8 +1533,6 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
     summary.commands = commandRows.length;
     await upsertChunked(tx, personasTable, "id", bundle.personas.map((p) => ({ ...p, thinking: p.thinking ?? null, effort: p.effort ?? null })));
     summary.personas = bundle.personas.length;
-    upsertChunked(tx, modelPromptsTable, "id", bundle.modelPrompts.map((r) => ({ ...r })));
-    summary.modelPrompts = bundle.modelPrompts.length;
     /* Spaces before projects: a project names one, and the running install may
        already hold rows under a space id the bundle also uses. */
     await upsertChunked(tx, spacesTable, "id", bundle.spaces.map((s) => ({ ...s })));
@@ -1651,14 +1604,6 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
        An older bundle carries none, and the builtins are re-seeded at boot. */
     upsertChunked(tx, threadTagsTable, "id", bundle.threadTags.map((r) => ({ ...r })));
     summary.threadTags = bundle.threadTags.length;
-
-    const voiceRows = bundle.voiceProviders.map((v) => {
-      const apiKey = v.apiKey || existingVoice.get(v.provider)?.apiKey || "";
-      if (!apiKey) summary.missingSecrets = true;
-      return { ...v, apiKey };
-    });
-    await upsertChunked(tx, voiceTable, "provider", voiceRows);
-    summary.voiceProviders = voiceRows.length;
 
     /* Web-search backends. A row's key is the install's own where the bundle
        left it out, exactly like a profile's — and an imported row that asks to
@@ -1970,11 +1915,6 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
      import is not. */
   await ensureDefaultBoard();
   summary.orphaned += await reconcileTaskStatuses();
-  /* The runtime's mapping file is derived from the rows, and the rows just
-     changed — rewrite it outside the transaction, exactly like the board
-     re-seed above: idempotent, and never worth rolling an import back over. */
-  await writeModelPromptsLibrary();
-
   // config.json is outside the transaction — it is a file — and is written
   // last so a failed transaction leaves it untouched.
   const ws = bundle.config.webSearch;

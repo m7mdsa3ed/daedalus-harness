@@ -18,7 +18,6 @@ import {
 import { gatewayUrlFor } from "./gateway-shim.js";
 import { writeCodexModelCatalog } from "./model-catalog.js";
 import type { ModelRole } from "./model-roles.js";
-import { modelPromptsFilePath } from "./model-prompts.js";
 // Type-only: personas.ts imports `usesPersonaFile` from here at runtime, and
 // the dependency has to stay one-directional.
 import type { PersonaSpawn } from "./personas.js";
@@ -401,13 +400,6 @@ const CODEX_CATALOG_VAR = "codexModelCatalog";
  */
 const PERSONA_PROMPT_VAR = "personaPrompt";
 const PERSONA_FILE_VAR = "personaFile";
-
-/** The `{placeholder}` resolving to the model-prompt library the runtime
-    re-reads every turn — the mapping from model id to instruction text that
-    lets a thread tell Gemini from Qwen (`model-prompts.ts`). Resolves to the
-    file's path whenever the file exists, which boot guarantees even for an
-    empty library; a runtime that does not want it simply never names it. */
-const MODEL_PROMPTS_FILE_VAR = "modelPromptsFile";
 
 /** Does this agent's env ask for the persona as a file? What tells the caller
     whether writing one is worth the file write — the same "ask the template,
@@ -1332,11 +1324,10 @@ const DEFAULT_AGENTS: SeedAgent[] = [
     // Seed 18 adds the rewind/fork door: the runtime answers `session/fork`
     // with the same jetbrains.air fork-point extension claude-code and codex
     // honor (agent/src/app.ts, agent/src/persistence.ts `fork`).
-    // Seed 19 adds the model-prompt library: `{modelPromptsFile}` points the
-    // runtime at the mapping from model id to instruction text it re-reads
-    // every turn, so a thread says what engine it is running and a live model
-    // change swaps the guidance with no respawn (model-prompts.ts,
-    // agent/src/model-prompts.ts).
+    // Seed 19 added the model-prompt library (removed since: the library, its
+    // table and the runtime's family calibrations are gone). A row carried past
+    // this seed keeps whatever env it had; the removed library is simply not
+    // read.
     // Seed 20 states the workspace layout it has always read (`.claude`, the
     // same one claude-code reads — `agent/src/commands.ts`), its install line
     // and `"app"` for its mark.
@@ -1383,9 +1374,6 @@ const DEFAULT_AGENTS: SeedAgent[] = [
       personaVia: !existing.personaVia || existing.personaVia === "env" ? "air-meta" : existing.personaVia,
       env: {
         DAEDALUS_AGENT_PROJECT_INSTRUCTIONS: "1",
-        // Seed 19: the model-prompt library. Merged only where absent — the
-        // spread lets the user's own values win.
-        DAEDALUS_AGENT_MODEL_PROMPTS_FILE: "{modelPromptsFile}",
         // Seed 22: the per-model window map, same bargain.
         DAEDALUS_AGENT_MODEL_WINDOWS: "{modelWindows}",
         // Seed 26: the role → model map, same bargain.
@@ -1432,7 +1420,6 @@ const DEFAULT_AGENTS: SeedAgent[] = [
       DAEDALUS_AGENT_MAX_OUTPUT_TOKENS: "{maxOutputTokens}",
       DAEDALUS_AGENT_MODEL_WINDOWS: "{modelWindows}",
       DAEDALUS_AGENT_MODEL_ROLES: "{modelRoles}",
-      DAEDALUS_AGENT_MODEL_PROMPTS_FILE: "{modelPromptsFile}",
       DAEDALUS_AGENT_PROJECT_INSTRUCTIONS: "1",
       DAEDALUS_AGENT_SUBAGENTS: "{subagents}",
     },
@@ -2082,12 +2069,6 @@ export function resolveSpawn(
        wants the file and a caller that did not write one resolve empty, and the
        key prunes away like every other unset one. */
     [PERSONA_FILE_VAR]: persona?.file ?? "",
-    /* One file for the whole server, written at boot and on every library
-       write — so unlike the persona file it exists unconditionally, and the
-       runtime re-reading it per turn is what makes a live model change pick up
-       the right prompt. Empty (pruned) only while the file is missing, which
-       means boot has not run — never a state a spawn should see. */
-    [MODEL_PROMPTS_FILE_VAR]: existsSync(modelPromptsFilePath()) ? modelPromptsFilePath() : "",
   };
   /* Costs a file write and (once per process) a `codex debug models` spawn, so
      it is only paid when an env template actually asks for it. A profile with

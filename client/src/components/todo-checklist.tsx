@@ -150,3 +150,71 @@ export function TodoChecklistFull({ items, className }: { items: ChecklistItem[]
     </ul>
   )
 }
+
+/**
+ * The checklist at a side column's measure: one line a row, the step in progress
+ * set apart, the steps still to do under it, and the finished ones folded behind
+ * a count — the answer to "what is it doing and what is left" without a screen of
+ * struck-through rows. A row's whole text is its `title`.
+ */
+export function CompactChecklist({ items, className }: { items: ChecklistItem[]; className?: string }) {
+  const [showDone, setShowDone] = useState(false)
+  const done = items.filter((item) => item.status === "completed")
+  const open = items.filter((item) => item.status !== "completed")
+  const row = (item: ChecklistItem, index: number) => (
+    <li
+      key={`${item.content}-${index}`}
+      aria-current={item.status === "in_progress" ? "step" : undefined}
+      title={item.note ? `${item.content}\n${item.note}` : item.content}
+      className={cn(
+        "flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-xs leading-4",
+        item.status === "in_progress" && "bg-muted"
+      )}
+    >
+      <span aria-hidden className="flex shrink-0 items-center">
+        <StatusMark status={item.status} />
+      </span>
+      <span className="sr-only">{STATUS_LABEL[item.status]}: </span>
+      <span
+        className={cn(
+          "min-w-0 flex-1 truncate",
+          item.status === "completed"
+            ? "text-muted-foreground line-through decoration-muted-foreground/50"
+            : item.status === "in_progress"
+              ? "font-medium text-foreground"
+              : "text-foreground/80"
+        )}
+      >
+        {item.content}
+      </span>
+      {item.priority === "high" && item.status !== "completed" && (
+        <span aria-label="High priority" className="size-1.5 shrink-0 rounded-full bg-destructive" />
+      )}
+    </li>
+  )
+  return (
+    <div className={cn("flex min-w-0 flex-col", className)}>
+      <ul className="flex max-h-56 min-w-0 flex-col overflow-y-auto overscroll-contain">
+        {open.map((item, index) => row(item, index))}
+      </ul>
+      {done.length > 0 && (
+        <>
+          <button
+            type="button"
+            aria-expanded={showDone}
+            onClick={() => setShowDone((value) => !value)}
+            className="inline-flex self-start items-center gap-1 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          >
+            {showDone ? <ChevronUpIcon className="size-3" /> : <ChevronDownIcon className="size-3" />}
+            {showDone ? "Hide" : "Show"} {done.length} done
+          </button>
+          {showDone && (
+            <ul className="flex max-h-40 min-w-0 flex-col overflow-y-auto overscroll-contain">
+              {done.map((item, index) => row(item, index))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  )
+}

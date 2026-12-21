@@ -82,6 +82,34 @@ export const ASK_EVERYTHING: AutonomyPolicy = {
   maxRunSeconds: 30 * 60,
 };
 
+/**
+ * The policy a signal's Agent turn actually runs under, from the signal row's
+ * own.
+ *
+ * A signal has no reader: it is started by a schedule, a webhook or an event,
+ * so `ask` is not a stance it can honour. A parked permission parks the run
+ * until `askTimeoutSeconds` and then `askFallback` answers it — and that
+ * fallback is `deny`, so the tool the step needed never ran and the turn
+ * reports nothing useful. So an `ask` resolves to `allow`, and an elicitation
+ * to `decline` (the ACP answer that lets the turn carry on rather than abort
+ * the tool call). Everything the author actually said is kept: a per-kind
+ * `deny` stays a deny, a per-kind `allow` stays an allow.
+ *
+ * This is how an existing row is honoured without a migration — a signal still
+ * holding `ASK_EVERYTHING` runs unattended instead of waiting on someone who
+ * is not there — and the harness's own answer at `AcpBridge.park`, never a
+ * vendor's permission mode, so it holds for every runtime.
+ */
+export function signalPolicy(row: AutonomyPolicy): AutonomyPolicy {
+  const resolve = (stance: Stance): Stance => (stance === "ask" ? "allow" : stance);
+  const permissions: AutonomyPolicy["permissions"] = { default: resolve(row.permissions.default) };
+  for (const [kind, stance] of Object.entries(row.permissions)) {
+    if (kind === "default" || stance === undefined) continue;
+    permissions[kind as acp.ToolKind] = resolve(stance);
+  }
+  return { ...row, permissions, elicitations: row.elicitations === "ask" ? "decline" : row.elicitations };
+}
+
 /** The stance for one request. An absent or unknown `kind` is the protocol
     saying nothing, which falls back to `default` — exactly how the client's
     `toolKindOf` already treats it, rather than inventing a meaning for silence. */

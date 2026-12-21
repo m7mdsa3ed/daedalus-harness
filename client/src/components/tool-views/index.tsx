@@ -68,15 +68,21 @@ type ToolViewSpec = {
   /** Override for "would the expansion have anything in it", when the generic
       input/locations/output answer is wrong for this view. */
   hasDetail?: (item: ToolItem) => boolean
+  /** The view's root is one box of its own (a diff, a shell pane, a read, a
+      list pane), so it fills the opened card edge to edge instead of sitting
+      inside `StepDetail`'s `--step-pad` inset. A view whose root is plain
+      text (headings, labels, prose) keeps the inset so its first line cannot
+      touch the card's edge. */
+  fillsCard?: boolean
 }
 
 const TOOL_VIEWS: Record<ToolView, ToolViewSpec> = {
-  edit: { Detail: EditDetail, opensByDefault: true },
+  edit: { Detail: EditDetail, opensByDefault: true, fillsCard: true },
   /* Folded by default: the row says what the write was ("Write the plan · 3
      todos") and the list is one click in — eight todo writes in a row used to
      open eight full lists. */
   todos: { Detail: TodosDetail, opensByDefault: false },
-  terminal: { Detail: TerminalDetail, opensByDefault: false },
+  terminal: { Detail: TerminalDetail, opensByDefault: false, fillsCard: true },
   mcp: { Detail: McpDetail, opensByDefault: false },
   harness: { Detail: HarnessDetail, opensByDefault: false },
   browser: { Detail: BrowserDetail, opensByDefault: false },
@@ -85,15 +91,15 @@ const TOOL_VIEWS: Record<ToolView, ToolViewSpec> = {
   websearch: { Detail: WebSearchDetail, opensByDefault: false },
   webfetch: { Detail: WebFetchDetail, opensByDefault: false },
   questions: { Detail: QuestionsDetail, opensByDefault: true },
-  findings: { Detail: FindingsDetail, opensByDefault: false },
+  findings: { Detail: FindingsDetail, opensByDefault: false, fillsCard: true },
   plan: { Detail: PlanProposalDetail, opensByDefault: true },
   skill: { Detail: SkillDetail, opensByDefault: false },
-  toolsearch: { Detail: ToolSearchDetail, opensByDefault: false },
+  toolsearch: { Detail: ToolSearchDetail, opensByDefault: false, fillsCard: true },
   /* Folded, as Claude Code folds its own: the calls the script made are the
      rows beside it, and the code is there for whoever wants to read it. */
   code: { Detail: CodeRunDetail, opensByDefault: false },
-  execute: { Detail: RunDetail, opensByDefault: false },
-  read: { Detail: ReadDetail, opensByDefault: false },
+  execute: { Detail: RunDetail, opensByDefault: false, fillsCard: true },
+  read: { Detail: ReadDetail, opensByDefault: false, fillsCard: true },
   search: { Detail: SearchDetail, opensByDefault: false },
   fetch: { Detail: FetchDetail, opensByDefault: false },
   generic: { Detail: GenericDetail, opensByDefault: false },
@@ -176,6 +182,12 @@ export function toolHasDetail(item: ToolItem): boolean {
 /** Steps that open by themselves — the view's own call, plus one cross-view
     rule: a background task is still producing after its turn ends, so folded
     it would be the one live thing on screen and invisible. */
+/** Whether an opened step's body fills its card — the view's root is a box
+    of its own (`fillsCard`), so `StepRow` drops the wrapper's padding. */
+export function toolDetailBare(item: ToolItem): boolean {
+  return TOOL_VIEWS[toolViewOf(item)].fillsCard === true
+}
+
 export function toolOpensByDefault(item: ToolItem, expandEdits = false): boolean {
   return (
     (TOOL_VIEWS[toolViewOf(item)].opensByDefault && (toolViewOf(item) !== "edit" || expandEdits)) ||

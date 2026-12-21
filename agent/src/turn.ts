@@ -16,7 +16,6 @@ import { expandCommand } from "./commands.js";
 import { compact, needsCompaction, windowFor } from "./compaction.js";
 import type { AgentEnv } from "./env.js";
 import { findInstructionFiles, readInstructions } from "./instructions.js";
-import { loadModelPrompts, modelPromptLayer } from "./model-prompts.js";
 import { oneResultPerCall, type SessionStore } from "./persistence.js";
 import { stepOptions, type ModelFactory } from "./provider.js";
 import {
@@ -1804,24 +1803,6 @@ user: Where are errors from the client handled?
 assistant: Clients are marked as failed in the \`connectToServer\` function in src/services/process.ts:712.
 </example>`,
   );
-  /* What engine is under the agent, and how that engine is best driven — an
-     assigned row from the model-prompt library, else the built-in family
-     calibration (agent/src/model-prompts.ts). Identity-adjacent and a fact
-     about the runtime, so it sits ahead of the project's files and the persona,
-     which are the choices made on top of the ground; byte-stable per model and
-     library, so the prefix cache survives it. Resolved per turn off
-     `session.modelId`, which is how a live model change swaps the guidance
-     with no respawn. A session with no model (a spawn that never got one) is
-     told nothing. */
-  if (session.modelId && override === null) {
-    section(
-      "Model guidance",
-      modelPromptLayer(
-        session.modelId,
-        env.modelPromptsFile ? loadModelPrompts(env.modelPromptsFile) : [],
-      ),
-    );
-  }
   /* Drawn answers (the `openui-lang` lane) are not this runtime's to teach:
      the whole trailer, component table included, rides the persona door with
      every other thread-level behaviour (`server/src/personas.ts`), so this

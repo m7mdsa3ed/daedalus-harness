@@ -5,8 +5,7 @@
    read-only `InteractiveFlowchart` a workflow run draws with; this page only
    gathers its inputs, holds the connections that bring transcripts, and says
    what the selected node is. A click selects, a double-click opens, and the
-   card's buttons open the thread here, in a new tab or to the side. Lazy, like
-   every page: `@xyflow/react` rides it. */
+   card's buttons open the thread here, in a new tab or to the side. */
 import * as React from "react"
 import { Activity, ArrowDown, ArrowRight, BellRing, Columns2, FolderTree, Layers, NetworkIcon, Search, SquareArrowOutUpRight, X } from "lucide-react"
 import { useNavigate } from "react-router"
@@ -20,7 +19,8 @@ import { useGraphSnapshot } from "@/components/threads-graph/use-graph-snapshot"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Spinner } from "@/components/ui/spinner"
+import { GroupRowsSkeleton } from "@/components/ui/skeletons"
+
 import { useIsMobile } from "@/hooks/use-device"
 import type { Actions } from "@/lib/actions"
 import { InteractiveFlowchart } from "@/lib/openui/interactive-flowchart"
@@ -180,8 +180,8 @@ export function ThreadsGraphPage({ actions, loading }: { actions: Actions; loadi
       {(loading && state.sessions.length === 0) || empty ? (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 pt-[var(--app-header-h)]">
           {loading && state.sessions.length === 0 ? (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-              <Spinner /> Loading threads…
+            <div className="w-full max-w-md" role="status" aria-busy="true">
+              <GroupRowsSkeleton rows={5} />
             </div>
           ) : (
             <Empty size="lg" icon={NetworkIcon}>

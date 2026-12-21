@@ -42,7 +42,6 @@ import { serverById } from "@/lib/settings"
 import { PageFrame } from "@/components/page-primitives"
 import { threadPath } from "@/lib/router"
 import { useSessionMeta } from "@/lib/store"
-import { endVoiceCall } from "@/lib/voice-call"
 import { emptyDefaults, loadThreadDefaults, resolveThreadStart } from "@/lib/thread-defaults"
 import type { SettingsSectionId } from "@/components/settings/sections"
 
@@ -153,29 +152,12 @@ function LandingComposer({ actions }: { actions: Actions }) {
 
   const meta = useSessionMeta(sessionId)
 
-  /* Voice mode is the composer's own (its bar rides beside the pill). A first
-     message *spoken* reaches `actions.send` without the box's `beforeSend`, so
-     nothing has navigated: the draft simply stops being one. That is a send
-     like any other — mark it, so the cleanup below does not delete the thread
-     it created, and open it, which is where the conversation is drawn. */
   const created = !!meta && !meta.draft
   React.useEffect(() => {
     if (!sessionId || !created || sent.current) return
     sent.current = true
     void navigate(threadPath(sessionId))
   }, [created, sessionId, navigate])
-
-  /* The call goes with this console's draft — except on the way out of a send,
-     where the thread view mounting in that same commit takes it over.
-     `useVoiceCallLifetime` cannot be the one tying them: it counts mounted
-     views of the thread, and the count would reach zero in the frame between
-     this page unmounting and that one mounting, ending a call mid-send. */
-  React.useEffect(() => {
-    const id = sessionId
-    return () => {
-      if (!sent.current) endVoiceCall(id)
-    }
-  }, [sessionId])
 
   /* The thread dock is what makes the panels (Source Control, a shell, the
      preview) reachable before a first message: the + over the transcript is the
@@ -204,7 +186,7 @@ function LandingComposer({ actions }: { actions: Actions }) {
   return (
     <LandingConsoleContext.Provider value={landing}>
       <ThreadServerProvider sessionId={sessionId}>
-        <ThreadDock key={sessionId} sessionId={sessionId} actions={actions} />
+        <ThreadDock key={sessionId} sessionId={sessionId} actions={actions} details={false} />
       </ThreadServerProvider>
     </LandingConsoleContext.Provider>
   )

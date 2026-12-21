@@ -337,7 +337,7 @@ export function ScmDock({ panes, onControls }: { panes: Record<ScmPaneId, React.
             door reaches them through context. */}
         <CloseContext.Provider value={closeTab}>
           <DockviewReact
-            className="dock-nested card-dock h-full min-h-0 flex-1"
+            className="dock-nested pane-dock card-dock h-full min-h-0 flex-1"
             components={components}
             defaultRenderer="always"
             defaultTabComponent={ScmTab}

@@ -40,7 +40,7 @@ export interface HarnessTool {
 }
 
 /** The library's five reusable-row resources, addressed by one set of tools. */
-export const LIBRARY_RESOURCES = ["mcp-servers", "skills", "commands", "personas", "model-prompts"] as const;
+export const LIBRARY_RESOURCES = ["mcp-servers", "skills", "commands", "personas"] as const;
 
 const id = { id: z.string().min(1).describe("The row's id.") };
 const projectId = { projectId: z.string().min(1).describe("The project's id.") };
@@ -214,9 +214,18 @@ export const HARNESS_TOOLS: HarnessTool[] = [
     query: { spaceId: z.string().optional() },
   },
   {
+    name: "project_templates_list",
+    title: "List app templates",
+    description:
+      "The scaffolding templates a new project can start from (rust-server, node-server, go-server, desktop-client, mobile-client): id, name, target (server|client), kind, stack, description, the run and check commands.",
+    method: "GET",
+    path: "/api/project-templates",
+  },
+  {
     name: "projects_create",
     title: "Create a project",
-    description: "Add a project. Fields: name, cwd (an absolute path), spaceIds? (one or more space ids), description?, logoUrl?.",
+    description:
+      "Add a project. Fields: name, cwd (an absolute path), spaceIds? (one or more space ids), description?, logoUrl?, template? (an id from project_templates_list — it writes a runnable app into the new directory, which must be empty when one is named).",
     method: "POST",
     path: "/api/projects",
     data: true,

@@ -704,14 +704,6 @@ export function applySessionUpdate(
       }
       return index >= 0 ? items.map((i, n) => (n === index ? item : i)) : [...items, item]
     }
-    /* A finished voice line, appended where it was said. Keyed by the caller's
-       id, so this device's own dispatch and the fan-out of the same line are
-       one row; a line is whole when it arrives, so there is nothing to patch. */
-    case "_daedalus/voice": {
-      const id = `voice:${update.voiceId}`
-      if (items.some((i) => i.kind === "voice" && i.id === id)) return items
-      return [...items, { kind: "voice", id, role: update.role, text: update.text, at: now }]
-    }
     /* The AIR failure record rides a `session_info_update` (the rest of which
        — title, timestamps — is the server's to say, not the transcript's). The
        failure of a running turn also comes back on the prompt's response,

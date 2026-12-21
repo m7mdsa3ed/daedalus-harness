@@ -340,7 +340,7 @@ export function FindingsDetail({ item }: { item: ToolItem }) {
   const findings = extractFindings(item)
   if (!findings) return null
   if (findings.length === 0) {
-    return <p className="text-xs text-muted-foreground">No findings.</p>
+    return <p className="px-(--step-pad) text-xs text-muted-foreground">No findings.</p>
   }
   return (
     <ul className={cn(PANE, "max-h-80 divide-y overflow-auto")}>
@@ -474,7 +474,7 @@ export function ToolSearchDetail({ item }: { item: ToolItem }) {
   if (!search) return null
   if (search.tools.length === 0) {
     if (item.status !== "completed") return null
-    return <p className="text-xs text-muted-foreground">No tool matched.</p>
+    return <p className="px-(--step-pad) text-xs text-muted-foreground">No tool matched.</p>
   }
   return <LoadedToolList tools={search.tools} />
 }

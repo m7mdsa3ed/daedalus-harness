@@ -49,22 +49,23 @@ type LeafData = {
   views: string[]
   activeView?: string
   id: string
-  tabGroups?: { id: string; panelIds: string[]; label?: string; collapsed?: boolean }[]
 }
 
-/** A leaf's own copy with only the panels in `kept`, its active view and its
-    tab groups following — or null when nothing in it survived. */
+/** Tab groups were a dockview feature the harness no longer uses: a layout
+    saved by an older build still names them, so a leaf rebuilt here drops the
+    key rather than carrying it back into dockview. */
+function withoutTabGroups<T extends LeafData>(leaf: T): LeafData {
+  const { tabGroups: _legacy, ...rest } = leaf as T & { tabGroups?: unknown }
+  return rest
+}
+
+/** A leaf's own copy with only the panels in `kept` and its active view —
+    or null when nothing in it survived. */
 function pruneLeaf(data: LeafData | undefined, kept: Record<string, unknown>): LeafData | null {
   const views = Array.isArray(data?.views) ? data.views.filter((view) => view in kept) : []
   if (!data || views.length === 0) return null
   const activeView = data.activeView && views.includes(data.activeView) ? data.activeView : views[0]
-  const tabGroups = (Array.isArray(data.tabGroups) ? data.tabGroups : [])
-    .map((group) => ({
-      ...group,
-      panelIds: (Array.isArray(group.panelIds) ? group.panelIds : []).filter((id) => views.includes(id)),
-    }))
-    .filter((group) => group.panelIds.length > 0)
-  return { ...data, views, activeView, ...(tabGroups.length > 0 ? { tabGroups } : { tabGroups: undefined }) }
+  return { ...withoutTabGroups(data), views, activeView }
 }
 
 /** Rewrite every leaf (`{ views }`) anywhere in a serialized window — the
@@ -120,13 +121,7 @@ function unpackGroupPanels(layout: SerializedDockview): SerializedDockview {
     const views = leaf.views.flatMap((view) => unpacked.get(view) ?? [view])
     const activeView =
       leaf.activeView && unpacked.has(leaf.activeView) ? unpacked.get(leaf.activeView)?.[0] : leaf.activeView
-    const tabGroups = [
-      ...(leaf.tabGroups ?? []),
-      ...hits
-        .filter((hit) => (unpacked.get(hit)?.length ?? 0) > 0)
-        .map((hit) => ({ id: `tg-${hit}`, label: "Group", collapsed: false, panelIds: unpacked.get(hit) ?? [] })),
-    ]
-    return { ...leaf, views, activeView, tabGroups }
+    return { ...withoutTabGroups(leaf), views, activeView }
   }
   return {
     ...layout,

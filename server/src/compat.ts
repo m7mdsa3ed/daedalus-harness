@@ -272,6 +272,11 @@ export const FEATURES = [
       the deployment's `sessionJournalRetentionDays`, and no page offers to
       change it. */
   "journalRetention",
+  /** App scaffolding templates (`project-templates.ts`):
+      `GET /api/project-templates` and `POST /api/projects` taking a `template`
+      id to write into the new project's directory. Without this name the
+      new-project form draws no template picker and creates a plain directory. */
+  "projectTemplates",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

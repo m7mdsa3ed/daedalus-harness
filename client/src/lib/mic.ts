@@ -1,13 +1,13 @@
 /* ── One microphone, one owner ──
-   The composer's voice note, its voice call and the voice assistant can each
-   want the mic. Whoever starts first holds it while it listens, and a second
+   The composer's voice note and the voice assistant can each want the mic.
+   Whoever starts first holds it while it listens, and a second
    asker is refused with the holder's name instead of two captures fighting
    over one device (docs/plans/voice-assistant.md, decision 3). Device-local
    and in memory: a reload releases everything with the page. Nobody ends
    another owner's capture. */
 import * as React from "react"
 
-export type MicOwner = "voice note" | "voice call" | "assistant"
+export type MicOwner = "voice note" | "assistant"
 
 let holder: MicOwner | null = null
 const listeners = new Set<() => void>()

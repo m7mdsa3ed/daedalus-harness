@@ -133,6 +133,11 @@ export interface FileRecord {
   childCount?: number
 }
 
+/** The drag payload a library row carries for an attachment drop target,
+    beside the explorer's own id list: the records the composer needs to draw
+    chips and ask the server to attach them. */
+export const LIBRARY_DRAG_TYPE = "application/x-daedalus-library-files"
+
 export type PathStep = { id: string; name: string }
 
 export interface FolderListing {

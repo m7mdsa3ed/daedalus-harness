@@ -103,7 +103,14 @@ export function ProjectPage({ actions }: { actions: Actions }) {
   /* A project id that is not in the store is a deleted project or a stale
      bookmark. There is nothing to show and nothing to fetch — the list is the
      honest destination. */
-  if (!project) return loading ? null : <Navigate to={settingsPath("projects")} replace />
+  if (!project)
+    return loading ? (
+      <PageFrame width="wide">
+        <GroupRowsSkeleton rows={5} label />
+      </PageFrame>
+    ) : (
+      <Navigate to={settingsPath("projects")} replace />
+    )
   return (
     <ProjectServerProvider serverId={project.serverId} projectId={project.id}>
       <ProjectOverview key={project.id} project={project} actions={actions} />

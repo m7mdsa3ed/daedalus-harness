@@ -55,6 +55,7 @@ import {
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { TAB_CONTROL, TabControl } from "@/components/workspace/tab-control"
 import { Panel, PanelContent, PanelItem, PanelSeparator, PanelSub, PanelSubContent, PanelSubTrigger, PanelTrigger } from "@/components/ui/panel"
 import { MENU_WIDTH } from "@/components/menu-row"
 import {
@@ -65,7 +66,7 @@ import {
 import { AgentIcon } from "@/components/entity-icon"
 import { PanelIcon } from "@/components/workspace/panel-kinds"
 import { PanelStatusDot } from "@/components/workspace/panel-status-dot"
-import { useDock, useDockOpeners, type TabGroupRow } from "@/components/workspace/dock-context"
+import { useDock, useDockOpeners } from "@/components/workspace/dock-context"
 import { useIsMobile } from "@/hooks/use-device"
 import { openTabOverview, originOf } from "@/lib/workspace/tab-overview"
 import { writeClipboard } from "@/lib/clipboard"
@@ -84,12 +85,11 @@ import { usePanelStatus } from "@/lib/workspace/panel-status"
 import { useTabHistory } from "@/lib/workspace/tab-history"
 import { useRunHelper } from "@/lib/workspace/use-run-helper"
 import { PANEL_SPECS, isPanelKind, parsePanel } from "@/lib/workspace/panels"
-import { TAB_GROUP_NAME_MAX } from "@/lib/workspace/tab-groups"
 import { useBrowserAvailable } from "@/lib/queries/browser"
 import { cn } from "@/lib/utils"
 
-/** What a tab can open beside itself in its tab group — everything the +
-    offers but a thread, which the composer's own doors open. */
+/** What a tab can open beside itself — everything the + offers but a thread,
+    which the composer's own doors open. */
 const GROUPABLE = ["terminal", "web", "tasks", "browser"] as const
 
 type PanelApi = IDockviewPanelHeaderProps["api"]
@@ -154,8 +154,6 @@ interface TabNeighbours {
   hasRightward: boolean
   hasOtherGroups: boolean
   maximized: boolean
-  /** The tab groups of this strip, and the one holding this tab. */
-  tabGroups: { groups: TabGroupRow[]; current?: string }
   inBottom: boolean
 }
 
@@ -167,7 +165,6 @@ function useTabNeighbours(api: PanelApi, containerApi: ContainerApi): TabNeighbo
     hasRightward: false,
     hasOtherGroups: false,
     maximized: false,
-    tabGroups: { groups: [] },
     inBottom: false,
   })
   React.useEffect(() => {
@@ -193,18 +190,14 @@ function useTabNeighbours(api: PanelApi, containerApi: ContainerApi): TabNeighbo
         hasRightward: index >= 0 && index < siblings.length - 1,
         hasOtherGroups: containerApi.groups.length > 1,
         maximized: !!panel?.api.isMaximized(),
-        /* Tab-group changes are folded into dockview's layout change, which is
-           what keeps a menu opened after a rename from naming the old label. */
-          tabGroups: dock.tabGroupsBeside(api.id),
-          inBottom: dock.isInBottom(api.id),
+        inBottom: dock.isInBottom(api.id),
         }
         return previous.copy === next.copy &&
           previous.hasOthers === next.hasOthers &&
           previous.hasRightward === next.hasRightward &&
           previous.hasOtherGroups === next.hasOtherGroups &&
           previous.maximized === next.maximized &&
-          previous.inBottom === next.inBottom &&
-          JSON.stringify(previous.tabGroups) === JSON.stringify(next.tabGroups)
+          previous.inBottom === next.inBottom
           ? previous
           : next
       })
@@ -354,13 +347,11 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
      in the hover card. */
   const headingFor = usePageHeadingFor()
   const isMobile = useIsMobile()
-  const groupLabel = neighbours.tabGroups.groups.find((group) => group.id === neighbours.tabGroups.current)?.label
-  const projectSaid = !isMobile && !!project && groupLabel === project.name.slice(0, TAB_GROUP_NAME_MAX)
   const modelLeaf = meta?.model ? meta.model.slice(meta.model.lastIndexOf("/") + 1) || meta.model : undefined
   const subtitle = !options.showTabDetails
     ? ""
     : descriptor?.kind === "chat"
-      ? [meta?.draft ? "Draft" : undefined, projectSaid ? undefined : project?.name, modelLeaf].filter(Boolean).join(" · ")
+      ? [meta?.draft ? "Draft" : undefined, project?.name, modelLeaf].filter(Boolean).join(" · ")
       : descriptor?.kind === "page"
         ? (headingFor(descriptor.path)?.crumb ?? (pageKey(descriptor.path) === "home" ? "Quick actions" : ""))
         : descriptor?.kind === "terminal"
@@ -584,54 +575,6 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
   )
 }
 
-/* `--dock-control-h` square and fully round, so the two of them read as
-   controls *inside* the slab rather than as two more small slabs: a 20px box
-   in a 28px chip is a button, and two rounded squares at the end of a rounded
-   rectangle is a tab made of three rounded rectangles. */
-const TAB_CONTROL =
-  "size-[var(--dock-control-h)] shrink-0 text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
-
-/**
- * A tab's close / unpin control.
- *
- * `tabIndex={-1}` is the load-bearing prop: a focusable descendant of
- * `role="tab"` breaks both the roving tabindex and dockview's arrow keys (see
- * the header comment). `useTabKeys` is what gives them back a keyboard.
- *
- * The press is stopped and not merely the click, because the press is what
- * starts dockview's drag — without it, aiming at the close and moving two
- * pixels tears the tab out of its group instead of closing it.
- */
-function TabControl({
-  label,
-  icon: Icon,
-  onClick,
-  ...props
-}: {
-  label: string
-  icon: React.ComponentType<{ className?: string }>
-  onClick: () => void
-} & Omit<React.ComponentProps<typeof Button>, "onClick">) {
-  return (
-    <Button
-      size="icon-xs"
-      variant="ghost"
-      tabIndex={-1}
-      aria-label={label}
-      title={label}
-      className={TAB_CONTROL}
-      onPointerDown={(event) => event.stopPropagation()}
-      onClick={(event) => {
-        event.stopPropagation()
-        onClick()
-      }}
-      {...props}
-    >
-      <Icon className="size-3.5" />
-    </Button>
-  )
-}
-
 /**
  * The tab's actions, as data. Built once and rendered into both the ⋮ and the
  * right-click menu, so the two cannot drift.
@@ -646,7 +589,6 @@ function useTabMenuItems({
   hasRightward,
   hasOtherGroups,
   maximized,
-  tabGroups,
   inBottom,
   history,
 }: TabNeighbours & {
@@ -817,42 +759,10 @@ function useTabMenuItems({
     },
     { type: "separator" },
     { label: pinned ? "Unpin" : "Pin", onClick: () => dock.togglePin(api.id) },
-    /* ── Tab groups ──
-       Dockview's own: a coloured chip over a run of tabs in this strip, which
-       the chip renames, recolours and collapses. A tab joins one by its menu or
-       by being dragged into the run. The menu lists this strip's groups only —
-       a tab group never spans two strips. */
-    {
-      type: "sub",
-      label: "Tab group",
-      items: [
-        { label: "New tab group", onClick: () => dock.addToTabGroup(api.id, null) },
-        { label: "Group tabs by project", onClick: () => dock.groupByProject(api.group.id) },
-        ...(tabGroups.groups.length > 0
-          ? ([
-              { type: "separator" },
-              ...tabGroups.groups.map(
-                (group): MenuItemSpec => ({
-                  label: group.label,
-                  hint: group.hint || undefined,
-                  disabled: group.id === tabGroups.current,
-                  onClick: () => dock.addToTabGroup(api.id, group.id),
-                })
-              ),
-            ] satisfies MenuItemSpec[])
-          : []),
-        ...(tabGroups.current
-          ? ([
-              { type: "separator" },
-              { label: "Remove from tab group", onClick: () => dock.removeFromTabGroup(api.id) },
-            ] satisfies MenuItemSpec[])
-          : []),
-      ],
-    },
     /* ── Open something *with* this tab ──
-       Two ways, and the difference is whether you see both. "Terminal" joins
-       this tab's tab group, right after it — one strip, one visible at a time.
-       "Terminal below" / "… to the right" is a split beside this tab's strip,
+       Two ways, and the difference is whether you see both. A plain row opens
+       right after this tab in the same strip — one visible at a time.
+       "… below" / "… to the right" is a split beside this tab's strip,
        which is the only way to watch a shell and a transcript together; each
        kind keeps the side it already opens toward. The project is this tab's,
        not the one in front, and the destination travels with the call — the

@@ -36,7 +36,6 @@ export type {
   AutonomyItem,
   AsyncTaskItem,
   ShellItem,
-  VoiceItem,
   ThreadItem,
   PendingPermission,
   PendingElicitation,

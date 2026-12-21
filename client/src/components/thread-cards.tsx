@@ -60,7 +60,7 @@ import { dominantTextDir } from "@/lib/text-direction"
 import { cn } from "@/lib/utils"
 import type { ConfigNoticeChange } from "@daedalus/protocol"
 import { autonomyLine } from "@/lib/autonomy-text"
-import type { AutonomyItem, CompactionItem, PlanItem, ShellItem, ThreadItem, VoiceItem } from "@/lib/store"
+import type { AutonomyItem, CompactionItem, PlanItem, ShellItem, ThreadItem } from "@/lib/store"
 
 /* Explanatory agents emit their insight box as two backticked rule lines around
    the body — as markdown that's a pair of code chips with a wall of dashes.
@@ -865,40 +865,6 @@ export const AutonomyStep = React.memo(function AutonomyStep({
   )
 })
 AutonomyStep.displayName = "AutonomyStep"
-
-/**
- * A line of the voice conversation, where it was said. Not a step: nothing was
- * invoked and nothing expands. It is drawn as the chat draws the same two
- * speakers — the person's line a tinted bubble to the end, the voice model's a
- * bubble to the start — so a call reads as the conversation it is. The one
- * difference is the voice model's ground (`muted`): it is not the agent, whose
- * own answer is the plain, unboxed row beside it.
- */
-export const VoiceStep = React.memo(function VoiceStep({
-  item,
-  showTimestamp,
-}: {
-  item: VoiceItem
-  showTimestamp?: boolean
-}) {
-  const user = item.role === "user"
-  return (
-    <Message align={user ? "end" : undefined} className={cn("flex-col gap-1 py-(--transcript-air)", user ? "items-end" : "items-start")}>
-      <MessageContent>
-        <Bubble variant={user ? "tinted" : "muted"} align={user ? "end" : undefined}>
-          <BubbleContent
-            dir={dominantTextDir(item.text)}
-            title={user ? "Said by voice" : "Voice"}
-          >
-            <p className="text-pretty whitespace-pre-wrap">{item.text}</p>
-          </BubbleContent>
-        </Bubble>
-      </MessageContent>
-      {showTimestamp && item.at !== undefined && <Timestamp at={item.at} className={user ? "pr-1" : undefined} />}
-    </Message>
-  )
-})
-VoiceStep.displayName = "VoiceStep"
 
 /**
  * A `!` command the reader ran against the thread's project, in the transcript

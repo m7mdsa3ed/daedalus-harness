@@ -492,9 +492,12 @@ async function adoptLaunched(host: BrowserHost, browser: Browser, executablePath
 
   browser.on("targetcreated", (target: Target) => {
     if (target.type() !== "page") return;
-    void target.page().then((page) => {
-      if (page) void adoptPage(host, page);
-    });
+    const opener = target.opener();
+    void target.page().then(async (page) => {
+      if (!page) return;
+      const tab = await adoptPage(host, page);
+      if (tab && opener) await frontOpened(host, opener, tab);
+    }).catch((error: unknown) => console.warn(`[browser ${host.projectId}] a new tab:`, error));
   });
   browser.on("disconnected", () => {
     if (host.browser !== browser) return;
@@ -1341,6 +1344,27 @@ async function selectTab(host: BrowserHost, viewer: Viewer, tabId: BrowserTabId)
   if (viewer.sessionId) host.sessionTabs.set(viewer.sessionId, tabId);
   setFront(host, viewer, tabId);
   await tab.page.bringToFront();
+}
+
+/** A tab the page opened (a `target=_blank` link, `window.open`) comes to the
+    front of every viewer looking at its opener, as a browser's own does and as
+    the desktop host's `setWindowOpenHandler` does. A tab with no opener (the
+    strip's +, an agent's `Target.createTarget`) is selected by whoever asked.
+    A middle-click or Ctrl+click on a link is a background tab, and Chrome opens
+    it with no `openerId` at all, so it never reaches here and stays behind. */
+async function frontOpened(host: BrowserHost, opener: Target, tab: BrowserTabState): Promise<void> {
+  const openerPage = await opener.page();
+  const from = openerPage ? [...host.tabs.values()].find((candidate) => candidate.page === openerPage) : undefined;
+  if (!from || tab.closed) return;
+  if (host.front === from.id) host.front = tab.id;
+  let moved = false;
+  for (const viewer of host.viewers) {
+    if (viewer.front !== from.id) continue;
+    if (viewer.sessionId) host.sessionTabs.set(viewer.sessionId, tab.id);
+    setFront(host, viewer, tab.id);
+    moved = true;
+  }
+  if (moved) await tab.page.bringToFront();
 }
 
 type InputCommand = Extract<ParsedCommand, { type: "mouse" | "wheel" | "key" | "text" }>;

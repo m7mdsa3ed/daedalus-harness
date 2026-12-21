@@ -114,7 +114,7 @@ function walkFinishedTurns(
          strip would sit under the command instead of under the answer) and not
          when it is hidden (the anchor would be a row nothing draws, and the
          footer would vanish with it). */
-      if (item.kind === "shell" || item.kind === "voice") continue
+      if (item.kind === "shell") continue
       if (hidden(item)) continue
       return item
     }

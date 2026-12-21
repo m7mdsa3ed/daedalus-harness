@@ -55,6 +55,13 @@ test("forceLink wins over everything", () => {
   assert.match(out.reason, /you asked for paths/);
 });
 
+test("past 5MB a file is always a path, even where it could be inlined", () => {
+  const out = resolveDelivery("image/png", 5 * 1024 * 1024 + 1, base);
+  assert.equal(out.delivery, "link");
+  assert.match(out.reason, /larger than 5MB/);
+  assert.equal(resolveDelivery("image/png", 5 * 1024 * 1024, base).delivery, "image");
+});
+
 test("the budget degrades to a path rather than refusing", () => {
   const out = resolveDelivery("image/png", 5000, { ...base, inlineBudgetLeft: 100 });
   assert.equal(out.delivery, "link");

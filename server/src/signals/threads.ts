@@ -21,7 +21,7 @@
  *   and failed ("server restarted") otherwise.
  */
 import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
-import type { AutonomyPolicy } from "../autonomy.js";
+import { signalPolicy, type AutonomyPolicy } from "../autonomy.js";
 import { db, signalInstances, signalThreads, signals as signalsTable } from "../db/index.js";
 import { readLinks, SIGNAL_LINKS } from "../db/links.js";
 import { getProfile } from "../profiles.js";
@@ -52,6 +52,20 @@ export function dryRunPolicy(policy: AutonomyPolicy): AutonomyPolicy {
     elicitations: "decline",
     askTimeoutSeconds: 0,
   };
+}
+
+/**
+ * A `session` turn's policy: the signal's answer, but no deadline of its own.
+ *
+ * `SessionManager.setAutonomy` arms the run deadline from `maxRunSeconds`, and
+ * a thread's deadline is armed once and never re-armed. A signal's deadline
+ * set on somebody else's thread would keep running after the turn and cancel
+ * whatever they started later — the policy is put back when the turn settles,
+ * the timer would not be. So a turn that borrows a thread takes the answers
+ * and leaves the clock alone.
+ */
+function sessionTurnPolicy(policy: AutonomyPolicy): AutonomyPolicy {
+  return { ...policy, maxRunSeconds: 0 };
 }
 
 function schemaInstruction(schema: Record<string, unknown>): string {
@@ -112,58 +126,82 @@ export class SignalThreads implements ThreadCapability {
     if (!row.dryRunCompleted && !dryRun && row.autonomy.permissions.default === "allow") {
       return { skipped: "this signal grants blanket `allow` and has not completed a dry run yet: run it as a dry run first" };
     }
-    const policy = dryRun ? dryRunPolicy(row.autonomy) : row.autonomy;
+    /* No reader: nothing here waits on a person. A signal is started by a
+       schedule, a webhook or an event, so a parked permission parks the run —
+       and the ask timer's fallback is `deny`, which is a turn that ran nothing
+       and reported nothing. `signalPolicy` resolves the row's policy for that
+       (`autonomy.ts`): an `ask` stance becomes `allow` and a per-kind `deny`
+       the author set stays a deny, so an old row still holding
+       `ASK_EVERYTHING` runs unattended without a migration. */
+    const policy: AutonomyPolicy = dryRun ? dryRunPolicy(row.autonomy) : signalPolicy(row.autonomy);
 
-    const session = await this.threadFor(input, row, policy);
+    const adopted: { restore?: AutonomyPolicy | null } = {};
+    const session = await this.threadFor(input, row, policy, adopted);
     if ("skipped" in session) return session;
-    /* Tags: `signal` and the run subject's source (github, bugsnag, …) on
-       every thread a signal touches, plus the step's own. A `run`/`session`
-       thread is continued, so the tags are applied now and remembered on
-       the `signal_threads` row below; a `new` thread gets them at birth in
-       `threadFor`. */
-    const [instance] = await db
-      .select({ subjectType: signalInstances.subjectType })
-      .from(signalInstances)
-      .where(eq(signalInstances.id, input.instanceId))
-      .limit(1);
-    const tags = [
-      ...new Set([SIGNAL_TAG, sourceTagForSubject(instance?.subjectType ?? ""), ...(input.tags ?? [])].filter((t): t is string => !!t)),
-    ];
-    if (input.thread !== "new") {
-      for (const tag of tags) await this.manager.addTag(session.id, tag).catch(() => {});
-    }
-    await session.bridge!.ready;
-
-    const parts = [input.prompt.trim()];
-    if (input.schema) parts.push(schemaInstruction(input.schema));
-    const events = eventsInstruction(input.events ?? []);
-    if (events) parts.push(events);
-    const text = firePrompt(parts.join("\n\n"), renderContext(input.context));
-
-    const acc = { text: "", tokens: 0 };
-    const unlisten = this.watch(session, acc);
-    let turnId: string;
+    /* A `session` turn runs in somebody's thread: their own policy — or none,
+       for a thread with a human in front of it — goes back when the turn
+       settles, so a standing grant cannot outlive the turn that needed it.
+       `Session.autonomy` is in memory only and dies with its process, which is
+       why no other path had to do this. A thread the signal made keeps the
+       policy: it is left retired with it, and retirement does not clear it.
+       Any failure before `follow` owns the restore puts it back here. */
+    const putBack = () => {
+      if (adopted.restore !== undefined) this.manager.setAutonomy(session.id, adopted.restore);
+    };
+    let owned = false;
     try {
-      const reply = await this.manager.prompt(session.id, text);
-      if (!("turnId" in reply)) {
-        unlisten();
-        return { skipped: "the thread was busy and queued the message" };
+      /* Tags: `signal` and the run subject's source (github, bugsnag, …) on
+         every thread a signal touches, plus the step's own. A `run`/`session`
+         thread is continued, so the tags are applied now and remembered on
+         the `signal_threads` row below; a `new` thread gets them at birth in
+         `threadFor`. */
+      const [instance] = await db
+        .select({ subjectType: signalInstances.subjectType })
+        .from(signalInstances)
+        .where(eq(signalInstances.id, input.instanceId))
+        .limit(1);
+      const tags = [
+        ...new Set([SIGNAL_TAG, sourceTagForSubject(instance?.subjectType ?? ""), ...(input.tags ?? [])].filter((t): t is string => !!t)),
+      ];
+      if (input.thread !== "new") {
+        for (const tag of tags) await this.manager.addTag(session.id, tag).catch(() => {});
       }
-      turnId = reply.turnId;
-    } catch (error) {
-      unlisten();
-      throw error;
+      await session.bridge!.ready;
+
+      const parts = [input.prompt.trim()];
+      if (input.schema) parts.push(schemaInstruction(input.schema));
+      const events = eventsInstruction(input.events ?? []);
+      if (events) parts.push(events);
+      const text = firePrompt(parts.join("\n\n"), renderContext(input.context));
+
+      const acc = { text: "", tokens: 0 };
+      const unlisten = this.watch(session, acc);
+      let turnId: string;
+      try {
+        const reply = await this.manager.prompt(session.id, text);
+        if (!("turnId" in reply)) {
+          unlisten();
+          return { skipped: "the thread was busy and queued the message" };
+        }
+        turnId = reply.turnId;
+      } catch (error) {
+        unlisten();
+        throw error;
+      }
+      this.live.set(turnId, { instanceId: input.instanceId, nodeId: input.nodeId, sessionId: session.id });
+      await db
+        .insert(signalThreads)
+        .values({ instanceId: input.instanceId, nodeId: input.nodeId, sessionId: session.id, turnId, mode: input.thread, tagIds: tags, startedAt: Date.now() })
+        .onConflictDoUpdate({
+          target: [signalThreads.instanceId, signalThreads.nodeId, signalThreads.sessionId],
+          set: { turnId, tagIds: tags, startedAt: Date.now(), settledAt: null },
+        });
+      owned = true;
+      void this.follow(turnId, session, input, acc, unlisten, dryRun, signalId, putBack);
+      return { turnId, sessionId: session.id };
+    } finally {
+      if (!owned) putBack();
     }
-    this.live.set(turnId, { instanceId: input.instanceId, nodeId: input.nodeId, sessionId: session.id });
-    await db
-      .insert(signalThreads)
-      .values({ instanceId: input.instanceId, nodeId: input.nodeId, sessionId: session.id, turnId, mode: input.thread, tagIds: tags, startedAt: Date.now() })
-      .onConflictDoUpdate({
-        target: [signalThreads.instanceId, signalThreads.nodeId, signalThreads.sessionId],
-        set: { turnId, tagIds: tags, startedAt: Date.now(), settledAt: null },
-      });
-    void this.follow(turnId, session, input, acc, unlisten, dryRun, signalId);
-    return { turnId, sessionId: session.id };
   }
 
   /**
@@ -196,18 +234,29 @@ export class SignalThreads implements ThreadCapability {
    * conversations. `new`: made. `session`: an existing thread, as it is —
    * never a dry run's, never one in the middle of somebody's turn.
    */
-  private async threadFor(input: StartAgentTurnInput, row: typeof signalsTable.$inferSelect, policy: AutonomyPolicy): Promise<Session | { skipped: string }> {
+  private async threadFor(
+    input: StartAgentTurnInput,
+    row: typeof signalsTable.$inferSelect,
+    policy: AutonomyPolicy,
+    adopted: { restore?: AutonomyPolicy | null },
+  ): Promise<Session | { skipped: string }> {
     if (input.thread === "session") {
       if (input.dryRun) return { skipped: "a dry run does not write into an existing thread" };
       const session = input.sessionId ? this.manager.get(input.sessionId) : undefined;
       if (!session || session.deletedAt !== null) return { skipped: "the thread no longer exists" };
       if (session.bridge && !session.exited) {
         if (session.bridge.promptActive) return { skipped: "the thread has a turn running" };
+        adopted.restore = session.autonomy ?? null;
+        this.manager.setAutonomy(session.id, sessionTurnPolicy(policy));
         return session;
       }
       const ownerProfile = await getProfile(session.profileId);
       const ownerProject = await getProject(session.projectId);
       if (!ownerProfile || !ownerProject) return { skipped: "the thread's profile or project no longer exists" };
+      /* Set before the revive: the spawn reads it to decide the thread is
+         unattended, and the turn is about to park on whatever answers. */
+      adopted.restore = session.autonomy ?? null;
+      this.manager.setAutonomy(session.id, sessionTurnPolicy(policy));
       return await this.manager.respawn(session.id, ownerProfile, session.agentId, ownerProject, session.model, session.effort, { revive: true });
     }
 
@@ -282,6 +331,7 @@ export class SignalThreads implements ThreadCapability {
     unlisten: () => void,
     dryRun: boolean,
     signalId: string,
+    putBack: () => void = () => {},
   ): Promise<void> {
     let done: AgentTurnCompleted;
     try {
@@ -291,6 +341,7 @@ export class SignalThreads implements ThreadCapability {
     } finally {
       unlisten();
     }
+    putBack();
     // A thread of the signal's own goes down with its turn; someone's thread is left as it was.
     if (input.thread !== "session") {
       const current = this.manager.get(session.id);
@@ -394,8 +445,22 @@ export class SignalThreads implements ThreadCapability {
         const acc = { text: "", tokens: 0 };
         const unlisten = this.watch(session, acc);
         this.live.set(turnId, { instanceId: row.instanceId, nodeId: row.nodeId, sessionId: row.sessionId });
+        /* A thread adopted after a restart has no policy — `Session.autonomy`
+           is in memory only — so its hang of a permission would park with
+           nothing to answer it. The signal's is put back before following, on
+           the same terms `startTurn` uses: the signal's own policy, or the
+           write-denying one when this turn was a dry run. */
+        const [signalRow] = await db.select().from(signalsTable).where(eq(signalsTable.id, inst!.signalId)).limit(1);
+        const restore = row.mode === "session" ? (session.autonomy ?? null) : undefined;
+        if (signalRow) {
+          const resolved = inst!.context.dryRun === true ? dryRunPolicy(signalRow.autonomy) : signalPolicy(signalRow.autonomy);
+          this.manager.setAutonomy(session.id, row.mode === "session" ? sessionTurnPolicy(resolved) : resolved);
+        }
+        const putBack = () => {
+          if (restore !== undefined) this.manager.setAutonomy(session.id, restore);
+        };
         const input = { instanceId: row.instanceId, nodeId: row.nodeId, thread: row.mode, prompt: "", schema } satisfies StartAgentTurnInput;
-        void this.follow(turnId, session, input, acc, unlisten, inst!.context.dryRun === true, inst!.signalId);
+        void this.follow(turnId, session, input, acc, unlisten, inst!.context.dryRun === true, inst!.signalId, putBack);
         continue;
       }
       await close();

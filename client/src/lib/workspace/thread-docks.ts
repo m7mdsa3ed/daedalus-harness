@@ -18,7 +18,6 @@ import { createLocalStore } from "@/lib/local-store"
 export type ThreadPanelKind =
   | "transcript"
   | "changes"
-  | "agents"
   | "details"
   | "trace"
   | "terminal"
@@ -74,8 +73,9 @@ export function threadDock(sessionId: string | null | undefined): ThreadDockHand
 }
 
 /* ── Layouts ──
-   Per thread. A thread nobody has arranged is its transcript alone — every
-   other panel is asked for from a tab's menu. Device-local: how a thread is
+   Per thread. A thread nobody has arranged opens beside its Details panel on a
+   wide screen (`ThreadDock`'s `details`) — every other panel is asked for from
+   the + over the transcript. Device-local: how a thread is
    laid out is the reader's, not the conversation's. */
 interface ThreadLayouts {
   by: Record<string, SerializedDockview>
@@ -96,16 +96,45 @@ const layouts = createLocalStore<ThreadLayouts>(
   { by: {} }
 )
 
-export function threadLayout(sessionId: string): SerializedDockview | undefined {
-  return layouts.get().by[sessionId]
+/* The Agents panel is a section of Details now. A layout that holds one has
+   it renamed to Details; one that holds both loses the Agents tab. A group left
+   with no tab at all makes `fromJSON` throw, which the dock answers by starting
+   over — the same as any layout it cannot read. */
+function withoutAgentsPanel(layout: SerializedDockview): SerializedDockview {
+  const agents = Object.values(layout.panels).filter((panel) => panel.contentComponent === "agents")
+  if (agents.length === 0) return layout
+  const hasDetails = Object.values(layout.panels).some((panel) => panel.contentComponent === "details")
+  const panels = { ...layout.panels }
+  const renamed = new Map<string, string>()
+  agents.forEach((panel, index) => {
+    delete panels[panel.id]
+    if (hasDetails || index > 0) return
+    renamed.set(panel.id, "details")
+    panels.details = { ...panel, id: "details", contentComponent: "details", title: "Details" }
+  })
+  const walk = <T,>(node: T): T => {
+    const n = node as { type?: string; data?: unknown }
+    if (n.type === "branch") return { ...n, data: (n.data as unknown[]).map(walk) } as T
+    const data = n.data as { views: string[]; activeView?: string }
+    const views = data.views.flatMap((id) => (renamed.has(id) ? [renamed.get(id)!] : panels[id] ? [id] : []))
+    const active = data.activeView && renamed.has(data.activeView) ? renamed.get(data.activeView) : data.activeView
+    return { ...n, data: { ...data, views, activeView: active && views.includes(active) ? active : views[0] } } as T
+  }
+  return { ...layout, panels, grid: { ...layout.grid, root: walk(layout.grid.root) } }
 }
 
+export function threadLayout(sessionId: string): SerializedDockview | undefined {
+  const layout = layouts.get().by[sessionId]
+  return layout && withoutAgentsPanel(layout)
+}
+
+/** Kept for every thread that is not a draft — including the transcript alone,
+    which is a decision now (the reader closed Details) and not the default. */
 export function saveThreadLayout(sessionId: string, layout: SerializedDockview): void {
   const { by } = layouts.get()
   const next = { ...by }
   delete next[sessionId]
-  // ponytail: the transcript alone is the default, so it is not stored — a throwaway draft would otherwise age real layouts out.
-  if (Object.keys(layout.panels).length > 1) next[sessionId] = layout
+  next[sessionId] = layout
   const keys = Object.keys(next)
   for (const key of keys.slice(0, Math.max(0, keys.length - KEEP))) delete next[key]
   layouts.set({ by: next })

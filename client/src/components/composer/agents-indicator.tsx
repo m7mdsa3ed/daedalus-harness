@@ -121,13 +121,13 @@ export function AgentsIndicator({ sessionId }: { sessionId: string }) {
       <ReadingPopoverContent
         heading={label}
         headingClassName="harness-shimmer text-primary"
-        action={<OpenInInspector tab="agents" label="Open agents panel" onOpen={() => setOpen(false)} />}
+        action={<OpenInInspector tab="details" label="Open agents in Details" onOpen={() => setOpen(false)} />}
       >
         <ul className={cn("-mx-1 space-y-1 px-1", READING_LIST)}>
           {agents.map((agent) => (
             /* One line each: what the worker is doing (its description), its
                kind beside it, its clock. The whole brief is a hover away
-               (`title`), and whole in the Agents panel. */
+               (`title`), and whole in Details. */
             <li key={agent.id} className="flex items-center gap-2 text-sm" title={agent.task}>
               <span className="grid size-5 shrink-0 place-items-center">
                 <Spinner aria-hidden className="size-3.5 text-primary" />

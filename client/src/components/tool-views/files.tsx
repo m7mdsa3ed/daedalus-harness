@@ -438,8 +438,16 @@ export function EditDetail({ item, active }: { item: ToolItem; active: boolean }
   const seen = new Map<string | undefined, number>()
 
   return (
+    /* The step's detail is bare (`detailBare`, `tool-views/index.tsx`): a
+       diff is a box of its own and runs the card's width edge to edge. Every
+       other piece here is plain text or a heading, so each takes the wrapper's
+       old `--step-pad` inset itself. */
     <div className="space-y-2">
-      {others.length > 0 && <ToolContentBlocks item={{ ...item, content: others }} />}
+      {others.length > 0 && (
+        <div className="px-(--step-pad)">
+          <ToolContentBlocks item={{ ...item, content: others }} />
+        </div>
+      )}
       {edits.map((edit, index) => {
         const total = perPath.get(edit.path) ?? 1
         const nth = (seen.get(edit.path) ?? 0) + 1
@@ -449,7 +457,7 @@ export function EditDetail({ item, active }: { item: ToolItem; active: boolean }
           {/* Numbered only when a path has more than one: a lone "hunk 1 of 1"
               is a label for a fact the reader can already see. */}
           {total > 1 && (
-            <div className={LABEL}>
+            <div className={cn(LABEL, "px-(--step-pad)")}>
               hunk {nth} of {total}
             </div>
           )}
@@ -462,8 +470,12 @@ export function EditDetail({ item, active }: { item: ToolItem; active: boolean }
         </div>
         )
       })}
-      {failed && <SmartBlock text={toolOutputText(item).text} tone="error" />}
-      {edits.length === 0 && active && <ToolCallSkeleton className="py-1" />}
+      {failed && (
+        <div className="px-(--step-pad)">
+          <SmartBlock text={toolOutputText(item).text} tone="error" />
+        </div>
+      )}
+      {edits.length === 0 && active && <ToolCallSkeleton className="px-(--step-pad) py-1" />}
     </div>
   )
 }

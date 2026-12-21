@@ -38,6 +38,7 @@ import { PanelToolbar } from "@/components/workspace/primitives"
 import type { Actions } from "@/lib/actions"
 import { reportError } from "@/lib/errors"
 import { useAgents } from "@/lib/queries/catalog"
+import { useLayoutOptions } from "@/lib/layout-options"
 import { useFeature } from "@/lib/queries/surfaces"
 import { serverForProject } from "@/lib/server-map"
 import { useSessionMeta, useThread } from "@/lib/store"
@@ -54,11 +55,14 @@ type PanelProps = IDockviewPanelProps<Params> & { actions?: Actions }
 const bridge = typeof window !== "undefined" ? window.desktop?.browser : undefined
 
 /** Whether this panel should be the native browser: the desktop app has the
-    bridge and the project's server routes agents to it. */
+    bridge, the project's server routes agents to it, and the reader has not
+    turned "Run the browser here" off (device-local). Flipping it off swaps the
+    panel for the streamed one, which unmounts this one and so drops the claim. */
 export function useNativeBrowser(projectId: string): boolean {
   const settings = serverForProject(projectId)
   const offered = useFeature("browserNative", settings ?? undefined)
-  return !!bridge && !!settings && offered
+  const { browserRunHere } = useLayoutOptions()
+  return !!bridge && !!settings && offered && browserRunHere
 }
 
 function useNativeState(projectId: string): DesktopBrowserState | null {

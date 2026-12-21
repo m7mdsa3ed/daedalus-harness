@@ -60,10 +60,6 @@ export interface AgentEnv {
       configured catalog, or a hand-written spawn. */
   models: string[];
   personaFile: string | null;
-  /** Path to the model-prompt library (`{version, entries:[{match, prompt}]}`),
-      re-read every turn so a library edit or a live model change lands on the
-      next pass. Absent: the built-in family calibrations stand alone. */
-  modelPromptsFile: string | null;
   /** Read AGENTS.md / CLAUDE.md from the workspace. Off with `0`/`false`. */
   projectInstructions: boolean;
   /** Send `prompt_cache_key` so a router keeps a thread on one backend. Off with `0`/`false`. */
@@ -262,7 +258,6 @@ export function readEnv(env: NodeJS.ProcessEnv = process.env): AgentEnv {
     modelRoles: roles(env.DAEDALUS_AGENT_MODEL_ROLES),
     models: modelList(env.DAEDALUS_AGENT_MODELS),
     personaFile: str(env.DAEDALUS_AGENT_PERSONA_FILE),
-    modelPromptsFile: str(env.DAEDALUS_AGENT_MODEL_PROMPTS_FILE),
     projectInstructions: !["0", "false", "off"].includes(
       (str(env.DAEDALUS_AGENT_PROJECT_INSTRUCTIONS) ?? "").toLowerCase(),
     ),

@@ -51,9 +51,15 @@ export function ReportPage() {
 
   if (!report && isPending) {
     return (
-      <Section>
-        <Skeleton className="h-40 w-full" />
-      </Section>
+      <>
+        <div className="mb-8 border-b pb-6">
+          <Skeleton className="h-8 w-56 max-w-full" />
+          <Skeleton className="mt-2 h-4 w-2/3" />
+        </div>
+        <Section>
+          <Skeleton className="h-40 w-full" />
+        </Section>
+      </>
     )
   }
 

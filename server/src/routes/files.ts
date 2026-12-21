@@ -98,10 +98,13 @@ export function fileRoutes(app: Hono): void {
     });
   });
 
-  /** The composer's door: the file as a prompt attachment. */
+  /** The composer's door: the file as a prompt attachment. An optional
+      client-minted `id` makes it idempotent on a retry, like the raw upload. */
   app.post("/api/files/:id/attach", async (c) => {
     const row = await getFile(c.req.param("id"));
     if (!row) return c.json({ error: "no such file" }, 404);
-    return c.json(refOf(await attachmentFor(row)), 201);
+    const body = await c.req.json().catch(() => ({}));
+    const id = typeof body?.id === "string" && body.id ? body.id : undefined;
+    return c.json(refOf(await attachmentFor(row, id)), 201);
   });
 }

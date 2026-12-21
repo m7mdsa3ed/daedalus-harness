@@ -28,7 +28,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { PathInput } from "@/components/ui/suggesting-input"
-import { api, type HelperCommand, type Project, type ServerSettings } from "@/lib/settings"
+import { api, type HelperCommand, type Project, type ProjectTemplate, type ServerSettings } from "@/lib/settings"
 import type { KnowledgeEntry } from "@/lib/workspace/knowledge-api"
 import {
   useActiveSpace,
@@ -37,6 +37,7 @@ import {
   useDeleteRule,
   useInvalidateCatalog,
   useProjectRules,
+  useProjectTemplates,
   useProjects,
   useUpdateRule,
 } from "@/lib/queries/catalog"
@@ -69,7 +70,6 @@ import { sectionMeta } from "./sections"
 import { useSettingsPage } from "./layout"
 import { projectPath, settingsFormPath, settingsPath } from "@/lib/router"
 import { HelperForm } from "@/components/helper-form"
-import { VoiceBackendField } from "./voice"
 import { saveProjectDefaults } from "@/lib/project-defaults"
 import { useQueryClient } from "@tanstack/react-query"
 import { useTableFilter } from "@/lib/use-table-filter"
@@ -320,10 +320,18 @@ export function ProjectForm({
     spaceIds: project?.spaceIds ?? [],
     description: project?.description ?? "",
     logoUrl: project?.logoUrl ?? "",
-    voiceProvider: project?.defaults?.voiceProvider ?? "",
     classifyPersona: project?.defaults?.classifyPersona ?? true,
     classifyModel: project?.defaults?.classifyModel ?? true,
+    /* The scaffolding template a new project starts from. Only ever sent on
+       create: an update must not re-scaffold the directory. */
+    template: "",
   }))
+  /* The template picker rides the `projectTemplates` feature: a server from
+     before it has no catalogue to offer, and the create it takes has no
+     `template` field to carry. */
+  const canTemplate = useFeature("projectTemplates")
+  const templates = useProjectTemplates()
+  const chosenTemplate = templates.find((t) => t.id === form.template) ?? null
   const canClassify = useFeature("personaClassify")
   const canRoute = useFeature("classifyAhead")
   const qc = useQueryClient()
@@ -364,6 +372,9 @@ export function ProjectForm({
         description: form.description.trim() || null,
         logoUrl: form.logoUrl.trim(),
         spaceIds: form.spaceIds.length > 0 ? form.spaceIds : activeSpaceId ? [activeSpaceId] : undefined,
+        // Scaffolds the template into cwd; the server refuses an unknown id or
+        // a directory that is not empty rather than writing into it.
+        template: !project && form.template ? form.template : undefined,
       }
       const saved = project
         ? await api<Project>(settings, `/api/projects/${project.id}`, { method: "PUT", body: JSON.stringify(payload) })
@@ -411,6 +422,15 @@ export function ProjectForm({
             />
           </Field>
         </div>
+        {!project && canTemplate && templates.length > 0 && (
+          <div className="@panel-sm:col-span-2">
+            <TemplatePicker
+              templates={templates}
+              value={chosenTemplate}
+              onPick={(template) => set({ template: template?.id ?? "" })}
+            />
+          </div>
+        )}
         <div className="@panel-sm:col-span-2">
           <Field
             label="Description"
@@ -439,19 +459,6 @@ export function ProjectForm({
             </div>
           </Field>
         </div>
-        {/* Written through the defaults door at once, like the composer's picks;
-            a project being created has no row to write to yet. */}
-        {project && (
-          <div className="@panel-sm:col-span-2">
-            <VoiceBackendField
-              value={form.voiceProvider}
-              onChange={(voiceProvider) => {
-                set({ voiceProvider })
-                saveProjectDefaults(settings, qc, project.id, { voiceProvider })
-              }}
-            />
-          </div>
-        )}
         {project && canClassify && (
           <div className="@panel-sm:col-span-2">
             <Row
@@ -540,6 +547,66 @@ export function ProjectForm({
 }
 
 type ProjectTab = "workspace" | "rules" | "helpers" | "knowledge"
+
+/* A sentinel rather than "" for the blank choice: Base UI reads an empty value
+   as "nothing selected", which would blank the trigger's label. */
+const BLANK_TEMPLATE = "blank"
+
+/* ── Templates ──
+   The scaffolds a new project can start from, read from the server
+   (`GET /api/project-templates`, the `projectTemplates` feature) — an empty
+   list on a server without it, which is what keeps the field off that build's
+   form. Picking one is an extra field on the create; nothing is saved about the
+   choice, since the files it writes are the project's. */
+function TemplatePicker({
+  templates,
+  value,
+  onPick,
+}: {
+  templates: ProjectTemplate[]
+  value: ProjectTemplate | null
+  onPick: (template: ProjectTemplate | null) => void
+}) {
+  const hint = value
+    ? `${value.description} ${value.stack} · starts with ${value.run}${
+        value.check ? ` · checks with ${value.check}` : ""
+      }. The directory must be empty.`
+    : "Optional — a runnable app written into the new directory, so the first thread starts on real code. The directory must be empty. Leaves a plain workspace when blank."
+  return (
+    <Field label="Start from a template" hint={hint}>
+      <Select
+        value={value?.id ?? BLANK_TEMPLATE}
+        onValueChange={(id) =>
+          onPick(templates.find((t) => t.id === id) ?? null)
+        }
+      >
+        <SelectTrigger className="w-full min-w-0" aria-label="Start from a template">
+          <SelectValue>
+            {value ? (
+              <span className="flex items-center gap-2 min-w-0">
+                <span className="truncate">{value.name}</span>
+                <span className="shrink-0 font-mono text-xs text-muted-foreground">{value.stack}</span>
+              </span>
+            ) : (
+              "Blank workspace"
+            )}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={BLANK_TEMPLATE}>Blank workspace</SelectItem>
+          {templates.map((t) => (
+            <SelectItem key={t.id} value={t.id}>
+              <span className="flex items-center gap-2 min-w-0">
+                <span className="truncate">{t.name}</span>
+                <span className="shrink-0 font-mono text-xs text-muted-foreground">{t.stack}</span>
+              </span>
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  )
+}
 
 /**
  * Standing instructions for threads started in this project, spawned after the

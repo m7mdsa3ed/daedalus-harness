@@ -9,7 +9,7 @@ import { ChevronRightIcon } from "lucide-react"
 import { toast } from "@/lib/toast"
 import { reportError } from "@/lib/errors"
 import { writeClipboard } from "@/lib/clipboard"
-import { SmokeGlow } from "@/components/ui/smoke-glow"
+import { Spinner } from "@/components/ui/spinner"
 import { FileBadge, CHIP } from "@/components/tool-parts"
 import type { FileRange } from "@/lib/tools"
 import { useLayoutOptionsContext } from "@/lib/layout-options"
@@ -204,11 +204,25 @@ export function settleMark(el: HTMLElement | null) {
     once — a step is not grown open — so a detail the reader opened only fades
     in where it stands, and one the row mounted with stands still. `enter` is
     read once, when it mounts. */
-function StepDetail({ enter, flush, children }: { enter: boolean; flush: boolean; children: React.ReactNode }) {
+function StepDetail({
+  enter,
+  flush,
+  bare,
+  children,
+}: {
+  enter: boolean
+  flush: boolean
+  bare: boolean
+  children: React.ReactNode
+}) {
   const [fades] = React.useState(enter)
   return (
     <m.div
-      className={flush ? "step-detail step-detail-flush" : "step-detail"}
+      className={cn(
+        "step-detail",
+        flush && "step-detail-flush",
+        bare && "step-detail-bare"
+      )}
       initial={fades ? { opacity: 0 } : false}
       animate={{ opacity: 1 }}
       transition={{ duration: 0.18, ease: "easeOut" }}
@@ -304,6 +318,7 @@ export const StepRow = React.memo(function StepRow({
   iconAccent,
   disclosure = "mark",
   detailFlush = false,
+  detailBare = false,
   framed = false,
   dir,
 }: {
@@ -319,6 +334,10 @@ export const StepRow = React.memo(function StepRow({
       with no padding of its own, so the rows inside keep the line's geometry
       and nothing is indented. */
   detailFlush?: boolean
+  /** The detail brings its own box and padding — a diff, a shell pane, a JSON
+      well — and sits flush with the card's sides and foot instead of inside
+      the wrapper's `--step-pad`. */
+  detailBare?: boolean
   /** Overrides the direction read from `target` — a node target (a live
       thought's shimmer) has none of its own. */
   dir?: "rtl" | "ltr"
@@ -586,12 +605,26 @@ export const StepRow = React.memo(function StepRow({
                   hover and while it is open, so the affordance appears where
                   the eye already is. */}
               <span data-step-mark={persistKey} className={GLYPH}>
-                <Icon
-                  className={cn(
-                    "step-glyph size-4",
-                    expandable && disclosure === "mark" && (open ? "opacity-0" : "group-hover/step:opacity-0")
-                  )}
-                />
+                {state === "running" ? (
+                  /* The button's own loading mark (`ActionIcon`): the glyph
+                     becomes a spinner while the step is out, and the node's
+                     arc orbits it (index.css). Waiting on the reader is not
+                     running, so a held step keeps its glyph. */
+                  <Spinner
+                    aria-hidden
+                    className={cn(
+                      "step-glyph size-4",
+                      expandable && disclosure === "mark" && (open ? "opacity-0" : "group-hover/step:opacity-0")
+                    )}
+                  />
+                ) : (
+                  <Icon
+                    className={cn(
+                      "step-glyph size-4",
+                      expandable && disclosure === "mark" && (open ? "opacity-0" : "group-hover/step:opacity-0")
+                    )}
+                  />
+                )}
               </span>
               {expandable && disclosure === "mark" && (
                 <ChevronRightIcon
@@ -685,18 +718,6 @@ export const StepRow = React.memo(function StepRow({
             />
           </span>
         )}
-        {/* A step at work smokes, as the composer does while a turn runs:
-            a haze in the kind's own colour breathing through the line
-            (`SmokeGlow`, the composer's light). It replaced a ring orbiting
-            the glyph and a light running along the foot - two motions on one
-            row, both mechanical. */}
-        {!plain && (state === "running" || state === "waiting") && (
-          <SmokeGlow
-            colors={["currentColor"]}
-            paused={reduceMotion || state === "waiting"}
-            className={cn("step-smoke inset-y-0", state === "waiting" ? "text-warning" : (iconAccent ?? "text-primary"))}
-          />
-        )}
       </div>
 
       {belowContent && (
@@ -709,7 +730,7 @@ export const StepRow = React.memo(function StepRow({
           follows the content without a fold, and an open step can stream or
           scroll normally. */}
       {expandable && open && !plain && (
-        <StepDetail enter={mounted.current && !reduceMotion} flush={detailFlush}>
+        <StepDetail enter={mounted.current && !reduceMotion} flush={detailFlush} bare={detailBare}>
           {detail}
         </StepDetail>
       )}

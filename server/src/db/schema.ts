@@ -528,9 +528,6 @@ export const profiles = pgTable("profiles", {
       filters on it. */
   hidden: boolean("hidden").notNull().default(false),
   disabled: boolean("disabled").notNull().default(false),
-  /** Which voice backend a call on a thread of this profile uses (`voice.ts`),
-      beating the global default and losing to the project's. Null = no say. */
-  voiceProvider: text("voice_provider"),
   /* The web-search and knowledge opt-ins used to be columns here. They are
      library rows now (`mcp_servers.type = "builtin"`), linked like any other
      server — see BUILTIN_MCP in library.ts. */
@@ -672,9 +669,6 @@ export const projects = pgTable("projects", {
       profile's `routable` models (`classify/model.ts`). On unless turned off;
       the global `config.classifyModel: false` turns it off everywhere. */
   defaultClassifyModel: boolean("default_classify_model").notNull().default(true),
-  /** Which voice backend a call on a thread in this project uses (`voice.ts`);
-      the first scope asked. Null = no say, the profile's then the default. */
-  defaultVoiceProvider: text("default_voice_provider"),
   /** Profile (and optionally model) per agent id that a new thread's `ask_agent` starts with. */
   defaultAskProfiles: jsonb("default_ask_profiles").$type<Record<string, { profileId: string; model?: string }>>(),
 });
@@ -872,41 +866,6 @@ export const savedPrompts = pgTable("saved_prompts", {
   sortOrder: integer("sort_order").notNull().default(0),
 });
 
-/**
- * A model prompt: instruction text assigned to a model by id or pattern, so a
- * thread running Gemini is told it is Gemini and Qwen is told what Qwen needs.
- *
- * The auto-detect half lives in the runtime (`agent/src/model-prompts.ts`): a
- * built-in calibration per model *family* that applies when no row matches.
- * These rows are the assignment half — "this text, for every model whose id
- * matches" — and win over the built-ins. `match` is a glob over the model id
- * (`gemini-2.5-pro` exact, `qwen*` family), not a foreign key into a profile's
- * catalog: the same model id runs under many profiles, and the prompt belongs
- * to the model, not to the listing.
- *
- * Delivered to the runtime as one JSON file materialized beside the database
- * (`model-prompts.ts`), which the runtime re-reads every turn — the lever a
- * live model change pulls without a respawn, unlike a persona.
- *
- * Not linked to profiles or threads: a row that matches, matches everywhere.
- */
-export const modelPrompts = pgTable("model_prompts", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  /** Glob over the model id, matched case-insensitively. No `*` = exact id. */
-  match: text("match").notNull(),
-  /** The instruction block, appended as a layer of the agent's system prompt. */
-  prompt: text("prompt").notNull(),
-  /** Off is not deleted: the row stays managed but stops matching. */
-  enabled: boolean("enabled").notNull().default(true),
-  /** Declared order, used only to break a tie between equally specific matches. */
-  sortOrder: integer("sort_order").notNull().default(0),
-  /** 0 for the user's own; the seed release for a built-in. Same pair-of-versions
-      bookkeeping `personas` and `agents` use, and for the same reason: without it
-      a row the user deleted comes back the next time the seed list grows. */
-  seededVersion: integer("seeded_version").notNull().default(0),
-});
-
 /** Server-wide single-value settings that are data rather than bootstrap
     config: user-authored, so they travel in a backup (unlike `data/config.json`,
     which exists only to boot from). One row per key. `appSettings` holds
@@ -997,27 +956,6 @@ export const themes = pgTable("themes", {
   dark: jsonb("dark").$type<Record<string, string>>().notNull(),
   base: jsonb("base").$type<Record<string, string>>().notNull(),
   createdAt: bigint("created_at", { mode: "number" }).notNull(),
-  updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
-});
-
-/** A realtime voice backend — OpenAI Realtime or Gemini Live — that the voice
-    mode talks through (`voice.ts`). One row per provider, keyed by its name,
-    because the provider IS the identity: there is nothing a second OpenAI row
-    could mean. The key is the server's alone: the browser is handed a
-    short-lived token minted from it per call, never the key. `isDefault` is
-    the one the voice button uses; with one row it is that row. */
-export const voiceProviders = pgTable("voice_providers", {
-  provider: text("provider").$type<"openai" | "google">().primaryKey(),
-  apiKey: text("api_key").notNull(),
-  model: text("model").notNull(),
-  voice: text("voice").notNull().default(""),
-  isDefault: boolean("is_default").notNull().default(false),
-  /** MCP server library IDs this voice backend may call directly — voice-mode
-     MCPs are configured here, separate from a thread's own links. */
-  mcpServerIds: text("mcp_server_ids").array().notNull().default([]),
-  /** Custom voice-mode instructions, overriding the built-in prompt. Empty
-     means the default instructions are used. */
-  instructions: text("instructions").notNull().default(""),
   updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
 });
 

@@ -21,11 +21,12 @@ export interface ComposerPrefs extends ScreenRecordPrefs {
       an ordinary send while nothing is running. Touch ignores this: Return is
       the only newline key a soft keyboard has, so it is always a newline. */
   enterSends: boolean
-  /** Which of the two voice modes the row's one voice key runs on a plain
-      click — a dictated note, a call, or a screen recording (`composer/voice-button.tsx`). A note by
-      default: it is the one that ends with words in the box, and the one that
-      needs nothing set up. */
-  voiceMode: "note" | "call" | "screen"
+  /** Which of the two modes the row's one voice key was last used for — a
+      dictated note or a screen recording (`composer/voice-button.tsx`). The
+      key opens the menu rather than acting on this; the pick only names the
+      key's face. A note by default: it is the one that ends with words in the
+      box, and the one that needs nothing set up. */
+  voiceMode: "note" | "screen"
   /** Which recogniser a voice note runs on, on this device: `auto` is the
       install's transcription model when one is chosen (Settings › AI › Voice
       note), else the browser's; `browser` keeps the browser's own even when a
@@ -77,7 +78,7 @@ const store = createLocalStore<ComposerPrefs>(
     const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
     return {
       enterSends: typeof obj.enterSends === "boolean" ? obj.enterSends : COMPOSER_DEFAULTS.enterSends,
-      voiceMode: obj.voiceMode === "call" || obj.voiceMode === "screen" ? obj.voiceMode : "note",
+      voiceMode: obj.voiceMode === "screen" ? "screen" : "note",
       dictationEngine: obj.dictationEngine === "browser" ? "browser" : "auto",
       busySend: obj.busySend === "steer" ? "steer" : "queue",
       steerGraceMs: STEER_GRACE_CHOICES.includes(obj.steerGraceMs as (typeof STEER_GRACE_CHOICES)[number])

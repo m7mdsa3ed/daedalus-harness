@@ -414,8 +414,7 @@ export function isAnswerItem(item: ThreadItem): boolean {
     item.kind === "agent" ||
     item.kind === "notice" ||
     item.kind === "error" ||
-    item.kind === "shell" ||
-    item.kind === "voice"
+    item.kind === "shell"
   )
 }
 

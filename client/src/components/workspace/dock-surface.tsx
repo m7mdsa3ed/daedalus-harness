@@ -18,7 +18,6 @@ import { ChatPanel } from "@/components/workspace/chat-panel"
 import {
   DockContext,
   DockOpenersContext,
-  TAB_GROUP_COLORS,
   type DockOpeners,
 } from "@/components/workspace/dock-context"
 import type { DockController } from "@/components/workspace/dock"
@@ -37,8 +36,6 @@ import {
   releaseTabOverview,
   type OverviewOrigin,
 } from "@/lib/workspace/tab-overview"
-import { TabGroupChip } from "@/components/workspace/tab-group-chip"
-import { onTabGroupChipMenu, TabGroupMenuHost } from "@/components/workspace/tab-group-menu"
 import type { Actions } from "@/lib/actions"
 import { navigateTo } from "@/lib/router"
 import { MOBILE_BREAKPOINT, useIsMobile } from "@/hooks/use-device"
@@ -62,9 +59,8 @@ const TasksPanel = React.lazy(async () => ({
     .TasksPanel as React.FC<IDockviewPanelProps & { actions: Actions }>,
 }))
 /**
- * The dockview surface: the tab, the strip's actions, the tab-group chips and
- * the options every strip shares. One instance — tabs are grouped by dockview's
- * own tab groups, not by a second dock inside a tab.
+ * The dockview surface: the tab, the strip's actions and the options every
+ * strip shares. One instance.
  */
 export function DockSurface({
   components,
@@ -105,19 +101,10 @@ export function DockSurface({
     [resolved]
   )
 
-  /* The chip and its menu are ours (`tab-group-chip.tsx`,
-     `tab-group-menu.tsx`): dockview's menu hook only opens the menu. Its own
-     was raw DOM (a bare input, swatches no keyboard could reach) and its Close
-     removed panels past a terminal's guard. */
   return (
-    <>
-    <TabGroupMenuHost />
     <DockviewReact
       className="session-dock h-full min-h-0 flex-1"
       components={components}
-      tabGroupColors={TAB_GROUP_COLORS}
-      tabGroupChipComponent={TabGroupChip}
-      getTabGroupChipContextMenuItems={onTabGroupChipMenu}
       defaultRenderer="always"
       /* A phone never drags a tab (see the stack rule below). Left on, the
          downward drag that opens the tab grid started dockview's own drag: the
@@ -150,7 +137,6 @@ export function DockSurface({
       rightHeaderActionsComponent={TabActions}
       theme={theme}
     />
-    </>
   )
 }
 

@@ -13,6 +13,7 @@
 import assert from "node:assert"
 
 import { settle, settledBy, activityOf, agentStateOf, timingOf, ticking, PRECEDENCE } from "./state.ts"
+import { createOwnsOpen } from "./phase.ts"
 
 let passed = 0
 const test = (name, fn) => {
@@ -195,6 +196,15 @@ test("no message, no clock — and no turn, no clock", () => {
 test("settledBy names the rung that won", () => {
   assert.strictEqual(settledBy({ ...quiet, turnActive: true, asking: true }), "waiting")
   assert.strictEqual(settledBy(quiet), "idle")
+})
+
+test("a create owns the open while it is in flight, and takes it with fresh or revive", () => {
+  const starting = { kind: "starting" }
+  assert.strictEqual(createOwnsOpen(starting, {}), true, "the panel's unasked open waits")
+  assert.strictEqual(createOwnsOpen(starting, { revive: true }), false, "ready()'s rescue gets through")
+  assert.strictEqual(createOwnsOpen(starting, { fresh: true }), false, "the create's own attach gets through")
+  assert.strictEqual(createOwnsOpen({ kind: "idle" }, {}), false, "nothing else is gated")
+  assert.strictEqual(createOwnsOpen({ kind: "live" }, {}), false)
 })
 
 console.log(`\n${passed} passed`)

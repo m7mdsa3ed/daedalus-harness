@@ -20,6 +20,9 @@ export const agentsKey = (s: ServerSettings) => scope(s).concat(["agents"])
     (`GET /api/agents/status`) — a reading about this machine, not a row. */
 export const agentsStatusKey = (s: ServerSettings) => scope(s).concat(["agents-status"])
 export const projectsKey = (s: ServerSettings) => scope(s).concat(["projects"])
+/** The app scaffolding templates a new project can start from
+    (`GET /api/project-templates`) — the server build's catalogue, not a row. */
+export const projectTemplatesKey = (s: ServerSettings) => scope(s).concat(["project-templates"])
 /** The spaces this server holds (`GET /api/spaces`). Which one is active is
     device-local and not part of the key: the list is the same whichever you are
     in. */
@@ -48,7 +51,6 @@ export const threadMcpKey = (s: ServerSettings, sessionId: string) => mcpServers
 export const skillsKey = (s: ServerSettings) => scope(s).concat(["skills"])
 export const commandsKey = (s: ServerSettings) => scope(s).concat(["commands"])
 export const personasKey = (s: ServerSettings) => scope(s).concat(["personas"])
-export const modelPromptsKey = (s: ServerSettings) => scope(s).concat(["model-prompts"])
 /** The rules list (`GET /api/rules`) and individual rule CRUD. */
 export const rulesKey = (s: ServerSettings) => scope(s).concat(["rules"])
 /** A side lane's chosen (profile, model) — the composer's completion lane and

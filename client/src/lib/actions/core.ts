@@ -91,6 +91,7 @@ export function createCore(deps: CoreDeps) {
       refreshSessions: async (server) => {
         await refreshSessions(server)
       },
+      locateSession: (sessionId) => locateSession(sessionId),
     },
     probe: (sessionId) => serverReachable(serverOf(sessionId)),
     onParked: startHealthPoll,
@@ -320,7 +321,11 @@ export function createCore(deps: CoreDeps) {
     const created =
       listed.find((session) => session.id === meta.id) ?? ({ ...meta, draft: false } as SessionMeta)
     if (!reply.turnId) {
-      await threads.for(meta.id).open(created)
+      /* `revive`: the create owns this open (see the guard in `openNow`), so it
+         says it wants the socket — a create whose first message did not start
+         has no turn to follow, and the thread has to come up live for the next
+         one. */
+      await threads.for(meta.id).open(created, { revive: true })
       return reply
     }
     try {

@@ -1,6 +1,7 @@
 import * as React from "react"
 import { ChevronRightIcon } from "lucide-react"
 
+import { Spinner } from "@/components/ui/spinner"
 import { DISCLOSE_EXIT, foldTiming } from "@/components/step-row"
 import { cn } from "@/lib/utils"
 
@@ -50,20 +51,30 @@ export function listWords(kind: string): "" | undefined {
 
 /** The header's mark: the chevron, in the slot a step's glyph stands in, so a
     group's head and the rows under it share one column. It is a status node
-    (`.step-node`): folded while the group works, its ring orbits it, and it
-    brightens with the group's state rather than wearing a chip (index.css,
-    "Steps are a timeline"). */
+    (`.step-node`): folded while the group works, it wears the button's
+    loading mark — a Spinner in the slot and the orbit arc round the disc
+    (index.css, "Steps are a timeline") — and otherwise the chevron that turns
+    as the group opens. */
 export function GroupChevron({ open, live, dir }: { open: boolean; live?: boolean; dir?: "rtl" | "ltr" | null }) {
+  const loading = live && !open
   return (
-    <span aria-hidden className="step-node">
-      <ChevronRightIcon
-        className={cn(
-          "size-4 transition-[transform,color] duration-200",
-          live ? "text-primary" : "text-muted-foreground",
-          dir === "rtl" && "-scale-x-100",
-          open && (dir === "rtl" ? "-rotate-90" : "rotate-90")
-        )}
-      />
+    <span
+      aria-hidden
+      data-state={loading ? "running" : undefined}
+      className={cn("step-node", loading && "text-primary")}
+    >
+      {loading ? (
+        <Spinner aria-hidden className="size-4" />
+      ) : (
+        <ChevronRightIcon
+          className={cn(
+            "size-4 transition-[transform,color] duration-200",
+            live ? "text-primary" : "text-muted-foreground",
+            dir === "rtl" && "-scale-x-100",
+            open && (dir === "rtl" ? "-rotate-90" : "rotate-90")
+          )}
+        />
+      )}
     </span>
   )
 }

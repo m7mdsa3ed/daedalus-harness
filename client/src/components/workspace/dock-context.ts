@@ -47,12 +47,10 @@ export type SplitSide = "left" | "right" | "above" | "below"
 /** A strip (dockview group id), and optionally the tab to land beside. */
 export interface PanelTarget {
   group: string
-  /** Right after this tab. Without `split`, in its tab group — made for the
-      two of them if it has none, once the new panel exists, so a failed open
-      leaves nothing behind. */
+  /** Right after this tab, in the same strip. */
   beside?: string
   /** A new column or row beside the strip instead: the way to *see* both at
-      once, which a tab group never does. Asked for by name, so it may split. */
+      once. Asked for by name, so it may split. */
   split?: "right" | "below"
 }
 
@@ -156,25 +154,6 @@ export interface WorkspaceDock {
   /** Close the tab in front of you, through the same guarded door its ✕ uses. */
   closeActiveTab: () => Promise<void>
 
-  /* ── Tab groups ──
-     Dockview's own: a coloured, labelled, collapsible run of tabs inside one
-     strip. The chip is ours (`tab-group-chip.tsx`) and so is its menu
-     (`tab-group-menu.tsx`); the dock owns what has to go through a guarded
-     close, and what knows about projects. */
-  /** Put a tab in a tab group of its strip — an existing one by id, or `null`
-      for a new one. Answers the tab group's id. */
-  addToTabGroup: (id: string, tabGroupId: string | null) => string | null
-  removeFromTabGroup: (id: string) => void
-  /** The tab groups of the strip a tab stands in, and which one holds it. */
-  tabGroupsBeside: (id: string) => { groups: TabGroupRow[]; current?: string }
-  /** Close every tab of a tab group through the guarded door, pins excepted. */
-  closeTabGroup: (groupId: string, tabGroupId: string) => Promise<void>
-  /** The name a tab group's tabs suggest (`lib/workspace/tab-groups.ts`); empty
-      when they share nothing worth saying. */
-  suggestTabGroupName: (groupId: string, tabGroupId: string) => string
-  /** One named group per project in a strip, or in every strip without one. */
-  groupByProject: (groupId?: string) => void
-
   /* ── The bottom panel ──
      A dockview edge group: a panel moved there leaves the grid for a strip
      along the bottom that collapses to its tabs, and goes away with its last
@@ -185,13 +164,6 @@ export interface WorkspaceDock {
   isInBottom: (id: string) => boolean
   /** Collapse or expand the bottom panel. False when there is none. */
   toggleBottom: () => boolean
-}
-
-export interface TabGroupRow {
-  id: string
-  label: string
-  /** Its tabs' titles, for a row that would otherwise be three "Group" lines. */
-  hint: string
 }
 
 export const DockContext = React.createContext<WorkspaceDock | null>(null)
@@ -251,12 +223,3 @@ export function useIsFrontPanel(): boolean {
 export function descriptorOf(panel: IDockviewPanel): PanelDescriptor | null {
   return parsePanel(panel.api.component, panel.params)
 }
-
-/** The tab-group palette, from the theme's own tokens rather than dockview's
-    fixed hues, so a group's colour follows every theme. The id is what a
-    layout stores; the value is resolved live, so a theme switch recolours
-    every chip without touching a saved layout. */
-export const TAB_GROUP_COLORS = [
-  { id: "accent", value: "var(--primary)", label: "Accent" },
-  ...[1, 2, 3, 4, 5].map((n) => ({ id: `chart-${n}`, value: `var(--chart-${n})`, label: `Chart ${n}` })),
-]

@@ -53,7 +53,6 @@ export const PLACEHOLDERS: Record<string, string> = {
   daedalusAgentEntry: "the installed runtime's entry point",
   personaPrompt: "the thread's rules, as text",
   personaFile: "the file the thread's rules are written to",
-  modelPromptsFile: "the model-prompt library",
 }
 
 const known = (name: string) => PLACEHOLDERS[name] ?? `{${name}}`

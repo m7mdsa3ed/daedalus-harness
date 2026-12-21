@@ -1,6 +1,7 @@
 /* ── The builder dock ──
    The builder is a dock of its own, the way a chat tab is (`workspace/
-   thread-dock.tsx`): the canvas is the one panel that cannot close, and the
+   thread-dock.tsx`), and drawn like one: a flush surface cut into panes with a
+   hairline between them, no floating cards. The canvas is the one panel that cannot close, and the
    step inspector, the assistant, the outline, events, settings, runs, simulate
    and versions are panels beside it that move, split, stack and resize. It replaces
    upstream's single floating sheet, so two of them (the assistant beside a
@@ -16,8 +17,10 @@ import { XIcon, type LucideIcon } from "lucide-react"
 
 import "@/components/workspace/card-dock.css"
 import { PanelContainer } from "@/components/workspace/panel-container"
+import { TabControl } from "@/components/workspace/tab-control"
 import { useIsMobile } from "@/hooks/use-device"
 import { useTheme } from "@/lib/theme"
+import { cn } from "@/lib/utils"
 
 export type DockPanelId = "node" | "assistant" | "outline" | "state" | "events" | "settings" | "runs" | "simulate" | "versions"
 export type DockPanelMeta = { title: string; icon: LucideIcon }
@@ -42,7 +45,7 @@ function syncStrips(api: DockviewApi) {
   for (const group of api.groups) {
     const bare = group.panels.length === 1 && group.panels[0].id === "canvas"
     if (group.header.hidden !== bare) group.header.hidden = bare
-    /* The canvas's group is the ground; every other group is a card (card-dock.css). */
+    /* The canvas's group is the ground the panels are cut from (only `scm-dock`'s card look reads it). */
     group.element.toggleAttribute("data-ground", group.panels.some((p) => p.id === "canvas"))
   }
 }
@@ -79,31 +82,28 @@ function Tab({ api }: IDockviewPanelHeaderProps) {
   const active = useActive(api)
   const meta = api.id === "canvas" ? null : ctx?.meta(api.id as DockPanelId)
   const Icon = meta?.icon
+  const title = meta?.title ?? "Canvas"
   return (
-    <div className="flex h-full min-w-0 items-center">
-      <div data-active={active || undefined} className="cd-tab">
-        {Icon ? (
-          <span aria-hidden className="cd-tab-mark">
-            <Icon className="size-3" />
-          </span>
-        ) : null}
-        <span className="truncate">{meta?.title ?? "Canvas"}</span>
-        {api.id !== "canvas" ? (
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label={`Close ${meta?.title ?? ""}`}
-            className="cd-tab-close"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation()
-              ctx?.close(api.id as DockPanelId)
-            }}
-          >
-            <XIcon className="size-3" />
-          </button>
-        ) : null}
-      </div>
+    <div
+      data-active={active || undefined}
+      className={cn(
+        "dock-tab relative flex h-full min-w-0 max-w-56 items-center gap-2 px-3 text-xs leading-4 font-medium",
+        active ? "text-foreground" : "text-muted-foreground hover:text-foreground"
+      )}
+    >
+      {Icon ? (
+        <span data-tab-mark aria-hidden className="flex shrink-0 items-center">
+          <Icon className="size-3.5" />
+        </span>
+      ) : null}
+      <span data-tab-title className="flex min-w-0 flex-1 flex-col justify-center">
+        <span className="min-w-0 truncate">{title}</span>
+      </span>
+      {api.id !== "canvas" ? (
+        <span data-tab-controls className="absolute inset-y-0 right-(--frame-p) flex items-center">
+          <TabControl data-tab-action="close" label={`Close ${title}`} icon={XIcon} onClick={() => ctx?.close(api.id as DockPanelId)} />
+        </span>
+      ) : null}
     </div>
   )
 }
@@ -160,8 +160,7 @@ export function BuilderDock({
       component: "content",
       title,
       /* Inside the group's own container, not an overlay laid over it: an
-         overlay is positioned on the container's rect and painted over the
-         card border card-dock.css draws there. */
+         overlay is positioned on the container's rect and painted over it. */
       renderer: "onlyWhenVisible",
       position: card ? { referenceGroup: card.id } : { referencePanel: "canvas", direction: "right" },
       ...(card ? {} : { initialWidth: Math.max(380, Math.min(480, Math.round(api.width * 0.34))) }),
@@ -198,7 +197,7 @@ export function BuilderDock({
     <DockCtx.Provider value={ctx}>
       <div className="relative flex h-full min-h-0 flex-1 flex-col">
       <DockviewReact
-        className="dock-nested card-dock h-full min-h-0 flex-1"
+        className="dock-nested pane-dock h-full min-h-0 flex-1"
         components={components}
         defaultTabComponent={Tab}
         disableTabsOverflowList

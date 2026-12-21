@@ -4,6 +4,7 @@ import { asc, eq, inArray, max, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, projectSpaces, projects as projectsTable, spaces as spacesTable } from "./db/index.js";
 import { helpersByProject, listHelpers, type HelperCommand } from "./project-helpers.js";
+import { ensureTemplate, installTemplate } from "./project-templates.js";
 import { DEFAULT_SUGGEST_KINDS, normalizeSuggestKinds, normalizeUiGroups, suggestKindsOf, UI_GROUP_IDS, uiGroupsOf } from "./personas.js";
 import { defaultSpaceId } from "./spaces.js";
 
@@ -34,6 +35,14 @@ export const ProjectInputSchema = z.object({
 /** The *input* shape, so `logoUrl` is optional to callers — routes parse it
     through the schema (which defaults it) and internal callers may omit it. */
 export type ProjectInput = z.input<typeof ProjectInputSchema>;
+
+/** What `POST /api/projects` takes on top of a project: a template id to
+    scaffold into the new directory (`project-templates.ts`). Only create reads
+    it — an update's `PUT` sends the row back and must not re-scaffold. */
+export const ProjectCreateSchema = ProjectInputSchema.extend({
+  template: z.string().min(1).optional(),
+});
+export type ProjectCreateInput = z.input<typeof ProjectCreateSchema>;
 /** `helpers` is optional in the type only so internal stubs need not carry
     it — every row the API answers has the array attached. Project rules
     are stored in the `rules` table (rules.ts), not as a column here. */
@@ -85,7 +94,6 @@ export interface ProjectDefaults {
       nobody picked. */
   classifyModel: boolean;
   /** "" = no say: the thread's profile, then the global default, picks. */
-  voiceProvider: string;
   /** Profile per agent id a new thread's `ask_agent` starts with. */
   askProfiles: Record<string, { profileId: string; model?: string }>;
 }
@@ -107,7 +115,6 @@ export const emptyDefaults = (): ProjectDefaults => ({
   personaId: "",
   classifyPersona: true,
   classifyModel: true,
-  voiceProvider: "",
   askProfiles: {},
 });
 
@@ -133,7 +140,6 @@ export const ProjectDefaultsPatchSchema = z.object({
   personaId: z.string().optional(),
   classifyPersona: z.boolean().optional(),
   classifyModel: z.boolean().optional(),
-  voiceProvider: z.string().optional(),
   askProfiles: z.record(z.string(), z.object({ profileId: z.string(), model: z.string().optional() })).optional(),
 });
 
@@ -159,7 +165,6 @@ export function projectDefaultsColumns(patch: ProjectDefaultsPatch) {
   if (patch.personaId !== undefined) out.defaultPersonaId = patch.personaId || null;
   if (patch.classifyPersona !== undefined) out.defaultClassifyPersona = patch.classifyPersona;
   if (patch.classifyModel !== undefined) out.defaultClassifyModel = patch.classifyModel;
-  if (patch.voiceProvider !== undefined) out.defaultVoiceProvider = patch.voiceProvider || null;
   if (patch.askProfiles !== undefined) out.defaultAskProfiles = Object.keys(patch.askProfiles).length ? patch.askProfiles : null;
   return out;
 }
@@ -182,7 +187,6 @@ export const projectDefaultsOf = (row: typeof projectsTable.$inferSelect): Proje
   personaId: row.defaultPersonaId ?? "",
   classifyPersona: row.defaultClassifyPersona ?? true,
   classifyModel: row.defaultClassifyModel ?? true,
-  voiceProvider: row.defaultVoiceProvider ?? "",
   askProfiles: row.defaultAskProfiles ?? {},
 });
 
@@ -212,7 +216,6 @@ export function withoutDefaults(row: typeof projectsTable.$inferSelect) {
     defaultPersonaId: _persona,
     defaultClassifyPersona: _classify,
     defaultClassifyModel: _classifyModel,
-    defaultVoiceProvider: _vp,
     spaceId: _space,
     ...rest
   } = row;
@@ -304,8 +307,13 @@ export async function getProject(id: string): Promise<Project | undefined> {
     : undefined;
 }
 
-export async function createProject(input: ProjectInput): Promise<Project> {
+export async function createProject(input: ProjectCreateInput): Promise<Project> {
   const id = randomUUID();
+  /* A template is resolved and scaffolded before the row is written: an unknown
+     id is refused, and a directory that is not empty refuses the scaffold — no
+     project row is left behind for a create that failed. */
+  const template = ensureTemplate(input.template);
+  if (template) installTemplate(template, input.cwd);
   /* The deliberate creation of the directory (`ensureProjectDir` no longer makes
      it on a spawn): a project made here has a cwd, and one deleted later is a
      spawn error rather than a silently recreated empty folder. */

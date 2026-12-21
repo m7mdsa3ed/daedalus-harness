@@ -1,10 +1,11 @@
 import * as React from "react"
 
 import { captureError, reportError } from "@/lib/errors"
-import { useFileActions } from "@/lib/files"
+import { useFileActions, type FileRecord } from "@/lib/files"
 import {
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
+  attachLibraryFile,
   deleteAttachment,
   formatBytes,
   uploadAttachment,
@@ -48,6 +49,8 @@ export function useComposerAttachments(sessionId: string) {
   /** The bytes behind each chip, for a retry. Not state: nothing renders from
       it, and a `File` in state would be copied on every keystroke. */
   const files = React.useRef(new Map<string, File>())
+  /** The library row behind a chip attached by reference instead of by upload. */
+  const library = React.useRef(new Map<string, string>())
   const started = React.useRef(new Set<string>())
 
   const patch = React.useCallback((id: string, next: Partial<DraftAttachment>) => {
@@ -66,6 +69,23 @@ export function useComposerAttachments(sessionId: string) {
              dropped, and a toast in the corner is a card they have to connect
              back to a file. So this captures rather than reports — same
              normalizing, same console line, no second announcement. */
+          const info = captureError(error, "Couldn't attach the file")
+          if (info) patch(id, { status: "error", error: info.title })
+        }
+      )
+    },
+    [patch, settings]
+  )
+
+  /** Attach a library file by reference: the server copies its bytes into the
+      attachment store under this end's minted id, so only ids cross the wire.
+      Retry is the same call again — idempotent on that id. */
+  const attach = React.useCallback(
+    (id: string, fileId: string) => {
+      patch(id, { status: "uploading", error: undefined })
+      attachLibraryFile(settings, id, fileId).then(
+        (ref) => patch(id, { ...ref, status: "ready" }),
+        (error: unknown) => {
           const info = captureError(error, "Couldn't attach the file")
           if (info) patch(id, { status: "error", error: info.title })
         }
@@ -133,11 +153,61 @@ export function useComposerAttachments(sessionId: string) {
     [fileActions, upload]
   )
 
-  const addFromLibrary = React.useCallback((picked: Iterable<File>) => add(picked, false), [add])
+  /** Take the library's own rows as attachments — chosen in the picker or
+      dropped on the composer. Their bytes stay on the server, which is what
+      lets a file past the upload limit travel as a path. */
+  const addFromLibrary = React.useCallback(
+    (picked: Iterable<FileRecord>) => {
+      const list = [...picked].filter((record) => record.kind === "file")
+      if (list.length === 0) return
+      setAttachments((prev) => {
+        const room = MAX_ATTACHMENTS - prev.length
+        if (room <= 0) {
+          toast.error(`A message can carry ${MAX_ATTACHMENTS} attachments`)
+          return prev
+        }
+        if (list.length > room) {
+          toast.error(`Only ${room} more ${room === 1 ? "file fits" : "files fit"} on this message`)
+        }
+        const next: DraftAttachment[] = []
+        for (const record of list.slice(0, room)) {
+          if (record.size === 0) {
+            toast.error(`${record.name} is empty`)
+            continue
+          }
+          if (record.size > MAX_ATTACHMENT_BYTES) {
+            toast.error(`${record.name} is larger than ${formatBytes(MAX_ATTACHMENT_BYTES)}`)
+            continue
+          }
+          const id = uuid()
+          library.current.set(id, record.id)
+          next.push({
+            id,
+            name: record.name,
+            mimeType: record.mimeType || "application/octet-stream",
+            size: record.size,
+            status: "uploading",
+          })
+        }
+        queueMicrotask(() => {
+          for (const entry of next) {
+            if (started.current.has(entry.id)) continue
+            const fileId = library.current.get(entry.id)
+            if (!fileId) continue
+            started.current.add(entry.id)
+            attach(entry.id, fileId)
+          }
+        })
+        return next.length > 0 ? [...prev, ...next] : prev
+      })
+    },
+    [attach]
+  )
 
   const remove = React.useCallback((id: string) => {
     setAttachments((prev) => prev.filter((entry) => entry.id !== id))
     files.current.delete(id)
+    library.current.delete(id)
     started.current.delete(id)
     /* Fire and forget, and 404 is fine: the row may never have been created
        (a failed upload), and one that exists but is never claimed is swept. */
@@ -147,9 +217,11 @@ export function useComposerAttachments(sessionId: string) {
   const retry = React.useCallback(
     (id: string) => {
       const file = files.current.get(id)
-      if (file) upload(id, file)
+      if (file) return upload(id, file)
+      const fileId = library.current.get(id)
+      if (fileId) attach(id, fileId)
     },
-    [upload]
+    [attach, upload]
   )
 
   /** An edited image takes the place of the one it was made from: a new row
@@ -175,6 +247,7 @@ export function useComposerAttachments(sessionId: string) {
         )
       )
       files.current.delete(id)
+      library.current.delete(id)
       started.current.delete(id)
       upload(next, file)
       void deleteAttachment(settings, id).catch(() => {})
@@ -187,6 +260,7 @@ export function useComposerAttachments(sessionId: string) {
   const clear = React.useCallback(() => {
     setAttachments([])
     files.current.clear()
+    library.current.clear()
     started.current.clear()
     clearDraftAttachments(sessionId)
   }, [sessionId])

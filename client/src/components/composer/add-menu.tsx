@@ -6,8 +6,7 @@
 import * as React from "react"
 import { AtSign, Camera, Code, FolderOpen, Paperclip, Plus, Slash, SquareTerminal, Target, Trash2 } from "lucide-react"
 import { FilePicker } from "@/components/files/file-picker"
-import { useFileActions } from "@/lib/files"
-import { reportError } from "@/lib/errors"
+import type { FileRecord } from "@/lib/files"
 
 import { Button } from "@/components/ui/button"
 import { Panel, PanelContent, PanelItem, PanelSeparator, PanelShortcut, PanelTrigger } from "@/components/ui/panel"
@@ -46,7 +45,7 @@ export function ComposerAddMenu({
   className?: string
   coarse: boolean
   onFiles: (files: Iterable<File>) => void
-  onLibraryFile: (files: Iterable<File>) => void
+  onLibraryFile: (files: Iterable<FileRecord>) => void
   /** Files can travel with the message (a thread; not a helper conversation). */
   canAttach?: boolean
   /** A file can only be mentioned where there is a project to resolve it in. */
@@ -73,7 +72,6 @@ export function ComposerAddMenu({
   useShortcut("attachFile", () => filePicker.current?.click(), { scope: "composer", enabled: canAttach })
   const cameraPicker = React.useRef<HTMLInputElement>(null)
   const [library, setLibrary] = React.useState(false)
-  const fileActions = useFileActions()
 
   return (
     <>
@@ -105,8 +103,9 @@ export function ComposerAddMenu({
                 Attach files
               </PanelItem>
               {/* The library's files, picked rather than re-uploaded from disk:
-                  the bytes come back as a `File` and take the same road as any
-                  other attachment. */}
+                  the server attaches the row under a fresh id, so only ids
+                  cross the wire — and a file past the 5MB inline limit travels
+                  to the agent as a path. */}
               <PanelItem onClick={() => setLibrary(true)}>
                 <FolderOpen />
                 From library
@@ -186,11 +185,7 @@ export function ComposerAddMenu({
         title="Attach from library"
         multiple
         pickLabel="Attach"
-        onPick={(records) =>
-          void Promise.all(records.map(fileActions.fetchFile))
-            .then(onLibraryFile)
-            .catch((err) => reportError(err, records.length > 1 ? "Couldn't attach those files" : "Couldn't attach that file"))
-        }
+        onPick={onLibraryFile}
       />
       <input
         ref={filePicker}

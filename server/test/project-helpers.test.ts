@@ -191,7 +191,6 @@ try {
     uiGroups: [...UI_GROUP_IDS],
     personaId: "",
     classifyPersona: true,
-    voiceProvider: "",
     askProfiles: {},
   });
   assert.equal("defaultProfileId" in fresh, false, "the wire folds the columns, not raw");

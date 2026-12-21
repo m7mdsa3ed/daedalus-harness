@@ -13,7 +13,6 @@ const DB_UNAVAILABLE = "database unavailable — reconnecting";
 import { migrateLegacyPrompts } from "./legacy-prompts.js";
 import { backfillPeakSchedules } from "./peak-schedules.js";
 import { retitleBuiltinMcp } from "./library.js";
-import { seedModelPrompts, writeModelPromptsLibrary } from "./model-prompts.js";
 import { seedDefaultModelRoles } from "./model-roles.js";
 import { seedDefaultThreadTags } from "./thread-tags.js";
 import { seedAgents } from "./registry.js";
@@ -55,7 +54,6 @@ import { aiHelperRoutes } from "./routes/ai-helpers.js";
 import { bindApiApp } from "./harness-dispatch.js";
 import { pruneHelperSessions } from "./helpers/store.js";
 import { sideModelRoutes } from "./routes/side-models.js";
-import { voiceRoutes } from "./routes/voice.js";
 import { searchProviderRoutes } from "./routes/search-providers.js";
 import { transcriptionRoutes } from "./routes/transcription.js";
 import { migrateLegacyConfig } from "./search-providers.js";
@@ -109,14 +107,7 @@ await migrateLegacyPrompts();
    existed, once, and only where the user has written no schedule of their own.
    See peak-schedules.ts for which families bill by the clock. */
 mark(`peak schedules: ${await backfillPeakSchedules()} model(s)`);
-/* Same rules again for the model-prompt library, then the file the runtime
-   reads. The write is unconditional and not the seed's: the library is derived
-   state, and a boot after a hand-edited `data/` — or after an import, which
-   writes rows straight into the table — must leave the file agreeing with the
-   database whether or not anything was seeded. */
 await retitleBuiltinMcp();
-await seedModelPrompts();
-await writeModelPromptsLibrary();
 /* `data/config.json`'s old `webSearch` block becomes a `custom` provider row,
    once — so an install that was searching before the backends moved into the
    database goes on searching. Idempotent, and silent with rows already there.
@@ -387,7 +378,6 @@ libraryRoutes(app, { sessions });
 sessionRoutes(app, { sessions });
 prewarmRoutes(app, { sessions });
 classifyRoutes(app, { sessions });
-voiceRoutes(app, { sessions });
 searchProviderRoutes(app);
 transcriptionRoutes(app);
 taskRoutes(app, { sessions, tasks });

@@ -111,7 +111,7 @@ function Readings({ counts }: { counts: RailCounts }) {
     no ring at all: the rail draws each project as its bare mark. */
 function ProjectMark({ project }: { project: RailProject["project"] }) {
   return (
-    <span className="grid size-[calc(var(--rail-item,2.5rem)*0.7)] shrink-0 overflow-hidden rounded-full bg-white">
+    <span className="grid size-[calc(var(--rail-item,2.5rem)*0.7)] shrink-0 overflow-hidden rounded-full">
       <ProjectIcon project={project} className="size-full rounded-none object-contain p-0 ring-0" />
     </span>
   )

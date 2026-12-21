@@ -14,7 +14,7 @@ import { DEFAULT_PROVIDER, providerFor } from "./storage/provider.js";
 export type FileRow = typeof table.$inferSelect;
 
 export const FOLDER_MIME = "inode/directory";
-export const MAX_FILE_BYTES = 25 * 1024 * 1024;
+export const MAX_FILE_BYTES = 75 * 1024 * 1024;
 
 function cleanName(name: string): string {
   const cleaned = name.replace(/[\u0000-\u001f\u007f]/g, "").replace(/[/\\]/g, "_").trim();
@@ -262,12 +262,14 @@ export async function removeFile(id: string): Promise<void> {
 }
 
 /** A library file as a prompt attachment: the same bytes, handed to the
-    attachment store under a fresh id, so the composer treats it like any other
-    upload (claimed by the prompt, swept if unsent). */
-export async function attachmentFor(row: FileRow) {
+    attachment store under a fresh id — or the client's own, so the composer can
+    draw its chip before this answers — and treated like any other upload
+    (claimed by the prompt, swept if unsent). */
+export async function attachmentFor(row: FileRow, id: string = randomUUID()) {
+  if (row.kind !== "file") throw new HttpError("that is a folder", 400);
   const bytes = await readFile(row);
   if (bytes.length > MAX_ATTACHMENT_BYTES) {
     throw new HttpError(`that file is larger than ${Math.round(MAX_ATTACHMENT_BYTES / 1024 / 1024)}MB, the most a prompt can carry`, 413);
   }
-  return putAttachment({ id: randomUUID(), name: row.name, mimeType: row.mimeType, bytes });
+  return putAttachment({ id, name: row.name, mimeType: row.mimeType, bytes });
 }

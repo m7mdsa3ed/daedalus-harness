@@ -103,16 +103,6 @@ row names — ACP's own `systemPrompt` (the runtime advertises
 `sessionCapabilities.systemPrompt`) or AIR's `customInstructions`, the same text
 in the same slot either way. See [prompting.md](./prompting.md).
 
-**Model prompts are the lever for engine-specific guidance.** The model a
-thread runs on is a fact about the runtime, and different engines benefit from
-different instructions (Qwen from one-call-per-message discipline, Gemini from
-lean-answer nudges, and so on). The runtime has built-in family calibrations
-that apply by substring on the model id, and a library of user-managed rows in
-Settings › Model prompts that beat them whenever one matches. The lever is
-deliberately not per thread: a row's `match` is a glob over the model id, so
-one assignment covers every thread that runs that engine. The file is re-read
-every turn, so a library edit or a live model change lands on the next pass
-with no respawn — unlike a persona. See [prompting.md](./prompting.md).
 
 ## Editing the agent row
 

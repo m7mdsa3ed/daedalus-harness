@@ -49,45 +49,28 @@ const SLOW_MS = 6_000
 const CLOCK_MS = 10_000
 /** Replays smaller than this fold imperceptibly; a bar for them is noise. */
 const LONG_REPLAY_EVENTS = 400
-/** How many readings the head shows before the log itself is the only place to
-    read them: a tick per rung this line has been through, newest last. */
-const TICKS = 5
 
-/** Where the thread stands, in the head's last column: one word for the family
-    this rung belongs to, never the sentence again. A screen reader reads it
-    first (`PhaseLine`'s label says the same), and it is dropped on a narrow
-    panel (`harness-status-standing`, index.css) where the sentence carries it. */
-const STANDING: Partial<Record<Status["kind"], string>> = {
-  reconnecting: "Connecting",
-  parked: "Offline",
-  failed: "Offline",
-  trashed: "Trashed",
-  archived: "Stopped",
-  held: "Held",
-  retrying: "Retrying",
-  sending: "Sending",
-  working: "Working",
-  waiting: "Waiting",
-  "turn-failed": "Failed",
-  background: "Running",
-}
-
-const LABEL: Partial<Record<Status["kind"], string>> = {
-  reconnecting: "Connection status",
-  parked: "Connection status",
-  failed: "Connection status",
-  trashed: "Connection status",
+const LABEL: Record<Status["kind"], string> = {
+  starting: "Starting thread",
+  reviving: "Resuming thread",
+  loading: "Loading history",
+  replaying: "Syncing messages",
+  attaching: "Connecting",
+  reconnecting: "Reconnecting",
+  parked: "Disconnected",
+  failed: "Connection failed",
+  trashed: "Thread deleted",
   archived: "Agent stopped",
   held: "Turn held",
-  retrying: "Agent retrying",
+  retrying: "Retrying",
   sending: "Sending message",
   working: "Agent working",
-  waiting: "Agent working",
+  waiting: "Needs your input",
   "turn-failed": "Turn failed",
   /* Not "Agent working": the turn is over, and that label is what Stop and the
      composer read from. This one is the work the agent left going — which is
      not always a workflow (`BACKGROUND_MARK` says what it is). */
-  background: "Background work running",
+  background: "Background work",
 }
 
 /** A `background` line's mark, by what the work is: the glyph each of those
@@ -570,30 +553,19 @@ export const ThreadStatus = React.memo(function ThreadStatus({
             trail={runtime}
           />
         </div>
-        <span className="harness-status-standing" aria-hidden>
-          {STANDING[status.kind] ?? "Status"}
-        </span>
-        {/* The log, as a run of ticks rather than a word: one per reading this
-            line has carried, the newest filled. A thread that has moved through
-            four rungs says so at a glance, and the disclosure is only drawn once
-            there is more history than the head can show. */}
-        <button
-          type="button"
-          className="harness-status-log-toggle"
-          aria-expanded={showLog}
-          aria-label={showLog ? "Hide events" : "Show events"}
-          title={showLog ? "Hide events" : "Show events"}
-          onClick={() => setShowLog((v) => !v)}
-        >
-          {log.length > 1 && (
-            <span className="harness-status-ticks" aria-hidden>
-              {log.slice(-TICKS).map((_, i, all) => (
-                <span key={i} data-current={i === all.length - 1 ? "" : undefined} />
-              ))}
-            </span>
-          )}
-          <ChevronDownIcon aria-hidden className={cn("size-3 transition-transform", showLog && "rotate-180")} />
-        </button>
+        {log.length > 1 && (
+          <button
+            type="button"
+            className="harness-status-log-toggle"
+            aria-expanded={showLog}
+            aria-label={showLog ? "Hide events" : "Show events"}
+            title={showLog ? "Hide events" : "Show events"}
+            onClick={() => setShowLog((v) => !v)}
+          >
+            <span className="tabular-nums">{log.length}</span>
+            <ChevronDownIcon aria-hidden className={cn("size-3 transition-transform", showLog && "rotate-180")} />
+          </button>
+        )}
       </div>
       {showLog && (
         <ul className="harness-status-log">

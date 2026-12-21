@@ -624,9 +624,8 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   the `compact`/`collapsed` props `ThreadView` handed it) was removed: every control and the
   readings are always drawn, and scrolling off the tail changes nothing. **The scope row is a
   draft's only** (the project is still a choice there); on a started thread its readings ride
-  the send row and the shelf holds only what is about the message being typed. Only a voice call
-  still takes the box away (the `composer-pill`, a clip-path morph that keeps the height it
-  reserves, `--composer-dock-h`). A composer that collapsed *itself* — on a narrow panel or a short
+  the send row and the shelf holds only what is about the message being typed. A composer that
+  collapsed *itself* — on a narrow panel or a short
   window — was tried and removed: it took the box away from someone who was typing, on no gesture
   at all.
 - **The shelf has a surface of its own** (`--shelf`, `bg-shelf`), derived from `--composer`
@@ -790,20 +789,17 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   a toast: these sit *inside* the thing that failed, where a toast about a copy competes with
   the failure being read and on a dialog lands behind it. A failed **tool call** gets its copy
   from `CodeBlock`, the one place all four `SmartBlock tone="error"` call sites land.
-- **One dockview instance; tabs are grouped by dockview's own tab groups.** A tab group is a
-  coloured, labelled, collapsible chip over a run of tabs **in one strip** — never across two.
-  The chip's menu is dockview's (rename, colour, collapse) except **Close group, which is
-  ours** (`closeTabGroup`), because dockview's removes panels past the close guard and the
-  reopen stack. Colours are `TAB_GROUP_COLORS` (`--primary`, `--chart-*`), never dockview's
-  fixed hues, and the chip is a tint with the foreground on it, not white on a colour. A dock
-  inside a tab (`group` panels) was the first version: every question had to be asked of two
-  instances, a drag between them was never accepted, and half the tab menu did nothing on a
-  grouped tab. **A layout that still holds one is unpacked on load** (`unpackGroupPanels` in
-  `layout.ts`, checked by `layout.check.mjs`): each group tab becomes its tabs, in place, as
-  one tab group. **The bottom panel is dockview's edge group**, reached only by a tab's "Move
-  to the bottom panel" (`revealEdgeGroupWithData`, which removes it with its last panel) —
-  nothing *opens* there. Pinning, layout undo, keyboard docking, wrap/searchable overflow and
-  the drop compass are dockview **enterprise** modules, inert in this build: ours stay ours.
+- **One dockview instance; the tab strip is a flat list of tabs.** A dock inside a tab (`group`
+  panels) was the first version — every question had to be asked of two instances and a drag
+  between them was never accepted — and dockview's tab groups were removed after it (the
+  harness's own tab-group chip, menu and colours, the `autoGroupTabs` option, and the group
+  model). **A layout that still holds a group tab is unpacked on load** (`unpackGroupPanels` in
+  `layout.ts`, checked by `layout.check.mjs`): each group tab becomes its tabs, in place, and
+  old `tabGroups` entries are dropped on read. **The bottom panel is dockview's edge group**,
+  reached only by a tab's "Move to the bottom panel" (`revealEdgeGroupWithData`, which removes it
+  with its last panel) — nothing *opens* there. Pinning, layout undo, keyboard docking,
+  searchable overflow and the drop compass are dockview **enterprise** modules, inert in this
+  build: ours stay ours.
 - **The outer dock holds five panel kinds: chat, terminal, web, tasks, page** (a thread's own
   terminal, preview and board live in its thread dock). **There is no IDE** — no editor panel,
   no file explorer, no code-server; the preview is the project's window, and a file a transcript
@@ -1091,6 +1087,12 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   **Every turn holds `signal:threads`** and queues there beyond the cap. **A dry run denies
   writes, it does not force `ask`**, and a blanket `allow` needs one completed dry run.
   Restart = reconcile from the journal / an adopted turn / "server restarted".
+- **An Agent turn is unattended, so it never parks on a person**: `signalPolicy`
+  (`server/src/autonomy.ts`) resolves the row's policy per turn — `ask` becomes `allow`, an
+  elicitation `ask` becomes `decline`, a per-kind `deny` the author set stays a deny — which is
+  the harness's answer at `AcpBridge.park` and holds for every runtime. A `session` turn
+  borrows the thread's policy and restores it on settle (taking no run deadline), and a turn
+  re-adopted after a restart is given it back (`Session.autonomy` is in memory only).
 - **The `signals` MCP server is a thread's because a signal spawned it** (`sessions.extraMcp`,
   key `derive("sx", sessionId)`); `emit_event` accepts only events the step declared.
 - **Asks are not in `/api/pending`** (which reads `bridge.pending` and nothing else).

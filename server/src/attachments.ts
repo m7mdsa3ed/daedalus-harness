@@ -26,8 +26,10 @@ import type { AttachmentRef } from "./protocol.js";
  */
 const DIR = join(DATA_DIR, "attachments");
 
-/** Per file. The harness will not hold more than this — a real refusal (413). */
-export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+/** Per file. The harness will not hold more than this — a real refusal (413).
+    Matches the file library's own cap, so any library file can be attached;
+    past `ALWAYS_PATH_BYTES` it travels as a path rather than inline. */
+export const MAX_ATTACHMENT_BYTES = 75 * 1024 * 1024;
 
 /**
  * Per prompt, and it is a *budget*, not a refusal.

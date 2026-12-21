@@ -27,6 +27,7 @@ import { useQueries, useQueryClient } from "@tanstack/react-query"
 import type { InvalidateHint, ServerEvent } from "@daedalus/protocol"
 import type { Action } from "@/lib/store"
 import { useDispatch } from "@/lib/store"
+import { layoutOptionsNow, useLayoutOptions } from "@/lib/layout-options"
 import { useConnectedServers, useServer } from "@/lib/server-context"
 import type { ServerSettings } from "@/lib/settings"
 import { gitSummaryKey, notificationsKey, pendingKey, scope, signalsKey, tasksKey, workflowRunKey } from "@/lib/queries/keys"
@@ -38,12 +39,14 @@ import { retryWaiting } from "@/lib/thread/network-watch"
     app also says it can host a project's browser (`browserHost=1`), so an
     agent opening the browser waits for its panel's claim instead of landing
     on the server's headless Chrome (feature `browserHostWait`; an older
-    server ignores the parameter). */
-export function eventsUrl(settings: ServerSettings): string {
+    server ignores the parameter). Only while "Run the browser here" is on
+    (`layout-options.ts`): off, this app makes no claim, and saying it could
+    would have an agent wait for one that never comes. */
+export function eventsUrl(settings: ServerSettings, browserHost = layoutOptionsNow().browserRunHere): string {
   const url = new URL("/events", settings.url)
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
   url.searchParams.set("token", settings.token)
-  if (typeof window !== "undefined" && window.desktop?.browser) url.searchParams.set("browserHost", "1")
+  if (browserHost && typeof window !== "undefined" && window.desktop?.browser) url.searchParams.set("browserHost", "1")
   return url.toString()
 }
 
@@ -341,7 +344,11 @@ export function useServerEvents(refreshSessions: (server: ServerSettings) => Pro
   const queryClient = useQueryClient()
   const metas = useQueries({ queries: servers.map((server) => appMetaQuery(server)) })
   const offered = servers.filter((_server, i) => (metas[i]?.data?.features ?? []).includes("serverEvents"))
-  const key = offered.map((s) => `${s.id}|${s.url}|${s.token}`).join(",")
+  /* The URL says whether this app hosts a browser, and the server reads it once
+     per socket: a changed pick is a new socket, or the server keeps believing
+     the old answer until the next drop. */
+  const { browserRunHere } = useLayoutOptions()
+  const key = offered.map((s) => `${s.id}|${s.url}|${s.token}`).join(",") + `|${browserRunHere}`
 
   const refresh = React.useRef(refreshSessions)
   refresh.current = refreshSessions

@@ -88,7 +88,7 @@ function tokensLabel(goal: ThreadGoal): string | null {
 
 /** The numbers a runtime reports beside its goal, short enough for the face:
     Claude's iteration count, Codex's token spend and elapsed time. */
-function goalMetrics(goal: ThreadGoal): string[] {
+export function goalMetrics(goal: ThreadGoal): string[] {
   const out: string[] = []
   if (goal.iterations !== undefined) out.push(`${goal.iterations} iter`)
   const tokens = tokensLabel(goal)
@@ -98,7 +98,7 @@ function goalMetrics(goal: ThreadGoal): string[] {
   return out
 }
 
-function GoalStatusBadge({ status, className }: { status: ThreadGoal["status"]; className?: string }) {
+export function GoalStatusBadge({ status, className }: { status: ThreadGoal["status"]; className?: string }) {
   return (
     <Badge variant="outline" className={cn("h-4 px-1.5 text-3xs", STATUS_TONE[status], className)}>
       {STATUS_LABEL[status]}
@@ -127,10 +127,10 @@ export function GoalForm({
   onCancel: () => void
 }) {
   const coarse = useCoarsePointer()
+  const size = coarse ? "sm" : "xs"
   const [text, setText] = React.useState(initial)
   const [busy, setBusy] = React.useState(false)
   const objective = text.trim()
-  const size = coarse ? "sm" : "xs"
 
   const submit = async () => {
     if (!objective || busy) return
@@ -192,26 +192,29 @@ export function GoalForm({
  * The popover holds the whole objective, the judge's last reason, and the
  * runtime's own actions. Draws nothing without a goal or the server feature.
  */
-export function GoalIndicator({
+/** The goal in full — its objective, the runtime's last check and numbers, and
+    what the runtime offers to do about it. The chip's popover and the Details
+    panel's Goal section draw the same body. */
+export function GoalBody({
   thread,
   sessionId,
   actions,
+  editing,
+  onEditing,
+  onCleared,
 }: {
   thread: Pick<ThreadState, "goal" | "goalActions">
   sessionId: string
   actions: GoalActions
+  editing: boolean
+  onEditing: (editing: boolean) => void
+  onCleared?: () => void
 }) {
-  const enabled = useFeature("sessionGoal")
   const coarse = useCoarsePointer()
-  const [open, setOpen] = React.useState(false)
-  const [editing, setEditing] = React.useState(false)
   const [busy, setBusy] = React.useState<GoalAction | null>(null)
   const goal = thread.goal
-  if (!enabled || !goal) return null
-
+  if (!goal) return null
   const offered = new Set(thread.goalActions)
-  const metrics = goalMetrics(goal)
-  const tone = STATUS_TONE[goal.status]
   const size = coarse ? "sm" : "xs"
   const tokens = tokensLabel(goal)
   const elapsed = goal.timeUsedSeconds !== undefined ? elapsedLabel(goal.timeUsedSeconds) : null
@@ -220,7 +223,7 @@ export function GoalIndicator({
     setBusy(action)
     try {
       await actions.goal(sessionId, action)
-      if (action === "clear") setOpen(false)
+      if (action === "clear") onCleared?.()
     } catch (err) {
       reportError(err, ACTION_ERROR[action])
     } finally {
@@ -233,6 +236,90 @@ export function GoalIndicator({
      not a control. */
   const canPause = offered.has("pause") && goal.status === "active"
   const canResume = offered.has("resume") && goal.status !== "active" && goal.status !== "complete"
+
+  return (
+    <>
+      {editing ? (
+        <GoalForm
+          sessionId={sessionId}
+          actions={actions}
+          initial={goal.objective}
+          submitLabel="Replace"
+          onDone={() => onEditing(false)}
+          onCancel={() => onEditing(false)}
+        />
+      ) : (
+        <>
+          <p className={cn("text-sm whitespace-pre-wrap break-words", READING_LIST)}>{goal.objective}</p>
+          {goal.lastReason && (
+            <div className="space-y-0.5 rounded-lg bg-muted/50 px-2.5 py-2">
+              <p className="text-xs font-medium text-muted-foreground">Last check</p>
+              <p className="text-xs whitespace-pre-wrap break-words">{goal.lastReason}</p>
+            </div>
+          )}
+          {(goal.iterations !== undefined || tokens || elapsed) && (
+            <dl className="space-y-1 text-sm">
+              {goal.iterations !== undefined && (
+                <GoalRow label="Iterations">{goal.iterations}</GoalRow>
+              )}
+              {tokens && <GoalRow label={goal.tokenBudget ? "Tokens / budget" : "Tokens"}>{tokens}</GoalRow>}
+              {elapsed && <GoalRow label="Time">{elapsed}</GoalRow>}
+            </dl>
+          )}
+          {(canPause || canResume || offered.has("set") || offered.has("clear")) && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              {canPause && (
+                <Button variant="outline" size={size} loading={busy === "pause"} disabled={busy !== null} onClick={() => void run("pause")}>
+                  Pause
+                </Button>
+              )}
+              {canResume && (
+                <Button variant="outline" size={size} loading={busy === "resume"} disabled={busy !== null} onClick={() => void run("resume")}>
+                  Resume
+                </Button>
+              )}
+              {offered.has("set") && (
+                <Button variant="outline" size={size} disabled={busy !== null} onClick={() => onEditing(true)}>
+                  Replace
+                </Button>
+              )}
+              {offered.has("clear") && (
+                <Button
+                  variant="ghost"
+                  size={size}
+                  className="ms-auto text-destructive hover:text-destructive"
+                  loading={busy === "clear"}
+                  disabled={busy !== null}
+                  onClick={() => void run("clear")}
+                >
+                  Clear
+                </Button>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </>
+  )
+}
+
+export function GoalIndicator({
+  thread,
+  sessionId,
+  actions,
+}: {
+  thread: Pick<ThreadState, "goal" | "goalActions">
+  sessionId: string
+  actions: GoalActions
+}) {
+  const enabled = useFeature("sessionGoal")
+  const [open, setOpen] = React.useState(false)
+  const [editing, setEditing] = React.useState(false)
+  const goal = thread.goal
+  if (!enabled || !goal) return null
+
+  const metrics = goalMetrics(goal)
+  const tone = STATUS_TONE[goal.status]
 
   return (
     <Panel
@@ -279,66 +366,14 @@ export function GoalIndicator({
         meta={editing ? undefined : <GoalStatusBadge status={goal.status} />}
         className="w-80 max-w-[calc(100vw-2rem)]"
       >
-        {editing ? (
-          <GoalForm
-            sessionId={sessionId}
-            actions={actions}
-            initial={goal.objective}
-            submitLabel="Replace"
-            onDone={() => setEditing(false)}
-            onCancel={() => setEditing(false)}
-          />
-        ) : (
-          <>
-            <p className={cn("text-sm whitespace-pre-wrap break-words", READING_LIST)}>{goal.objective}</p>
-            {goal.lastReason && (
-              <div className="space-y-0.5 rounded-lg bg-muted/50 px-2.5 py-2">
-                <p className="text-xs font-medium text-muted-foreground">Last check</p>
-                <p className="text-xs whitespace-pre-wrap break-words">{goal.lastReason}</p>
-              </div>
-            )}
-            {(goal.iterations !== undefined || tokens || elapsed) && (
-              <dl className="space-y-1 text-sm">
-                {goal.iterations !== undefined && (
-                  <GoalRow label="Iterations">{goal.iterations}</GoalRow>
-                )}
-                {tokens && <GoalRow label={goal.tokenBudget ? "Tokens / budget" : "Tokens"}>{tokens}</GoalRow>}
-                {elapsed && <GoalRow label="Time">{elapsed}</GoalRow>}
-              </dl>
-            )}
-            {(canPause || canResume || offered.has("set") || offered.has("clear")) && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                {canPause && (
-                  <Button variant="outline" size={size} loading={busy === "pause"} disabled={busy !== null} onClick={() => void run("pause")}>
-                    Pause
-                  </Button>
-                )}
-                {canResume && (
-                  <Button variant="outline" size={size} loading={busy === "resume"} disabled={busy !== null} onClick={() => void run("resume")}>
-                    Resume
-                  </Button>
-                )}
-                {offered.has("set") && (
-                  <Button variant="outline" size={size} disabled={busy !== null} onClick={() => setEditing(true)}>
-                    Replace
-                  </Button>
-                )}
-                {offered.has("clear") && (
-                  <Button
-                    variant="ghost"
-                    size={size}
-                    className="ms-auto text-destructive hover:text-destructive"
-                    loading={busy === "clear"}
-                    disabled={busy !== null}
-                    onClick={() => void run("clear")}
-                  >
-                    Clear
-                  </Button>
-                )}
-              </div>
-            )}
-          </>
-        )}
+        <GoalBody
+          thread={thread}
+          sessionId={sessionId}
+          actions={actions}
+          editing={editing}
+          onEditing={setEditing}
+          onCleared={() => setOpen(false)}
+        />
       </ReadingPopoverContent>
     </Panel>
   )

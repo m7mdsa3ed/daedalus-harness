@@ -110,7 +110,10 @@ export function boardTodos(plan: ThreadPlan | undefined): TodoEntry[] | null {
   return plan.todos.map((t) => ({ content: t.text, key: t.id, status: t.status }))
 }
 
-export function TodoIndicator({ sessionId }: { sessionId: string }) {
+/** The checklist a thread has right now and where it came from — the board's
+    plan when there is one, else the transcript's. One reading for the composer's
+    ring and the Details panel's section. */
+export function useThreadChecklist(sessionId: string) {
   /* Its own subscription: the list is re-read when the items move and the
      reading renders only when the list itself changed — not per streamed chunk. */
   const transcript = useThreadSelect(sessionId, threadTodos, sameJson)
@@ -122,16 +125,29 @@ export function TodoIndicator({ sessionId }: { sessionId: string }) {
   const { plan } = useThreadPlan(sessionId, !!meta)
   const onBoard = boardTodos(plan)
   const todos = onBoard ?? transcript
-  const [open, setOpen] = useState(false)
   if (!todos) return null
-
   const total = todos.length
   const completed = todos.filter((todo) => todo.status === "completed").length
   const current =
     todos.find((todo) => todo.status === "in_progress") ??
     todos.find((todo) => todo.status !== "completed")
-  const percent = Math.round((completed / total) * 100)
-  const card = onBoard ? plan!.task : null
+  return {
+    todos,
+    total,
+    completed,
+    current,
+    percent: Math.round((completed / total) * 100),
+    /** The board card the plan lives on, when it is the board's. */
+    card: onBoard ? plan!.task : null,
+    markdown: onBoard ? plan!.markdown : undefined,
+  }
+}
+
+export function TodoIndicator({ sessionId }: { sessionId: string }) {
+  const checklist = useThreadChecklist(sessionId)
+  const [open, setOpen] = useState(false)
+  if (!checklist) return null
+  const { todos, total, completed, current, percent, card } = checklist
 
   return (
     <Panel open={open} onOpenChange={setOpen}>
@@ -182,9 +198,9 @@ export function TodoIndicator({ sessionId }: { sessionId: string }) {
         {/* The plan's prose when the board has one — a task's description is the
             brief the plan lives in, and opening the popover is where a reader
             looks for it. Clipped to a few lines so the todos stay in view. */}
-        {card && plan!.markdown && (
+        {card && checklist.markdown && (
           <div className="max-h-32 overflow-y-auto overscroll-contain rounded-lg bg-muted/40 px-2 py-1.5">
-            <Prose text={plan!.markdown} className="text-xs" />
+            <Prose text={checklist.markdown} className="text-xs" />
           </div>
         )}
         {/* The popover shell is the one scroller: it is already capped and

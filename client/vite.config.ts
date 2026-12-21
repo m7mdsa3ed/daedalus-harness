@@ -117,7 +117,12 @@ export default defineConfig({
           "**/assets/editor.worker.start-*.js",
           "**/assets/codicon-*.ttf",
         ],
-        maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+        /* 6 MiB: the pages are no longer lazy (`components/routes.tsx`), so the
+           entry chunk carries the route tree and measures ~4.5 MB. The old 4 MiB
+           backstop stopped the build at that asset; this stays the backstop for
+           what the app grows past — anything genuinely outside the app's shell
+           (Monaco, above) is still excluded by name. */
+        maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
       },
       manifest: {
         // `id` is what a browser uses to decide whether an install is THIS app

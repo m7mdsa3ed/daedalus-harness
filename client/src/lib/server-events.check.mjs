@@ -21,7 +21,7 @@ import {
   turnActiveOf,
   withLive,
 } from "./thread/statuses.ts"
-import { applyServerEvent, debounced } from "./server-events.ts"
+import { applyServerEvent, debounced, eventsUrl } from "./server-events.ts"
 import { gitSummaryKey, pendingKey, workflowRunKey } from "./queries/keys.ts"
 
 let passed = 0
@@ -242,6 +242,22 @@ await test("a burst of sessions hints is one refresh", async () => {
   d.cancel()
   await new Promise((r) => setTimeout(r, 80))
   assert.strictEqual(calls, 1, "a cancel drops the pending call")
+})
+
+await test("browserHost=1 is said only by a desktop app that runs its browser here", () => {
+  const server = { id: "s1", url: "http://localhost:4001", token: "t" }
+  const had = globalThis.window
+  try {
+    globalThis.window = { desktop: { browser: {} } }
+    assert.strictEqual(new URL(eventsUrl(server, true)).searchParams.get("browserHost"), "1")
+    assert.strictEqual(new URL(eventsUrl(server, false)).searchParams.get("browserHost"), null, "off: no claim to wait for")
+    assert.strictEqual(new URL(eventsUrl(server)).searchParams.get("browserHost"), "1", "the stored pick defaults on")
+    globalThis.window = {}
+    assert.strictEqual(new URL(eventsUrl(server, true)).searchParams.get("browserHost"), null, "no bridge: never said")
+  } finally {
+    if (had === undefined) delete globalThis.window
+    else globalThis.window = had
+  }
 })
 
 console.log(`\n${passed} passed`)

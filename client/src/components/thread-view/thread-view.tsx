@@ -24,7 +24,7 @@ import { TranscriptContent } from "@/components/thread-view/transcript-content"
 import type { Actions } from "@/lib/actions"
 import { KEYBOARD_CENTER_FLOW, KEYBOARD_LIFT, KEYBOARD_LIFT_FOCUSED } from "@/lib/keyboard-inset"
 import { holdOf } from "@/lib/thread/hold"
-import { glide, arrivesIn, HEIGHT_ANIMATION_ID, useRegroupTravel } from "@/lib/morph"
+import { glide, arrivesIn, growFromMark, HEIGHT_ANIMATION_ID, useRegroupTravel } from "@/lib/morph"
 import { isOpening } from "@/lib/thread/phase"
 import { currentThreadId, navigateTo, threadPath } from "@/lib/router"
 import { openInNewTab } from "@/lib/workspace/open-threads"
@@ -98,7 +98,6 @@ import {
   type InspectorTab,
 } from "@/lib/inspector"
 import { useServer } from "@/lib/server-context"
-import { useVoiceCallActive, useVoiceCallLifetime } from "@/lib/voice-call"
 
 import { sessionChanges } from "@/lib/workspace/git-api"
 import { useThreadKeys } from "@/components/thread-view/thread-keys"
@@ -239,10 +238,29 @@ export function Entrance({
   children: React.ReactNode
 }) {
   const [on] = React.useState(animate)
+  const ref = React.useRef<HTMLDivElement>(null)
+  /* A step arriving opens out of its own mark (`growFromMark`): clipped to the
+     glyph node and grown to its full line or card, with the layout height
+     playing on the same clock. The wash still marks it as the newest row; the
+     generic rise is left to messages and notices, whose text has no mark to
+     open from. Read once, at mount. */
+  const [opens] = React.useState(animate && !fade && step)
+  React.useLayoutEffect(() => {
+    if (opens) growFromMark(ref.current)
+  }, [opens])
   return (
     <div
+      ref={ref}
       data-place={place}
-      className={on ? (fade ? "harness-fade-in" : cn("harness-item-in", step && "harness-row-arrive")) : undefined}
+      className={
+        on
+          ? fade
+            ? "harness-fade-in"
+            : opens
+              ? "harness-row-arrive"
+              : cn("harness-item-in", step && "harness-row-arrive")
+          : undefined
+      }
       style={on ? stagger(0) : undefined}
     >
       {children}
@@ -773,12 +791,17 @@ export function ThreadView({
      group above a thought or a short note standing at the tail
      (`streamingRowIds`): either may be about to join it, and a group that
      folded shut for the length of one sentence rewrote the transcript twice. */
+  /* Asked of the newest item the rows were built from, not the thread's: a
+     call waiting its beat in the arrival queue is not drawn yet, and asking
+     against it found no row ending in it, so the live group folded shut for
+     the length of the beat and opened again when the call was let in. */
+  const drawnTail = arrived[arrived.length - 1]?.id
   const streamingRows = React.useMemo(
     () =>
       thread.turnActive
-        ? streamingRowIds(rows, last?.id, options.groupNotes, thoughtsGroup(options))
+        ? streamingRowIds(rows, drawnTail, options.groupNotes, thoughtsGroup(options))
         : EMPTY_ROWS,
-    [rows, last?.id, thread.turnActive, options.groupNotes, options.thoughtStep]
+    [rows, drawnTail, thread.turnActive, options.groupNotes, options.thoughtStep]
   )
   /* A row that changes wrappers while the turn is written — a note joining the
      group above it, a lone call becoming a run's first step — travels to where
@@ -842,10 +865,6 @@ export function ThreadView({
   const [rewindBusy, setRewindBusy] = React.useState(false)
   const agents = useAgents()
   const meta = useSessionMeta(sessionId)
-  useVoiceCallLifetime(sessionId, !!meta?.deletedAt)
-  /* A call has the composer's box away, which moves the scroll-to-end button
-     beside its pill (scroll-to-end.tsx). */
-  const inCall = useVoiceCallActive(sessionId)
   /* A mention or file link opens in the project's Preview — inside this
      thread's dock when it has one (its `openPanel` keeps a preview there), the
      outer dock's otherwise. Null in a popout, which has no dock. */
@@ -1185,7 +1204,10 @@ export function ThreadView({
     const observer = new ResizeObserver(publish)
     observer.observe(composer)
     return () => observer.disconnect()
-  }, [centred])
+    /* `skeletonShown` too: the stand-in replaces the whole view on an opening
+       thread, so the first run finds no root and no composer to measure and
+       returns; without the flag it never re-runs once the real view lands. */
+  }, [centred, skeletonShown])
 
   /* ── The composer travels to its dock ──
      The first message turns the centred composer into the docked one: the same
@@ -1209,6 +1231,13 @@ export function ThreadView({
     const to = composerRef.current?.querySelector('[data-slot="composer-card"]')?.getBoundingClientRect()
     if (from && to) glide(composerRef.current, from.left - to.left, from.top - to.top)
   }, [centred])
+
+  /* While the thread is opening and nothing has landed, the whole view is the
+     stand-in — the transcript column from the top and the composer docked at
+     the foot — rather than a short block hanging in the middle of an empty
+     transcript. Every hook above has run by here, so the early return keeps
+     the hook order stable across the swap. */
+  if (skeletonShown) return <ThreadSkeleton />
 
   return (
     /* Rows: transcript | composer | spacer. The spacer is 1fr while the thread
@@ -1261,6 +1290,7 @@ export function ThreadView({
             mode={inspectorDocked ? "docked" : "sheet"}
             onClose={closeInspector}
             locate={locate}
+            actions={actions}
             maxWidth={panelWidth - INSPECTOR_TRANSCRIPT_MIN}
           />
         </>
@@ -1320,20 +1350,7 @@ export function ThreadView({
             <RowMemoryContext.Provider value={rowMemory}>
             <RunDockContext.Provider value={dockIds}>
             <TranscriptContent ref={follow.contentRef} reserve={!centred}>
-              {/* A stand-in while the transcript is being read — and only then:
-                  an opening thread with nothing folded yet, never a draft, and
-                  gone the instant the first row lands. That gate is what makes
-                  it not the old unconditional skeleton, which claimed a shape
-                  for content nobody had seen yet. The sidebar row still says
-                  "connecting" — see AppShell.
-                  The empty state is not in here either: it sits with the
-                  composer in the middle row, so the greeting and the box you
-                  type into travel to the bottom together. */}
-              {skeletonShown && (
-                <MessageScrollerItem messageId="skeleton">
-                  <ThreadSkeleton />
-                </MessageScrollerItem>
-              )}
+
               {rows.map((row, i) => {
                 /* A hairline above each of your messages (except the first)
                     separates one turn from the next when Turn dividers is on —
@@ -1567,7 +1584,7 @@ export function ThreadView({
           {/* The primitive's own scroll-to-end runs on click; re-pinning here as
               well is what makes the button mean "and keep up from now on"
               instead of "put me at the bottom once". */}
-          {!centred && <ScrollToEnd pinned={follow.pinned} away={inCall} onClick={follow.follow} />}
+          {!centred && <ScrollToEnd pinned={follow.pinned} onClick={follow.follow} />}
           {/* The turn rail: one tick per turn, riding the transcript's left
               edge as an absolute overlay, centred in the view — a sibling of
               the viewport, so it does not scroll with the content. Under the
@@ -1670,7 +1687,6 @@ export function ThreadView({
           meta={meta}
           delivery={delivery}
           changes={latestChanges}
-          voiceCall
           autoFocus={landing ? true : undefined}
           beforeSend={landing?.beforeSend}
           onSend={options.autoScroll ? follow.follow : undefined}

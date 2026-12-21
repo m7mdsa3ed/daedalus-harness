@@ -48,7 +48,6 @@
 import { createContext, useContext, useSyncExternalStore } from "react"
 
 import { createLocalStore } from "./local-store"
-import { isStreamSpeed, type StreamSpeed } from "./stream-pace"
 import { isBatchBurst, type BatchBurst } from "./tool-batches"
 import type { StreamEffect } from "./stream-words"
 
@@ -122,20 +121,6 @@ export type StripAlign = (typeof STRIP_ALIGNS)[number]
  *  quiet line under the box). */
 export const STRIP_POSITIONS = ["above", "below"] as const
 export type StripPosition = (typeof STRIP_POSITIONS)[number]
-
-/** What a live answer's newest words look like as they land. */
-export const STREAM_EFFECTS = [
-  "sweep",
-  "fade",
-  "typewriter",
-  "shimmer",
-  "rise",
-  "blur",
-  "glow",
-  "highlight",
-  "wave",
-  "none",
-] as const
 
 export const SHELL_LAYOUT_IDS = ["classic", "rail", "stage"] as const
 export type ShellLayout = (typeof SHELL_LAYOUT_IDS)[number]
@@ -281,10 +266,6 @@ export interface LayoutOptions {
   /** A toast when a clicked thread's tab came forward instead of a new copy,
       with "Open here too" for when a second copy was meant. */
   tabSwitchHint: boolean
-  /** File every tab into a named tab group for its project, in each strip, as
-   *  tabs open and move (`lib/workspace/tab-groups.ts`). A group made by hand
-   *  is never touched. */
-  autoGroupTabs: boolean
   /** Each tab's own mark at its leading edge (`PanelIcon`): a thread's agent —
    *  the same mark its sidebar row wears — a page's section, a terminal's kind.
    *  Off, a tab starts at its title. The key keeps its old name so a stored
@@ -294,6 +275,13 @@ export interface LayoutOptions {
    *  time its agent drives the project browser (`browser_activity`). Off, the
    *  panel opens only when asked for. */
   browserAutoOpen: boolean
+  /** Desktop app only: the project's Browser panel is the app's own native
+   *  browser, and this app claims the project so an agent's browser tools drive
+   *  it (`native-browser-panel.tsx`, `/browser-host`). Off, the panel is the
+   *  server's streamed browser, and `/events` stops saying `browserHost=1`, so
+   *  an agent never waits for a claim this app will not make. A page in an
+   *  ordinary browser has no native browser to run, and never reads it. */
+  browserRunHere: boolean
   /** Hairline rule above each user turn. */
   stepDividers: boolean
   /** Tick marks across the top of the composer, one per user turn, to jump between them. */
@@ -327,16 +315,6 @@ export interface LayoutOptions {
    *  boundary: one primary arc (off) or a gradient of the chart colours (on).
    *  Queued rows keep the primary arc either way. */
   steerRingGradient: boolean
-  /** How fast a live turn's prose is revealed (lib/stream-pace) — the other
-   *  half of the reveal, and the half that used to be a constant. Deliberately
-   *  *not* folded into calm motion: pacing is when a word appears, not whether
-   *  something animates, and a reader who wants nothing moving on its own may
-   *  still want to read along rather than be handed a paragraph at once.
-   *  `instant` is how they ask for the paragraph. */
-  streamSpeed: StreamSpeed
-  /** What the newest words look like as they land (`STREAM_EFFECTS`). Calm
-   *  motion still overrides it to `none`. */
-  streamEffect: StreamEffect
   /** The composer's arrangement (`COMPOSER_LAYOUTS`). */
   composerLayout: ComposerLayout
   /** What the composer wears while a turn runs. Calm motion holds it still. */
@@ -475,9 +453,9 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   showTabDetails: true,
   tabNavigation: "ask",
   tabSwitchHint: true,
-  autoGroupTabs: false,
   tabAgentIcon: true,
   browserAutoOpen: true,
+  browserRunHere: true,
   turnRail: true,
   showSources: true,
   showToolSourcesOnFirstRow: false,
@@ -488,8 +466,6 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   calmMotion: false,
   steerRingGradient: false,
   answersOnly: false,
-  streamSpeed: "natural",
-  streamEffect: "fade",
   composerLayout: "card",
   composerRunEffect: "smoke",
   runScope: "composer",
@@ -537,7 +513,7 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
  *  is (lib/stream-words), unless calm motion has stopped the transcript moving
  *  on its own. Read this anywhere the reveal is rendered. */
 export function resolveStreamEffect(options: LayoutOptions): StreamEffect {
-  return options.calmMotion ? "none" : options.streamEffect
+  return options.calmMotion ? "none" : "fade"
 }
 
 /** Carries the resolved options to the items that render the transcript, so the
@@ -565,7 +541,6 @@ const CHOICES: Partial<Record<keyof LayoutOptions, readonly string[]>> = {
   composerElevation: COMPOSER_ELEVATIONS,
   stripAlign: STRIP_ALIGNS,
   stripPosition: STRIP_POSITIONS,
-  streamEffect: STREAM_EFFECTS,
   railSize: RAIL_SIZES,
   stageNavWidth: STAGE_NAV_WIDTHS,
   sidebarVariant: SIDEBAR_VARIANTS,
@@ -632,8 +607,6 @@ function pick(raw: unknown): Partial<LayoutOptions> {
       if (isSubagentPeek(value)) out[key] = value
       else if (legacy === 0 || legacy === false) out[key] = "off"
       else if (typeof legacy === "number" || legacy === true) out[key] = "always"
-    } else if (key === "streamSpeed") {
-      if (isStreamSpeed(value)) out[key] = value
     } else if (key === "batchBurst") {
       if (isBatchBurst(value)) out[key] = value
     } else if (key === "sidebarFilter") {

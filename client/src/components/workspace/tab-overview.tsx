@@ -80,6 +80,8 @@ function fallbackOrigin(): OverviewOrigin {
   return { top: 8, left: 56, width: Math.max(0, w - 112), height: 36 }
 }
 
+const SURFACE_STYLE: React.CSSProperties = { clipPath: "inset(50%)" }
+
 export function TabOverview({
   group,
   panels,
@@ -334,7 +336,7 @@ export function TabOverview({
           "fixed inset-0 z-50 flex flex-col overflow-hidden text-sidebar-foreground outline-none",
           (closing || dragging) && "pointer-events-none"
         )}
-        style={{ clipPath: "inset(50%)", willChange: "clip-path" }}
+        style={SURFACE_STYLE}
       >
         <div ref={groundRef} aria-hidden className="absolute inset-0 bg-sidebar opacity-0" />
         <div ref={contentRef} className="relative flex min-h-0 flex-1 flex-col will-change-transform">

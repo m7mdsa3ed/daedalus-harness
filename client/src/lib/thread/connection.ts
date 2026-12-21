@@ -8,6 +8,7 @@ import { makeReconnectLadder, type ReconnectLadder } from "./ladder"
 import { describeError } from "../errors"
 import { recordThreadError } from "./record-error"
 import {
+  createOwnsOpen,
   IDLE_PHASE,
   describePhase,
   isOpening,
@@ -88,6 +89,11 @@ export interface ThreadDeps {
   projectsLoaded: (server: ServerSettings) => Project[] | undefined
   /** Re-read the list of the server this thread is on. */
   refreshSessions: (server: ServerSettings) => Promise<void>
+  /** This thread's row from whichever connected server holds it, fetched by id
+      when the store does not have it (the list is a window). Answers the row
+      directly: `getState()` would not show it until after the caller's chain
+      has moved on. */
+  locateSession: (sessionId: string) => Promise<SessionMeta | undefined>
   /** Told when this thread stops being reachable at all, so the registry can
       forget it. The connection cannot remove itself from a map it does not
       own. */
@@ -509,17 +515,10 @@ export class ThreadConnection {
         /* The list is a window now, so a row can be absent for a reason that is
            nobody's fault: a tab restored from a layout older than the window, a
            deep link, a thread reached from the palette. Ask for exactly this
-           one and open on the answer — the fetch's own rows are used directly
-           rather than re-read, because `getState()` is the last *committed*
-           state and would not show them until after this chain has moved on. */
+           one, of every connected server (an id nothing has attributed yet is
+           not necessarily the primary's), and open on the answer. */
         try {
-          const server = this.server
-          const rows = stampSessions(
-            server.id,
-            await api<SessionMeta[]>(server, `/api/sessions?ids=${encodeURIComponent(this.id)}`)
-          )
-          if (rows.length > 0) this.deps.dispatch({ type: "session-extra", sessions: rows })
-          meta = rows.find((s) => s.id === this.id)
+          meta = await this.deps.locateSession(this.id)
         } catch {
           /* Fall through to the absent answer below — an error here is the
              same "not on this server" the row's absence already says. */
@@ -623,6 +622,10 @@ export class ThreadConnection {
     // connect to until the first message brings it into existence.
     if (meta.draft) return
     if (this.socket?.connected) return
+    /* A create is in flight and it owns this thread's open: an open nobody
+       asked for here would read from 0 and replace the transcript the send just
+       drew. See `createOwnsOpen` for the race this closes. */
+    if (createOwnsOpen(this.phase, opts)) return
     /* A thread that has been read holds no socket by design, so `connected`
        cannot answer for it — and what is in the store is already the whole of
        it. Navigating back to the route, or a row that flipped to `exited` under

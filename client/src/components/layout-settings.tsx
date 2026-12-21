@@ -73,7 +73,6 @@ import {
   ArrowUpDown,
   UserRound,
   ListTree,
-  FolderTree,
   Maximize2,
   Palette,
   MessageSquareText,
@@ -90,6 +89,7 @@ import {
   Layers2,
   Focus,
   Minus,
+  Monitor,
   AlignHorizontalJustifyCenter,
   Link2,
   PanelTop,
@@ -107,7 +107,6 @@ import {
 import { Button } from "@/components/ui/button"
 import { ComposerRunEffect, SCREEN_RUN_EFFECTS } from "@/components/composer/run-effect"
 import { Empty } from "@/components/empty"
-import { STREAM_SPEEDS } from "@/lib/stream-pace"
 import { BATCH_BURSTS } from "@/lib/tool-batches"
 import { Switch } from "@/components/ui/switch"
 import { ChoiceTiles, Group, Row, Segmented, Toolbar } from "@/components/settings/primitives"
@@ -209,32 +208,6 @@ const RUN_EFFECT_LIST: { id: LayoutOptions["composerRunEffect"]; label: string; 
 
 const BOXED = (o: LayoutOptions) => ["card", "strip"].includes(o.composerLayout)
 const STRIP = (o: LayoutOptions) => o.composerLayout === "strip"
-
-const STREAM_EFFECT_LIST: { id: LayoutOptions["streamEffect"]; label: string }[] = [
-  { id: "sweep", label: "Sweep" },
-  { id: "fade", label: "Fade" },
-  { id: "typewriter", label: "Caret" },
-  { id: "shimmer", label: "Shimmer" },
-  { id: "rise", label: "Rise" },
-  { id: "blur", label: "Focus" },
-  { id: "glow", label: "Glow" },
-  { id: "highlight", label: "Marker" },
-  { id: "wave", label: "Wave" },
-  { id: "none", label: "None" },
-]
-
-const STREAM_EFFECT_COPY: Record<LayoutOptions["streamEffect"], string> = {
-  sweep: "The newest words arrive soft and blurred, and sharpen as the edge moves past them.",
-  fade: "Each word fades in as it arrives, with a caret after the newest. The default.",
-  typewriter: "Words land at full strength, with a blinking caret after the newest one.",
-  shimmer: "A light glint runs across the newest words while the agent writes.",
-  rise: "Each new word slides up into place from just below the line.",
-  blur: "New words come out of a deep blur into focus, like a lens pulling.",
-  glow: "The newest words glow in the accent colour and cool to plain text.",
-  highlight: "A marker wash sits behind the newest words and fades as you read on.",
-  wave: "The newest words ride a small wave that settles as the edge moves on.",
-  none: "Words are painted as they arrive, with no effect.",
-}
 
 const TRANSCRIPT_GROUPS: Omit<Category, "scope">[] = [
   {
@@ -531,29 +504,6 @@ const TRANSCRIPT_GROUPS: Omit<Category, "scope">[] = [
         title: "Follow the stream",
         description:
           "Keep the newest content in view while the agent is responding. Scroll up to read freely — following resumes when you come back to the bottom.",
-      },
-      {
-        key: "streamSpeed",
-        icon: Gauge,
-        title: "Streaming speed",
-        description: (options) =>
-          STREAM_SPEEDS.find((entry) => entry.id === options.streamSpeed)?.description ??
-          "How fast a live answer is written out.",
-        options: STREAM_SPEEDS.map((entry) => ({ value: entry.id, label: entry.label })),
-      },
-      {
-        key: "streamEffect",
-        icon: Wand2,
-        title: "Streaming effect",
-        description: (options) =>
-          (options.calmMotion ? "Calm motion is on, so live answers are painted without an effect. " : "") +
-          (STREAM_EFFECT_COPY[options.streamEffect] ?? ""),
-        tiles: true,
-        options: STREAM_EFFECT_LIST.map((entry) => ({
-          value: entry.id,
-          label: entry.label,
-          preview: () => <StreamEffectPreview effect={entry.id} />,
-        })),
       },
       {
         key: "calmMotion",
@@ -873,13 +823,6 @@ const INTERFACE_GROUPS: Category[] = [
           "The line under every tab's title: a thread's project and model, a page's section, a shell's directory. Off, tabs are a single, shorter line.",
       },
       {
-        key: "autoGroupTabs",
-        icon: FolderTree,
-        title: "Group tabs by project",
-        description:
-          "File tabs into one named, coloured group per project in each strip, as they open. A project with a single tab stays ungrouped, and groups you made yourself are left alone.",
-      },
-      {
         key: "tabAgentIcon",
         icon: Bot,
         title: "Marks on tabs",
@@ -892,6 +835,14 @@ const INTERFACE_GROUPS: Category[] = [
         title: "Open the browser when an agent uses it",
         description:
           "The first time a thread's agent drives the project browser, its Browser panel opens beside the transcript on the tab the agent is on. Off, the panel opens only when you ask for it.",
+      },
+      {
+        key: "browserRunHere",
+        icon: Monitor,
+        title: "Run the browser here",
+        description:
+          "The Browser panel is this computer's own browser, and an agent drives it: your network, your localhost, your logins. Off, the panel is the server's browser, streamed. Turning it off while an agent is mid-turn moves that agent onto the server's browser at once, with other tabs and no logins.",
+        when: () => typeof window !== "undefined" && !!window.desktop?.browser,
       },
     ],
   },
@@ -1093,43 +1044,6 @@ function filterItems(items: Item[], options: LayoutOptions, matches: (...values:
     const children = filterItems(item.children ?? [], options, matches)
     return children.length ? [{ ...item, children }] : []
   })
-}
-
-/** A thumbnail of each shell frame, in the option tiles' vocabulary: the
-    navigation in the muted ground, the dock's strip as a hairline row, the
-    work as the background card, and what a layout leads with in primary. */
-/** A sample line drawn with the real effect: the same `data-stream` and
-    `.t-stream-w[data-tail]` markup the transcript uses, looping so the tile
-    shows the effect rather than its resting state. */
-function StreamEffectPreview({ effect }: { effect: LayoutOptions["streamEffect"] }) {
-  const words = ["The", "answer", "is", "being", "written"]
-  const [shown, setShown] = React.useState(words.length)
-  React.useEffect(() => {
-    if (effect === "none") return
-    const timer = window.setInterval(() => setShown((n) => (n >= words.length ? 1 : n + 1)), 420)
-    return () => window.clearInterval(timer)
-  }, [effect, words.length])
-  return (
-    <span aria-hidden className="flex h-12 items-center overflow-hidden rounded-md bg-background px-2 text-xs">
-      <span data-stream={effect === "none" ? undefined : effect} className="truncate">
-        {words.slice(0, shown).map((word, i) => {
-          const tail = shown - 1 - i
-          return (
-            <React.Fragment key={i}>
-              {i > 0 && " "}
-              <span
-                className="t-stream-w"
-                data-tail={tail < 4 ? String(tail) : undefined}
-                style={tail < 4 ? ({ "--tail": tail, "--w": i } as React.CSSProperties) : undefined}
-              >
-                {word}
-              </span>
-            </React.Fragment>
-          )
-        })}
-      </span>
-    </span>
-  )
 }
 
 /** Where the effect sits: the card, the foot of the window, or both. The bar

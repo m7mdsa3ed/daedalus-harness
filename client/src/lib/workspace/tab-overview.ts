@@ -119,10 +119,14 @@ const reducedMotion = () =>
 /* ── The spring ── */
 
 let frame = 0
+let dragFrame = 0
+let pendingDragProgress = 0
 
 function stopSpring() {
   if (frame) cancelAnimationFrame(frame)
   frame = 0
+  if (dragFrame) cancelAnimationFrame(dragFrame)
+  dragFrame = 0
 }
 
 /** Carry the progress to `target`, starting at `velocity` (progress per
@@ -174,9 +178,18 @@ function openSpring(velocity: number) {
 
 /** A finger is moving the overview: open (`from` 0) or shut (`from` 1). */
 export function dragTabOverview(group: string, next: number, origin?: OverviewOrigin | null) {
-  stopSpring()
+  if (frame) {
+    cancelAnimationFrame(frame)
+    frame = 0
+  }
   set({ group, phase: "dragging", settled: false, origin: origin ?? state.origin })
-  setProgress(clamp(next))
+  pendingDragProgress = clamp(next)
+  if (!dragFrame) {
+    dragFrame = requestAnimationFrame(() => {
+      dragFrame = 0
+      setProgress(pendingDragProgress)
+    })
+  }
 }
 
 /** The finger lifted. `velocity` is px/ms along the drag's own direction

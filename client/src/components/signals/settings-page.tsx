@@ -35,6 +35,7 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { CARD, FormActions, PageHeader, Section, StatStrip, StatusBadge } from "@/components/settings/primitives"
+import { GroupRowsSkeleton } from "@/components/ui/skeletons"
 import { blankLine, duplicateLines, linesFromStrings, stringsFromLines, type LineRow } from "@/lib/settings-lines"
 import { useSignal, type SignalDefinition, type ValidationIssue } from "@/lib/queries/signals"
 import { useFeature } from "@/lib/queries/surfaces"
@@ -87,12 +88,7 @@ export function SignalSettingsPage() {
   const supported = useFeature("signals")
   const query = useSignal(signalId)
   if (!supported) return null
-  if (query.isPending)
-    return (
-      <Section>
-        <p className="text-sm text-muted-foreground">Reading the signal…</p>
-      </Section>
-    )
+  if (query.isPending) return <GroupRowsSkeleton rows={5} label />
   const error = inlineFromQuery(query.error, "Couldn't read the signal")
   if (error || !query.data)
     return (

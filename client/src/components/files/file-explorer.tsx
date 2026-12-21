@@ -80,6 +80,7 @@ import { useElementWidth } from "@/hooks/use-element-width"
 import { formatBytes } from "@/lib/attachments"
 import { inlineFromQuery, reportError } from "@/lib/errors"
 import {
+  LIBRARY_DRAG_TYPE,
   entriesFromDrop,
   entriesFromInput,
   explorerPrefs,
@@ -368,8 +369,15 @@ export function FileExplorer({
     draggable: !onPick && renamingId !== item.id && !coarse,
     onDragStart: (e) => {
       const ids = selected.has(item.id) ? [...selected] : [item.id]
+      const recordsOf = (selected.has(item.id) ? selectedItems : [item])
+        .filter((entry) => entry.kind === "file")
+        .map(({ id, name, mimeType, size }) => ({ id, name, mimeType, size }))
       if (!selected.has(item.id)) selectOnly(item.id)
       e.dataTransfer.setData(DRAG_TYPE, JSON.stringify(ids))
+      /* Beside the ids, the records themselves: a composer accepts this drop
+         and attaches them by id, so a library file reaches the agent without
+         its bytes crossing the wire. */
+      e.dataTransfer.setData(LIBRARY_DRAG_TYPE, JSON.stringify(recordsOf))
       e.dataTransfer.effectAllowed = "copyMove"
       setDraggingId(item.id)
     },

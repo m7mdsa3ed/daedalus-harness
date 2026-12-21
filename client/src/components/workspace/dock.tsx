@@ -28,16 +28,14 @@
 import { uuid } from "@/lib/uuid"
 import { equalizeAround, watchSplits } from "@/components/workspace/dock-sizes"
 import * as React from "react"
-import { getPanelData, type DockviewApi, type DockviewGroupPanel, type IDockviewPanel, type SerializedDockview } from "dockview-react"
+import { type DockviewApi, type DockviewGroupPanel, type IDockviewPanel, type SerializedDockview } from "dockview-react"
 
 import {
   descriptorOf,
-  TAB_GROUP_COLORS,
   type CloseGuard,
   type OpenPanelOptions,
   type PresetId,
   type SplitSide,
-  type TabGroupRow,
   type WorkspaceDock,
 } from "@/components/workspace/dock-context"
 import { navigateTo, routedThreadId, threadPath } from "@/lib/router"
@@ -80,17 +78,6 @@ import { askOpenWhere } from "@/lib/workspace/open-where"
 import { PANEL_SPECS, panelId, pageKey, parsePanel, type PanelDescriptor } from "@/lib/workspace/panels"
 import { useAllProjects } from "@/lib/queries/catalog"
 import { layoutOptionsNow, useLayoutOptions } from "@/lib/layout-options"
-import {
-  autoProjectOf,
-  groupStripByProject,
-  hasAutoName,
-  releaseTabGroup,
-  slotOutsideTabGroups,
-  suggestGroupName,
-  UNTITLED,
-  type ProjectName,
-  type ProjectOf,
-} from "@/lib/workspace/tab-groups"
 import { useDockTools } from "@/components/workspace/dock-tools"
 
 const SAVE_DEBOUNCE_MS = 300
@@ -181,12 +168,6 @@ function openChatThreads(panels: IDockviewPanel[]): string[] {
   return [...ids]
 }
 
-/** The first palette colour no tab group in `groups` wears yet. */
-function freeColour(api: DockviewApi, groups: DockviewGroupPanel[]): string {
-  const used = new Set(groups.flatMap((group) => api.getTabGroups({ groupId: group.id }).map((tg) => tg.color)))
-  return (TAB_GROUP_COLORS.find((colour) => !used.has(colour.id)) ?? TAB_GROUP_COLORS[0]).id
-}
-
 export interface DockController extends WorkspaceDock {
   apiRef: React.RefObject<DockviewApi | null>
   onReady: (api: DockviewApi) => void
@@ -207,30 +188,6 @@ export interface DockController extends WorkspaceDock {
 export function useWorkspaceDock(): DockController {
   const apiRef = React.useRef<DockviewApi | null>(null)
   const store = useStoreHandle()
-  /* ── Which project a tab is ──
-     A descriptor names it, a chat asks its session row; a project's name is the
-     catalog's. Read through refs so the callbacks below stay stable while the
-     lists move. */
-  const projects = useAllProjects()
-  const projectNamesRef = React.useRef(new Map<string, string>())
-  projectNamesRef.current = new Map(projects.map((project) => [project.id, project.name]))
-  const projectOf = React.useCallback<ProjectOf>(
-    (descriptor) =>
-      "projectId" in descriptor
-        ? descriptor.projectId
-        : descriptor.kind === "chat"
-          ? store.getState().sessions.find((session) => session.id === descriptor.sessionId)?.projectId || undefined
-          : undefined,
-    [store]
-  )
-  const projectName = React.useCallback<ProjectName>((id) => projectNamesRef.current.get(id), [])
-  /* The live dock's tidy pass (set in `onReady`): re-run when what it reads
-     moves outside dockview — the project list arriving or a project renamed,
-     and the auto-group switch turned on. */
-  const tidyRef = React.useRef<(() => void) | null>(null)
-  const projectNamesKey = projects.map((project) => `${project.id}:${project.name}`).join("|")
-  const { autoGroupTabs } = useLayoutOptions()
-  React.useEffect(() => tidyRef.current?.(), [projectNamesKey, autoGroupTabs])
   /* What ⌘⇧T walks back through: the panel, where it stood, and where it had
      been, so a reopened tab comes back in its own strip and keeps its Back. */
   const closedRef = React.useRef<
@@ -368,18 +325,7 @@ export function useWorkspaceDock(): DockController {
           : replaced && anchor && group?.panels.includes(anchor)
             ? group.panels.indexOf(anchor) + 1
             : undefined
-      /* A tab standing in another's place takes its tab group with the place;
-         any other new tab lands outside every group's run — at the nearer
-         edge when a slot was named, and at the end (past every run) when it
-         was not. */
-      const inherit =
-        replaced && group && replaced.group === group
-          ? api.getTabGroupForPanel({ groupId: group.id, panelId: replaced.id })
-          : undefined
-      const index =
-        group && asked !== undefined && !inherit
-          ? slotOutsideTabGroups(api, group, asked, place?.index !== undefined ? "nearest" : "after")
-          : asked
+      const index = asked
       const added = api.addPanel({
         id,
         component: desc.kind,
@@ -392,13 +338,6 @@ export function useWorkspaceDock(): DockController {
             : undefined,
       })
       if (added && place?.history) setHistory(added.id, place.history)
-      if (added && inherit && group && replaced)
-        api.addPanelToTabGroup({
-          groupId: group.id,
-          tabGroupId: inherit.id,
-          panelId: added.id,
-          index: inherit.indexOfPanel(replaced.id) + 1,
-        })
       if (replaced) {
         releaseDraft(replaced, api)
         silently(() => api.removePanel(replaced))
@@ -780,24 +719,14 @@ export function useWorkspaceDock(): DockController {
       const anchor = aim?.beside ? api.getPanel(aim.beside) : undefined
       const beside = anchor && anchor.group === group ? anchor : undefined
       const replaced = navigates ? active : current
-      /* Taking a grouped tab's place takes its tab group; a tab opened beside
-         one joins it below. Anything else lands outside every group's run. */
-      const inherit =
-        replace && !beside && replaced && group && replaced.group === group
-          ? api.getTabGroupForPanel({ groupId: group.id, panelId: replaced.id })
-          : undefined
-      /* A new tab goes at the end of the strip (`undefined` would append,
-         but said out loud so the tab-group rule below never reads it as a
-         slot inside a run). A replacement keeps the replaced tab's place,
-         still outside every group's run unless it inherits the group. */
+      /* A new tab goes at the end of the strip. A replacement keeps the
+         replaced tab's place. */
       const index = group
         ? beside
           ? group.panels.indexOf(beside) + 1
           : replace
-            ? inherit
-              ? group.panels.indexOf(replaced as IDockviewPanel) + 1
-              : slotOutsideTabGroups(api, group, group.panels.indexOf(replaced as IDockviewPanel) + 1)
-            : slotOutsideTabGroups(api, group, group.panels.length)
+            ? group.panels.indexOf(replaced as IDockviewPanel) + 1
+            : group.panels.length
         : undefined
 
       api.addPanel({
@@ -808,34 +737,10 @@ export function useWorkspaceDock(): DockController {
         inactive: options?.background,
         position: group ? { referenceGroup: group.id, direction: "within" as const, index } : undefined,
       })
-      if (inherit && group && replaced)
-        api.addPanelToTabGroup({
-          groupId: group.id,
-          tabGroupId: inherit.id,
-          panelId: id,
-          index: inherit.indexOfPanel(replaced.id) + 1,
-        })
 
       if (replace && replaced && !beside) {
         releaseDraft(replaced, api)
         silently(() => api.removePanel(replaced))
-      }
-      /* With the tab it was opened from: its tab group, made for the two of
-         them if it has none — only now that the panel exists, so an open that
-         failed upstream never left a group of one behind. */
-      if (beside && group) {
-        let tabGroup = api.getTabGroupForPanel({ groupId: group.id, panelId: beside.id })
-        if (!tabGroup) {
-          tabGroup = api.createTabGroup({ groupId: group.id, color: freeColour(api, [group]), componentParams: { autoName: true } })
-          api.addPanelToTabGroup({ groupId: group.id, tabGroupId: tabGroup.id, panelId: beside.id })
-        }
-        /* The index counts within the tab group, not the strip. */
-        api.addPanelToTabGroup({
-          groupId: group.id,
-          tabGroupId: tabGroup.id,
-          panelId: id,
-          index: tabGroup.indexOfPanel(beside.id) + 1,
-        })
       }
     },
     [releaseDraft, silently, openPage]
@@ -987,10 +892,7 @@ export function useWorkspaceDock(): DockController {
       const next = group.panels.indexOf(panel) + delta
       const over = group.panels[next]
       if (!over || isPanelPinned(panel.id) !== isPanelPinned(over.id)) return false
-      /* A loose tab steps over a tab group's run whole, never into it. */
-      const api = apiRef.current
-      const index = api ? slotOutsideTabGroups(api, group, next, delta < 0 ? "before" : "after", panel.id) : next
-      panel.api.moveTo({ group, index })
+      panel.api.moveTo({ group, index: next })
       return true
     },
     []
@@ -1184,86 +1086,6 @@ export function useWorkspaceDock(): DockController {
       api.addFloatingGroup(panel)
     },
     [panelFor]
-  )
-
-  /* ── Tab groups ──
-     Dockview's own, one strip each. What it cannot do is close through our
-     guard, so the chip's Close comes here (`dock-surface.tsx`). */
-  const addToTabGroup = React.useCallback(
-    (id: string, tabGroupId: string | null): string | null => {
-      const api = apiRef.current
-      const panel = findPanel(id)
-      if (!api || !panel) return null
-      const groupId = panel.group.id
-      const target =
-        tabGroupId ??
-        api.createTabGroup({ groupId, color: freeColour(api, [panel.group]), componentParams: { autoName: true } }).id
-      api.addPanelToTabGroup({ groupId, tabGroupId: target, panelId: id })
-      return target
-    },
-    [findPanel]
-  )
-
-  const suggestTabGroupName = React.useCallback(
-    (groupId: string, tabGroupId: string): string => {
-      const api = apiRef.current
-      const tabGroup = api?.getTabGroups({ groupId }).find((candidate) => candidate.id === tabGroupId)
-      return api && tabGroup ? suggestGroupName(api, tabGroup.panelIds, projectOf, projectName) : ""
-    },
-    [projectOf, projectName]
-  )
-
-  const groupByProject = React.useCallback(
-    (groupId?: string) => {
-      const api = apiRef.current
-      if (!api) return
-      const strips = groupId ? api.groups.filter((group) => group.id === groupId) : api.groups
-      for (const strip of strips) groupStripByProject(api, strip, projectOf, projectName, TAB_GROUP_COLORS)
-    },
-    [projectOf, projectName]
-  )
-
-  const removeFromTabGroup = React.useCallback(
-    (id: string) => {
-      const panel = findPanel(id)
-      if (panel) apiRef.current?.removePanelFromTabGroup({ groupId: panel.group.id, panelId: id })
-    },
-    [findPanel]
-  )
-
-  const tabGroupsBeside = React.useCallback(
-    (id: string): { groups: TabGroupRow[]; current?: string } => {
-      const api = apiRef.current
-      const panel = findPanel(id)
-      if (!api || !panel) return { groups: [] }
-      const groupId = panel.group.id
-      return {
-        groups: api.getTabGroups({ groupId }).map((tabGroup) => ({
-          id: tabGroup.id,
-          label: tabGroup.label || UNTITLED,
-          hint: tabGroup.panelIds
-            .map((panelId) => api.getPanel(panelId)?.title ?? "")
-            .filter(Boolean)
-            .join(", "),
-        })),
-        current: api.getTabGroupForPanel({ groupId, panelId: id })?.id,
-      }
-    },
-    [findPanel]
-  )
-
-  const closeTabGroup = React.useCallback(
-    (groupId: string, tabGroupId: string) => {
-      const api = apiRef.current
-      const tabGroup = api?.getTabGroups({ groupId }).find((candidate) => candidate.id === tabGroupId)
-      return closeEach(
-        (tabGroup?.panelIds ?? []).flatMap((id) => {
-          const panel = api?.getPanel(id)
-          return panel ? [panel] : []
-        })
-      )
-    },
-    [closeEach]
   )
 
   /* ── The bottom panel ──
@@ -1569,101 +1391,13 @@ export function useWorkspaceDock(): DockController {
           publishActiveChat(panel)
           followActive(panel)
         }),
-        /* A layout change is raised after the panels list has settled, and it
-           covers tab-group changes too (dockview folds them into it). */
+        /* A layout change is raised after the panels list has settled. */
         api.onDidLayoutChange(() => {
           publishOpenThreads()
           clearTimeout(saveTimerRef.current)
           saveTimerRef.current = setTimeout(flushSave, SAVE_DEBOUNCE_MS)
         }),
       ]
-
-      /* ── Tab groups that keep themselves ──
-         A group the harness made keeps its name read off its tabs
-         (`autoName`), and with "Group tabs by project" on, a tab that lands in
-         a strip is filed into its project's group. A microtask later, so a
-         burst (a restore, a move that removes then adds) is read once settled,
-         and never while a layout is being restored. */
-      let tidyQueued = false
-      /* The project pass joining tabs is ours, never a drop's. */
-      let filing = false
-      /* The tab in the hand, from its drag's start to its end. Dockview clears
-         its own drag data inside the drop, before the join is announced, so
-         the join below cannot ask it. Both events on the document: a drag
-         that ends in another strip, or outside any, still ends here. With it,
-         the tab group it was lifted from: dockview's drop takes a tab out and
-         puts it back, so a member reordered inside its own run rejoins it, and
-         that is a reorder, not a join. */
-      let dragging: { panelId: string; from?: string } | null = null
-      const onDragStart = () => {
-        const data = getPanelData()
-        const panel = data?.panelId ? api.getPanel(data.panelId) : undefined
-        dragging = panel
-          ? { panelId: panel.id, from: api.getTabGroupForPanel({ groupId: panel.group.id, panelId: panel.id })?.id }
-          : null
-      }
-      const onDragEnd = () => {
-        dragging = null
-      }
-      document.addEventListener("dragstart", onDragStart)
-      document.addEventListener("dragend", onDragEnd)
-      const tidy = () => {
-        if (tidyQueued) return
-        tidyQueued = true
-        queueMicrotask(() => {
-          tidyQueued = false
-          if (silentRef.current > 0 || apiRef.current !== api) return
-          if (layoutOptionsNow().autoGroupTabs) {
-            filing = true
-            try {
-              groupByProject()
-            } finally {
-              filing = false
-            }
-          }
-          for (const strip of api.groups) {
-            for (const tabGroup of api.getTabGroups({ groupId: strip.id })) {
-              if (!hasAutoName(tabGroup)) continue
-              const name = suggestGroupName(api, tabGroup.panelIds, projectOf, projectName)
-              if (name !== tabGroup.label) tabGroup.setLabel(name)
-            }
-          }
-        })
-      }
-      disposables.push(
-        api.onDidAddPanel(tidy),
-        api.onDidRemovePanel(tidy),
-        api.onDidMovePanel(tidy),
-        api.onDidRemovePanelFromTabGroup(tidy),
-        /* A tab of another project joined a project's group by hand: the group
-           is the person's from here on, or the next pass would pull it out. */
-        api.onDidAddPanelToTabGroup(({ tabGroup, panelId: added }) => {
-          /* A tab dropped among a group's tabs is joined to it by dockview's
-             own drop. Joining is said by name — the tab's menu, opening beside
-             a grouped tab — so a drag's join is taken back and the tab stands
-             at the run's nearer edge — undone a microtask later, outside
-             dockview's own mutation. */
-          if (!filing && dragging?.panelId === added && dragging.from !== tabGroup.id) {
-            queueMicrotask(() => {
-              const panel = api.getPanel(added)
-              if (!panel || !tabGroup.containsPanel(added)) return
-              const strip = panel.group
-              api.removePanelFromTabGroup({ groupId: strip.id, panelId: added })
-              const at = strip.panels.indexOf(panel)
-              const slot = slotOutsideTabGroups(api, strip, at, "nearest", added)
-              if (slot !== at) panel.api.moveTo({ group: strip, index: slot })
-            })
-            return
-          }
-          const project = autoProjectOf(tabGroup)
-          const panel = api.getPanel(added)
-          const descriptor = panel ? descriptorOf(panel) : null
-          if (project && descriptor && projectOf(descriptor) !== project) releaseTabGroup(tabGroup)
-          tidy()
-        }),
-        api.onDidLayoutFromJSON(tidy)
-      )
-      tidyRef.current = tidy
 
       /* A split is an even split, and a double-click on a divider evens its row
          out again (`dock-sizes.ts`). Not while a layout is being restored. */
@@ -1677,10 +1411,7 @@ export function useWorkspaceDock(): DockController {
         clearTimeout(saveTimerRef.current)
         saveTimerRef.current = undefined
         window.removeEventListener("pagehide", flushSave)
-        document.removeEventListener("dragstart", onDragStart)
-        document.removeEventListener("dragend", onDragEnd)
         stopSplits()
-        tidyRef.current = null
         disposables.forEach((disposable) => disposable.dispose())
         setNewTabHandler(null)
         setBesideHandler(null)
@@ -1688,7 +1419,7 @@ export function useWorkspaceDock(): DockController {
         setRouteless(false)
       }
     },
-    [silently, openTab, openBesideInFront, groupByProject, projectOf, projectName]
+    [silently, openTab, openBesideInFront]
   )
 
   /* Digits count the tabs in the strip you are looking at. Bound through
@@ -1775,12 +1506,6 @@ export function useWorkspaceDock(): DockController {
       setTabIndex,
       cycleTab,
       closeActiveTab,
-      addToTabGroup,
-      removeFromTabGroup,
-      tabGroupsBeside,
-      closeTabGroup,
-      suggestTabGroupName,
-      groupByProject,
       moveToBottom,
       moveToMain,
       isInBottom,
@@ -1830,12 +1555,6 @@ export function useWorkspaceDock(): DockController {
       setTabIndex,
       cycleTab,
       closeActiveTab,
-      addToTabGroup,
-      removeFromTabGroup,
-      tabGroupsBeside,
-      closeTabGroup,
-      suggestTabGroupName,
-      groupByProject,
       moveToBottom,
       moveToMain,
       isInBottom,

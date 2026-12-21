@@ -19,7 +19,9 @@ import { currentRegistry } from "./registry"
  * And only these fields, because only these are read by the guards in
  * `ThreadConnection.openNow`:
  *
- * - the row's existence (a route can resolve before the list lands),
+ * - the row's existence, and whether the list has landed: before it, an absent
+ *   row is a wait (the first page is about to bring it); after it, the row is
+ *   past the sidebar's window and has to be asked for by id (`missing`),
  * - `draft` (nothing to connect to until the first message creates it),
  * - `deletedAt` (a refusal, and one worth saying in the thread),
  * - `exited` and whether there is an archive (read-only attach vs respawn),
@@ -31,7 +33,7 @@ import { currentRegistry } from "./registry"
  */
 function openKeyOf(state: State, sessionId: string): string {
   const meta = state.sessions.find((s) => s.id === sessionId)
-  if (!meta) return "absent"
+  if (!meta) return Object.keys(state.sessionWindows).length > 0 ? "missing" : "absent"
   if (meta.draft) return "draft"
   return [
     meta.deletedAt ? "trash" : "ok",
@@ -75,7 +77,10 @@ export function useThreadConnection(sessionId: string): void {
   React.useEffect(() => {
     // Nothing to connect to: the list has not landed yet, or this is a draft
     // whose first message has still to bring it into existence. Either way the
-    // key changes when that stops being true, and this runs again.
+    // key changes when that stops being true, and this runs again. A row still
+    // missing once the list is in is past its window: `openFromStore` fetches
+    // it by id, and waiting here instead left the thread on its skeleton
+    // wherever no sidebar was mounted to load it.
     if (key === "absent" || key === "draft") return
     if (holders.get(sessionId)?.[0] !== token.current) return
     const registry = currentRegistry()

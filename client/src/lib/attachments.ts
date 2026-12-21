@@ -1,6 +1,6 @@
 import type { AttachmentRef } from "@daedalus/protocol"
 
-import { ApiError, type ServerSettings } from "./settings"
+import { api, ApiError, type ServerSettings } from "./settings"
 
 /* ── Attachments, from the browser's side ──
    Upload, delete, and fetch bytes for a chip. Three routes, no state: what the
@@ -22,7 +22,7 @@ import { ApiError, type ServerSettings } from "./settings"
 
 /** Mirrors the server's `MAX_ATTACHMENT_BYTES`. Checked here too so a 40MB file
     is refused before it is uploaded, not after. */
-export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+export const MAX_ATTACHMENT_BYTES = 75 * 1024 * 1024
 /** Mirrors the server's `MAX_ATTACHMENTS`. */
 export const MAX_ATTACHMENTS = 15
 
@@ -75,6 +75,22 @@ export async function uploadAttachment(
   })
   if (!response.ok) throw await failure(response, "/api/attachments")
   return (await response.json()) as AttachmentRef
+}
+
+/**
+ * Attach a library file to the composer without its bytes crossing the wire:
+ * the server copies them from the library into the attachment store under this
+ * end's minted id, so a 75MB file costs the browser one small POST.
+ */
+export async function attachLibraryFile(
+  settings: ServerSettings,
+  id: string,
+  fileId: string
+): Promise<AttachmentRef> {
+  return api<AttachmentRef>(settings, `/api/files/${encodeURIComponent(fileId)}/attach`, {
+    method: "POST",
+    body: JSON.stringify({ id }),
+  })
 }
 
 /** A chip removed before send. After send the row belongs to the thread. */

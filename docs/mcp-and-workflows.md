@@ -821,7 +821,7 @@ path, and the native desktop view still to come).
 - **The `harness` server (`builtin:harness`) lets an agent do what the client can.** A
   library row like the others — linked to a profile or picked on a thread — it reaches the
   whole harness's own resources: agents, profiles and models, projects and helpers, spaces,
-  the library (MCP servers, skills, commands, personas, model prompts), rules, themes,
+  the library (MCP servers, skills, commands, personas), rules, themes,
   knowledge, boards/columns/sprints/lists/views and tasks/comments/links, signals and their
   runs, scheduled messages, threads and their pending questions, plus quota and
   registry readouts.

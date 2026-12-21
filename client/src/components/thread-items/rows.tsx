@@ -60,6 +60,7 @@ import {
   CodeRunScript,
   CodeRunTools,
   ToolSources,
+  toolDetailBare,
   toolHasDetail,
   toolOpensByDefault,
   McpServerChip,
@@ -98,7 +99,6 @@ import {
   PlanStep,
   ShellRun,
   ShellStep,
-  VoiceStep,
   StreamedAgentText,
   StreamedProse,
   TaskNotificationCard,
@@ -125,10 +125,14 @@ import { UserMessageText, UserMessageFold } from "@/components/thread-items/user
 import {
   arrivalClass,
   arrivesIn,
+  GROW_FROM_MARK_MS,
+  growFromMark,
+  settleHeight,
   leavePlace,
   pulse,
   takeoff,
   takePlace,
+  useHeightFollow,
   useMarkMorph,
   useMorphLanding,
 } from "@/lib/morph"
@@ -157,15 +161,63 @@ import { threadPath } from "@/lib/router"
 import { Link } from "react-router"
 import { batchSpanOf, burstMs, layoutBatches, type BatchSpan, type StepBatch } from "@/lib/tool-batches"
 import { useRowState } from "@/lib/row-open"
-import { SmokeGlow } from "@/components/ui/smoke-glow"
+import { Spinner } from "@/components/ui/spinner"
 import { useToolCardRenderer } from "@/lib/tool-cards"
 
+/** How long a row's own box takes to play a new height. Slower than the
+    status line's (`useGrowGlide`'s default) because a transcript row gaining
+    a line moves everything under it, and the step rows beside it land on a
+    600ms clock: the same movement on two faster clocks read as a cut. */
+const ROW_GLIDE_MS = 620
+
 /**
- * One row of a transcript list. A row takes its height as it is — no height
- * glide: a call's title filling in, a result landing under it or a detail the
- * reader opens moves the rows below in the same commit, with no animation. */
-function GrowingRow({ className, ...rest }: React.ComponentProps<"div">) {
-  return <div className={className} {...rest} />
+ * One row of a transcript list, on a box that follows its content's height
+ * (`useHeightFollow`). A live row's own height can still move — a command
+ * streaming into its title, a result landing under it — and taking that whole
+ * on one frame stepped every row below it. Only while `live`; a settled row
+ * takes its height as it is, as before.
+ *
+ * An *arriving* row (`arriving`) starts as its own mark and opens out to this
+ * box (`growFromMark`): a step is a point that becomes the line, not a block
+ * stamped onto the page. */
+function GrowingRow({
+  live = false,
+  arriving = false,
+  className,
+  ...rest
+}: React.ComponentProps<"div"> & { live?: boolean; arriving?: boolean }) {
+  const ref = React.useRef<HTMLDivElement>(null)
+  /* Held past the end of being written: a group folds a beat after its work
+     moves on (`LIVE_HOLD_MS`), and that fold is a height change too. */
+  useHeightFollow(ref, useHeldTrue(live, LIVE_HOLD_MS + ROW_GLIDE_MS + 200), ROW_GLIDE_MS)
+  /* Read once, at mount: a row that mounted arriving is the only one that
+     plays the mark's opening, and a later render must not restart it. */
+  const [grow] = React.useState(arriving)
+  React.useLayoutEffect(() => {
+    if (grow) growFromMark(ref.current)
+  }, [grow])
+  return <div ref={ref} className={className} {...rest} />
+}
+
+/** How long a group stays open after it stops being written. Being written is
+    read off instantaneous state — the last row of its parent, a call in
+    flight — and a thought or a queued call landing after it flips that off
+    for a frame or two, which folded the group shut and opened it again on the
+    next one: the whole list's height out and back in. */
+const LIVE_HOLD_MS = 600
+
+/** `value`, still true for `ms` after it last was. */
+function useHeldTrue(value: boolean, ms: number): boolean {
+  const [held, setHeld] = React.useState(value)
+  React.useEffect(() => {
+    if (value) {
+      setHeld(true)
+      return
+    }
+    const timer = window.setTimeout(() => setHeld(false), ms)
+    return () => window.clearTimeout(timer)
+  }, [value, ms])
+  return value || held
 }
 
 /* One empty set for every fold that is not the tail, so its memoised children
@@ -259,7 +311,10 @@ export const ToolRun = React.memo(function ToolRun({
      a run opened this way keep their own defaultOpen (reads and searches stay
      one-line rows), and the reader's hand still wins over all of it. */
   const live = active || tail === true
-  const open = choice ?? ((view.openRunningGroup && live) || tools.some((tool) => toolOpensByDefault(tool, view.expandEdits)))
+  /* What the fold reads: the group stays open through a moment of not being
+     written (`LIVE_HOLD_MS`) rather than folding and reopening around it. */
+  const liveHeld = useHeldTrue(live, LIVE_HOLD_MS)
+  const open = choice ?? ((view.openRunningGroup && liveHeld) || tools.some((tool) => toolOpensByDefault(tool, view.expandEdits)))
   const setOpen = (value: boolean | ((previous: boolean) => boolean)) =>
     setChoice(typeof value === "function" ? value(open) : value)
 
@@ -287,7 +342,7 @@ export const ToolRun = React.memo(function ToolRun({
     inGroup ? choiceKey && `sub:${choiceKey}` : undefined,
     tools.some((tool) => toolOpensByDefault(tool, view.expandEdits)),
     inGroup ? view.expandEdits : undefined,
-    inGroup && view.openRunningGroup && live ? true : undefined
+    inGroup && view.openRunningGroup && liveHeld ? true : undefined
   )
   const showing = drill ? displayItems : open ? displayItems : live ? displayItems.slice(-PEEK) : []
   const hidden = !drill && live && !open ? displayLength - showing.length : 0
@@ -315,6 +370,24 @@ export const ToolRun = React.memo(function ToolRun({
      ribbon's own presence that says folded - hidden while the row's detail is
      open, which is what lets the glyphs fly either way. */
   useMarkMorph(capRef, inGroup ? !nestedOpen : drill || !wide, LIST_FOLD, !!reduceMotion)
+  /* Folding and opening move the card's height by its whole list. The list
+     itself takes its height at once (`StepListClip`), so the card plays it:
+     the height it had, read in the render that flips the fold while the DOM
+     still shows it, eased to the new one on the arrivals' clock — the glyphs
+     fly on `LIST_FOLD` inside it. A nested group is a row and opens on
+     `StepRow`'s own disclosure, so only the top-level card does this. */
+  const foldKey = `${wide}|${open}`
+  const foldWas = React.useRef(foldKey)
+  const foldFrom = React.useRef<number | null>(null)
+  if (!inGroup && foldWas.current !== foldKey) {
+    foldWas.current = foldKey
+    foldFrom.current = capRef.current?.offsetHeight ?? null
+  }
+  React.useLayoutEffect(() => {
+    const from = foldFrom.current
+    foldFrom.current = null
+    if (from !== null && !reduceMotion) settleHeight(capRef.current, from, GROW_FROM_MARK_MS)
+  }, [foldKey, reduceMotion])
 
   /* Keep the identities already on screen, not just their count: regrouping a
      live tail can change its wrapper without making old tools new. When a live
@@ -435,6 +508,16 @@ export const ToolRun = React.memo(function ToolRun({
           return (
             <GrowingRow
               key={item.id}
+              /* A row with rows under it in a group still being written: an
+                 earlier call's result landing after the next one started, a
+                 caption leaving as a call settles. The newest row is not
+                 followed — nothing in the list is under it, the transcript is
+                 pinned to the end, and holding it short of content that keeps
+                 streaming (a thought, output) cut its last line and the card's
+                 border off for as long as it was written. */
+              live={live && index < showing.length - 1}
+              /* A step joining rows already standing opens out of its mark. */
+              arriving={arriving !== undefined}
               /* Where the regroup travel finds this row (lib/morph.ts): a
                  thought or a note that stood under the group a shape ago is
                  carried here rather than cut here. A nested fold is not one
@@ -577,14 +660,6 @@ export const ToolRun = React.memo(function ToolRun({
             Beside the disclosure button, not inside it — a button may not hold
             a button, and this one opens a popover. */}
         {script && <CodeRunScript item={script} count={tools.length} />}
-        {/* Folded while it works, the header smokes as a working step does. */}
-        {!wide && live && (
-          <SmokeGlow
-            colors={["currentColor"]}
-            paused={!!reduceMotion}
-            className={cn("step-smoke inset-y-0", KIND_COLORS[summary[0]?.kind ?? ""] ?? "text-primary")}
-          />
-        )}
       </div>
       {/* One list for both states, so expanding a peeking run grows the list
           in place instead of swapping one layout for another. */}
@@ -833,21 +908,16 @@ const WorkFoldRow = React.memo(function WorkFoldRow({
         <NowLine now={now} />
         {!open && <StepRibbon steps={chipSteps} />}
         <StepMeta className="ms-auto" parts={[failed > 0 ? <span className="text-destructive">{failed} failed</span> : null]} />
-        {!open && streaming && (
-          <SmokeGlow
-            colors={["currentColor"]}
-            paused={!!reduceMotion}
-            className={cn("step-smoke inset-y-0", KIND_COLORS[summary[0]?.kind ?? ""] ?? "text-primary")}
-          />
-        )}
       </button>
       <StepListClip show={open}>
         {/* A group inside it expands in place, as a row does. */}
         <StepNestContext.Provider value={true}>
           <div className="steps">
-            {rows.map((inner) => (
+            {rows.map((inner, i) => (
               <GrowingRow
                 key={inner.id}
+                /* A row with rows under it while the fold is still being written. */
+                live={streaming && i < rows.length - 1}
                 data-words={listWords(inner.kind)}
                 data-revived={uncovered.current.has(inner.id) ? "" : undefined}
                 className={cn("min-w-0", inner.kind === "agent" && NOTE_RHYTHM)}
@@ -1104,10 +1174,20 @@ export const SubagentStep = React.memo(function SubagentStep({
             )}
           >
             <span data-step-mark={group.id} className={GLYPH}>
-              <BotIcon
-                aria-hidden
-                className={cn("step-glyph size-4", hasBody && (open ? "opacity-0" : "group-hover/step:opacity-0"))}
-              />
+              {active && !failed ? (
+                /* The button's loading mark, as a running step wears: the
+                   worker's glyph becomes a spinner and the node's arc orbits
+                   the disc (index.css, "Steps are a timeline"). */
+                <Spinner
+                  aria-hidden
+                  className={cn("step-glyph size-4 text-primary", hasBody && (open ? "opacity-0" : "group-hover/step:opacity-0"))}
+                />
+              ) : (
+                <BotIcon
+                  aria-hidden
+                  className={cn("step-glyph size-4", hasBody && (open ? "opacity-0" : "group-hover/step:opacity-0"))}
+                />
+              )}
             </span>
             {hasBody && (
               <ChevronRightIcon
@@ -1155,14 +1235,6 @@ export const SubagentStep = React.memo(function SubagentStep({
           ]}
         />
         {stoppable ? <SubagentStop childId={session.sessionId} /> : null}
-        {/* At work and folded, the worker's line smokes as a working step's does. */}
-        {active && !open && (
-          <SmokeGlow
-            colors={["currentColor"]}
-            paused={!!reduceMotion}
-            className={cn("step-smoke inset-y-0", asked ? "text-primary" : KIND_COLORS.other)}
-          />
-        )}
       </div>
       {/* A worker is a surface of its own: a group in its body is a group card,
           not a row of the group the worker sits in. */}
@@ -1516,22 +1588,33 @@ function SubagentTranscript({
     /* Flush: what holds it (a worker's body) has already stood it in. */
     <div className="steps" data-flush="">
       {hidden > 0 && onEarlier && <EarlierSteps count={hidden} onClick={onEarlier} />}
-      {rows.map((row, i) => (
-        <GrowingRow
-          key={row.id}
-          data-words={listWords(row.kind)}
-          /* Whole from the first frame: the rows the list mounted with, and
-             the ones filled in after it opened. */
-          data-revived={mounted.has(row.id) || (!limit && i >= fill.filledFrom && i < fill.filledTo) ? "" : undefined}
-          className={cn("min-w-0", arrivalClass(!known.has(row.id), arrivesIn(row.kind)), row.kind === "agent" && NOTE_RHYTHM)}
-        >
-          <RowView
-            row={row}
-            showTimestamps={showTimestamps}
-            streaming={liveRows.has(row.id)}
-          />
-        </GrowingRow>
-      ))}
+      {(() => {
+        let batchOrder = 0
+        return rows.map((row, i) => {
+          const arriving = !known.has(row.id)
+          const order = arriving ? batchOrder++ : undefined
+          return (
+            <GrowingRow
+              key={row.id}
+              /* A row with rows under it while the worker is still being
+                 written (see `ToolRun`'s rows: the newest is never followed). */
+              live={active && i < rows.length - 1}
+              data-words={listWords(row.kind)}
+              /* Whole from the first frame: the rows the list mounted with, and
+                 the ones filled in after it opened. */
+              data-revived={mounted.has(row.id) || (!limit && i >= fill.filledFrom && i < fill.filledTo) ? "" : undefined}
+              style={arriving ? (stagger(order!) as React.CSSProperties) : undefined}
+              className={cn("min-w-0", arrivalClass(arriving, arrivesIn(row.kind)), row.kind === "agent" && NOTE_RHYTHM)}
+            >
+              <RowView
+                row={row}
+                showTimestamps={showTimestamps}
+                streaming={liveRows.has(row.id)}
+              />
+            </GrowingRow>
+          )
+        })
+      })()}
       {/* The subagent's own working line, at the foot of its list: the thread's
           indicator under the composer says the *turn* is running, which is
           true whether or not this worker is — and between two of its steps,
@@ -1890,8 +1973,6 @@ export const ThreadItemView = React.memo(function ThreadItemView({
       return <AutonomyStep item={item} showTimestamp={showTimestamps} />
     case "shell":
       return <ShellStep item={item} showTimestamp={showTimestamps} />
-    case "voice":
-      return <VoiceStep item={item} showTimestamp={showTimestamps} />
     case "subagent":
       // An announced session with nothing filed under it yet — `buildRows`
       // wraps every one it sees, so this is the bare item reaching a row view
@@ -2078,14 +2159,42 @@ function ThoughtReading({
     },
     [proseRef]
   )
+  /* Whether the capped reading is actually cut by its box. Written to the DOM
+     rather than to state, so a streamed line never re-renders the reading to
+     learn it: `data-overflow` gives the scroll room at its end and fades the
+     edge it scrolls under (`.thought-scroller`, index.css). A reading that
+     fits keeps the detail's own padding and no fade. */
+  const capped = open && !full
+  const scrollEl = React.useRef<HTMLDivElement | null>(null)
+  React.useLayoutEffect(() => {
+    const el = scrollEl.current
+    if (!capped || !el) return
+    const content = el.firstElementChild
+    const mark = () => el.toggleAttribute("data-overflow", el.scrollHeight > el.clientHeight + 1)
+    const observer = new ResizeObserver(mark)
+    observer.observe(el)
+    if (content) observer.observe(content)
+    mark()
+    return () => {
+      observer.disconnect()
+      el.removeAttribute("data-overflow")
+    }
+  }, [capped])
+  const scrollerAndMeasure = React.useCallback(
+    (el: HTMLDivElement | null) => {
+      scrollEl.current = el
+      scrollerBox(el)
+    },
+    [scrollerBox]
+  )
   return (
     <div
-      ref={scrollerBox}
+      ref={scrollerAndMeasure}
       /* The gutter is the scrollbar's: 4px off the reading's end, so a capped
-         scroller's text is not under its bar. The block-end gets none — the
-         detail under it already pads by `--step-pad`, and a second 4px there
-         left the last line further from the card's foot than from its sides. */
-      className={cn(!full && THOUGHT_MAX_H, open && !full && "overflow-y-auto overscroll-contain pe-1")}
+         scroller's text is not under its bar. The block-end is the overflow's
+         to say (above): a reading that fits gets none, the detail under it
+         already pads by `--step-pad`. */
+      className={cn(!full && THOUGHT_MAX_H, capped && "thought-scroller overflow-y-auto overscroll-contain pe-1")}
     >
       <div ref={follow.contentRef}>
         <div ref={proseBox}>
@@ -2511,6 +2620,9 @@ const ToolStep = React.memo(function ToolStep({
       openSetting={`${view.showToolDetails}:${view.expandEdits}`}
       persistKey={item.id}
       framed={!inGroup}
+      /* The raw-data section is headings and a JSON well, so it keeps the
+         wrapper's inset even on a view that otherwise fills the card. */
+      detailBare={!view.showRawToolData && toolDetailBare(item)}
     />
   )
 })

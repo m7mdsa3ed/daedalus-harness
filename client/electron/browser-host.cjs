@@ -187,9 +187,14 @@ class Host {
     this.tabs.set(id, tab)
     this.layout()
 
-    wc.setWindowOpenHandler(({ url: target }) => {
+    /* A middle-click or Ctrl/Cmd+click is a background tab, as in a browser:
+       it opens beside this one and leaves it in front. */
+    wc.setWindowOpenHandler(({ url: target, disposition }) => {
       const safe = safeUrl(target)
-      if (safe) void this.newTab(safe, { openedBy: "page", openerId: id }).then((t) => this.select(t.id))
+      if (safe)
+        void this.newTab(safe, { openedBy: "page", openerId: id }).then((t) => {
+          if (disposition !== "background-tab") this.select(t.id)
+        })
       return { action: "deny" }
     })
     wc.on("will-navigate", (event, target) => {

@@ -88,6 +88,30 @@ export type ConnPhase =
 export const IDLE_PHASE: ConnPhase = { kind: "idle" }
 
 /**
+ * Whether an open nobody asked for may run in this phase.
+ *
+ * A create owns the open of the thread it is bringing into existence. It stamps
+ * `starting` around the POST, and when the answer lands it promotes the row out
+ * of `draft` *before* it attaches — on purpose, so the composer stops drawing a
+ * draft's menu for a thread that already exists. That promotion is a change of
+ * the open key the panel watches, so the panel's effect asks again: an open
+ * with nothing said. Landing before the create's own hand-off it reads the
+ * journal from 0, folds `thread-reset`, and replaces the transcript the reader
+ * is already watching — the message they just sent returns with a new item id,
+ * which remounts every row. The morph lands, and then the thread appears to
+ * reload about a second later.
+ *
+ * So while a create is in flight an unasked open waits; the create's own open is
+ * the one that takes the thread (`fresh` for its attach, or a `revive` for its
+ * no-turn branch, and `ready()`'s rescue of a thread stuck in `starting` is a
+ * `revive` too). After `promote-draft` the phase is still `starting` only
+ * because the create has not attached yet — which is exactly the window being
+ * closed. */
+export function createOwnsOpen(phase: ConnPhase, opts: { fresh?: boolean; revive?: boolean }): boolean {
+  return phase.kind === "starting" && !opts.fresh && !opts.revive
+}
+
+/**
  * Whether two phases say the same thing.
  *
  * `reduceConn` builds a fresh object per transition, so identity is not the

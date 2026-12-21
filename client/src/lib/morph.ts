@@ -300,6 +300,9 @@ export function takeoff(name: MorphName, el: Element | null | undefined, words?:
     scope,
     at: now,
   })
+  /* Nothing else prunes a flight nobody lands, and it holds a copy of the box
+     (up to 2000 nodes) until the next takeoff or landing asks. */
+  window.setTimeout(() => prune(performance.now()), TTL_MS + 50)
 }
 
 /** The box it became is here. Lands the newest matching flight on `el`;
@@ -693,6 +696,104 @@ export function foldInto(el: HTMLElement | null | undefined, mark: Element | nul
   beat(mark, timing.duration * 0.6)
 }
 
+/* ── A step arriving: a point opening into its card ──
+   A new tool call, thought or group used to scale-pop in (`harness-row-land`,
+   `harness-item-in`). That reads as a block being stamped onto the page — the
+   opposite of a thing happening. Instead the row starts as its own mark: the
+   step's glyph node, clipped to that node's box, and grows out of it to the
+   full line or card, the way an opened step grows out of its mark
+   (`unfoldFrom`). The *layout* height plays on the same clock, so the rows
+   below are pushed down by the edge rather than jumped by a whole row on the
+   frame the row mounts.
+   Only a row's own mount starts this: a row that was already standing, or one
+   that only moved (`data-rejoined`), plays nothing. The node is left to itself
+   — its own `harness-mark-in` pop is the point this grows from. */
+export const GROW_FROM_MARK_MS = 620
+const MARK_GROW = { duration: GROW_FROM_MARK_MS, easing: EMPHASIZED_CSS } as const
+/** The opening each box is playing. A second call while it runs (strict
+    mode's rehearsed effect, two wrappers both arriving) would measure the box
+    mid-opening and replay to that height, leaving it short until the end. */
+const opening = new WeakMap<Element, Animation>()
+
+/** Where a row's "point" is: its own glyph node, or — for a thought drawn as
+    prose, which has no glyph — a glyph-sized square at the start of its head
+    line. Null when the row holds neither. */
+function markOf(el: HTMLElement): { rect: DOMRect; width: number; height: number } | null {
+  const node = el.querySelector<HTMLElement>(".step-node, .step-mark")
+  if (node) {
+    /* The node is mid-`harness-mark-in` when its row mounts — scaled about
+       its centre from 0.6 — so its rect is a shrunken box. The centre is
+       where it will stand; the size is the layout's, which no transform moves. */
+    const seen = node.getBoundingClientRect()
+    const width = node.offsetWidth
+    const height = node.offsetHeight
+    if (width < 1 || height < 1) return null
+    const rect = new DOMRect(seen.left + seen.width / 2 - width / 2, seen.top + seen.height / 2 - height / 2, width, height)
+    return { rect, width, height }
+  }
+  const head = el.querySelector<HTMLElement>(".thought-head")
+  if (!head) return null
+  const hr = head.getBoundingClientRect()
+  const size = Math.min(16, hr.height)
+  if (hr.width < 1 || hr.height < 1) return null
+  return {
+    rect: new DOMRect(hr.left, hr.top + (hr.height - size) / 2, size, size),
+    width: size,
+    height: size,
+  }
+}
+
+/**
+ * Starts an arriving step at its mark and grows it to its own box: the row
+ * begins as the glyph-sized point, clipped to it and slid onto its centre
+ * line, and opens out to the full line or card while the layout height plays
+ * from the mark's own — so the rows below are pushed by the edge, not jumped
+ * by a whole row on the frame it mounts. Read once, in the commit that mounts
+ * the row; `quiet()` is honoured (reduced motion, calm word), and a row that
+ * travelled here (`data-rejoined`) or was uncovered whole (`data-revived`) is
+ * left to the caller's own entrance.
+ */
+export function growFromMark(el: HTMLElement | null | undefined): void {
+  if (!el || typeof el.animate !== "function") return
+  if (el.hasAttribute("data-rejoined") || el.closest("[data-revived]")) return
+  /* The box that opens is the row's own shape, not the wrapper holding it: a
+     group's card, a step's line, a thought's surface — the thing that has to
+     stay unclipped by its halo's bleed while it grows. */
+  const box = el.querySelector<HTMLElement>(".step-group, .step, .thought-surface") ?? el
+  if (opening.get(box)?.playState === "running") return
+  if (quiet(box)) return
+  const mark = markOf(box)
+  if (!mark) return
+  const rect = box.getBoundingClientRect()
+  if (rect.width < 1 || rect.height < 1) return
+  /* A box no taller than its own mark has nothing to open into (it mounted
+     inside a collapsed ancestor, or the row is one line with no mark box) —
+     playing a grow there would stretch a line into its own height. */
+  if (rect.height <= mark.height + 1) return
+  const at = mark.rect
+  /* The mark sits where it will keep sitting, so only the box around it opens:
+     clipped to the mark's rectangle and then released, while the layout height
+     plays from the mark's own so the rows below follow the edge rather than
+     jumping a whole row on this frame. Clip insets are against the animated
+     border box, so the bottom stays at 0 and the animated height is the lower
+     edge — which is what makes the clip's foot land on the growing edge. */
+  const top = Math.max(0, at.top - rect.top)
+  const left = Math.max(0, at.left - rect.left)
+  const right = Math.max(0, rect.right - at.right)
+  const r = Math.min(mark.width, mark.height) / 2
+  opening.set(
+    box,
+    run(
+      box,
+      [
+        { height: `${mark.height}px`, clipPath: `inset(${top}px ${right}px 0px ${left}px round ${r}px)` },
+        { height: `${rect.height}px`, clipPath: "inset(0px 0px 0px 0px round 0px)" },
+      ],
+      MARK_GROW
+    )
+  )
+}
+
 /* ── The same row, somewhere else ──
    Regrouping remounts rows: a lone call becomes the first step of a run when a
    second arrives, a batch gets its frame, a view option (grouping, the tool
@@ -750,7 +851,7 @@ export function takePlace(id: string, el: HTMLElement | null | undefined): boole
    and composited, so the stream it happens in is not slowed by it. Bounded:
    a row that would travel further than a regroup can explain was displaced by
    something else (a fold opened above it), and is left where it is. */
-const TRAVEL = { duration: 420, easing: EMPHASIZED_CSS } as const
+const TRAVEL = { duration: 620, easing: EMPHASIZED_CSS } as const
 const TRAVEL_MAX = 240
 /** How many rows from the end are read: a regroup happens between the last row
     and the one above it, and the third is slack for a footer or a rule. */
@@ -783,7 +884,7 @@ const RELAYOUT_MARGIN = 200
 
 type Placed = { el: HTMLElement; x: number; y: number; w: number; h: number }
 
-function readOnScreen(scroller: HTMLElement, root: HTMLElement): { places: Map<string, Placed>; caps: Set<Element>; cards: Map<Element, Bounds> } {
+function readOnScreen(scroller: HTMLElement, root: HTMLElement): { places: Map<string, Placed>; caps: Set<Element> } {
   const view = scroller.getBoundingClientRect()
   const near = (el: Element) => {
     const r = el.getBoundingClientRect()
@@ -796,65 +897,35 @@ function readOnScreen(scroller: HTMLElement, root: HTMLElement): { places: Map<s
   }
   const caps = new Set<Element>()
   for (const cap of root.querySelectorAll(".step-group")) if (near(cap)) caps.add(cap)
-  /* Where each card stood, so one that gains rows grows from its own edge. */
-  const cards = new Map<Element, Bounds>()
-  for (const card of root.querySelectorAll<HTMLElement>(".step-group, .step[data-open]"))
-    if (near(card)) cards.set(card, { ...layoutPlace(card, root), w: card.offsetWidth, h: card.offsetHeight })
-  return { places, caps, cards }
+  return { places, caps }
 }
 
-const CAP_IN = { duration: 320, easing: EMPHASIZED_CSS } as const
-
-type Bounds = { x: number; y: number; w: number; h: number }
-/** How far a card's ring and lift reach past its box; the morph's end state
-    clips nothing inside this. */
-const FRAME_REACH = 14
-
-const union = (a: Bounds | undefined, b: Bounds): Bounds => {
-  if (!a) return b
-  const x = Math.min(a.x, b.x)
-  const y = Math.min(a.y, b.y)
-  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }
-}
-
-/** The card a regrouped row now stands in: a group card, or an opened nested
-    group's card. */
-const cardOf = (el: Element) => el.parentElement?.closest<HTMLElement>(".step-group, .step[data-open]") ?? null
+const CAP_IN = { duration: 620, easing: EMPHASIZED_CSS } as const
 
 /**
- * A card grows out of what it now holds. A run forming round rows already on
- * screen, or a row joining a card, used to put the card's fill, ring and
- * padding there whole on the first frame while only the rows travelled - a
- * swap with a slide inside it. Now the card is clipped to the area those rows
- * (and the card, if it stood already) covered a moment ago, and the clip opens
- * to the card's full size on the travel's clock: the line's box becomes the
- * card, the header uncovered above it as the edge passes. Layout positions
- * only, the same ones the rows' travel reads.
+ * A group that formed around rows already on screen: what is new is its
+ * header, so the header grows in — its own height from nothing, fading up —
+ * and the card's height follows from its contents, never on a clock of its
+ * own. The rows travel into it (`carry`), and a step that just arrived opens
+ * out of its mark (`growFromMark`).
+ *
+ * The card used to grow its height from the old footprint under a clip whose
+ * bottom sat on that animated height. Its rows are laid out at their full
+ * size the whole time, so the step that had just joined sat below the moving
+ * edge — behind the card's border — and was cut off until the edge passed it.
+ * Nothing here clips a row now.
  */
-function growFrom(card: HTMLElement, root: HTMLElement, was: Bounds) {
-  const at = layoutPlace(card, root)
-  const w = card.offsetWidth
-  const h = card.offsetHeight
-  const top = Math.max(-FRAME_REACH, was.y - at.y)
-  const left = Math.max(-FRAME_REACH, was.x - at.x)
-  const right = Math.max(-FRAME_REACH, at.x + w - (was.x + was.w))
-  const bottom = Math.max(-FRAME_REACH, at.y + h - (was.y + was.h))
-  if (top < 1 && left < 1 && right < 1 && bottom < 1) return
-  const r = radiusOf(card)
-  card.animate(
-    [
-      { clipPath: `inset(${top}px ${right}px ${bottom}px ${left}px round ${r}px)` },
-      { clipPath: `inset(-${FRAME_REACH}px round ${r}px)` },
-    ],
-    TRAVEL
-  )
-}
-
-/** A group that formed around rows already on screen: the rows travel into
-    it, and its header fades up over them rather than appearing whole. */
 function capIn(cap: Element) {
   const head = cap.querySelector<HTMLElement>(":scope > [data-group-head]")
-  head?.animate([{ opacity: 0, translate: "0 -4px" }, { opacity: 1, translate: "0 0" }], CAP_IN)
+  if (!head || typeof head.animate !== "function") return
+  const h = head.offsetHeight
+  head.animate(
+    [
+      { height: "0px", opacity: 0, overflow: "hidden" },
+      { height: `${h}px`, opacity: 1, overflow: "hidden" },
+    ],
+    CAP_IN
+  )
 }
 
 /** The rows of a travel: the rise each mounted with is taken back (it is not
@@ -873,9 +944,6 @@ function carry(el: HTMLElement, dx: number, dy: number) {
     grouping puts it (see `RELAYOUT_MAX`). */
 export function useRegroupTravel(scroller: HTMLElement | null, shape: string, layout = ""): void {
   const places = React.useRef(new Map<string, { el: HTMLElement; x: number; y: number; w: number; h: number }>())
-  /* Where the tail's cards stood a shape ago, so a card a row joins grows
-     from its old edge rather than appearing at its new one. */
-  const cards = React.useRef(new Map<Element, Bounds>())
   const knownCaps = React.useRef(new WeakSet<Element>())
   const layoutWas = React.useRef(layout)
   const relayout = React.useRef<ReturnType<typeof readOnScreen> | null>(null)
@@ -890,7 +958,6 @@ export function useRegroupTravel(scroller: HTMLElement | null, shape: string, la
     const root = scroller?.querySelector<HTMLElement>('[data-slot="message-scroller-content"]')
     if (!before || !scroller || !root || typeof root.animate !== "function" || document.visibilityState !== "visible") return
     const after = readOnScreen(scroller, root)
-    const grown = new Map<HTMLElement, Bounds>()
     for (const [id, here] of after.places) {
       const was = before.places.get(id)
       if (!was) continue
@@ -898,12 +965,7 @@ export function useRegroupTravel(scroller: HTMLElement | null, shape: string, la
       const dy = was.y - here.y
       if ((Math.abs(dx) < 1 && Math.abs(dy) < 1) || Math.abs(dx) > RELAYOUT_MAX || Math.abs(dy) > RELAYOUT_MAX) continue
       carry(here.el, dx, dy)
-      /* The card it now stands in grows out of where it stood and where the
-         rows it gathered were. */
-      const card = cardOf(here.el)
-      if (card) grown.set(card, union(grown.get(card) ?? before.cards.get(card), was))
     }
-    for (const [card, was] of grown) growFrom(card, root, was)
     for (const cap of after.caps) if (!before.caps.has(cap)) capIn(cap)
     // Read once per option change, against the DOM that change produced.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -914,16 +976,12 @@ export function useRegroupTravel(scroller: HTMLElement | null, shape: string, la
        what was remembered is a turn old. */
     if (!root || shape === "") {
       places.current.clear()
-      cards.current.clear()
       return
     }
     const before = places.current
     const after = new Map<string, { el: HTMLElement; x: number; y: number; w: number; h: number }>()
-    const cardsBefore = cards.current
-    const cardsAfter = new Map<Element, Bounds>()
-    /* Each card a row travelled into, and the area it should grow from: what
-       the card covered (if it stood) and where each of its arriving rows was. */
-    const grown = new Map<HTMLElement, Bounds | undefined>()
+    /* A cap grows its header once, however many of its rows travelled. */
+    const capped = new Set<Element>()
     const tail = Array.from(root.children).slice(-TRAVEL_ROWS)
     const marked = tail.flatMap((row) => Array.from(row.querySelectorAll<HTMLElement>("[data-place]")))
     const moving = typeof root.animate === "function" && document.visibilityState === "visible" && !still(scroller ?? root)
@@ -938,21 +996,16 @@ export function useRegroupTravel(scroller: HTMLElement | null, shape: string, la
       const dy = was.y - here.y
       if ((Math.abs(dx) < 1 && Math.abs(dy) < 1) || Math.abs(dx) > TRAVEL_MAX || Math.abs(dy) > TRAVEL_MAX) continue
       carry(el, dx, dy)
-      const card = cardOf(el)
-      if (card) grown.set(card, union(grown.get(card) ?? cardsBefore.get(card), was))
       /* A lone call that just became a run's first step: the run's header is
-         new over it, and fades up as the card's edge uncovers it. */
+         new over it, and grows in above it. */
       const cap = el.closest(".step-group")
-      if (cap && !knownCaps.current.has(cap)) capIn(cap)
+      if (cap && !knownCaps.current.has(cap) && !capped.has(cap)) {
+        capped.add(cap)
+        capIn(cap)
+      }
     }
-    for (const [card, was] of grown) if (was) growFrom(card, root, was)
-    for (const row of tail) {
-      for (const cap of row.querySelectorAll(".step-group")) knownCaps.current.add(cap)
-      for (const card of row.querySelectorAll<HTMLElement>(".step-group, .step[data-open]"))
-        cardsAfter.set(card, { ...layoutPlace(card, root), w: card.offsetWidth, h: card.offsetHeight })
-    }
+    for (const row of tail) for (const cap of row.querySelectorAll(".step-group")) knownCaps.current.add(cap)
     places.current = after
-    cards.current = cardsAfter
   }, [scroller, shape])
 }
 
@@ -1128,7 +1181,7 @@ export function useMorphLanding<T extends HTMLElement>(name: MorphName, words?: 
 
 /** The element just changed height (a box emptied by a send, filled by a
     pick): ease from the height it had instead of snapping. */
-export function settleHeight(el: HTMLElement | null | undefined, from: number): void {
+export function settleHeight(el: HTMLElement | null | undefined, from: number, duration: number = SETTLE_MS): void {
   if (!el || typeof el.animate !== "function") return
   const scope = scopeOf(el)
   if (!scope || still(scope)) return
@@ -1139,7 +1192,7 @@ export function settleHeight(el: HTMLElement | null | undefined, from: number): 
       { height: `${from}px`, overflow: "hidden" },
       { height: `${to}px`, overflow: "hidden" },
     ],
-    { duration: SETTLE_MS, easing: EMPHASIZED, id: HEIGHT_ANIMATION_ID }
+    { duration, easing: EMPHASIZED, id: HEIGHT_ANIMATION_ID }
   )
 }
 
@@ -1176,21 +1229,27 @@ const GROW = { duration: 260, easing: EMPHASIZED } as const
  * gliding — a thought's own fold, for one — so gliding the box as well does not
  * play one movement twice, off two clocks, which reads as lag.
  */
-function heightBusy(el: HTMLElement): boolean {
+function heightBusy(el: HTMLElement, own?: Animation | null): Animation[] {
+  const busy: Animation[] = []
   for (const animation of el.getAnimations({ subtree: true })) {
-    if (animation.playState !== "running") continue
+    if (animation === own || animation.playState !== "running") continue
     if (animation instanceof CSSTransition) {
-      if (animation.transitionProperty === "height") return true
+      if (animation.transitionProperty === "height") busy.push(animation)
       continue
     }
     const effect = animation.effect
     if (!(effect instanceof KeyframeEffect)) continue
-    if (effect.getKeyframes().some((frame) => (frame as Keyframe).height !== undefined)) return true
+    if (effect.getKeyframes().some((frame) => (frame as Keyframe).height !== undefined)) busy.push(animation)
   }
-  return false
+  return busy
 }
 
-export function useGrowGlide(ref: React.RefObject<HTMLElement | null>, live: boolean, motionKey?: unknown): void {
+export function useGrowGlide(
+  ref: React.RefObject<HTMLElement | null>,
+  live: boolean,
+  motionKey?: unknown,
+  duration: number = GROW.duration
+): void {
   const height = React.useRef<number | null>(null)
   const glide = React.useRef<Animation | null>(null)
   React.useLayoutEffect(() => {
@@ -1201,6 +1260,10 @@ export function useGrowGlide(ref: React.RefObject<HTMLElement | null>, live: boo
        load on a long thread - for a baseline only a live row ever uses. */
     if (!live || !el || typeof el.animate !== "function") return
     height.current = null
+    /* Set while something inside is animating its own height: every reading
+       until it ends is a frame of that movement, and the size it ends on is
+       read once, when it finishes, as the new baseline. */
+    let settling: Promise<unknown> | null = null
     /* The baseline is the observer's first answer, delivered after layout
        rather than forcing one, and every size is the entry's border box
        (what `offsetHeight` would say, animated value included). */
@@ -1212,27 +1275,34 @@ export function useGrowGlide(ref: React.RefObject<HTMLElement | null>, live: boo
       const had = height.current
       height.current = next
       if (had === null) return
+      /* A descendant moving its own height is already playing this growth;
+         gliding the box as well plays it twice. Its frames are baselines, and
+         the size it ends on is read when it finishes, never as growth. */
+      const busy = heightBusy(el)
+      if (busy.length > 0 && !settling) {
+        const wait = Promise.all(busy.map((animation) => animation.finished.catch(() => undefined)))
+        settling = wait
+        void wait.then(() => {
+          if (settling !== wait) return
+          settling = null
+          if (el.isConnected) height.current = el.offsetHeight
+        })
+      }
+      if (settling) return
       const grew = next - had
       if (grew < 2 || grew > GROW_MAX_STEP || grew > GROW_MAX_TOTAL) return
-      if (heightBusy(el)) return
       const scope = scopeOf(el)
       if (!scope || still(scope)) return
-      /* `fill: "none"` throughout: the element is about to grow again, and an
-         animation still holding its old end would pull it back on that frame.
-         Clipped by `clip-path`, not `overflow: clip`: the rows this glides
-         draw their edge and halo as a ring outside their box (a live group's
-         frame, a hover bleed), and an overflow clip cut the sides of it off on
-         every glide, so a running group's border blinked as each call landed.
-         The bottom is still cut at the animated height; the sides and the top
-         keep the widest bleed (8px, a parallel group's wash) - the top too,
-         because a card's margin collapses through the row that holds it. */
+      /* `fill: "none"`: the element is about to grow again, and an animation
+         still holding its old end would pull it back on that frame. Clipped by
+         `clip-path`, keeping the sides' and top's bleed. */
       const clip = "inset(-8px -8px 0 -8px)"
       glide.current = el.animate(
         [
           { height: `${had}px`, clipPath: clip },
           { height: `${next}px`, clipPath: clip },
         ],
-        { ...GROW, fill: "none" }
+        { duration, easing: GROW.easing, fill: "none" }
       )
     }
     const observer = new ResizeObserver(read)
@@ -1241,7 +1311,138 @@ export function useGrowGlide(ref: React.RefObject<HTMLElement | null>, live: boo
       observer.disconnect()
       glide.current?.cancel()
     }
-  }, [ref, live, motionKey])
+  }, [ref, live, motionKey, duration])
+}
+
+/**
+ * A transcript row's box following its content's height, so a row that gains
+ * or loses lines moves the rows below by an ease rather than a step.
+ *
+ * Followed, not animated: each frame the box's height moves toward the
+ * content's current height on a critically damped spring (`duration` to
+ * settle), keeping its speed when the target moves. A from-to animation is pinned to the target it was
+ * started with, and a live row's content keeps moving under it — a call's
+ * result landing, a step inside a nested group opening out of its mark, output
+ * streaming a line every 200ms — so every such glide ended in a snap to
+ * wherever the content had got to. A follower has no stale target; nested
+ * followers simply compose, each easing toward a child that is easing too.
+ *
+ * The content is the box's first child, whose size the box's own height never
+ * moves; the box takes an inline height only while it is catching up, and
+ * gives it back (`auto`) the moment it arrives. Only while `live`; reduced
+ * motion, Calm motion and a jump past `GROW_MAX_TOTAL` (a replay, a fold of a
+ * whole list) take the new height at once.
+ */
+export function useHeightFollow(ref: React.RefObject<HTMLElement | null>, live: boolean, duration: number): void {
+  React.useLayoutEffect(() => {
+    const el = ref.current
+    if (!live || !el) return
+    const childOf = () => (el.firstElementChild as HTMLElement | null) ?? null
+    let watched = childOf()
+    if (!watched) return
+    /* What the box adds round its child, taken at the first answer. */
+    let pad = 0
+    let target: number | null = null
+    let current = 0
+    let raf = 0
+    let last = 0
+    /* A critically damped spring (px/ms): it leaves at rest, gathers speed and
+       settles without overshoot, so even a whole result landing reads as the
+       box easing open — an exponential approach took its largest step on the
+       very first frame. Within a percent of the distance at `duration`. */
+    let velocity = 0
+    const omega = 6.6 / duration
+    const release = () => {
+      el.style.removeProperty("height")
+      el.style.removeProperty("clip-path")
+    }
+    const hold = () => {
+      el.style.height = `${current}px`
+      /* The bottom is cut at the height being followed (content still to be
+         uncovered, or space being given back); the sides and the top keep
+         the widest bleed a row draws (a parallel group's wash, a card's ring). */
+      el.style.clipPath = "inset(-8px -8px 0 -8px)"
+    }
+    const frame = (now: number) => {
+      raf = 0
+      if (target === null) return
+      let dt = last === 0 ? 16 : Math.min(64, now - last)
+      last = now
+      /* Substeps keep the integration stable through a long frame. */
+      while (dt > 0) {
+        const h = Math.min(8, dt)
+        dt -= h
+        velocity += (-omega * omega * (current - target) - 2 * omega * velocity) * h
+        current += velocity * h
+      }
+      if (Math.abs(target - current) < 0.5 && Math.abs(velocity) < 0.005) {
+        current = target
+        velocity = 0
+        last = 0
+        release()
+        return
+      }
+      hold()
+      raf = requestAnimationFrame(frame)
+    }
+    const read = (entries: ResizeObserverEntry[]) => {
+      /* The row inside was replaced (a step remounting as another shape): a
+         detached node's last answer is 0. Watch the new one, from its first. */
+      if (!watched || !watched.isConnected || watched.parentElement !== el) {
+        if (watched) observer.unobserve(watched)
+        watched = childOf()
+        if (watched) observer.observe(watched)
+        return
+      }
+      const entry = entries[entries.length - 1]
+      const size = entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height
+      if (size < 1) return
+      if (target === null) {
+        pad = Math.max(0, el.offsetHeight - size)
+        target = current = size + pad
+        return
+      }
+      target = size + pad
+      /* The row inside is playing its own height (opening out of its mark, a
+         fold): that is already the ease. Following it as well lagged a second
+         time behind it, and the box's bottom cut its last pixels — the step
+         sank behind the card's border. Pass straight through until it ends. */
+      if (heightBusy(el).length > 0) {
+        if (raf !== 0) cancelAnimationFrame(raf)
+        raf = 0
+        current = target
+        velocity = 0
+        last = 0
+        release()
+        return
+      }
+      if (raf !== 0) return
+      const moved = Math.abs(target - current)
+      if (moved < 2) {
+        current = target
+        velocity = 0
+        return
+      }
+      if (moved > GROW_MAX_TOTAL || quiet(el) || document.visibilityState !== "visible") {
+        current = target
+        velocity = 0
+        release()
+        return
+      }
+      /* Read after layout and before paint: the box is held at where it was
+         in this same frame, so the new height is never painted whole first. */
+      hold()
+      last = 0
+      raf = requestAnimationFrame(frame)
+    }
+    const observer = new ResizeObserver(read)
+    observer.observe(watched)
+    return () => {
+      observer.disconnect()
+      if (raf !== 0) cancelAnimationFrame(raf)
+      release()
+    }
+  }, [ref, live, duration])
 }
 
 /** Whether a row of this kind arrives as a step — landing with the newest-row

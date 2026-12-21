@@ -10,23 +10,10 @@
    rather than once at the top of the app. A component here would break that —
    `<Routes>` reads its `<Route>` children directly.
 
-   ── Why the pages are lazy ──
-   They are bound below as lazy chunks rather than imported into the shell: a
-   `<Route element={<X/>}>` whose `X` is a static import is an ordinary
-   reference, so the shell was pulling all twenty-six settings pages, the theme
-   builder and the task workspace into the entry chunk — a megabyte gzipped,
-   downloaded by every reader who only ever opens a thread.
-
-   Nothing else in the app imports these page modules statically (this file
-   and `settings/sections.ts` bind them, both by dynamic import), which is
-   what makes the split real: a second static import anywhere would pull the
-   module straight back into the entry chunk, and Rollup would say so —
-   `INEFFECTIVE_DYNAMIC_IMPORT`. Check the build output before adding one.
-
-   `lazyPage` (`lib/lazy-page.ts`) keeps the component's own prop types, so the
-   route tree still type-checks the `actions`/`settings` it hands over. The
-   settings sections' pages are bound on their rows in `settings/sections.ts`,
-   the other module allowed to name them — by dynamic import only. */
+   The pages are imported statically, so a route change renders in place rather
+   than suspending on a chunk fetch. The settings sections' pages are bound on
+   their rows in `settings/sections.ts`, the one table the sections are declared
+   in. */
 import * as React from "react"
 import { Navigate, Route, useLocation, useParams, type Params } from "react-router"
 import { LandingPage } from "@/components/landing/landing-page"
@@ -37,13 +24,21 @@ import {
   sectionOf,
   type SettingsSectionId,
 } from "@/components/settings/sections"
-import { lazyPage } from "@/lib/lazy-page"
 import { settingsRootPath, signalsRootPath } from "@/lib/router"
 import type { Actions } from "@/lib/actions"
 import { useAllProjects } from "@/lib/queries/catalog"
 import { useSignals } from "@/lib/queries/signals"
 import { useFeature } from "@/lib/queries/surfaces"
 import type { ServerSettings } from "@/lib/settings"
+import { SettingsLayout } from "@/components/settings/layout"
+import { SettingsOverviewPage } from "@/components/settings/overview"
+import { ProjectPage } from "@/components/project-page"
+import { SignalsPage } from "@/components/signals/page"
+import { SignalSettingsPage } from "@/components/signals/settings-page"
+import { NotificationsInboxPage } from "@/components/notifications/page"
+import { ReportPage } from "@/components/reports/page"
+import { TasksWorkspace } from "@/components/tasks"
+import { ThreadsGraphPage } from "@/components/threads-graph/page"
 
 export interface PageHeading {
   crumb?: string
@@ -52,26 +47,7 @@ export interface PageHeading {
 
 /* The settings frame and its index. Every section's page is bound on its own
    row in `settings/sections.ts`, the one table the sections are declared in. */
-const SettingsLayout = lazyPage(() => import("@/components/settings/layout"), "SettingsLayout")
-const SettingsOverviewPage = lazyPage(
-  () => import("@/components/settings/overview"),
-  "SettingsOverviewPage"
-)
 
-const ProjectPage = lazyPage(() => import("@/components/project-page"), "ProjectPage")
-const SignalsPage = lazyPage(() => import("@/components/signals/page"), "SignalsPage")
-const SignalSettingsPage = lazyPage(() => import("@/components/signals/settings-page"), "SignalSettingsPage")
-const NotificationsInboxPage = lazyPage(
-  () => import("@/components/notifications/page"),
-  "NotificationsInboxPage"
-)
-const ReportPage = lazyPage(() => import("@/components/reports/page"), "ReportPage")
-/* The board has two doors — this route and the dock's tasks panel — so both
-   have to be lazy or neither is: a static import from either one puts the
-   whole `components/tasks` tree back in the entry chunk. The panel's binding
-   is in `workspace/dock-surface.tsx`. */
-const TasksWorkspace = lazyPage(() => import("@/components/tasks"), "TasksWorkspace")
-const ThreadsGraphPage = lazyPage(() => import("@/components/threads-graph/page"), "ThreadsGraphPage")
 
 /* The routes under /settings, read off the one table (`SETTINGS_SECTIONS`).
    Built once at module scope: none of the section pages takes a prop from the

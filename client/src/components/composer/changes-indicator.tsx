@@ -2,7 +2,7 @@
    The count in the footer's cluster, the file list its popover holds, and the
    way back into source control narrowed to those paths. */
 import { formatCount } from "@/components/composer-strip"
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { FileDiffIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -17,6 +17,9 @@ import {
   ReadingPopoverContent,
 } from "@/components/composer/indicator"
 import { shortPath } from "@/lib/tools"
+import { withTurnChanges } from "@/components/thread-view/turn-footers"
+import { useLayoutOptions } from "@/lib/layout-options"
+import { useThread } from "@/lib/store"
 import type { ChangedFile, TurnChanges } from "@/lib/workspace/git-api"
 import { cn } from "@/lib/utils"
 
@@ -37,6 +40,51 @@ export function DiffCount({ added, removed }: { added: number; removed: number }
       <span className="text-success">+{added}</span>{" "}
       <span className="text-destructive">−{removed}</span>
     </span>
+  )
+}
+
+/** The files a turn changed, git's letter and figures beside each path. The
+    composer's popover and the Details panel's Changes section draw the same list. */
+export function ChangedFileList({ files, className }: { files: ChangedFile[]; className?: string }) {
+  return (
+    <ul className={cn("space-y-1", className)}>
+      {files.map((file) => (
+        <li key={file.path} className="flex items-center gap-2 text-sm">
+          <span
+            className={cn("grid size-5 shrink-0 place-items-center font-mono font-semibold", FILE_STATUS[file.status].tone)}
+            title={file.status}
+          >
+            {FILE_STATUS[file.status].letter}
+          </span>
+          {/* shortPath, not truncate: a path clipped at the end loses the
+              filename, which is the only part being scanned for. */}
+          <span
+            className="min-w-0 flex-1 truncate font-mono text-foreground"
+            title={file.from ? `${file.from} → ${file.path}` : file.path}
+          >
+            {shortPath(file.path, 40)}
+          </span>
+          {file.binary ? (
+            <span className="shrink-0 text-xs text-muted-foreground">binary</span>
+          ) : (
+            <DiffCount added={file.additions} removed={file.deletions} />
+          )}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** The newest gated turn's changes for a thread — what the composer's chip and
+    the Details panel's Changes section both read. The same gate as the
+    transcript's footer (`withTurnChanges`): git measures a window, not an author.
+    `ThreadView` seeds `turnChanges` into the store, so this only reads it. */
+export function useLatestChanges(sessionId: string): TurnChanges | undefined {
+  const { showConfigNotices } = useLayoutOptions()
+  const thread = useThread(sessionId)
+  return useMemo(
+    () => [...withTurnChanges(thread.items, thread.turnActive, thread.turnChanges, showConfigNotices).values()].at(-1),
+    [thread.items, thread.turnActive, thread.turnChanges, showConfigNotices]
   )
 }
 
@@ -103,31 +151,7 @@ export function ChangesIndicator({
           What the last turn that wrote anything did to the worktree — git's count, not the
           transcript's, so a shell command that edited a file is in it.
         </p>
-        <ul className={cn("-mx-1 space-y-1 px-1", READING_LIST)}>
-          {changes.files.map((file) => (
-            <li key={file.path} className="flex items-center gap-2 text-sm">
-              <span
-                className={cn("grid size-5 shrink-0 place-items-center font-mono font-semibold", FILE_STATUS[file.status].tone)}
-                title={file.status}
-              >
-                {FILE_STATUS[file.status].letter}
-              </span>
-              {/* shortPath, not truncate: a path clipped at the end loses the
-                  filename, which is the only part being scanned for. */}
-              <span
-                className="min-w-0 flex-1 truncate font-mono text-foreground"
-                title={file.from ? `${file.from} → ${file.path}` : file.path}
-              >
-                {shortPath(file.path, 40)}
-              </span>
-              {file.binary ? (
-                <span className="shrink-0 text-xs text-muted-foreground">binary</span>
-              ) : (
-                <DiffCount added={file.additions} removed={file.deletions} />
-              )}
-            </li>
-          ))}
-        </ul>
+        <ChangedFileList files={changes.files} className={cn("-mx-1 px-1", READING_LIST)} />
       </ReadingPopoverContent>
     </Panel>
   )

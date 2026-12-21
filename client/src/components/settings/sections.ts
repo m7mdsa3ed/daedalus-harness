@@ -7,20 +7,15 @@
    was a nav row that redirected straight back to the overview.
 
    `id` is the section id *and* the URL segment (`/settings/<id>`) — the two
-   have never differed, and the route tree relies on that. `page` is the lazy
-   list page; `sub` are the routes that hang off it — its import screen and its
-   form — with paths relative to it, declared as siblings because that is what
-   they are: the list page is not their layout. Route *declaration* order
-   carries no meaning: React Router ranks by specificity, so `mcp/import` beats
+   have never differed, and the route tree relies on that. `page` is the list
+   page; `sub` are the routes that hang off it — its import screen and its form
+   — with paths relative to it, declared as siblings because that is what they
+   are: the list page is not their layout. Route *declaration* order carries no
+   meaning: React Router ranks by specificity, so `mcp/import` beats
    `mcp/:entryId` wherever either stands.
 
-   ── Why `page` is a lazy binding and still here ──
-   The pages are chunks (see the top of `routes.tsx`): a static import of one
-   anywhere in the shell pulls it into the entry chunk. `lazyPage` is a dynamic
-   import, so this module — which the sidebar and the palette load eagerly —
-   costs one small closure per page and nothing more. The pages import this
-   module back for their headers (`sectionMeta`); a dynamic edge closing that
-   loop is harmless. */
+   The pages are statically imported: every route is in the one bundle, so a
+   page change is a render rather than a chunk fetch with no fallback. */
 import {
   Bell,
   BookOpen,
@@ -30,14 +25,12 @@ import {
   Gauge,
   Globe,
   History,
-  AudioLines,
   Keyboard,
   KeyRound,
   Palette,
   Plug,
   Server,
   Settings2,
-  Lightbulb,
   Sparkles,
   SquareSlash,
   ScrollText,
@@ -45,13 +38,35 @@ import {
   VenetianMask,
   type LucideIcon,
 } from "lucide-react"
+import { ThemeEditorPage } from "@/components/theme-builder/editor"
+import { GeneralPage } from "./general"
+import { AiPage, AiHelperPage } from "./ai"
+import { AppearancePage } from "./appearance"
+import { NotificationsPage } from "./notifications"
+import { KeyboardPage } from "./keyboard"
+import { ProjectsPage, ProjectFormPage } from "./projects"
+import { KnowledgePage } from "./knowledge"
+import { McpPage, McpImportPage, McpBrowsePage, McpRegistryDetailPage, McpFormPage } from "./mcp"
+import { McpDetailPage, McpEntryPage } from "./mcp-detail"
+import { SkillsPage, SkillImportPage, SkillFormPage } from "./skills"
+import { CommandsPage, CommandImportPage, CommandFormPage } from "./commands"
+import { PersonasPage, PersonaFormPage } from "./personas"
+import { FilesPage } from "./files"
+import { RulesPage, RuleFormPage } from "./rules"
+import { ModelRolesPage, ModelRoleFormPage } from "./model-roles"
+import { ThreadTagsPage, ThreadTagFormPage } from "./thread-tags"
+import { ProfilesPage, ProfileFormPage } from "./profiles"
+import { AgentsPage, AgentBrowsePage, AgentFormPage } from "./agents"
+import { WebSearchPage, WebSearchFormPage } from "./web-search"
+import { QuotaPage } from "./quota"
+import { BackupPage } from "./backup"
+import { RetentionPage } from "./retention"
 
-import { lazyPage } from "@/lib/lazy-page"
 
 export const SETTINGS_SECTIONS = [
   {
     id: "general",
-    page: lazyPage(() => import("./general"), "GeneralPage"),
+    page: GeneralPage,
     label: "General",
     icon: Server,
     title: "General",
@@ -60,8 +75,8 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "ai",
-    page: lazyPage(() => import("./ai"), "AiPage"),
-    sub: [{ path: ":entryId", page: lazyPage(() => import("./ai"), "AiHelperPage") }],
+    page: AiPage,
+    sub: [{ path: ":entryId", page: AiHelperPage }],
     label: "AI helpers",
     icon: Sparkles,
     title: "AI helpers",
@@ -70,13 +85,13 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "appearance",
-    page: lazyPage(() => import("./appearance"), "AppearancePage"),
+    page: AppearancePage,
     /* The theme editor is its own chunk rather than Appearance's: it is the
        single largest page in the app, and Appearance is a section someone
        opens to change the mode. Appearance imports the gallery from the same
        directory (`theme-builder/gallery`), never the editor. */
     sub: [
-      { path: "themes/:themeId", page: lazyPage(() => import("@/components/theme-builder/editor"), "ThemeEditorPage") },
+      { path: "themes/:themeId", page: ThemeEditorPage },
     ],
     label: "Appearance",
     icon: Palette,
@@ -85,7 +100,7 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "notifications",
-    page: lazyPage(() => import("./notifications"), "NotificationsPage"),
+    page: NotificationsPage,
     label: "Notifications",
     icon: Bell,
     title: "Notifications",
@@ -94,7 +109,7 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "keyboard",
-    page: lazyPage(() => import("./keyboard"), "KeyboardPage"),
+    page: KeyboardPage,
     label: "Keyboard",
     icon: Keyboard,
     title: "Keyboard shortcuts",
@@ -103,9 +118,9 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "projects",
-    page: lazyPage(() => import("./projects"), "ProjectsPage"),
+    page: ProjectsPage,
     sub: [
-      { path: ":entryId", page: lazyPage(() => import("./projects"), "ProjectFormPage") },
+      { path: ":entryId", page: ProjectFormPage },
     ],
     label: "Projects",
     icon: FolderIcon,
@@ -115,7 +130,7 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "knowledge",
-    page: lazyPage(() => import("./knowledge"), "KnowledgePage"),
+    page: KnowledgePage,
     label: "Knowledge base",
     icon: BookOpen,
     title: "Knowledge base",
@@ -124,16 +139,16 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "mcp",
-    page: lazyPage(() => import("./mcp"), "McpPage"),
+    page: McpPage,
     sub: [
-      { path: "import", page: lazyPage(() => import("./mcp"), "McpImportPage") },
-      { path: "browse", page: lazyPage(() => import("./mcp"), "McpBrowsePage") },
-      { path: "browse/detail", page: lazyPage(() => import("./mcp"), "McpRegistryDetailPage") },
+      { path: "import", page: McpImportPage },
+      { path: "browse", page: McpBrowsePage },
+      { path: "browse/detail", page: McpRegistryDetailPage },
       /* A chunk of its own: the contract rendering is a page somebody
          navigates to, and the library list must not carry it. */
-      { path: ":entryId/tools", page: lazyPage(() => import("./mcp-detail"), "McpDetailPage") },
-      { path: ":entryId/tools/:itemKey", page: lazyPage(() => import("./mcp-detail"), "McpEntryPage") },
-      { path: ":entryId", page: lazyPage(() => import("./mcp"), "McpFormPage") },
+      { path: ":entryId/tools", page: McpDetailPage },
+      { path: ":entryId/tools/:itemKey", page: McpEntryPage },
+      { path: ":entryId", page: McpFormPage },
     ],
     label: "MCP servers",
     icon: Plug,
@@ -143,10 +158,10 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "skills",
-    page: lazyPage(() => import("./skills"), "SkillsPage"),
+    page: SkillsPage,
     sub: [
-      { path: "import", page: lazyPage(() => import("./skills"), "SkillImportPage") },
-      { path: ":entryId", page: lazyPage(() => import("./skills"), "SkillFormPage") },
+      { path: "import", page: SkillImportPage },
+      { path: ":entryId", page: SkillFormPage },
     ],
     label: "Skills",
     icon: Sparkles,
@@ -156,10 +171,10 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "commands",
-    page: lazyPage(() => import("./commands"), "CommandsPage"),
+    page: CommandsPage,
     sub: [
-      { path: "import", page: lazyPage(() => import("./commands"), "CommandImportPage") },
-      { path: ":entryId", page: lazyPage(() => import("./commands"), "CommandFormPage") },
+      { path: "import", page: CommandImportPage },
+      { path: ":entryId", page: CommandFormPage },
     ],
     label: "Commands",
     icon: SquareSlash,
@@ -169,8 +184,8 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "personas",
-    page: lazyPage(() => import("./personas"), "PersonasPage"),
-    sub: [{ path: ":entryId", page: lazyPage(() => import("./personas"), "PersonaFormPage") }],
+    page: PersonasPage,
+    sub: [{ path: ":entryId", page: PersonaFormPage }],
     label: "Personas",
     icon: VenetianMask,
     title: "Personas",
@@ -179,7 +194,7 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "files",
-    page: lazyPage(() => import("./files"), "FilesPage"),
+    page: FilesPage,
     label: "Files",
     icon: FolderIcon,
     title: "Files",
@@ -188,8 +203,8 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "rules",
-    page: lazyPage(() => import("./rules"), "RulesPage"),
-    sub: [{ path: ":entryId", page: lazyPage(() => import("./rules"), "RuleFormPage") }],
+    page: RulesPage,
+    sub: [{ path: ":entryId", page: RuleFormPage }],
     label: "Rules",
     icon: ScrollText,
     title: "Rules",
@@ -198,8 +213,8 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "model-roles",
-    page: lazyPage(() => import("./model-roles"), "ModelRolesPage"),
-    sub: [{ path: ":entryId", page: lazyPage(() => import("./model-roles"), "ModelRoleFormPage") }],
+    page: ModelRolesPage,
+    sub: [{ path: ":entryId", page: ModelRoleFormPage }],
     label: "Model roles",
     icon: Tag,
     title: "Model roles",
@@ -208,8 +223,8 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "thread-tags",
-    page: lazyPage(() => import("./thread-tags"), "ThreadTagsPage"),
-    sub: [{ path: ":entryId", page: lazyPage(() => import("./thread-tags"), "ThreadTagFormPage") }],
+    page: ThreadTagsPage,
+    sub: [{ path: ":entryId", page: ThreadTagFormPage }],
     label: "Thread tags",
     icon: Tag,
     title: "Thread tags",
@@ -217,22 +232,10 @@ export const SETTINGS_SECTIONS = [
       "The flags a thread can carry — built-ins the server ships (Deleted, Hidden, Closed, Done, Signal, GitHub, Bugsnag) beside your own. Every tag has a title, what it means and an icon. Tag a thread from its row menu; filter the sidebar by a tag from its view menu; a signal's threads are tagged automatically.",
   },
   {
-    id: "model-prompts",
-    page: lazyPage(() => import("./model-prompts"), "ModelPromptsPage"),
-    sub: [
-      { path: ":entryId", page: lazyPage(() => import("./model-prompts"), "ModelPromptFormPage") },
-    ],
-    label: "Model prompts",
-    icon: Lightbulb,
-    title: "Model prompts",
-    description:
-      "Instruction text assigned to a model by id or pattern, so a thread running Gemini is told it is Gemini and Qwen is told what Qwen needs. A row whose match is a glob wins over the runtime's built-in family calibrations; the file is re-read every turn, so a live model change swaps the guidance with no respawn.",
-  },
-  {
     id: "profiles",
-    page: lazyPage(() => import("./profiles"), "ProfilesPage"),
+    page: ProfilesPage,
     sub: [
-      { path: ":entryId", page: lazyPage(() => import("./profiles"), "ProfileFormPage") },
+      { path: ":entryId", page: ProfileFormPage },
     ],
     label: "Profiles",
     icon: KeyRound,
@@ -241,10 +244,10 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "agents",
-    page: lazyPage(() => import("./agents"), "AgentsPage"),
+    page: AgentsPage,
     sub: [
-      { path: "browse", page: lazyPage(() => import("./agents"), "AgentBrowsePage") },
-      { path: ":entryId", page: lazyPage(() => import("./agents"), "AgentFormPage") },
+      { path: "browse", page: AgentBrowsePage },
+      { path: ":entryId", page: AgentFormPage },
     ],
     label: "Agents",
     icon: Cpu,
@@ -253,8 +256,8 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "web-search",
-    page: lazyPage(() => import("./web-search"), "WebSearchPage"),
-    sub: [{ path: ":entryId", page: lazyPage(() => import("./web-search"), "WebSearchFormPage") }],
+    page: WebSearchPage,
+    sub: [{ path: ":entryId", page: WebSearchFormPage }],
     label: "Web search",
     icon: Globe,
     title: "Web search",
@@ -263,7 +266,7 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "usage",
-    page: lazyPage(() => import("./quota"), "QuotaPage"),
+    page: QuotaPage,
     label: "Usage",
     icon: Gauge,
     title: "Plan usage",
@@ -272,7 +275,7 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "backup",
-    page: lazyPage(() => import("./backup"), "BackupPage"),
+    page: BackupPage,
     label: "Backup",
     icon: DatabaseBackup,
     title: "Backup",
@@ -281,22 +284,12 @@ export const SETTINGS_SECTIONS = [
   },
   {
     id: "retention",
-    page: lazyPage(() => import("./retention"), "RetentionPage"),
+    page: RetentionPage,
     label: "Retention",
     icon: History,
     title: "Retention",
     description:
       "How long the database keeps a retired thread's transcript before the hourly sweep drops it. The thread row stays and the conversation revives from the agent's own store, so the window trades database size against reading a thread without spawning an agent.",
-  },
-  {
-    id: "voice",
-    page: lazyPage(() => import("./voice"), "VoicePage"),
-    sub: [{ path: ":entryId", page: lazyPage(() => import("./voice"), "VoiceFormPage") }],
-    label: "Voice",
-    icon: AudioLines,
-    title: "Voice",
-    description:
-      "The realtime model voice mode talks through — OpenAI Realtime or Gemini Live. It speaks with you and hands the work to the thread's agent; the agent itself is unchanged.",
   },
 ] as const
 
@@ -366,7 +359,7 @@ export const SETTINGS_NAV_GROUPS: readonly {
   { label: "Personal", sections: ["general", "appearance", "keyboard", "notifications"] },
   { label: "Workspace", sections: ["projects", "files", "knowledge", "rules"] },
   { label: "Tools", sections: ["mcp", "skills", "commands", "personas"] },
-  { label: "AI & models", sections: ["profiles", "agents", "model-roles", "model-prompts", "ai"] },
-  { label: "Services", sections: ["web-search", "usage", "voice"] },
+  { label: "AI & models", sections: ["profiles", "agents", "model-roles", "ai"] },
+  { label: "Services", sections: ["web-search", "usage"] },
   { label: "Server", sections: ["backup", "retention"] },
 ] as const

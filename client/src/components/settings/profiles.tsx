@@ -3,7 +3,6 @@ import { Copy, Cpu, ExternalLink, Eye, EyeOff, KeyRound, Pencil, Plus, Power, Po
 import { Navigate, useNavigate, useParams } from "react-router"
 import { dropAgentOptions } from "@/lib/agent-options"
 import { inlineFromQuery, reportError } from "@/lib/errors"
-import { VoiceBackendField } from "./voice"
 import { useAsyncAction } from "@/hooks/use-async-action"
 import { Button } from "@/components/ui/busy-button"
 import { useConfirm } from "@/components/confirm-dialog"
@@ -946,7 +945,6 @@ export function ProfileForm({
     disabled: profile?.disabled ?? false,
   }))
   const setFlags = useSetProfileFlags()
-  const [voiceProvider, setVoiceProvider] = React.useState(profile?.voiceProvider ?? "")
   /* Which agents this profile serves, and each one's optional base-URL
      override. A new profile starts on the first registered agent, so the form
      never saves a profile no thread could start on. */
@@ -1090,14 +1088,12 @@ export function ProfileForm({
   }
 
   const usageProvider = USAGE_PROVIDERS.find((p) => p.kind === form.usageKind)
-  /* The jump rail's entries, in page order. Voice is written at once through the
-     flags door, so a profile being created has no row to write to and no block. */
+  /* The jump rail's entries, in page order. */
   const sections = [
     { id: "profile-provider", label: "Provider" },
     { id: "profile-agents", label: "Agents" },
     { id: "profile-models", label: "Models" },
     { id: "profile-usage", label: "Plan usage" },
-    ...(profile ? [{ id: "profile-voice", label: "Voice" }] : []),
     { id: "profile-behaviour", label: "Behaviour" },
   ]
   const aside = (text?: string) =>
@@ -1277,21 +1273,6 @@ export function ProfileForm({
               </div>
             )}
           </FormSection>
-
-          {/* Written at once through the flags door, like the list's switches; a
-              profile being created has no row to write to yet. */}
-          {profile && (
-            <FormSection id="profile-voice" label="Voice" hint="The realtime model a voice call on this profile's threads uses.">
-              <VoiceBackendField
-                value={voiceProvider}
-                onChange={(v) => {
-                  setVoiceProvider(v)
-                  setFlags.mutate({ id: profile.id, voiceProvider: v }, { onError: (err) => reportError(err, "Couldn't set the voice backend") })
-                }}
-                hint="Which realtime model a voice call on threads using this profile uses. A project's own pick beats it."
-              />
-            </FormSection>
-          )}
 
           <FormSection
             id="profile-behaviour"

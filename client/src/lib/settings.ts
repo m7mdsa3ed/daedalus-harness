@@ -823,24 +823,6 @@ export interface CommandDef {
 }
 
 
-/** A model prompt: instruction text assigned to a model by id or glob pattern,
-    so a thread running Gemini is told it is Gemini and Qwen is told what Qwen
-    needs. The auto-detect half lives in the runtime as built-in family
-    calibrations; these rows are the assignment half — "this text, for every
-    model whose id matches" — and win over the built-ins. */
-export interface ModelPrompt {
-  id: string
-  name: string
-  /** Glob over the model id, matched case-insensitively. No `*` = exact id. */
-  match: string
-  /** The instruction block, appended as a layer of the agent's system prompt. */
-  prompt: string
-  enabled: boolean
-  sortOrder: number
-  /** 0 for a row the user made; the seed release for a built-in. */
-  seededVersion: number
-}
-
 /** Entries discovered in the agents' own configs, offered for import. */
 export interface ImportCandidates {
   mcpServers: (Omit<McpServerDef, "id"> & { foundIn: string })[]
@@ -936,8 +918,6 @@ export interface Profile {
       Default, which can never be either). */
   hidden?: boolean
   disabled?: boolean
-  /** Voice backend for calls on this profile's threads; null/absent = no say. */
-  voiceProvider?: string | null
 }
 
 /** A coding plan a new profile can start from (`server/src/profile-presets.ts`):
@@ -1077,6 +1057,20 @@ export interface Space {
   createdAt: number
 }
 
+/** A scaffolding template a new project can start from (`GET
+    /api/project-templates`, `server/src/project-templates.ts`). The files it
+    writes stay on the server; this is what the picker draws. */
+export interface ProjectTemplate {
+  id: string
+  name: string
+  target: "server" | "client"
+  kind: "native" | "cross-platform"
+  stack: string
+  description: string
+  run: string
+  check: string | null
+}
+
 /** Workspace a session runs in. */
 export interface Project {
   id: string
@@ -1164,9 +1158,6 @@ export interface ProjectDefaults {
   classifyModel?: boolean
   /** Which profile and model a thread here asks each agent with (the `agent` tool). */
   askProfiles: AskProfiles
-  /** Voice backend for calls on a thread here; "" or absent = the profile's,
-      then the global default. */
-  voiceProvider?: string
 }
 
 /** One of a project's helper commands: a shell line run on the project's

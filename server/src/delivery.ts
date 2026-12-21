@@ -27,6 +27,11 @@ import type * as acp from "./acp.js";
 /** How an attachment reaches the agent. */
 export type Delivery = "image" | "audio" | "resource" | "link";
 
+/** Past this an attachment is always sent as a path, whatever the model or the
+    runtime could carry: a big file is what the agent's own Read tool is for,
+    and base64 in a JSON-RPC frame is the cost every inline branch pays. */
+export const ALWAYS_PATH_BYTES = 5 * 1024 * 1024;
+
 /**
  * What `resolveDelivery` is deciding against.
  *
@@ -82,7 +87,12 @@ export function resolveDelivery(
     return { delivery: "link", reason: "sent as a file path — you asked for paths" };
   }
 
-  /* 2. The budget. Not a 413: a path costs the frame nothing, so the user
+  /* 2. Size. Past 5MB a file is always a path, even where it could be inlined. */
+  if (size > ALWAYS_PATH_BYTES) {
+    return { delivery: "link", reason: "sent as a file path — larger than 5MB" };
+  }
+
+  /* 3. The budget. Not a 413: a path costs the frame nothing, so the user
         should only ever be refused for something the harness genuinely cannot
         deliver (see MAX_INLINE_PROMPT_BYTES). */
   if (size > ctx.inlineBudgetLeft) {
@@ -90,12 +100,12 @@ export function resolveDelivery(
   }
 
   if (type.startsWith("image/")) {
-    /* 3. The agent. A negative here is authoritative: the runtime will drop or
+    /* 4. The agent. A negative here is authoritative: the runtime will drop or
           reject the block whatever the model could do with it. */
     if (!ctx.caps?.image) {
       return { delivery: "link", reason: "sent as a file path — this agent can't carry images" };
     }
-    /* 4. The model. A catalog that lists modalities is a statement, and one
+    /* 5. The model. A catalog that lists modalities is a statement, and one
           that lists none is read the same conservative way — a gateway id
           models.dev has never heard of is not an invitation to guess. The one
           carve-out is a profile with no catalog at all, which is a different

@@ -96,7 +96,7 @@ function boundary(text: string, n: number): number {
  * a `useState` initialiser — see the note at the top of `lib/layout-options`.
  */
 export function useStreamedText(text: string, streaming: boolean): string {
-  const lag = lagFor(useLayoutOptionsContext().streamSpeed)
+  const lag = lagFor("natural")
   const [shown, setShown] = React.useState(streaming && lag !== null ? "" : text)
   /* Whether this row is being revealed — while it is written, and after, until
      it has drained. History never is. */

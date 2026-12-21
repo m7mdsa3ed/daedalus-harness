@@ -48,7 +48,7 @@ export function TranscriptContent({
               options.wideTranscript ? "max-w-[82rem]" : "max-w-[var(--harness-chat-width)]"
             )
           : "w-full",
-        width === "transcript" && reserve && "pb-[var(--composer-reserve)]",
+        width === "transcript" && reserve && "pb-[var(--composer-dock-h,var(--composer-reserve))]",
         className
       )}
       {...props}

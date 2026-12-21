@@ -13,9 +13,9 @@ import * as React from "react"
 
 import { createLocalStore } from "@/lib/local-store"
 
-export type InspectorTab = "changes" | "agents" | "details" | "trace"
+export type InspectorTab = "changes" | "details" | "trace"
 
-const TABS: readonly InspectorTab[] = ["changes", "agents", "details", "trace"]
+const TABS: readonly InspectorTab[] = ["changes", "details", "trace"]
 
 /** How the Agents reading is laid out: one of a workflow run's layouts over
     every agent in the thread. A stored "runs" (removed) falls back to List. */
@@ -35,7 +35,7 @@ export const INSPECTOR_MIN = 256
 export const INSPECTOR_DEFAULT = 320
 export const INSPECTOR_MAX = 640
 
-const DEFAULTS: InspectorPrefs = { open: true, width: INSPECTOR_DEFAULT, tab: "changes", agentsView: "list" }
+const DEFAULTS: InspectorPrefs = { open: true, width: INSPECTOR_DEFAULT, tab: "details", agentsView: "list" }
 
 export const inspectorPrefs = createLocalStore<InspectorPrefs>(
   "daedalus.inspector.v1",
@@ -48,7 +48,8 @@ export const inspectorPrefs = createLocalStore<InspectorPrefs>(
         typeof stored.width === "number" && Number.isFinite(stored.width)
           ? Math.min(INSPECTOR_MAX, Math.max(INSPECTOR_MIN, stored.width))
           : DEFAULTS.width,
-      tab: TABS.includes(stored.tab as InspectorTab) ? (stored.tab as InspectorTab) : DEFAULTS.tab,
+      /* Agents folded into Details; a stored "agents" follows it. */
+      tab: stored.tab === "agents" ? "details" : TABS.includes(stored.tab as InspectorTab) ? (stored.tab as InspectorTab) : DEFAULTS.tab,
       agentsView: AGENTS_VIEWS.includes(stored.agentsView as AgentsView)
         ? (stored.agentsView as AgentsView)
         : DEFAULTS.agentsView,

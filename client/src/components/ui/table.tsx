@@ -54,11 +54,7 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
     <tr
       data-slot="table-row"
       className={cn(
-        /* `has-data-popup-open`, not shadcn's `has-aria-expanded`: a row holds
-           its tint while a menu it opened is up, and `aria-expanded` inside a
-           `:has()` made every disclosure in the app pay a restyle (index.css,
-           the dock tab's note). */
-        "border-b transition-colors hover:bg-muted/50 has-data-popup-open:bg-muted/50 data-[state=selected]:bg-muted",
+        "border-b transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50 data-[state=selected]:bg-muted",
         className
       )}
       {...props}

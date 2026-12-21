@@ -1,14 +1,17 @@
 /* ── A card dock ──
-   A nested dock drawn as cards on a ground: one group is the ground and fills
-   the dock edge to edge (the Signals builder's canvas, a thread's transcript),
-   marked `data-ground` by its dock; every other group is a card floating on
-   it - inset from the edges, rounded, with its tabs as compact pills
-   (`.cd-tab`) in a header inside the card. The sash is invisible until a
-   pointer finds it, then a thin primary line. A dock may have no ground (Source
-   Control: every pane a card), and an edge group - a collapsible rail - is
-   never a card. Used by `BuilderDock.tsx`, `thread-dock.tsx` and `scm-dock.tsx`; both docks also wear `.dock-nested`, so the app dock's own
-   card rules (index.css) skip them, and every rule here is scoped to
-   `.card-dock` on top of that. */
+   A nested dock drawn as cards on a ground: one group may be the ground and
+   fill the dock edge to edge (marked `data-ground` by its dock); every other
+   group is a card floating on it - inset from the edges, rounded, with its tabs
+   as compact pills (`.cd-tab`) in a header inside the card. The sash is
+   invisible until a pointer finds it, then a thin primary line. An edge group -
+   a collapsible rail - is never a card. Only Source Control (`scm-dock.tsx`: no
+   ground, every pane a card) wears it: a thread's panels and the Signals
+   builder's are one flush surface cut into panes (`.dock-nested`, index.css),
+   with the outer strip's own tab (`.dock-tab`) drawn as an underlined title.
+   Every rule here is scoped to `.card-dock` on top of `.dock-nested`.
+
+   `.pane-dock` is the one thing the builder keeps from this file: the body
+   scrollbar and section rhythm of its panels (`.cd-body`, `.wf-section`). */
 
 html .card-dock {
   --dv-separator-border: transparent;
@@ -247,13 +250,14 @@ html .dock-nested.card-dock .dv-render-overlay:not(:has([data-dock-ground], [dat
 }
 
 /* Inside a builder panel: sections are separated by space and a faint rule, never boxed twice. */
-.card-dock .cd-body .wf-section + .wf-section {
+.pane-dock .cd-body .wf-section + .wf-section {
   border-top: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
 }
-.card-dock .cd-body .wf-section {
+.pane-dock .cd-body .wf-section {
   padding: 1rem;
 }
-/* The scrollbar sits inside the card's rounded corner, not over its border. */
-.card-dock .cd-body {
+/* The scrollbar's gutter is held, so a panel's content does not shift when it
+   starts to scroll. */
+.pane-dock .cd-body {
   scrollbar-gutter: stable;
 }

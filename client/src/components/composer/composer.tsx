@@ -72,7 +72,6 @@ import {
   Maximize2,
   Minimize2,
   Pause,
-  PhoneOff,
   Play,
   Square,
   } from "lucide-react"
@@ -123,8 +122,6 @@ import { useScreenRecord } from "@/hooks/use-screen-record"
 import { ScreenRecordReview, ScreenRecordingRow } from "@/components/composer/screen-record"
 import { useDictation } from "@/hooks/use-dictation"
 import { useAgents, useCommands, useProfiles } from "@/lib/queries/catalog"
-import { defaultVoice, useVoiceProviders, voiceFor } from "@/lib/queries/voice"
-import { endVoiceCall, startVoiceCall, useVoiceCallActive } from "@/lib/voice-call"
 import type { Actions } from "@/lib/actions"
 import { setComposerPrefs, useComposerPrefs } from "@/lib/composer-prefs"
 import { useLayoutOptions } from "@/lib/layout-options"
@@ -163,6 +160,7 @@ import {
   useShellHistory,
   useThreadMcp,
 } from "@/lib/queries"
+import { LIBRARY_DRAG_TYPE, type FileRecord } from "@/lib/files"
 import { currentThreadId } from "@/lib/router"
 import type { SessionMeta } from "@/lib/settings"
 import { formatChord } from "@/lib/shortcuts"
@@ -173,26 +171,18 @@ import { holdOf } from "@/lib/thread/hold"
 import { formatTokens } from "@/lib/tokens"
 import { cn } from "@/lib/utils"
 
-/* Lazy: the realtime providers ride this chunk, so a composer with no call
-   never pays for them. */
 import { land, settleHeight, takeoff } from "@/lib/morph"
-
-const VoiceCall = React.lazy(() => import("@/components/thread-view/voice-call"))
-
-/* A call narrates the transcript as it is written, so it is the one part of
-   the composer that wants the whole thread — and it is mounted only for the
-   length of a call, so it subscribes to it itself rather than making the box
-   take the items on every chunk. */
-function LiveVoiceCall(props: Omit<React.ComponentProps<typeof VoiceCall>, "thread">) {
-  const thread = useThread(props.sessionId)
-  return <VoiceCall {...props} thread={thread} />
-}
 
 /* Past this the prompt is long enough that its size is worth a reading, and
    the expand toggle is worth a slot on the row. Both are about the same
    question — "is this more than a sentence" — so they share one answer. */
 const LONG_PROMPT_CHARS = 240
 const LONG_PROMPT_LINES = 3
+
+/* What a drop on the composer may carry: files from the desktop, or a library
+   row dragged out of the explorer (attached by id, never by bytes). */
+const dropAccepts = (data: DataTransfer) =>
+  data.types.includes("Files") || data.types.includes(LIBRARY_DRAG_TYPE)
 
 /** What the transcript's suggestion card can ask the composer to do. The card
     lives next to the answer that offered the prompts, far from the box, so the
@@ -237,7 +227,6 @@ export const Composer = React.memo(function Composer({
   beforeSend,
   placeholder,
   autoFocus,
-  voiceCall = false,
   conversation,
   ref,
 }: {
@@ -267,10 +256,6 @@ export const Composer = React.memo(function Composer({
       whose route is `/` and whose only purpose is this box. Still refused on
       touch, and still only for a draft. */
   autoFocus?: boolean
-  /** Offer the voice call. Wherever it is offered, something has to draw the
-      call card with it — a thread view at the transcript's foot, the landing
-      console above its box (`landing-page.tsx`). */
-  voiceCall?: boolean
   /** A conversation that is not a thread — a helper chat such as the signal
       Assistant. The box, its keys, its menus and its view options are the
       same; what a send and a stop do are the caller's, and every door that
@@ -392,6 +377,9 @@ export const Composer = React.memo(function Composer({
      `scopeAbove`, decided once `draft` is known). */
   // Rebindable in Settings › Keyboard, so it is read rather than named here.
   const steerChords = useChords("steer")
+  /* The voice note's chord is printed on its menu row, beside the row it runs,
+     like every other chord in the app (`lib/shortcuts.ts`). */
+  const voiceNoteChord = formatChord(useChords("voiceNote")[0] ?? "")
   /* The voice note: the install's transcription model when one is chosen, else
      the browser's own recogniser (`hooks/use-dictation.tsx`). A recording that
      fails to transcribe can be kept as an attachment instead. */
@@ -416,27 +404,14 @@ export const Composer = React.memo(function Composer({
      choice), so the position alone decides, and a draft on a Strip below draws
      it under the card exactly where the thread it becomes will. */
   const scopeAbove = draft ? !readingsBelow : keepsStrip
-  /* Voice mode, beside dictation: offered once a backend is set up. A draft may
-     start one — the call buffers its lines until the first send makes the row. */
-  const voiceBackend = defaultVoice(useVoiceProviders().data)
-  const inCall = useVoiceCallActive(sessionId)
-  /* Whether there is anything to offer at all — a browser with no speech API
-     and no configured backend is a row with no voice on it, not a key that does
-     nothing. Which of the two the key runs is the button's own pick
-     (`composer/voice-button.tsx`). */
+  /* Whether there is anything to offer at all — a browser with no speech API,
+     no transcription model, and no screen recorder is a row with no voice on
+     it, not a key that does nothing. */
   const screenOffered = screenRecord.supported && canAttach
-  const voiceOffered = voice.supported || screenOffered || Boolean(voiceBackend && voiceCall)
+  const voiceOffered = voice.supported || screenOffered
   /* The thread's MCP servers, read by the harness's own client: their prompts
      join the `/` menu and their resources the `@` one, for every runtime. */
   const server = useServer()
-  /* The call's backend: project, then profile, then default — the order the
-     server resolves `?sessionId=` in, decided once here so the bar and the
-     token it connects with agree on which one they are using. */
-  const voiceProvider = voiceFor(
-    useVoiceProviders().data,
-    useProjects().find((p) => p.id === meta?.projectId)?.defaults?.voiceProvider,
-    useProfiles().find((p) => p.id === meta?.profileId)?.voiceProvider
-  )
   const mcpServers = useThreadMcp(sessionId, !draft && !conversation)
   const lock = composerLock(thread.phase, draft)
   const disabled = !lock.typable
@@ -779,23 +754,8 @@ export const Composer = React.memo(function Composer({
      and the later mover wins. */
   const inFront = useIsFrontPanel()
   const routed = inFront && currentThreadId(location.pathname, location.search) === sessionId
-  /* Only the composer in front of you answers the call chord, like the
-     pickers' keys: a background tab's composer must not start a call. */
-  const voiceChord = formatChord(useChords("voiceCall")[0] ?? "")
-  /* Each chord *picks* its mode before it runs it: the row has one voice key
-     that acts on the last pick, so a chord that started a call without saying
-     so would leave the key counting down a call the reader never picked. A
-     chord naming the mode already running stops it, which is the same key in
-     the same place. */
-  useShortcut(
-    "voiceCall",
-    () => {
-      setComposerPrefs({ voiceMode: "call" })
-      if (inCall) return endVoiceCall(sessionId)
-      startVoiceCall(sessionId)
-    },
-    { enabled: Boolean(voiceBackend && voiceCall && (routed || autoFocus)), scope: "composer" }
-  )
+  /* A chord *picks* its mode before it runs it, so the key's face names the
+     note after ⌥D whether or not a recording was running before. */
   useShortcut(
     "voiceNote",
     () => {
@@ -1107,9 +1067,6 @@ export const Composer = React.memo(function Composer({
     />
   )
 
-  /* Away for the whole of a voice call, whose controls take the box's place. */
-  const away = inCall
-
   /* The readings, in one cluster: how far the checklist has got, how many
      workers are out, what the last turn wrote, how full the window is — one
      number true of the thread right now, glanced at constantly and read in
@@ -1144,57 +1101,11 @@ export const Composer = React.memo(function Composer({
   ) : null
 
   return (
-    /* In a call the shelf rides down out of the way and the card morphs into a
-       pill — a transform, an opacity and a clip, never `hidden`, so the height
-       it reserves for the transcript (measured off this element as
-       `--composer-dock-h`) does not move. `inert` too, or the box would keep
-       the caret and the tab order while it is clipped away. Out of a call the
-       box never leaves. */
     <div
       ref={morphRoot}
-      data-composer-away={away || undefined}
-      className={cn(
-        "relative px-4 pt-1 pb-[max(0.75rem,var(--safe-bottom))]",
-        away ? "pointer-events-none" : "pointer-events-auto"
-      )}
+      className="pointer-events-auto relative px-4 pt-1 pb-[max(0.75rem,var(--safe-bottom))]"
     >
-      {/* In a call the card morphs into this pill (its clip-path below shrinks
-          onto exactly this box) and the pill is the way out of it: it ends the
-          call, which gives the box back. */}
-      <button
-        type="button"
-        tabIndex={away ? 0 : -1}
-        aria-hidden={!away || undefined}
-        aria-label="End voice call"
-        title={`End voice call${voiceChord ? ` (${voiceChord})` : ""}`}
-        onClick={() => endVoiceCall(sessionId)}
-        className={cn(
-          "composer-pill absolute bottom-[max(0.75rem,var(--safe-bottom))] right-[max(1rem,calc((100%_-_var(--harness-composer-width))/2))] z-20",
-          "transition-opacity duration-300 ease-out motion-reduce:transition-none",
-          away ? "pointer-events-auto opacity-100 delay-100" : "pointer-events-none opacity-0"
-        )}
-      >
-        <PhoneOff className="size-4 shrink-0 text-destructive" />
-      </button>
-      {/* The call's controls, beside the pill that ends it: the box is away
-          for the whole call, so this is where it is run from. Mounted here,
-          not in the transcript, so a call belongs to the composer it replaces. */}
-      {inCall && voiceProvider && (
-        <div className="pointer-events-auto absolute bottom-[max(0.75rem,var(--safe-bottom))] right-[calc(max(1rem,calc((100%_-_var(--harness-composer-width))/2))_+_var(--composer-pill)_+_0.5rem)] z-20">
-          <React.Suspense fallback={null}>
-            <LiveVoiceCall
-              sessionId={sessionId}
-              actions={actions}
-              settings={server}
-              provider={voiceProvider}
-              draft={draft}
-            />
-          </React.Suspense>
-        </div>
-      )}
       <ComposerStrip
-        aria-hidden={away || undefined}
-        inert={away || undefined}
         /* The Strip layout's join (View options): joined, the shelf is exactly
            the card's width and the card squares its top corners against it, one
            object; separate, it stops tucking behind the card and stands above it
@@ -1202,10 +1113,7 @@ export const Composer = React.memo(function Composer({
         data-join={keepsStrip ? (view.stripAttached ? "joined" : "separate") : undefined}
         data-labels={keepsStrip ? (view.stripLabels || undefined) : undefined}
         data-align={keepsStrip ? view.stripAlign : undefined}
-        className={cn(
-          "transition-[translate,opacity] duration-300 ease-out motion-reduce:transition-none",
-          away && "translate-y-6 opacity-0"
-        )}
+        className="transition-[translate,opacity] duration-300 ease-out motion-reduce:transition-none"
         /* ── The scope row ──
            Where this thread runs, what it carries, how full it is — the shelf's
            floor, under whatever the turn has put on it. It survives the first
@@ -1292,24 +1200,14 @@ export const Composer = React.memo(function Composer({
         data-accent-focus={view.composerAccentFocus || undefined}
         data-strip-attach={view.stripAttached || undefined}
         data-strip-position={stripLayout ? view.stripPosition : undefined}
-        aria-hidden={away || undefined}
-        inert={away || undefined}
         className={cn(
           "relative z-10 mx-auto w-full max-w-[var(--harness-composer-width)]",
           /* A card — tall and variable in height, its 2xl-derived corner capped
              so it stays a lozenge, its padding derived from that corner so the
              trailing key's curve shares its centre. */
           "composer-grid rounded-composer p-composer-pad",
-          /* The morph: clipped down to the pill's box (`--composer-pill` square,
-             bottom right) while away. Open is a negative inset, not `none`, so the
-             two shapes interpolate. A
-             clip moves no layout, so `--composer-dock-h` holds. The pill
-             corner uses the theme's pill radius, so square themes stay square. */
           "transition-[clip-path,ring-color] duration-300 ease-out motion-reduce:transition-none",
-          "[&>*]:transition-opacity [&>*]:duration-200",
-          away
-            ? "[clip-path:inset(calc(100%_-_var(--composer-pill))_0_0_calc(100%_-_var(--composer-pill))_round_var(--app-radius-pill))] [&>*]:opacity-0"
-            : "[clip-path:inset(-5rem)]",
+          "[clip-path:inset(-5rem)]",
           /* The flat card: one solid ground (no glass, no blur) with a hairline
              edge, which steps up to the quiet focus ring while the box has the
              caret. Listening outranks both. */
@@ -1321,25 +1219,37 @@ export const Composer = React.memo(function Composer({
           voice.listening && "ring-destructive/40 has-[.composer-editor:focus-within]:ring-destructive/40"
         )}
         onDragOver={(e) => {
-          if (!canAttach || !e.dataTransfer.types.includes("Files")) return
+          if (!canAttach || !dropAccepts(e.dataTransfer)) return
           e.preventDefault()
           e.dataTransfer.dropEffect = "copy"
         }}
         onDragEnter={(e) => {
-          if (!canAttach || !e.dataTransfer.types.includes("Files")) return
+          if (!canAttach || !dropAccepts(e.dataTransfer)) return
           dragCounter.current += 1
           setDragging(true)
         }}
         onDragLeave={(e) => {
-          if (!canAttach || !e.dataTransfer.types.includes("Files")) return
+          if (!canAttach || !dropAccepts(e.dataTransfer)) return
           dragCounter.current -= 1
           if (dragCounter.current <= 0) setDragging(false)
         }}
         onDrop={(e) => {
-          if (!canAttach || !e.dataTransfer.types.includes("Files")) return
+          if (!canAttach || !dropAccepts(e.dataTransfer)) return
           e.preventDefault()
           dragCounter.current = 0
           setDragging(false)
+          const libraryDrop = e.dataTransfer.getData(LIBRARY_DRAG_TYPE)
+          if (libraryDrop) {
+            let records: FileRecord[] = []
+            try {
+              const parsed = JSON.parse(libraryDrop) as unknown
+              if (Array.isArray(parsed)) records = parsed as FileRecord[]
+            } catch {
+              /* a malformed payload is a drop that carries nothing */
+            }
+            if (records.length > 0) files.addFromLibrary(records)
+            return
+          }
           files.add(e.dataTransfer.files)
         }}
       >
@@ -1538,37 +1448,27 @@ export const Composer = React.memo(function Composer({
               {expanded ? <Minimize2 className={KEY_MARK} /> : <Maximize2 className={KEY_MARK} />}
             </Button>
           )}
-          {/* One key for both ways of talking to a thread — a dictated note and
-              a call are the same gesture at different lengths, and as two
-              buttons which of them existed depended on two unrelated facts
-              (the browser's speech API, a configured backend). The fold beside
-              it changes which one a click runs; a live one always wins, so the
+          {/* One key for the two ways of capturing words or a screen: a dictated
+              note and a screen recording. The key is the menu's trigger and
+              picking a row starts that capture; a live one always wins, so the
               same key stops what it started. */}
           {voiceOffered && (
             <VoiceButton
               size={iconSize}
               disabled={disabled}
-              active={voice.listening ? "note" : inCall ? "call" : screenRecord.recording ? "screen" : null}
+              active={voice.listening ? "note" : screenRecord.recording ? "screen" : null}
               busy={voice.busy ? "note" : null}
               dictation={{
                 supported: voice.supported,
                 reason: "This browser has no speech recognition, and no transcription model is chosen in Settings › AI",
-              }}
-              call={{
-                supported: Boolean(voiceBackend && voiceCall),
-                reason: voiceBackend ? "Not offered on this surface" : "No voice backend — add one in Settings › Voice",
-                shortcut: voiceChord || undefined,
+                shortcut: voiceNoteChord || undefined,
               }}
               screen={{
                 supported: screenOffered,
                 reason: "This browser can't record the screen",
               }}
-              onStart={(mode) =>
-                mode === "note" ? voice.start() : mode === "screen" ? void screenRecord.start() : startVoiceCall(sessionId)
-              }
-              onStop={(mode) =>
-                mode === "note" ? voice.stop() : mode === "screen" ? screenRecord.stop() : endVoiceCall(sessionId)
-              }
+              onStart={(mode) => (mode === "note" ? voice.start() : void screenRecord.start())}
+              onStop={(mode) => (mode === "note" ? voice.stop() : screenRecord.stop())}
             />
           )}
           <GoalDialog open={goalDialog} onOpenChange={setGoalDialog} sessionId={sessionId} actions={actions} />
@@ -1686,8 +1586,6 @@ export const Composer = React.memo(function Composer({
           data-labels={view.stripLabels || undefined}
           data-align={view.stripAlign}
           data-join={view.stripAttached ? "joined" : "separate"}
-          aria-hidden={away || undefined}
-          inert={away || undefined}
           className="mx-auto w-full min-w-0 bg-shelf text-xs text-muted-foreground"
         >
           <DraftScopeRow

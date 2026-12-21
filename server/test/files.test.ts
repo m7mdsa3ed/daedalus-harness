@@ -46,6 +46,11 @@ assert.equal((await f.readFile((await f.getFile(a.id))!)).toString(), "hello", "
 const ref = await f.attachmentFor((await f.getFile(a.id))!);
 assert.equal(ref.mimeType, "text/plain");
 assert.equal(readAttachment(ref)!.toString(), "hello", "the composer gets the same bytes");
+const minted = "11111111-1111-4111-8111-111111111111";
+const named = await f.attachmentFor((await f.getFile(a.id))!, minted);
+assert.equal(named.id, minted, "a client-minted id is the attachment's id");
+assert.equal((await f.attachmentFor((await f.getFile(a.id))!, minted)).id, minted, "attaching the same id twice is idempotent");
+await assert.rejects(() => f.attachmentFor(docs), "a folder is not an attachment");
 
 await f.removeFile(inner.id);
 assert.equal(await f.getFile(a.id), undefined, "deleting a folder takes its contents");

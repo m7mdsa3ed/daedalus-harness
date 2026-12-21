@@ -143,6 +143,15 @@ route on the result (`completed`, `failed`, `cancelled`). No default timeout.
 - **Cap**: every turn holds the engine resource `signal:threads` (capacity
   `SIGNAL_LIVE_THREADS`, default 4); beyond it the step queues there — visible on the Resources
   tab, ordered by priority, pausable.
+- **Unattended**: a signal is started by a schedule, a webhook or an event and has no reader, so
+  an `ask` stance is not one it can honour — `signalPolicy` (`autonomy.ts`) resolves the row's
+  policy for every turn: `ask` becomes `allow`, an elicitation `ask` becomes `decline` (the
+  answer that lets the turn carry on), and a per-kind `deny` the author set stays a deny. It is
+  the harness's answer at `AcpBridge.park`, so it holds for every runtime. A `session` turn
+  borrows a thread's policy for the turn and restores it when the turn settles — and takes no
+  run deadline with it — while a thread the signal made keeps it; a turn re-adopted after a
+  restart (`reconcile`) gets the policy back the same way, because `Session.autonomy` is in
+  memory only.
 - **Dry run**: the thread is spawned with every write kind denied and reads allowed, no
   question asked; the agent works for real and touches nothing. A dry run that completes is what
   sets `dryRunCompleted`, and **a blanket `allow` cannot be activated or run before one**.

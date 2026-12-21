@@ -127,9 +127,8 @@ function providerOfRow(
 }
 
 /** Save a row. The key is kept when the form leaves it blank (it is never sent
-    back), and the first row saved is the default whatever it asked — the same
-    bargain `saveVoiceProvider` makes, and for the same reason: with one backend
-    there is no other candidate. */
+    back), and the first row saved is the default whatever it asked: with one
+    backend there is no other candidate. */
 export async function saveSearchProvider(id: string | null, input: SearchProviderInput): Promise<SearchProviderView> {
   if (kindRequiresKey(input.kind) && !input.apiKey && !(id && (await rowById(id))?.apiKey)) {
     throw new Error(`${SEARCH_KIND_LABELS[input.kind]} needs an API key`);

@@ -618,7 +618,12 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   (a call still open when the turn ends, a session/load replay, whose stamps are the
   reload's rather than the step's).
   **Its detail is capped — `THOUGHT_MAX_H`, a fraction of `--panel-h`, less of a narrow
-  panel than a roomy one (`@panel-sm:`, the container query)** — because an unbounded
+  panel than a roomy one (`@panel-sm:`, the container query)**, and **a capped reading that
+  overflows keeps a bottom pad inside its scroll and fades the edge it scrolls under**
+  (`.thought-scroller[data-overflow]`, written to the DOM by `ThoughtReading`, never to state):
+  pinned to its end while it streams, its last line stood flush on the cut and was sliced
+  there, so the card read as having no padding under its words. A reading that fits gets
+  neither — the detail's own `--step-pad` is its foot — because an unbounded
   reasoning block pushes everything after it off the screen, and a fixed cap is wrong in
   both a phone and a desktop. A cap means the box is the thing that scrolls, so
   `ThoughtBlock` follows *itself*: the transcript's `useFollowStream` measures the
@@ -631,7 +636,12 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   else keeps the steps after it in reach. The capped scroller's gutter is symmetric (`pe-1 pb-1`):
   a reading whose last line butted the card's foot read as the card being cut short, so the
   block-end gets the same 4px the inline-end does. `.step-detail`'s own block-end padding is the
-  inline one (`var(--step-pad)`) for the same reason, in every step, not only a thought's. `ThoughtBlock`'s open clip already measures
+  inline one (`var(--step-pad)`) for the same reason, in every step, not only a thought's — except
+  a tool view that is one box of its own (`ToolViewSpec.fillsCard`, read as `toolDetailBare` and
+  `detailBare` on `StepRow`), whose detail fills the card edge to edge with `padding: 0`
+  (`.step-detail-bare`): an edit's diff, a shell pane, a read or a list pane brings its own
+  padding; a view rooted in plain text keeps the inset so its first line cannot touch the card's
+  edge. `ThoughtBlock`'s open clip already measures
   `scroller.clientHeight`, which is the content at natural height, so the fold's animation
   needs no second branch.
   `components/ui/diff-view.tsx` is a dependency-free line LCS.
@@ -935,13 +945,19 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   **a nested card steps in by `--step-pad`** (`margin-inline` on the recessed card, index.css), so
   its ground never meets its parent card's edge and its rows keep their own columns inside it.
   **Steps are quieter than the answer**: a step line's `text-sm` is scoped
-  smaller, titles rest muted and turn to ink on hover, open or work. **A step at work smokes**
-  (`SmokeGlow` in the kind's colour, `.step-smoke`) instead of an orbiting ring. Calm and reduced
-  motion keep every state and drop the movement.
-- **A card grows out of what it gathers** (`growFrom`, `useRegroupTravel`): when rows travel into a
-  group card or an opened nested card, the card is clipped to the union of its old box and those rows'
-  old boxes and the clip opens to its full size on the rows' travel clock. `tailShape` reads into
-  scripts, work folds and `!` runs so their regroups are seen.
+  smaller, titles rest muted and turn to ink on hover, open or work. **A step at work loads the
+  way a button does**: the button's `Spinner` (`ActionIcon`) replaces the glyph, and the node disc
+  wears the button's travelling arc (the same `--harness-ring-angle` / `harness-ring-spin` on a
+  `::after`, `.step-node[data-state="running"]::after`); a waiting step keeps its glyph. Calm and
+  reduced motion keep every state and stop the arc.
+- **A group forming grows its header, never its card** (`capIn`, `useRegroupTravel`): when a lone
+  call becomes a run's first step, the rows travel into the card (`carry`), a step that just
+  arrived opens out of its mark (`growFromMark`), and the header — the one genuinely new part —
+  grows from no height while it fades up. The card's height is only ever the sum of its contents.
+  It used to grow from the old footprint under a clip whose bottom sat on the animated height;
+  the rows inside were already full size, so the step that had just joined sat behind the card's
+  border and was cut off until the edge passed it. `tailShape` reads into scripts, work folds and
+  `!` runs so their regroups are seen.
 - **Live arrivals are queued and streamed text never snaps.** `useArrivalQueue` lets calls that
   land together into the items `buildRows` reads one beat apart (`lib/arrival-queue.ts`: 110ms,
   down to 45ms as it grows; a backlog over 8 is a replay and goes in whole; prose waits only
@@ -963,29 +979,49 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   where they will stand and the edge passes over them — while the header's glyphs fly to their
   rows on the same clock (below). A row only animates itself (`harness-item-in` +
   `harness-row-arrive`) when it *joins* rows already standing: a step landing in a live group.
-  The arrival is a short fade-and-rise plus a wash that drains — **no height animation**: growing
-  from `height: 0` to `auto` relied on `interpolate-size: allow-keywords` (Chromium only) and
-  re-laid out the transcript every frame.
-- **A row still being written grows smoothly — per row, never per group** (`useGrowGlide`,
-  `lib/morph.ts`). A call's title fills in, a result lands under it, an answer streams; each adds a
-  whole line and the box used to take it on one frame, so everything below stepped. The hook
-  watches *the row's own box* with a `ResizeObserver` and plays each new height from the one it
-  had (260 ms, the emphasized curve, `fill: "none"` so a re-target never pulls it back), and only
-  while that row is live — a settled row takes its height as it is. **The group is deliberately not
-  a client of it**: `StepListClip` already animates the box around its rows, and gliding the group
-  as well played one movement twice, off two clocks, which read as lag. `heightBusy` is the same
-  rule inside the hook — a row whose own descendant (a fold, a list clip, a thought's fold) is
-  animating a height skips its glide rather than doubling it. `offsetHeight` is the animated value
-  while an animation runs, so a mid-glide frame only re-baselines; otherwise the hook would chase
-  its own tail. Bounded both ways: past `GROW_MAX_STEP` in one frame it is a hitch (a font, a
-  measurer, a tab returning) and past `GROW_MAX_TOTAL` it is a fold opening or a replay landing,
-  and both are taken as they are. It is wired at the three row lists — the thread's `Entrance`, a
-  group's rows and a worker's rail (`GrowingRow`) — and **`arrivesIn`/`arrivalClass` say which
-  rows are steps that land with the newest-row wash**, so all three transcripts agree.
-- **A step arrives as its mark, then the line that grows out of it** (`harness-mark-in`,
-  `harness-wipe-in`, `:dir()`-aware), takes its result with one beat of the mark
-  (`pulse`), and a fold wears the mark's tint where it is the mark, on a longer clock
-  (`DISCLOSE_OPEN` 340 ms, `DISCLOSE_EXIT` 260 ms, `LIST_OPEN` 400 ms).
+  The arrival is the step opening out of its mark (`growFromMark`, below) plus a wash that
+  drains. **No row grows from `height: 0` to `auto`**: that leaned on
+  `interpolate-size: allow-keywords` (Chromium only) and re-laid the transcript out every frame.
+- **A live row's box follows its content's height on a spring — only when rows stand under it**
+  (`useHeightFollow`, `lib/morph.ts`, wired in `GrowingRow`). The newest row of a list and the
+  transcript's tail are never followed: nothing in the list is under them, the transcript is pinned
+  to the end, and holding a box short of content that keeps streaming (a thought, a command's
+  output) cut its last line and the card's bottom border off for as long as it was written. A
+  from→to height animation is pinned to the target it started with, and a live row's content keeps
+  moving under it — a result landing, a step inside a nested group opening out of its mark, output
+  streaming — so every such glide ended in a snap. The follower watches the box's first child (whose
+  size the box's own height never moves) and each frame moves the box toward it on a critically
+  damped spring (620 ms to settle, no overshoot, speed kept when the target moves), holding an
+  inline height only while it catches up. Nested followers compose. It stays on past the end of the
+  work (`LIVE_HOLD_MS` + the clock) so the fold that follows is followed too.
+- **A group stays open through a moment of not being written** (`useHeldTrue`, `LIVE_HOLD_MS`
+  600 ms): being written is read off instantaneous state, and a thought or a call landing after it
+  flipped that off for a frame, so the group folded shut and reopened — its whole list out and back
+  in. And "live" is asked of the newest item the rows were *built from* (`drawnTail`, thread-view),
+  never the thread's newest: a call waiting its beat in the arrival queue is not drawn yet, and
+  asking against it made the live group fold for the length of the beat. **A top-level group's fold
+  and open ease the card's height** (`settleHeight`, read in the render that flips it).
+- **`useGrowGlide` is the status line's alone now** (`thread-status.tsx`): a box watching itself
+  and playing each new height from the one it had, `fill: "none"`. Transcript rows use the follower
+  above, because a from→to glide on a row went stale under content that kept moving. A reading taken
+  while a descendant animates its own height is a baseline, and the size that animation ends on is
+  read when it finishes (`settling`), never as growth. **The group card is deliberately not a
+  client of either**: its height is the sum of its rows, which follow or open out of their marks,
+  and moving the card as well pinned it to stale keyframes while a row inside kept growing.
+  **`arrivesIn`/`arrivalClass` say which rows are steps that land with the newest-row wash**,
+  so all three transcripts agree.
+- **A step arrives as its mark, then the line that grows out of it** (`growFromMark`,
+  `lib/morph.ts`): a new tool call, thought or group does not scale-pop in (`harness-row-land`
+  is gone). The row's own box — a group card, a step's line, a thought's surface — starts
+  clipped to its glyph node (the "point") and one mark tall, and opens to its full height
+  while the clip releases, on `GROW_FROM_MARK_MS` 620 ms, so the rows below follow the edge
+  instead of jumping a whole row. The mark's own `harness-mark-in` pop is the point it grows
+  from; `harness-row-arrive` is now only the newest-row wash. It runs once at mount and
+  never for a row that travelled (`data-rejoined`) or was uncovered whole (`data-revived`).
+  `harness-wipe-in` (`:dir()`-aware) still assembles the parts inside a new step, a step takes
+  its result with one beat of the mark (`pulse`), and a fold wears the mark's tint where it
+  is the mark, on a longer clock (`DISCLOSE_OPEN` 340 ms, `DISCLOSE_EXIT` 260 ms,
+  `LIST_OPEN` 400 ms).
 - **The same row somewhere else travels there** (`leavePlace`/`takePlace`, keyed by
   `persistKey`): regrouping remounts rows (a lone call joining a run, a batch getting its
   frame, a view option re-laying the transcript out), and a row that mounts within 400 ms
@@ -1082,7 +1118,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   (`TodoIndicator`), the running agents (`AgentsIndicator`), the context ring
   (`ContextIndicator`) — take `sessionId` and select their own reading, compared by value
   (`sameJson`, `sameContextReading`); FIM's recap is read when a completion is asked for; the
-  voice call subscribes to the whole thread itself, only while a call is up (`LiveVoiceCall`).
+  A conversation held by a helper (the voice assistant's surface) subscribes on its own.
   `useThreadSelect` re-reads only when this thread's object was replaced, and its `read`/`same`
   must be module-level (a cached answer is not re-read when they change). The status line is the
   same bargain: `ThreadStatus` is memoized, its `onAction` is one identity per view, and
@@ -1247,10 +1283,12 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   way of *adding to* the message is behind the "+", and every way of *sending* it is behind
   the chevron beside Send (queue or steer while a turn runs, Schedule…, and the Enter
   preference). A long-press on Send (touch) and a right-click (mouse) open that same menu, so
-  the chevron is a hint, not the only door. **Voice is one key with a fold, not two buttons**
-  (`composer/voice-button.tsx`): a dictated note and a call are picked behind the fold and a
-  click runs the pick, because as two buttons which of them was drawn at all depended on the
-  browser's speech API and on a backend being configured, and a mini line had room for neither.
+  the chevron is a hint, not the only door. **Voice is one key that is a menu, not two buttons**
+  (`composer/voice-button.tsx`): pressing it opens the menu and the row picked is the capture
+  started — a dictated note or a screen recording — with the recording's own settings in one
+  sub-view, while a live capture makes the same key stop it, because as two buttons which of
+  them was drawn at all depended on the browser's speech API, and a mini line had room for
+  neither. The key's face names the mode last picked.
   **The note itself runs on whichever recogniser can answer** (`hooks/use-dictation.tsx`, the
   engine choice pure in `lib/dictation.ts`): the install's transcription lane when it resolves to
   a model (Settings › AI › Voice note), recorded with `MediaRecorder` and posted raw to
@@ -2237,38 +2275,20 @@ double-click on a divider evens out the views it separates — in the main dock 
   group is what a tab joins. Floats and the bottom panel are not targets — a float would cover the
   strip the tab is meant to join. A phone is not a target either: `draggable` is off there (the press
   is the long press that opens the menu) and the fold would take the split back anyway.
-- **Tabs are grouped by dockview's own tab groups, in one instance.** A tab group is a chip
-  over a run of tabs in one strip (`api.createTabGroup`/`addPanelToTabGroup`, serialized in
-  each group's `tabGroups`, so the layout save carries it with nothing of ours). The tab's
-  menu has "Add to tab group ▸" (a new one, or any of *this strip's* — a tab group never spans
-  two strips), "Remove from tab group", and "Open with this tab ▸". Its first rows join the
-  new panel to this tab's tab group, right after it (made for the two of them if there is none,
-  and only once the panel exists); its second rows — "Terminal below", "Preview/Tasks to the
-  right" — are a **split** beside this tab's strip, because a tab group never shows two tabs at
-  once and seeing both is the point. The destination travels with the call
+- **The tab strip is a flat list of tabs, in one dockview instance.** A step before this, tabs
+  could be grouped by dockview's own tab groups (a chip over a run of tabs in one strip) and
+  before that by a dock inside a tab (a `group` panel holding a second `DockviewReact`). Both
+  are gone: there is no chip, no group menu, no `autoGroupTabs` option and no `TAB_GROUP_COLORS`.
+  "Open with this tab" keeps its rows — the plain row opens the new panel right after this tab
+  in the same strip, and its second rows ("Terminal below", "Preview/Tasks to the right") are a
+  **split** beside this tab's strip. The destination travels with the call
   (`OpenPanelOptions.into`, through `openWorkspacePanel`'s `target` and `openTerminal`, across the
-  terminal's POST) and so does the tab's own project — it used to be a 2s module-level aim any
-  open could spend, and the project was whatever tab was in front. The timed aim went with the
-  strip's + menu: the + opens a tab (`openRoute("/", { group })`, so it lands on *this* strip)
-  and nothing else, so there is no panel whose arrival a later navigation has to be aimed at.
-  The rows come from `useTabNeighbours`, re-read on dockview's layout change, which is where
-  tab-group changes are folded in. The chip's menu (`getTabGroupChipContextMenuItems`,
-  `dock-surface.tsx`) is dockview's rename, colour picker and collapse plus two of ours:
-  Ungroup (`dissolveTabGroup`, the tabs stay) and Close group (`closeTabGroup`, through the
-  guarded door, pins stepped over — dockview's own `close` would remove the panels past both).
-  The palette is `TAB_GROUP_COLORS` in `dock-context.ts` — `--primary` and `--chart-1…5` — so a
-  chip follows the theme; dockview paints it white-on-colour, which the light chart greys
-  cannot carry, so `index.css` draws it as a 22% tint with the foreground and the full colour
-  as a dot. Chips are hidden below `md`, where the strip draws one tab.
-  **This replaced a dock inside a tab** (a `group` panel holding a second `DockviewReact`).
-  Everything about it was a second instance: two places to look for a panel, a close-and-open
-  to cross between them, a drag between strips dockview never accepted (a foreign panel needs
-  `onUnhandledDragOver` to `accept()`, and nothing did), and tab-menu rows that asked the outer
-  instance for a grouped tab and got nothing. A saved layout that still holds one is unpacked
-  by `pruneLayout` (`unpackGroupPanels`): the group tab's place in the strip becomes the tabs it
-  held, as one tab group, the first of them in front if the group was. `layout.check.mjs`
+  terminal's POST) and so does the tab's own project. The rows come from `useTabNeighbours`,
+  re-read on dockview's layout change. A saved layout that still holds a group tab is unpacked by
+  `pruneLayout` (`unpackGroupPanels`): the group tab's place in the strip becomes the tabs it
+  held, and old `tabGroups` entries are dropped on read. `layout.check.mjs`
   (`../server/node_modules/.bin/tsx src/lib/workspace/layout.check.mjs`) holds that and the
-  pruning of tab groups and the bottom panel.
+  pruning of the bottom panel.
 - **The bottom panel is dockview's edge group, and a tab is only ever *sent* there.** "Move to
   the bottom panel" is `revealEdgeGroupWithData("bottom", …)` — dockview's create-or-fill, whose
   group is flagged to go away with its last panel — then expanded with its strip on top, where
@@ -2919,6 +2939,13 @@ The rest of this section is the streamed panel.
   thread dock opens its Browser panel on the agent's tab (`useBrowserAutoOpen` in
   `thread-dock.tsx`), once per mount, so a panel the reader closed is not reopened by the same
   event. The View option `browserAutoOpen` (device-local, `lib/layout-options.ts`) turns it off.
+- **Run the browser here** (View option `browserRunHere`, device-local, default on, drawn only in
+  the desktop app): off, `useNativeBrowser` is false, so the project's panel is the streamed
+  server browser, and `eventsUrl` stops sending `browserHost=1` (`useServerEvents` reopens the
+  socket when the pick changes — the server reads the flag once per socket). The panel swap
+  unmounts `NativeBrowserPanel`, which closes the host and releases the claim at once, even
+  mid-turn (only a claim *landing* is deferred), so a running agent's next call reaches the
+  server's Chrome.
 - **Tool views**: `lib/tools/browser.ts` is the one place the server's leaf names are matched;
   `tool-views/browser.tsx` draws `act`/`navigate` as one line (verb, element, resulting URL),
   folds a snapshot to its first lines and draws a screenshot's image.
@@ -2936,7 +2963,7 @@ landing chips, sidebar and palette name it. See `docs/signals.md`.
   A chat tab on a wide screen is `workspace/thread-dock.tsx`, a nested dockview: the
   transcript (`ThreadView docked`, which draws no inspector of its own, and wears no strip —
   `syncStrips` hides the header of a group holding only it) and, from the + floating over it
-  only, Changes/Plan/Agents/Details/Tokens (`ThreadSection`), Terminal, Preview and Tasks — each at
+  only, Changes/Details/Trace (`ThreadSection`), Terminal, Preview and Tasks — each at
   its kind's own place (`SLOT`: readings a column at the right edge, preview and board beside
   the transcript, a shell below it; later ones join that group as tabs, and a reading or preview whose
   slot has no group yet joins a non-shell group already open beside the transcript — the focused
@@ -2944,14 +2971,13 @@ landing chips, sidebar and palette name it. See `docs/signals.md`.
   meeting at hairlines, and their strips are title bars with an underlined tab
   (`.dock-nested`), so a pane never reads as another thread. A hidden chat tab is
   `display: none` (`ChatPanel`): the inner dock's `always` overlays escape the outer's
-  `visibility`, and every thread drew over the others. It opens as the transcript alone; the arrangement is kept per thread on the device
-  (`lib/workspace/thread-docks.ts`, capped at 100). **Why nested again, when the group panel was
+  `visibility`, and every thread drew over the others. **An unarranged thread opens beside Details** (`ThreadDock`'s `details`, off for the landing console and on a phone): the overview of everything the composer reads at a glance — goal, checklist/plan, changes + branch, agents (the old Agents panel, now a section: `thread-agents.tsx`), context, plan usage, then a folded "Thread" section. Each section is its own component with its own subscription, draws nothing when empty, and folds; the bodies are the composer popovers' own (`ChangedFileList`, `ContextBody`, `PlanBody`, `GoalBody`, `RepoRows`, `useThreadChecklist`), never a second copy. The arrangement is kept per thread on the device (`lib/workspace/thread-docks.ts`, capped at 100) — **including the transcript alone, which is a decision once Details is the default** — and never for a draft. A saved layout with an `agents` panel is migrated to `details` on read. **Why nested again, when the group panel was
   removed** (see the tab-groups section): that group was general-purpose, so the outer dock had
   to see into it. A thread dock is closed — dockview refuses a drop from another instance unless
   `onUnhandledDragOver` accepts it, and nothing does — so no outer code asks about an inner
   panel. Its tab is its own (`ThreadTab`, the `.dock-tab` material, no outer menu), and it hands
   its panels a `DockContext` whose `openPanel`/`closePanel`/`registerCloseGuard` act on the inner
-  instance, so `TerminalPanel` and `WebPanel` needed no change. The Agents panel jumps the
+  instance, so `TerminalPanel` and `WebPanel` needed no change. Details' Agents section jumps the
   transcript through `ThreadJumpContext`, which the transcript publishes (`PublishJump`) because
   the scroller's hook answers only inside `ThreadView`. A thread's shell is created with the
   thread's worktree as `cwd` and its `sessionId`, carried on the descriptor so a restart stays

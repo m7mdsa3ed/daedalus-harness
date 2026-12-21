@@ -39,6 +39,71 @@ import { useProjectRepos } from "@/lib/queries/surfaces"
 import type { SessionMeta } from "@/lib/settings"
 import { cn } from "@/lib/utils"
 
+type Repos = NonNullable<ReturnType<typeof useProjectRepos>["data"]>
+
+/** The checkouts a project has, the thread's own highlighted — the branch
+    popover's body and the Details panel's Changes section. */
+export function RepoRows({
+  repos,
+  own,
+  quiet = false,
+}: {
+  repos: Repos
+  own: Repos[number] | null | undefined
+  /** No frame round the thread's own checkout — in a column that is only that. */
+  quiet?: boolean
+}) {
+  return (
+    <ul className="flex flex-col gap-1 text-xs">
+      {repos.map((repo) => {
+        const current = repo === own
+        const changes = repo.changes
+        const dirty = !!changes && changes.files > 0
+        return (
+          <li
+            key={repo.path}
+            aria-current={current ? "true" : undefined}
+            title={`${repo.path || "Project"}${repo.worktree ? " (worktree)" : ""}${
+              dirty ? ` — ${changes.files} file${changes.files === 1 ? "" : "s"} changed` : ""
+            }${current ? " — this thread" : ""}`}
+            className={cn(
+              "-mx-1.5 flex min-w-0 items-center gap-2 rounded-sm px-1.5 py-0.5",
+              current && !(quiet && repos.length === 1) && "bg-primary/10 text-foreground ring-1 ring-primary/30"
+            )}
+          >
+            {repo.worktree ? (
+              <FolderGit2Icon
+                aria-label="Worktree"
+                className={cn("size-3.5 shrink-0", current ? "text-primary" : "text-muted-foreground")}
+              />
+            ) : (
+              <GitBranchIcon
+                aria-hidden
+                className={cn("size-3.5 shrink-0", current ? "text-primary" : "text-muted-foreground")}
+              />
+            )}
+            <span className={cn("min-w-0 truncate font-mono", current && "font-semibold")}>
+              {repo.branch ?? "detached"}
+            </span>
+            <span className="ml-auto flex shrink-0 items-center gap-2">
+              {dirty && <DiffCount added={changes.additions} removed={changes.deletions} />}
+              {repos.length > 1 && (
+                <span className="max-w-28 truncate text-muted-foreground">{repo.name}</span>
+              )}
+            </span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+/** Which checkout a thread works in: its own worktree, else the project's. */
+export function ownRepoOf(repos: Repos, meta: SessionMeta) {
+  const ownPath = meta.worktree?.path ?? ""
+  return repos.find((r) => r.path === ownPath) ?? (meta.worktree ? null : repos[0])
+}
+
 export function RepoIndicator({ meta, sep }: { meta: SessionMeta; sep?: React.ReactNode }) {
   const [open, setOpen] = useState(false)
   const { data, refetch } = useProjectRepos(meta.projectId)
@@ -47,8 +112,7 @@ export function RepoIndicator({ meta, sep }: { meta: SessionMeta; sep?: React.Re
 
   /* A thread isolated in a worktree works there; every other thread works in
      the project's own checkout, which is the `""` row when there is one. */
-  const ownPath = meta.worktree?.path ?? ""
-  const own = repos.find((r) => r.path === ownPath) ?? (meta.worktree ? null : repos[0])
+  const own = ownRepoOf(repos, meta)
   const label = own ? (own.branch ?? "detached") : (meta.worktree?.branch ?? "detached")
 
   return (
@@ -94,47 +158,7 @@ export function RepoIndicator({ meta, sep }: { meta: SessionMeta; sep?: React.Re
             <OpenInInspector tab="changes" label="Open Source Control" onOpen={() => setOpen(false)} />
           }
         >
-          <ul className="flex flex-col gap-1 text-xs">
-            {repos.map((repo) => {
-              const current = repo === own
-              const changes = repo.changes
-              const dirty = !!changes && changes.files > 0
-              return (
-                <li
-                  key={repo.path}
-                  aria-current={current ? "true" : undefined}
-                  title={`${repo.path || "Project"}${repo.worktree ? " (worktree)" : ""}${
-                    dirty ? ` — ${changes.files} file${changes.files === 1 ? "" : "s"} changed` : ""
-                  }${current ? " — this thread" : ""}`}
-                  className={cn(
-                    "-mx-1.5 flex min-w-0 items-center gap-2 rounded-sm px-1.5 py-0.5",
-                    current && "bg-primary/10 text-foreground ring-1 ring-primary/30"
-                  )}
-                >
-                  {repo.worktree ? (
-                    <FolderGit2Icon
-                      aria-label="Worktree"
-                      className={cn("size-3.5 shrink-0", current ? "text-primary" : "text-muted-foreground")}
-                    />
-                  ) : (
-                    <GitBranchIcon
-                      aria-hidden
-                      className={cn("size-3.5 shrink-0", current ? "text-primary" : "text-muted-foreground")}
-                    />
-                  )}
-                  <span className={cn("min-w-0 truncate font-mono", current && "font-semibold")}>
-                    {repo.branch ?? "detached"}
-                  </span>
-                  <span className="ml-auto flex shrink-0 items-center gap-2">
-                    {dirty && <DiffCount added={changes.additions} removed={changes.deletions} />}
-                    {repos.length > 1 && (
-                      <span className="max-w-28 truncate text-muted-foreground">{repo.name}</span>
-                    )}
-                  </span>
-                </li>
-              )
-            })}
-          </ul>
+          <RepoRows repos={repos} own={own} />
         </ReadingPopoverContent>
       </Panel>
     </>

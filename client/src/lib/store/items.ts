@@ -438,27 +438,6 @@ export interface ShellItem {
   parentId?: string
 }
 
-/**
- * One finished line of a voice conversation held in front of the thread, from
- * the journaled `_daedalus/voice` update — what the person said, or what the
- * voice model said back.
- *
- * The `!` row's bargain: part of the conversation, back on a reload, but never
- * a prompt. The agent did not read it; what the voice model handed the agent
- * arrived as an ordinary user message beside it.
- */
-export interface VoiceItem {
-  kind: "voice"
-  /** `voice:<voiceId>` — the caller's id, so the fan-out and this device's own
-      dispatch of one line are one row. */
-  id: string
-  role: "user" | "assistant"
-  text: string
-  at?: number
-  /** Never set — a voice line is the thread's — but every item carries it. */
-  parentId?: string
-}
-
 export type ThreadItem =
   | TextItem
   | ToolItem
@@ -469,7 +448,6 @@ export type ThreadItem =
   | AutonomyItem
   | AsyncTaskItem
   | ShellItem
-  | VoiceItem
 
 export interface PendingPermission {
   /** The server's id for the question, so an answer from another device can be
