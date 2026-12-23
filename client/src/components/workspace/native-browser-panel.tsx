@@ -47,7 +47,7 @@ import { addressToUrl, fitIn, fitPage } from "@/lib/workspace/browser-input"
 import { browserPrefs, setBrowserPrefs } from "@/lib/workspace/browser-prefs"
 import { NATIVE_FITS, PageFitMenu } from "@/components/workspace/page-fit-menu"
 import { watchOcclusion } from "@/lib/workspace/native-occlusion"
-import { usePublishPanelStatus } from "@/lib/workspace/panel-status"
+import { usePublishPanelAddress, usePublishPanelStatus } from "@/lib/workspace/panel-status"
 
 type Params = { projectId: string; viewId: string; tabId?: string }
 type PanelProps = IDockviewPanelProps<Params> & { actions?: Actions }
@@ -196,6 +196,7 @@ export function NativeBrowserPanel({ api, params, actions }: PanelProps) {
   React.useEffect(() => {
     api.setTitle(front?.title?.trim() || hostOf(front?.url) || "Browser")
   }, [api, front?.title, front?.url])
+  usePublishPanelAddress(api.id, front?.url)
   usePublishPanelStatus(
     api.id,
     state?.claim === "taken"

@@ -77,7 +77,9 @@ export const KEYBOARD_INSET = "--keyboard-inset"
    thread-view.tsx for why the per-frame position never reaches the renderer.
 
    All are `cn`'d *after* the surface's own classes: each one overrides a
-   `translate-y-*` or `bottom-*` the surface already sets. */
+   `translate-y-*` or `bottom-*` the surface already sets. `MODAL_MOTION`
+   (lib/surface-motion.ts) is the one that goes after them: it lists `translate`
+   beside its own two, and theirs alone would drop those. */
 
 /** Move a surface up by the keyboard's height without changing its layout. */
 export const KEYBOARD_LIFT =

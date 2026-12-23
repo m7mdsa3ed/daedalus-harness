@@ -58,6 +58,31 @@ export function getPanelStatus(panelId: string): PanelStatus | null {
   return statuses.get(panelId) ?? null
 }
 
+/* ── Where a panel is pointed ──
+   A browser panel's address is the server's live state and not in the panel's
+   params, so its tab's hover card has it from here. Same store, same life. */
+const addresses = new Map<string, string>()
+
+export function usePublishPanelAddress(panelId: string, address: string | undefined): void {
+  React.useEffect(() => {
+    if (!address) return
+    addresses.set(panelId, address)
+    emit()
+    return () => {
+      addresses.delete(panelId)
+      emit()
+    }
+  }, [panelId, address])
+}
+
+export function usePanelAddress(panelId: string): string | undefined {
+  return React.useSyncExternalStore(
+    subscribe,
+    () => addresses.get(panelId),
+    () => undefined
+  )
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)

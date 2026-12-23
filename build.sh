@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Build one, some or all of the harness's three buildable parts.
+# Build one, some or all of the harness's buildable parts.
 #
 #   ./build.sh              ask which parts to build
 #   ./build.sh all          agent, server and client
 #   ./build.sh agent client just those, in the order given
+#   ./build.sh agent-rust   the agent in Rust; only when named, since it needs cargo
 #   ./build.sh --install all   run `pnpm install` in each part first
 #
 # There is no root package.json: each part is its own pnpm project, so every
@@ -22,12 +23,13 @@ describe() {
     agent)  echo "tsc -p tsconfig.build.json → agent/dist" ;;
     server) echo "tsc -p tsconfig.build.json → server/dist" ;;
     client) echo "tsc -b && vite build → client/dist (+ service worker)" ;;
+    agent-rust) echo "cargo build --release → agent-rust/target/release/daedalus" ;;
   esac
 }
 
 usage() {
   cat <<USAGE
-usage: ./build.sh [--install] [all | agent | server | client ...]
+usage: ./build.sh [--install] [all | agent | server | client | agent-rust ...]
 
   --install   pnpm install in each selected part before building
   no argument prompts for the selection
@@ -39,7 +41,7 @@ for arg in "$@"; do
     -h|--help) usage; exit 0 ;;
     -i|--install) INSTALL=1 ;;
     all) SELECTED=("${PARTS[@]}") ;;
-    agent|server|client) SELECTED+=("$arg") ;;
+    agent|server|client|agent-rust) SELECTED+=("$arg") ;;
     *) echo "unknown argument: $arg" >&2; usage >&2; exit 2 ;;
   esac
 done
@@ -70,6 +72,14 @@ if [ ${#SELECTED[@]} -eq 0 ]; then
   done
 fi
 
+# Cargo is run inside the crate: its .cargo/config.toml is read from the cwd.
+build() {
+  case "$1" in
+    agent-rust) (cd "$ROOT/agent-rust" && PATH="$PATH:$HOME/.cargo/bin" cargo build --release) ;;
+    *) pnpm --dir "$ROOT/$1" build ;;
+  esac
+}
+
 # The same part named twice is built once.
 UNIQUE=()
 for part in "${SELECTED[@]}"; do
@@ -83,10 +93,10 @@ FAILED=()
 for part in "${UNIQUE[@]}"; do
   echo
   echo "── $part ── $(describe "$part")"
-  if [ "$INSTALL" -eq 1 ]; then
+  if [ "$INSTALL" -eq 1 ] && [ "$part" != agent-rust ]; then
     pnpm --dir "$ROOT/$part" install || { FAILED+=("$part (install)"); continue; }
   fi
-  if pnpm --dir "$ROOT/$part" build; then
+  if build "$part"; then
     echo "✓ $part"
   else
     # Every part is built even when an earlier one failed: one run reports every

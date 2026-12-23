@@ -610,5 +610,285 @@ await test("the flush writes a batch in one statement and indexes its prose with
   assert.equal((await journal.eventsFrom(s.id, 0)).length, 4);
 });
 
+await test("a rewind's truncation keeps every row before the cut, harness-written ones included", async () => {
+  const s = await owner();
+  const turn = (n: number, last: string) => {
+    journal.append(s, { ev: "turn_started", turnId: `t${n}` } as unknown as ThreadEvent);
+    journal.append(s, update(`answer ${n}`));
+    journal.append(s, { ev: "turn_ended", turnId: `t${n}`, lastMessageId: last } as unknown as ThreadEvent);
+  };
+  turn(1, "m1");
+  // A workflow beat between turns: written by the harness, not the agent's store.
+  journal.append(s, { ev: "update", update: { sessionUpdate: "_daedalus/workflow_state", runId: "r1", paused: false } } as unknown as ThreadEvent);
+  turn(2, "m2");
+  turn(3, "m3");
+  await journal.flush();
+  const point = await journal.rewindPoint(s.id, "t3");
+  assert.ok(point?.before, "t3 has a turn before it");
+  journal.append(s, update("buffered after the cut")); // still in the write buffer
+  await journal.truncateFrom(s, point.turnSeq);
+  const kept = await journal.eventsFrom(s.id, 0);
+  assert.ok(kept.every((e) => (e.seq ?? 0) < point.turnSeq), "nothing at or past the cut survives");
+  assert.ok(kept.some((e) => JSON.stringify(e).includes("workflow_state")), "the workflow beat is kept");
+  assert.equal(s.eventCount, point.turnSeq, "the counter restarts at the cut");
+  assert.equal((await journal.rewindPoint(s.id, "t2"))?.before?.messageId, "m1", "an earlier turn can still be rewound");
+  assert.equal((await journal.forkPoint(s.id, "t2"))?.messageId, "m2", "and branched");
+  assert.equal(await journal.rewindPoint(s.id, "t3"), null, "the cut turn is gone");
+  assert.ok((await ftsRows(s.id)).every((r) => !r.text.includes("answer 3")), "its search entries went with it");
+});
+
+await test("a rewind of a steered turn cuts at its first turn_started, not at a steer inside it", async () => {
+  const s = await owner();
+  const start = (turnId: string) => journal.append(s, { ev: "turn_started", turnId } as unknown as ThreadEvent) as JournaledEvent;
+  start("a");
+  journal.append(s, { ev: "turn_ended", turnId: "a", lastMessageId: "ma" } as unknown as ThreadEvent);
+  const first = start("b");
+  journal.append(s, solid("work"));
+  start("b"); // a steer: the same turn, said again
+  await journal.flush();
+  /* Rewritten so the steer's row comes first in the heap: without an order the
+     database is free to answer with either. */
+  const { sql } = await import("drizzle-orm");
+  await db.execute(sql`update session_events set at = at where session_id = ${s.id} and seq = ${first.seq}`);
+  assert.deepEqual(await journal.rewindPoint(s.id, "b"), { turnSeq: first.seq, before: { messageId: "ma" } });
+  assert.equal((await journal.forkPoint(s.id, "b"))?.turnSeq, first.seq);
+});
+
+await test("the first turn after a loaded conversation has something before it", async () => {
+  const loaded = (sessionUpdate: string, messageId?: string, extra: object = {}): ThreadEvent =>
+    ({ ev: "update", historyReplay: true, update: { sessionUpdate, content: { type: "text", text: "x" }, ...(messageId ? { messageId } : {}) }, ...extra }) as unknown as ThreadEvent;
+  const branch = await owner();
+  journal.append(branch, loaded("user_message_chunk", "u1"));
+  journal.append(branch, loaded("agent_message_chunk", "m1"));
+  journal.append(branch, loaded("agent_message_chunk", "child", { sessionId: "sub" }));
+  const start = journal.append(branch, { ev: "turn_started", turnId: "t" } as unknown as ThreadEvent) as JournaledEvent;
+  assert.deepEqual(await journal.rewindPoint(branch.id, "t"), { turnSeq: start.seq, before: { messageId: "m1" } }, "cut at the loaded conversation's own last message");
+
+  const unnamed = await owner();
+  journal.append(unnamed, loaded("user_message_chunk"));
+  journal.append(unnamed, { ev: "turn_started", turnId: "t" } as unknown as ThreadEvent);
+  assert.deepEqual((await journal.rewindPoint(unnamed.id, "t"))?.before, { messageId: null }, "no id to cut at is a refusal, never a start over");
+
+  const fresh = await owner();
+  journal.append(fresh, { ev: "turn_started", turnId: "t" } as unknown as ThreadEvent);
+  assert.equal((await journal.rewindPoint(fresh.id, "t"))?.before, null, "a thread that began here still starts over");
+});
+
+await test("rows written while a truncation runs land after the cut, once", async () => {
+  const s = await owner();
+  for (let i = 0; i < 6; i += 1) journal.append(s, solid(`old ${i}`, `o${i}`));
+  await journal.flush();
+  journal.append(s, solid("old buffered", "ob"));
+  const cut = journal.truncateFrom(s, 3);
+  journal.append(s, solid("new 0", "n0")); // a workflow beat on the parent, mid-cut
+  void journal.flush();
+  await Promise.resolve();
+  journal.append(s, solid("new 1", "n1"));
+  await cut;
+  journal.append(s, solid("new 2", "n2"));
+  const rows = await journal.eventsFrom(s.id, 0);
+  assert.deepEqual(rows.map((e) => e.seq), [0, 1, 2, 3, 4, 5]);
+  const text = JSON.stringify(rows);
+  for (const kept of ["new 0", "new 1", "new 2"]) assert.ok(text.includes(kept), `${kept} survives`);
+  assert.ok(!text.includes("old 3") && !text.includes("old buffered"), "the discarded rows are gone");
+  assert.equal(s.eventCount, 6);
+});
+
+/* ---- the newest part of a log, and the pages before it (session-window.ts) ---- */
+
+const { SeamFinder } = await import("../src/session-window.js");
+type SeamRow = import("../src/session-window.js").SeamRow;
+
+const call = (id: string, child?: string): ThreadEvent =>
+  ({ ev: "update", ...(child ? { sessionId: child } : {}), update: { sessionUpdate: "tool_call", toolCallId: id, title: id, status: "in_progress", rawInput: { path: "x".repeat(400) } } }) as unknown as ThreadEvent;
+const result = (id: string, child?: string): ThreadEvent =>
+  ({ ev: "update", ...(child ? { sessionId: child } : {}), update: { sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", content: [{ type: "content", content: { type: "text", text: "y".repeat(2_000) } }] } }) as unknown as ThreadEvent;
+const spawned = (id: string): ThreadEvent =>
+  ({ ev: "update", update: { sessionUpdate: "subagent_update", sessionId: id, title: id, state: { state: "running" } } }) as unknown as ThreadEvent;
+const settled = (id: string): ThreadEvent =>
+  ({ ev: "update", update: { sessionUpdate: "subagent_update", sessionId: id, state: { state: "idle", stopReason: "end_turn" } } }) as unknown as ThreadEvent;
+
+/** One turn that never says a second message: `steps` of prose, a call, its result and now and then a child. */
+function work(s: JournalOwner, name: string, steps: number, end = true): void {
+  journal.append(s, { ev: "turn_started", turnId: name, text: name } as unknown as ThreadEvent);
+  for (let i = 0; i < steps; i += 1) {
+    journal.append(s, update(`step ${i} `));
+    journal.append(s, update("goes on"));
+    journal.append(s, call(`${name}-${i}`));
+    if (i % 7 === 3) {
+      const child = `${name}-kid-${i}`;
+      journal.append(s, spawned(child));
+      journal.append(s, call(`${child}-a`, child));
+      journal.append(s, result(`${name}-${i}`));
+      journal.append(s, update("meanwhile"));
+      journal.append(s, result(`${child}-a`, child));
+      journal.append(s, settled(child));
+    } else journal.append(s, result(`${name}-${i}`));
+  }
+  if (end) journal.append(s, { ev: "turn_ended", turnId: name, stopReason: "end_turn", durationMs: 5_000, usage: { inputTokens: 10, outputTokens: 1, totalTokens: 11 } } as unknown as ThreadEvent);
+}
+
+type Page = { from: number; head: JournaledEvent[]; frames: { events: JournaledEvent[] }[] };
+const earlierPage = async (id: string, before: number, through?: number): Promise<Page> =>
+  JSON.parse((await collect(journal.earlier(id, before, through))).join("")) as Page;
+
+/** What an event is about, and what it begins. */
+const names = (event: JournaledEvent): { begins: string[]; about: string[] } => {
+  const e = event as { sessionId?: string; update?: Record<string, unknown> };
+  const u = e.update ?? {};
+  const about = e.sessionId ? [`child:${e.sessionId}`] : [];
+  if (u.sessionUpdate === "tool_call") return { begins: [`call:${u.toolCallId}`], about };
+  if (u.sessionUpdate === "tool_call_update") return { begins: [], about: [...about, `call:${u.toolCallId}`] };
+  if (u.sessionUpdate === "subagent_update") return u.title ? { begins: [`child:${u.sessionId}`], about } : { begins: [], about: [...about, `child:${u.sessionId}`] };
+  return { begins: [], about };
+};
+
+await test("a window and the pages before it are the whole log, once, and each stands on its own", async () => {
+  const s = await owner();
+  journal.append(s, { ev: "session_config", configOptions: [{ id: "model" }], modes: null } as unknown as ThreadEvent);
+  journal.append(s, { ev: "update", update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "one" }] } } as unknown as ThreadEvent);
+  work(s, "first", 260);
+  journal.append(s, { ev: "session_config", canPause: true } as unknown as ThreadEvent);
+  work(s, "second", 300, false);
+  /* A run is merged per page of rows, so where it splits is not the log's. */
+  const joined = (events: JournaledEvent[]): unknown[] =>
+    events.reduce<{ about?: string; text: string }[]>((all, event) => {
+      const kind = (event as { update?: { sessionUpdate?: string } }).update?.sessionUpdate;
+      const last = all.at(-1);
+      if (kind !== "agent_message_chunk") all.push({ text: JSON.stringify(event) });
+      else if (last?.about === "words") last.text += chunkText(event);
+      else all.push({ about: "words", text: chunkText(event) });
+      return all;
+    }, []);
+  const whole = await replayed(s.id);
+
+  const window = await journal.window(s.id, s.eventCount);
+  assert.ok(window && window.from > 0, "a long log is cut");
+  const parts = [{ from: window.from, events: await replayed(s.id, window.from) }];
+  assert.ok(parts[0].events.length < whole.length / 3, `the window is a part (${parts[0].events.length} of ${whole.length})`);
+  assert.deepEqual(
+    window.head.map((event) => event.ev === "update" ? event.update.sessionUpdate : event.ev),
+    ["session_config", "available_commands_update", "session_config", "turn_started"],
+    "the settings, the commands and the message being answered, oldest first",
+  );
+  assert.equal((window.head.at(-1) as { turnId?: string }).turnId, "second");
+  assert.equal(window.usage?.totalTokens, 11, "what the turns before it spent");
+  assert.equal(window.durationMs, 5_000, "and how long they took");
+
+  for (let from = window.from; from > 0; ) {
+    const page = await earlierPage(s.id, from);
+    assert.ok(page.from < from, "a page always makes progress");
+    parts.unshift({ from: page.from, events: page.frames.flatMap((frame) => frame.events) });
+    assert.ok(page.head.length <= 1 && page.head.every((event) => event.ev === "turn_started"));
+    from = page.from;
+  }
+  assert.ok(parts.length > 3, `several pages (${parts.length})`);
+  assert.deepEqual(joined(parts.flatMap((part) => part.events)), joined(whole), "nothing twice, nothing missing");
+  for (const { from, events } of parts.slice(1)) assert.notEqual(chunkText(events[0]), "goes on", `the page at ${from} begins where the words do`);
+  for (const { from, events } of parts) {
+    const begun = new Set<string>();
+    for (const event of events) {
+      const { begins, about } = names(event);
+      for (const name of about) assert.ok(begun.has(name), `${name} at ${event.seq} begins before the page at ${from}`);
+      for (const name of begins) begun.add(name);
+    }
+  }
+});
+
+await test("a page asked to reach a turn holds it, and no more than it has to", async () => {
+  const s = await owner();
+  work(s, "one", 200);
+  const wanted = s.eventCount;
+  work(s, "two", 500);
+  work(s, "three", 200);
+  const window = await journal.window(s.id, s.eventCount);
+  assert.ok(window && window.from > wanted);
+  const page = await earlierPage(s.id, window.from, wanted);
+  assert.equal(page.from, wanted, "cut at the turn itself, which is a seam");
+  assert.equal(page.head.length, 0);
+});
+
+await test("what is said between two halves of a message does not make them two", () => {
+  const row = (seq: number, update: string): SeamRow => ({
+    seq, kind: "update", size: 100, update, about: null, reports: null, announces: false, appends: false, child: null, parentCall: null, parentChild: null,
+  });
+  const finder = new SeamFinder();
+  const rows = Array.from({ length: 700 }, (_, i) => row(i, i % 7 === 6 ? "agent_thought_chunk" : i % 7 === 3 ? "usage_update" : "agent_message_chunk"));
+  let cut: { from: number } | null = null;
+  for (const r of rows.reverse()) if ((cut = finder.read(r))) break;
+  assert.ok(cut && (cut.from % 7 === 0 || cut.from % 7 === 6), `${cut?.from}`);
+});
+
+await test("what is still at work where the log ends is told how it began", async () => {
+  const s = await owner();
+  journal.append(s, { ev: "turn_started", turnId: "t", text: "go" } as unknown as ThreadEvent);
+  for (let i = 0; i < 40; i += 1) { journal.append(s, update(`before ${i}`)); journal.append(s, call(`b${i}`)); journal.append(s, result(`b${i}`)); }
+  const child = journal.append(s, spawned("slow")) as JournaledEvent;
+  for (let i = 0; i < 300; i += 1) { journal.append(s, update(`after ${i}`)); journal.append(s, call(`a${i}`)); journal.append(s, result(`a${i}`)); }
+  const window = await journal.window(s.id, s.eventCount);
+  assert.ok(window && window.from > child.seq, "a child that has run for long does not hold the window open");
+  assert.deepEqual(window.head.map((event) => event.seq), [0, child.seq], "the message, and the child's own announcement");
+  /* Kept up from here without reading the log again. */
+  journal.append(s, settled("slow"));
+  for (let i = 0; i < 120; i += 1) { journal.append(s, update(`then ${i}`)); journal.append(s, call(`d${i}`)); journal.append(s, result(`d${i}`)); }
+  const later = await journal.window(s.id, s.eventCount);
+  assert.deepEqual(later?.head.map((event) => event.seq), [0], "and is not once it has ended");
+});
+
+await test("a stretch with no place of its own is cut anyway, and carries what it is cut through", async () => {
+  const s = await owner();
+  journal.append(s, { ev: "turn_started", turnId: "t", text: "go" } as unknown as ThreadEvent);
+  journal.append(s, call("launch"));
+  for (const child of ["one", "two"]) journal.append(s, spawned(child));
+  for (let i = 0; i < 900; i += 1) for (const child of ["one", "two"]) { journal.append(s, call(`${child}-${i}`, child)); journal.append(s, result(`${child}-${i}`, child)); }
+  for (const child of ["one", "two"]) journal.append(s, settled(child));
+  journal.append(s, result("launch"));
+  const window = await journal.window(s.id, s.eventCount);
+  assert.ok(window && window.from > 4, "silent for 1,800 calls, and still cut");
+  assert.deepEqual(window.head.map((event) => event.seq), [0, 1, 2, 3], "the message, the call that launched them and both children");
+  const page = await earlierPage(s.id, window.from);
+  const events = page.frames.flatMap((frame) => frame.events);
+  assert.ok(events.length < 1_200, `and so are the pages before it (${events.length})`);
+  assert.ok(page.from === 0 || page.head.length >= 3, "each with its own");
+});
+
+await test("a short log has no window, and a rewind is not answered from what stood before it", async () => {
+  const s = await owner();
+  turn(s, 1, 5);
+  assert.equal(await journal.window(s.id, s.eventCount), null);
+  const said = (name: string) => ({ ev: "update", update: { sessionUpdate: "available_commands_update", availableCommands: [{ name }] } }) as unknown as ThreadEvent;
+  journal.append(s, said("kept"));
+  work(s, "a", 150);
+  const cut = s.eventCount;
+  work(s, "b", 60);
+  journal.append(s, said("dropped"));
+  work(s, "c", 60);
+  await journal.window(s.id, s.eventCount);
+  await journal.truncateFrom(s, cut);
+  const head = JSON.stringify((await journal.window(s.id, s.eventCount))?.head);
+  assert.ok(head.includes("kept") && !head.includes("dropped"), head);
+});
+
+await test("a cut is where words begin, never inside them, and falls back to a call when there are none", () => {
+  const row = (seq: number, update: string | null, extra: Partial<SeamRow> = {}): SeamRow => ({
+    seq, kind: update ? "update" : "turn_started", size: 100, update, about: null, reports: null, announces: false, appends: false, child: null, parentCall: null, parentChild: null, ...extra,
+  });
+  const cutOf = (rows: SeamRow[]) => {
+    const finder = new SeamFinder();
+    for (const r of [...rows].sort((a, b) => b.seq - a.seq)) {
+      const cut = finder.read(r);
+      if (cut !== null) return cut.from;
+    }
+    return 0;
+  };
+  const words = Array.from({ length: 400 }, (_, i) => row(i, i % 4 === 3 ? "agent_thought_chunk" : "agent_message_chunk"));
+  assert.equal(cutOf(words) % 4, 0, "at the first chunk of a paragraph");
+  const calls = Array.from({ length: 1_200 }, (_, i) => row(i, i % 2 ? "tool_call_update" : "tool_call", { about: `c${i >> 1}` }));
+  assert.ok(cutOf(calls) > 0 && cutOf(calls) % 2 === 0, "a run of nothing but calls is cut at one");
+  const plan = [...Array.from({ length: 300 }, (_, i) => row(i, i % 2 ? "agent_thought_chunk" : "agent_message_chunk")), row(300, "plan_update", { about: "p", appends: true })];
+  plan[100] = row(100, "plan_update", { about: "p" });
+  assert.ok(cutOf(plan) <= 100, "what is appended to a plan is kept with it");
+});
+
 console.log(`\n${passed} passed${failures.length ? `, ${failures.length} failed: ${failures.join(", ")}` : ""}`);
 process.exit(failures.length ? 1 : 0);

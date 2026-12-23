@@ -677,7 +677,7 @@ export const projects = pgTable("projects", {
     row stores no command, env or credentials — those are synthesized at spawn
     (`sessions.ts`: config.json's search backend, the project's id) so a config
     edit is live and a token is never cached in a row. */
-export type BuiltinMcp = "web-search" | "knowledge" | "agents" | "harness" | "browser" | "plan";
+export type BuiltinMcp = "web-search" | "knowledge" | "agents" | "harness" | "browser" | "plan" | "inbox";
 
 export const mcpServers = pgTable("mcp_servers", {
   id: text("id").primaryKey(),
@@ -686,7 +686,7 @@ export const mcpServers = pgTable("mcp_servers", {
   /** Optional registry-provided logo for the library list. */
   logoUrl: text("logo_url"),
   // builtin
-  builtin: text("builtin", { enum: ["web-search", "knowledge", "agents", "harness", "browser", "plan"] }).$type<BuiltinMcp>(),
+  builtin: text("builtin", { enum: ["web-search", "knowledge", "agents", "harness", "browser", "plan", "inbox"] }).$type<BuiltinMcp>(),
   // http
   url: text("url"),
   headers: jsonb("headers").$type<NameValue[]>(),
@@ -1508,6 +1508,25 @@ export const sessionEvents = pgTable(
     index("session_events_agent_chunks")
       .on(t.sessionId, t.seq)
       .where(sql`kind = 'update' and payload->'update'->>'sessionUpdate' = 'agent_message_chunk'`),
+    /**
+     * The two kinds of row a windowed open asks about the whole log for
+     * (`session-window.ts`): the turns and settings, and what says that a child
+     * or a background task began or ended or that the agent's own settings moved.
+     * A few hundred rows of a log of hundreds of thousands, which without these
+     * was read end to end — up to four seconds on this install's largest threads.
+     * Both predicates are spelled there exactly as they are here.
+     */
+    index("session_events_marks")
+      .on(t.sessionId, t.seq)
+      .where(sql`kind in ('turn_started', 'turn_ended', 'session_config')`),
+    index("session_events_standing")
+      .on(t.sessionId, t.seq)
+      .where(sql`kind = 'update' and payload->'update'->>'sessionUpdate' in ('available_commands_update', 'config_option_update', 'current_mode_update', 'plan', 'subagent_spawned', 'subagent_update', 'subagent_state_update', '_daedalus/subagent_usage', 'async_task_spawned', 'async_task_state_update')`),
+    /** How a call began and what it was called since, by its id: a page of the log
+        that starts after it needs that. */
+    index("session_events_calls")
+      .on(t.sessionId, sql`(payload->'update'->>'toolCallId')`)
+      .where(sql`kind = 'update' and payload->'update'->>'sessionUpdate' in ('tool_call', 'tool_call_update')`),
   ],
 );
 
@@ -1704,12 +1723,13 @@ export const notifications = pgTable(
         as an enum here rather than bare text so the one place that has to agree
         with it — the backup bundle's row schema — is checked by the compiler
         instead of at import time, where a bad kind is a rolled-back restore. */
-    kind: text("kind", { enum: ["permission", "question", "turn_finished", "turn_failed", "signal", "report"] }).notNull(),
+    kind: text("kind", { enum: ["permission", "question", "turn_finished", "turn_failed", "signal", "report", "inbox_answer", "inbox_blocker"] }).notNull(),
     /** Who raised it — the polymorphic half: `thread` (a session event, keyed by
-        `sessionId`), `signal` (a Notify step or an ask, keyed by `ref`) or
-        `report` (one durable row per report key, rewritten in place). A new
+        `sessionId`), `signal` (a Notify step or an ask, keyed by `ref`),
+        `report` (one durable row per report key, rewritten in place) or `inbox`
+        (an answer or a blocker from a thread's own feed, `thread_inbox`). A new
         producer is a new source and its own `ref` shape, never a new table. */
-    source: text("source", { enum: ["thread", "signal", "report"] }).notNull().default("thread"),
+    source: text("source", { enum: ["thread", "signal", "report", "inbox"] }).notNull().default("thread"),
     /** How loud: drawn as the row's state and what decides a push for a source
         that pushes by level. Null for the thread kinds, which say it by kind. */
     level: text("level", { enum: ["info", "warn", "error"] }),
@@ -1805,6 +1825,32 @@ export const sessionQueue = pgTable(
     createdAt: bigint("created_at", { mode: "number" }).notNull(),
   },
   (t) => [index("session_queue_order").on(t.sessionId, t.position)],
+);
+
+/** What an entry of a thread's inbox is. `question` is a person's; the rest are the agent's. */
+export type InboxEntryKind = "decision" | "finding" | "milestone" | "blocker" | "answer" | "question";
+
+/**
+ * A thread's own inbox (`thread-inbox.ts`): what its agent posted while it
+ * worked and what a person asked, whole. It goes with the thread. The answers
+ * and blockers among these are also raised in `notifications`; the rest never are.
+ */
+export const threadInbox = pgTable(
+  "thread_inbox",
+  {
+    id: text("id").primaryKey(),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["decision", "finding", "milestone", "blocker", "answer", "question"] }).$type<InboxEntryKind>().notNull(),
+    text: text("text").notNull(),
+    /** The entry of the same thread this one replies to. */
+    replyTo: text("reply_to"),
+    /** Who posted it, as the harness names them; null is a person at the app. */
+    author: text("author"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("thread_inbox_session").on(t.sessionId, t.createdAt)],
 );
 
 /**

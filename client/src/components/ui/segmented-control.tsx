@@ -42,7 +42,7 @@ export function SegmentedControl<T extends string>({
               if (!active) onChange(seg.value)
             }}
             className={cn(
-              "flex-1 rounded-4xl border border-transparent px-3 py-1.5 text-sm font-medium transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
+              "flex-1 rounded-4xl border border-transparent px-3 py-1.5 text-sm font-medium transition outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
               active
                 ? "bg-background text-foreground dark:border-input dark:bg-input/30"
                 : "text-foreground/60 hover:text-foreground dark:text-muted-foreground",

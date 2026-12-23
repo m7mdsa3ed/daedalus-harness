@@ -46,6 +46,19 @@ export function carryOf(items: ThreadItem[]): ThreadItem[] {
   )
 }
 
+/** The ids of the user rows a turn is drawn as, in order: what a replay of the
+    same turns hands back to them (`FoldContext.drawn`). */
+export function drawnTurns(items: ThreadItem[]): Map<string, string[]> {
+  const drawn = new Map<string, string[]>()
+  for (const item of items) {
+    if (item.kind !== "user" || !item.turnId) continue
+    const ids = drawn.get(item.turnId)
+    if (ids) ids.push(item.id)
+    else drawn.set(item.turnId, [item.id])
+  }
+  return drawn
+}
+
 /**
  * Which carried rows are still missing from the transcript that replaced them.
  *

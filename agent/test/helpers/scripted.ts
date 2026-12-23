@@ -50,12 +50,9 @@ export function testEnv(overrides: Partial<AgentEnv> = {}): AgentEnv {
        what the agent has — which is what the subagent tests exercise. */
     subagents: "local",
     goalMaxIterations: 25,
-    /* The runtime's own defaults; tools.test.ts shortens the wait. */
+    /* The runtime's own defaults. */
     backgroundShell: true,
     backgroundWake: true,
-    backgroundAfterMs: 10_000,
-    backgroundMinMs: 1_000,
-    backgroundMaxMs: 600_000,
     home: mkdtempSync(join(tmpdir(), "daedalus-agent-test-")),
     ...overrides,
   };

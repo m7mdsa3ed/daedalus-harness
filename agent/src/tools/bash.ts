@@ -3,9 +3,10 @@ import { tool } from "ai";
 import { z } from "zod";
 import type { ToolMeta, ToolRuntime } from "./context.js";
 import { inputOf } from "./context.js";
-import { checkPermission, ONE_TIME_OPTIONS, PermissionRejected } from "../permissions.js";
+import { checkPermission } from "../permissions.js";
 import {
   appendOutput,
+  elapsed,
   finishJob,
   killJob,
   moveToBackground,
@@ -48,89 +49,43 @@ export const bashKillMeta: ToolMeta = {
 const BASE_DESCRIPTION =
   "Execute a shell command. Each call is a fresh `bash -c` in the session's working directory, so `cd` does not carry over between calls — use absolute paths or chain with `&&`. stdout and stderr stream back combined, and a non-zero exit is reported rather than thrown. stdin is closed, so never run an interactive command; prefer the read_file, glob and grep tools over cat, find and grep.";
 
-/** How a call's wait ends: killed (the old contract, and a subagent's), or
-    moved to the background. */
-type Limit = { kind: "kill"; ms: number } | { kind: "background"; ms: number };
-
 /**
- * `background` is decided by `buildTools`: on for a thread whose turn ending is
- * not read as its answer, when the runtime's switch is on. Off, the tool is the
- * old one — killed at its timeout.
+ * A command runs until it ends or its timeout kills it: the model has no way to
+ * put one in the background. A person has (`moveForegroundShells`), where
+ * `movable` — decided by `buildTools` — says the thread can hear how it ended.
  */
-export function makeBashTool(rt: ToolRuntime, background: boolean) {
-  if (!background) {
-    return tool({
-      description: `${BASE_DESCRIPTION} The command is killed at the timeout.`,
-      inputSchema: z.object({
-        command: z.string().describe("The shell command to run"),
-        description: descriptionField(),
-        timeout_ms: z
-          .number()
-          .int()
-          .min(1000)
-          .max(MAX_TIMEOUT_MS)
-          .optional()
-          .describe(`Timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS})`),
-      }),
-      execute: async ({ command, description, timeout_ms }, options) => {
-        await checkPermission(rt.ctx, rt.session, "execute", {
-          toolCallId: options.toolCallId,
-          toolName: "bash",
-          title: bashMeta.title({ command, description }),
-          kind: "execute",
-          rawInput: { command, ...(description ? { description } : {}) },
-        });
-        const limit: Limit = { kind: "kill", ms: timeout_ms ?? DEFAULT_TIMEOUT_MS };
-        return runCommand(rt, command, description, limit, options.toolCallId, options.abortSignal);
-      },
-    });
-  }
-
-  const { backgroundAfterMs: after, backgroundMinMs: min, backgroundMaxMs: max } = rt.env;
+export function makeBashTool(rt: ToolRuntime, movable: boolean) {
   return tool({
-    description: `${BASE_DESCRIPTION} A command still running when its wait runs out is never killed: it moves to the background, the call returns what it printed so far and a job id, and the result arrives later as a <task-notification> — do not poll or sleep for it. bash_output reads a job's new output, bash_kill stops it.`,
+    description: `${BASE_DESCRIPTION} The command is killed at the timeout, and a process it leaves behind (\`&\`, nohup) is stopped when it ends.${
+      movable
+        ? " You cannot run a command in the background; only the user can, by moving one that is running. The call then returns what it printed so far and a job id, and the result arrives later as a <task-notification> — do not poll or sleep for it. bash_output reads a job's new output, bash_kill stops it."
+        : ""
+    }`,
     inputSchema: z.object({
       command: z.string().describe("The shell command to run"),
       description: descriptionField(),
       timeout_ms: z
         .number()
         .int()
+        .min(1000)
+        .max(MAX_TIMEOUT_MS)
         .optional()
-        .describe(
-          `How long to wait for the command, in milliseconds, before it moves to the background (default ${after}, between ${min} and ${max}). Raise it for a build or test run you want the answer to in this call.`,
-        ),
-      run_in_background: z
-        .boolean()
-        .optional()
-        .describe("Start it in the background at once — for a server, a watcher, or anything you know outlasts the wait."),
+        .describe(`Timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}). Raise it for a long build or test run.`),
     }),
-    execute: async ({ command, description, timeout_ms, run_in_background }, options) => {
-      const wait = run_in_background ? 0 : Math.min(max, Math.max(min, timeout_ms ?? after));
-      /* A command that will run on after its wait is two decisions, not one:
-         that it may run at all — which a person can answer yes to for the rest
-         of the session — and that THIS one, printed so far, is to be kept
-         running instead of being given the answer the turn is waiting for.
-         The second is asked when the wait is actually gone, because that is
-         the moment it stops being hypothetical; `run_in_background` is that
-         moment already. The wait itself still rides this first approval. */
+    execute: async ({ command, description, timeout_ms = DEFAULT_TIMEOUT_MS }, options) => {
       await checkPermission(rt.ctx, rt.session, "execute", {
         toolCallId: options.toolCallId,
         toolName: "bash",
         title: bashMeta.title({ command, description }),
         kind: "execute",
-        rawInput: {
-          command,
-          ...(description ? { description } : {}),
-          ...(run_in_background ? { run_in_background: true } : { timeout_ms: wait }),
-        },
+        rawInput: { command, ...(description ? { description } : {}), timeout_ms },
       });
-      const limit: Limit = { kind: "background", ms: wait };
-      return runCommand(rt, command, description, limit, options.toolCallId, options.abortSignal);
+      return runCommand(rt, command, description, timeout_ms, movable, options.toolCallId, options.abortSignal);
     },
   });
 }
 
-/** `bash_output` and `bash_kill`, offered beside a backgrounding `bash`. No
+/** `bash_output` and `bash_kill`, offered beside a `bash` a person may move. No
     permission: the job was approved when it was started, and reading or
     stopping it touches nothing else. */
 export function makeBackgroundJobTools(rt: ToolRuntime) {
@@ -183,7 +138,8 @@ function runCommand(
   rt: ToolRuntime,
   command: string,
   description: string | undefined,
-  limit: Limit,
+  timeoutMs: number,
+  movable: boolean,
   toolCallId: string,
   abortSignal: AbortSignal | undefined,
 ): Promise<string> {
@@ -197,8 +153,9 @@ function runCommand(
     /* Fed from the first byte, so a command that moves to the background
        keeps everything it printed in front of the model too. */
     const job = newJob(child, command, description, toolCallId);
-    /* The call has answered — the command closed or failed to start, or it
-       moved to the background (`backgrounded`) and the job owns it from here. */
+    /* The call has answered — the command closed or failed to start, or a
+       person moved it to the background (`backgrounded`) and the job owns it
+       from here. */
     let answered = false;
     let backgrounded = false;
 
@@ -266,65 +223,39 @@ function runCommand(
     const onAbort = () => killTree();
     abortSignal?.addEventListener("abort", onAbort, { once: true });
 
-    /* The wait ran out on a backgrounding call, and keeping the command alive
-       is the person's to say. Asked here, so the question carries what the
-       command has done so far — the evidence for keeping it — and answered per
-       command: a yes is not a standing rule about `bash`.
-
-       Stopped, the call answers exactly as one killed at a timeout always did,
-       which is what makes "no" cost nothing. Kept, the turn stops waiting — and
-       stops owning the process: a cancel of the turn no longer kills it, the
+    /* A person moved the command to the background. The turn stops waiting for
+       it and stops owning it: a cancel of the turn no longer kills it, the
        session's close does. What the model has been handed counts as read. */
-    const toBackground = async () => {
-      if (answered) return;
+    const toBackground = (): boolean => {
+      if (answered || timedOut || abortSignal?.aborted) return false;
       answered = true;
-      cleanup();
-      const said = output + (truncated ? "\n[output truncated]" : "");
-      const ranFor = limit.ms === 0 ? "" : `still running after ${Math.round(limit.ms / 1000)}s`;
-      const head = `${said ? `${said}\n` : ""}[${ranFor ? `${ranFor} — ` : ""}`;
-      try {
-        await checkPermission(
-          rt.ctx,
-          rt.session,
-          "execute",
-          {
-            toolCallId,
-            toolName: "bash",
-            title: `${ranFor ? "Keep running?" : "Start in the background?"} ${bashMeta.title({ command, description })}`,
-            kind: "execute",
-            /* No `description`: the card's heading prefers it over the title,
-               and the heading here is the question. What the command is, the
-               first approval already said. */
-            rawInput: { command, timeout_ms: limit.ms, background: true },
-          },
-          { options: ONE_TIME_OPTIONS },
-        );
-      } catch (error) {
-        killTree();
-        backgrounded = false;
-        if (!(error instanceof PermissionRejected)) throw error;
-        resolvePromise(`${head}stopped: not kept running.]`);
-        return;
-      }
       backgrounded = true;
+      cleanup();
       moveToBackground(rt.session, rt.ctx, job);
       job.readTo = job.written;
-      const how =
-        limit.ms === 0
-          ? `started in the background as job ${job.id}.`
-          : `still running after ${Math.round(limit.ms / 1000)}s, so it moved to the background as job ${job.id}.`;
+      const said = output + (truncated ? "\n[output truncated]" : "");
       resolvePromise(
-        `${said ? `${said}\n` : ""}[${how} ${rt.session.wakeOnNotice ? "Its result arrives as a <task-notification> when it exits, and you continue from there — do not poll or sleep for it; do other work, or end your turn if there is none." : "Its result arrives as a <task-notification> when it exits; if this turn has ended by then, you read it only when the next one starts — do not poll or sleep for it."} bash_output reads its new output, bash_kill stops it.]`,
+        `${said ? `${said}\n` : ""}[after ${elapsed(job)} the user moved this command to the background as job ${job.id}. ${rt.session.wakeOnNotice ? "Its result arrives as a <task-notification> when it exits, and you continue from there — do not poll or sleep for it; do other work, or end your turn if there is none." : "Its result arrives as a <task-notification> when it exits; if this turn has ended by then, you read it only when the next one starts — do not poll or sleep for it."} bash_output reads its new output, bash_kill stops it.]`,
       );
+      return true;
     };
 
     const limitTimer = setTimeout(() => {
-      if (limit.kind === "background") return void toBackground();
       timedOut = true;
       killTree();
-    }, limit.ms);
+    }, timeoutMs);
     limitTimer.unref();
-    if (limit.kind === "background" && limit.ms === 0) void toBackground();
+    if (movable && child.pid) {
+      rt.session.foregroundShells.set(toolCallId, toBackground);
+      /* Said once the command is really running, so no button stands beside a
+         call still waiting on its permission. */
+      void rt.emit.transient({
+        sessionUpdate: "tool_call_update",
+        toolCallId,
+        status: "in_progress",
+        _meta: { daedalus: { canBackground: true } },
+      });
+    }
 
     child.on("error", (err) => {
       if (backgrounded) return finishJob(rt.session, rt.ctx, job, rt.emit, null, null, err.message);
@@ -334,6 +265,9 @@ function runCommand(
       resolvePromise(`Failed to start command: ${err.message}`);
     });
     child.on("close", (code, signal) => {
+      /* What the command left behind with `&` or nohup goes with it: only a
+         person puts work in the background. */
+      killTree();
       if (backgrounded) return finishJob(rt.session, rt.ctx, job, rt.emit, code, signal);
       if (answered) return;
       answered = true;
@@ -341,7 +275,7 @@ function runCommand(
       let result = output;
       if (truncated) result += "\n[output truncated]";
       if (timedOut) {
-        result += `\n[command timed out after ${limit.ms}ms and was killed. Re-run a longer job with a bigger timeout_ms, or in the background writing to a log file.]`;
+        result += `\n[command timed out after ${timeoutMs}ms and was killed. Re-run a longer job with a bigger timeout_ms (max ${MAX_TIMEOUT_MS}).]`;
       } else if (signal) result += `\n[killed by ${signal}]`;
       else if (code !== 0) result += `\n[exit code ${code}${output.trim() ? "" : " — the command printed nothing"}]`;
       resolvePromise(result || "[the command produced no output and exited 0]");
@@ -349,6 +283,7 @@ function runCommand(
 
     function cleanup() {
       clearTimeout(limitTimer);
+      rt.session.foregroundShells.delete(toolCallId);
       if (deltaTimer) clearTimeout(deltaTimer);
       flushDelta();
       abortSignal?.removeEventListener("abort", onAbort);

@@ -380,6 +380,9 @@ export function installGlobalErrorReporting(): void {
   addEventListener("error", (event) => {
     // Resource load failures (a missing image) also fire here and are not ours.
     if (event.error === undefined && event.target !== window) return
+    // Not a failure: a dock laid out in the frame its box changed in
+    // (`dock-step.ts`) leaves the outer sizes to be observed in the next one.
+    if (event.message.startsWith("ResizeObserver loop")) return
     console.error("[uncaught]", event.error ?? event.message)
   })
 }

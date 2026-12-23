@@ -17,6 +17,8 @@ import { serverEvents } from "./server-events.js";
  *   (`addOrUpdateReport`), never appended. It carries its document in `data`,
  *   is written read (a dashboard is not something you must answer), and is
  *   exempt from the inbox's clear and the signal retention prune.
+ * - `inbox`: an answer or a blocker an agent posted to its thread's own feed
+ *   (`thread-inbox.ts`). Linked by `sessionId`; `ref` names the entry.
  *
  * A new producer is a new `source` with its own `ref` arm (protocol.ts), never a
  * second inbox: the bell, the page and the Signals tab all read this one, and
@@ -30,8 +32,8 @@ import { serverEvents } from "./server-events.js";
  */
 
 export type ThreadNotificationKind = "permission" | "question" | "turn_finished" | "turn_failed";
-export type NotificationKind = ThreadNotificationKind | "signal" | "report";
-export type NotificationSource = "thread" | "signal" | "report";
+export type NotificationKind = ThreadNotificationKind | "signal" | "report" | "inbox_answer" | "inbox_blocker";
+export type NotificationSource = "thread" | "signal" | "report" | "inbox";
 export type NotificationLevel = "info" | "warn" | "error";
 
 export interface AppNotification {
@@ -85,6 +87,28 @@ export async function addNotification(
     sessionId: session.id,
     threadTitle: session.title,
     body: body || null,
+    read: false,
+    createdAt: Date.now(),
+  });
+  changed();
+}
+
+/** Record an answer or a blocker from a thread's own inbox. */
+export async function addInboxNotification(
+  kind: "answer" | "blocker",
+  session: { id: string; title: string },
+  ref: { entryId: string; replyTo: string | null },
+  body: string,
+): Promise<void> {
+  await db.insert(notificationsTable).values({
+    id: randomUUID(),
+    kind: `inbox_${kind}`,
+    source: "inbox",
+    level: kind === "blocker" ? "warn" : "info",
+    sessionId: session.id,
+    threadTitle: session.title,
+    body,
+    ref: { source: "inbox", ...ref },
     read: false,
     createdAt: Date.now(),
   });

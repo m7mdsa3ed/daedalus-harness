@@ -1,0 +1,86 @@
+[
+ {
+  "kind": "tool",
+  "id": "t",
+  "title": "Task",
+  "name": "task",
+  "status": "failed",
+  "toolKind": null,
+  "content": 0,
+  "terminal": null,
+  "meta": null,
+  "parentId": null,
+  "startedAt": 10,
+  "endedAt": null
+ },
+ {
+  "kind": "subagent",
+  "id": "subagent:kid",
+  "name": "Subagent",
+  "state": "cancelled",
+  "durationMs": 53,
+  "parentId": null,
+  "startedAt": 12,
+  "endedAt": null
+ },
+ {
+  "kind": "agent",
+  "text": "child says more",
+  "parentId": "subagent:kid",
+  "startedAt": null,
+  "endedAt": 30
+ },
+ {
+  "kind": "agent",
+  "text": "parent says",
+  "parentId": null,
+  "startedAt": null,
+  "endedAt": 25
+ },
+ {
+  "kind": "tool",
+  "id": "k1",
+  "title": "ls",
+  "name": "ls",
+  "status": "completed",
+  "toolKind": null,
+  "content": 0,
+  "terminal": null,
+  "meta": {
+   "claudeCode": {
+    "parentToolUseId": "t"
+   }
+  },
+  "parentId": "t",
+  "startedAt": 35,
+  "endedAt": 35
+ },
+ {
+  "kind": "subagent",
+  "id": "subagent:old",
+  "name": "Old shape",
+  "state": "disconnected",
+  "durationMs": null,
+  "parentId": null,
+  "startedAt": 80,
+  "endedAt": null
+ },
+ {
+  "kind": "tool",
+  "id": "o1",
+  "title": "cat",
+  "name": "cat",
+  "status": "completed",
+  "toolKind": null,
+  "content": 0,
+  "terminal": null,
+  "meta": {
+   "opencode/child-session": {
+    "id": "old"
+   }
+  },
+  "parentId": "subagent:old",
+  "startedAt": 95,
+  "endedAt": 95
+ }
+]

@@ -31,6 +31,7 @@ import { HttpError } from "../http-error.js";
 import { derive } from "../loopback-secret.js";
 import { safeKeyEqual } from "../gateway-shim.js";
 import { listModelRoles } from "../model-roles.js";
+import { deliverToThread } from "../deliver.js";
 import { getProfile } from "../profiles.js";
 import { getProject, type Project } from "../projects.js";
 import { getAgent, modelRoleDefs } from "../registry.js";
@@ -1080,20 +1081,7 @@ export class WorkflowEngine {
    * in the queue. */
   private async deliver(sessionId: string, text: string): Promise<void> {
     try {
-      const session = this.manager.get(sessionId);
-      if (!session || session.deletedAt !== null) return;
-      if (!session.bridge || session.exited) {
-        const profile = await getProfile(session.profileId);
-        const project = await getProject(session.projectId);
-        if (!profile || !project) throw new Error("the thread's profile or project no longer exists");
-        await this.manager.respawn(sessionId, profile, session.agentId, project, session.model, session.effort, { revive: true });
-      }
-      const live = this.manager.get(sessionId);
-      if (!live?.bridge || live.exited) throw new Error("the thread could not be revived");
-      // A live bridge may still be booting; `ready` is the handshake's own promise.
-      await live.bridge.ready;
-      const steer = live.bridge.promptActive && !live.bridge.paused;
-      await this.manager.prompt(sessionId, text, undefined, steer ? { steer: true, steerDelayMs: 0 } : {});
+      await deliverToThread(this.manager, sessionId, text);
     } catch (error) {
       console.error(`[workflows] failed to deliver to ${sessionId}`, error);
     }

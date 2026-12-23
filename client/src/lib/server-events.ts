@@ -30,7 +30,7 @@ import { useDispatch } from "@/lib/store"
 import { layoutOptionsNow, useLayoutOptions } from "@/lib/layout-options"
 import { useConnectedServers, useServer } from "@/lib/server-context"
 import type { ServerSettings } from "@/lib/settings"
-import { gitSummaryKey, notificationsKey, pendingKey, scope, signalsKey, tasksKey, workflowRunKey } from "@/lib/queries/keys"
+import { gitSummaryKey, notificationsKey, pendingKey, scope, signalsKey, tasksKey, threadInboxKey, workflowRunKey } from "@/lib/queries/keys"
 import { appMetaQuery } from "@/lib/queries/surfaces"
 import { retryWaiting } from "@/lib/thread/network-watch"
 
@@ -160,6 +160,9 @@ function applyHint(server: ServerSettings, hint: InvalidateHint, sinks: EventSin
       return
     case "workflowRun":
       sinks.invalidate(workflowRunKey(server, hint.sessionId, hint.runId))
+      return
+    case "threadInbox":
+      sinks.invalidate(threadInboxKey(server, hint.sessionId))
       return
     case "signals":
       sinks.invalidate(signalsKey(server))

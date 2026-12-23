@@ -113,21 +113,18 @@ import {
   EarlierSteps,
   GROUP_HEAD,
   GroupChevron,
-  LIST_FOLD,
   listWords,
   NOTE_RHYTHM,
   PEEK,
-  StepListClip,
   StepNestContext,
 } from "@/components/thread-items/step-list"
 import { BatchLanes } from "@/components/thread-items/group-style"
+import { BackgroundCommandButton } from "@/components/thread-items/background-command"
 import { UserMessageText, UserMessageFold } from "@/components/thread-items/user-message"
 import {
   arrivalClass,
   arrivesIn,
-  GROW_FROM_MARK_MS,
   growFromMark,
-  settleHeight,
   leavePlace,
   pulse,
   takeoff,
@@ -159,9 +156,13 @@ import { useSessionMeta, type SubagentItem, type TextItem, type ThreadItem, type
 import type { SubagentCall } from "@/lib/tools"
 import { threadPath } from "@/lib/router"
 import { Link } from "react-router"
+import { FOLD_CLOSE, FOLD_OPEN, motionSpring } from "@/lib/glide"
 import { batchSpanOf, burstMs, layoutBatches, type BatchSpan, type StepBatch } from "@/lib/tool-batches"
 import { useRowState } from "@/lib/row-open"
 import { Spinner } from "@/components/ui/spinner"
+import { FOLD_CLOCK } from "@/components/step-row"
+import { Fold } from "@/components/ui/fold"
+import { useFollowHold } from "@/components/thread-view/dormant"
 import { useToolCardRenderer } from "@/lib/tool-cards"
 
 /** How long a row's own box takes to play a new height. Slower than the
@@ -354,10 +355,13 @@ export const ToolRun = React.memo(function ToolRun({
      script's popover trigger above all — is left alone rather than opening the
      group through React's bubbling. */
   const toggleRef = React.useRef<HTMLButtonElement>(null)
+  /* What was clicked stays under the pointer (see `StepRow`). */
+  const hold = useFollowHold()
   const onHeadClick = (event: React.MouseEvent<HTMLDivElement>) => {
     if (!(event.target instanceof Element) || !event.currentTarget.contains(event.target)) return
     const control = event.target.closest("button, a, [role='button']")
     if (control && control !== toggleRef.current) return
+    hold?.()
     setOpen((value) => !value)
   }
   const wide = !drill && showing.length > 0
@@ -369,25 +373,7 @@ export const ToolRun = React.memo(function ToolRun({
      nested group never leaves the ribbon and the list at once, so it is the
      ribbon's own presence that says folded - hidden while the row's detail is
      open, which is what lets the glyphs fly either way. */
-  useMarkMorph(capRef, inGroup ? !nestedOpen : drill || !wide, LIST_FOLD, !!reduceMotion)
-  /* Folding and opening move the card's height by its whole list. The list
-     itself takes its height at once (`StepListClip`), so the card plays it:
-     the height it had, read in the render that flips the fold while the DOM
-     still shows it, eased to the new one on the arrivals' clock — the glyphs
-     fly on `LIST_FOLD` inside it. A nested group is a row and opens on
-     `StepRow`'s own disclosure, so only the top-level card does this. */
-  const foldKey = `${wide}|${open}`
-  const foldWas = React.useRef(foldKey)
-  const foldFrom = React.useRef<number | null>(null)
-  if (!inGroup && foldWas.current !== foldKey) {
-    foldWas.current = foldKey
-    foldFrom.current = capRef.current?.offsetHeight ?? null
-  }
-  React.useLayoutEffect(() => {
-    const from = foldFrom.current
-    foldFrom.current = null
-    if (from !== null && !reduceMotion) settleHeight(capRef.current, from, GROW_FROM_MARK_MS)
-  }, [foldKey, reduceMotion])
+  useMarkMorph(capRef, inGroup ? !nestedOpen : drill || !wide, FOLD_CLOCK, !!reduceMotion)
 
   /* Keep the identities already on screen, not just their count: regrouping a
      live tail can change its wrapper without making old tools new. When a live
@@ -588,7 +574,12 @@ export const ToolRun = React.memo(function ToolRun({
               </>
             }
             metric={metaParts}
-            control={script ? <CodeRunScript item={script} count={tools.length} /> : undefined}
+            control={
+              <>
+                {now && <BackgroundCommandButton tools={tools} />}
+                {script && <CodeRunScript item={script} count={tools.length} />}
+              </>
+            }
             disclosure="end"
             detailFlush
             open={nestedOpen}
@@ -655,6 +646,8 @@ export const ToolRun = React.memo(function ToolRun({
             count that sits a pixel off the rows it heads reads as a different
             kind of thing than it is. */}
         <StepMeta className={cn("ms-auto", framed && "text-primary")} parts={metaParts} />
+        {/* Folded, the running row's button stands here with its title. */}
+        {now && <BackgroundCommandButton tools={tools} />}
         {/* A script's code, opened from the header rather than as a row of its
             own: the program is something to check, not a step the group took.
             Beside the disclosure button, not inside it — a button may not hold
@@ -663,9 +656,9 @@ export const ToolRun = React.memo(function ToolRun({
       </div>
       {/* One list for both states, so expanding a peeking run grows the list
           in place instead of swapping one layout for another. */}
-      <StepListClip show={wide}>
+      <Fold open={wide} swap={open}>
         {rowsList}
-      </StepListClip>
+      </Fold>
     </div>
     {cardList}
     </StepNestContext.Provider>
@@ -840,6 +833,7 @@ const WorkFoldRow = React.memo(function WorkFoldRow({
   const systemReducedMotion = useReducedMotion()
   const reduceMotion = view.calmMotion || systemReducedMotion
   const [open, setOpen] = useRowState(row.id, false)
+  const hold = useFollowHold()
   const rows = row.rows
   /* Which of the fold's own rows are still being written. The fold is handed
      one boolean for the tail of the whole transcript, and the newest item may
@@ -861,7 +855,7 @@ const WorkFoldRow = React.memo(function WorkFoldRow({
 
   const capRef = React.useRef<HTMLDivElement>(null)
   const chipSteps = React.useMemo(() => chipStepsOf(rows), [rows])
-  useMarkMorph(capRef, !open, LIST_FOLD, !!reduceMotion)
+  useMarkMorph(capRef, !open, FOLD_CLOCK, !!reduceMotion)
   /* The rows that come with the list are uncovered whole (see `ToolRun`). */
   const stood = React.useRef(false)
   const uncovered = React.useRef(new Set<string>())
@@ -882,7 +876,10 @@ const WorkFoldRow = React.memo(function WorkFoldRow({
     >
       <button
         type="button"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          hold?.()
+          setOpen((value) => !value)
+        }}
         aria-expanded={open}
         data-group-head=""
         className={GROUP_HEAD}
@@ -909,7 +906,7 @@ const WorkFoldRow = React.memo(function WorkFoldRow({
         {!open && <StepRibbon steps={chipSteps} />}
         <StepMeta className="ms-auto" parts={[failed > 0 ? <span className="text-destructive">{failed} failed</span> : null]} />
       </button>
-      <StepListClip show={open}>
+      <Fold open={open}>
         {/* A group inside it expands in place, as a row does. */}
         <StepNestContext.Provider value={true}>
           <div className="steps">
@@ -931,7 +928,7 @@ const WorkFoldRow = React.memo(function WorkFoldRow({
             ))}
           </div>
         </StepNestContext.Provider>
-      </StepListClip>
+      </Fold>
     </div>
   )
 })
@@ -1265,15 +1262,13 @@ export const SubagentStep = React.memo(function SubagentStep({
             )}
           </div>
         )}
-        {open && (
-          <div className="min-w-0 overflow-visible">
-            <div className="min-w-0 space-y-2 pt-1 pb-2">
-              {/* The line a narrow panel had no room for in the head. */}
-              {caption && <p className="ps-(--step-pad) text-xs leading-5 text-muted-foreground @panel-sm:hidden">{caption}</p>}
-              <SubagentBody group={group} stepThread={stepThread} showTimestamps={showTimestamps} />
-            </div>
+        <Fold open={open}>
+          <div className="min-w-0 space-y-2 pt-1 pb-2">
+            {/* The line a narrow panel had no room for in the head. */}
+            {caption && <p className="ps-(--step-pad) text-xs leading-5 text-muted-foreground @panel-sm:hidden">{caption}</p>}
+            <SubagentBody group={group} stepThread={stepThread} showTimestamps={showTimestamps} />
           </div>
-        )}
+        </Fold>
       </div>
       </StepNestContext.Provider>
     </div>
@@ -2139,8 +2134,8 @@ function ThoughtReading({
   scrollerRef?: React.RefObject<HTMLDivElement | null>
   proseRef?: React.RefObject<HTMLDivElement | null>
 }) {
-  const follow = useFollowStream(streaming)
-  const full = useLayoutOptionsContext().thoughtFullHeight
+  const { thoughtFullHeight: full, calmMotion } = useLayoutOptionsContext()
+  const follow = useFollowStream(streaming, streaming && !calmMotion)
   /* Stable callbacks, not inline arrows: a new ref function per render is
      detached (null) and re-attached on every streamed chunk, which set the
      follow hook's viewport to null and back — two synchronous re-renders and
@@ -2351,8 +2346,9 @@ function ThoughtBlock({
      enough that it never trails the words by more than a beat. */
   const growing = streaming && !toggled
   const glide = !reduceMotion && (toggled || growing)
+  /* A spring, so a second click turns it round with the speed it has. */
   const glideTiming = toggled
-    ? { duration: 0.26, ease: [0.22, 1, 0.36, 1] as const }
+    ? motionSpring(open ? FOLD_OPEN : FOLD_CLOSE)
     : { duration: 0.22, ease: [0.25, 1, 0.5, 1] as const }
 
   /* Written to the clip before paint, never handed to motion as an instant
@@ -2601,6 +2597,7 @@ const ToolStep = React.memo(function ToolStep({
            its separator, and the readings ended on a dot. */
         showTimestamp && item.at ? <Timestamp at={item.at} compact /> : null,
       ]}
+      control={active ? <BackgroundCommandButton tools={[item]} /> : undefined}
       startedAt={item.startedAt}
       endedAt={item.endedAt}
       waitedMs={item.waitedMs}

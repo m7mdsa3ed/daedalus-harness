@@ -2,7 +2,8 @@
    One inbox for anything the server decided a person should know about,
    polymorphic on `source` (server/src/notifications.ts): `thread` — a turn
    finished or failed, a permission, a question, linked by `sessionId` — and
-   `signal` — a Notify step or an ask, linked by `ref` to its run. This module
+   `signal` — a Notify step or an ask, linked by `ref` to its run — and
+   `inbox` — an answer or a blocker an agent posted mid-turn. This module
    is the wire half; the cache is lib/queries/surfaces.ts (`useInbox`), which
    `/events`' `notifications` hint keeps current on every device. */
 
@@ -12,8 +13,8 @@ import { api, type ServerSettings } from "./settings"
 export type { NotificationRef }
 
 export type ThreadNotificationKind = "permission" | "question" | "turn_finished" | "turn_failed"
-export type NotificationKind = ThreadNotificationKind | "signal" | "report"
-export type NotificationSource = "thread" | "signal" | "report"
+export type NotificationKind = ThreadNotificationKind | "signal" | "report" | "inbox_answer" | "inbox_blocker"
+export type NotificationSource = "thread" | "signal" | "report" | "inbox"
 export type NotificationLevel = "info" | "warn" | "error"
 
 export interface AppNotification {

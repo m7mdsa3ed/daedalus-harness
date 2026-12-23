@@ -277,6 +277,25 @@ export const FEATURES = [
       id to write into the new project's directory. Without this name the
       new-project form draws no template picker and creates a plain directory. */
   "projectTemplates",
+  /** `GET /api/image?url=`: a picture from another site as a `data:` URL, for a
+      client that draws on a canvas and so has to read its bytes. */
+  "imageProxy",
+  /** A thread's own inbox (`thread-inbox.ts`): `GET/POST
+      /api/sessions/:id/inbox`, the `inbox` built-in MCP server
+      (`builtin:inbox`: `inbox_post`) and the notification source `inbox`.
+      Without this name Settings does not offer to add the server. */
+  "threadInbox",
+  /** A thread opens on its newest part: `window=1` on `/ws` and on
+      `GET /api/sessions/:id/replay` answers a fresh attach with the end of the
+      log and `attached.window`, and `GET /api/sessions/:id/earlier?before=` is
+      the page before it, reaching back to `through=` when that is named
+      (`session-window.ts`). A client that does not ask is
+      sent the whole log, as before. */
+  "threadWindow",
+  /** The `background_command` thread command: a person moves the command of a
+      running tool call to the background. Without this name the button is not
+      drawn, whatever the agent marks its calls with. */
+  "backgroundCommand",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

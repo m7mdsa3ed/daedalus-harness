@@ -1782,14 +1782,18 @@ export async function stashList(projectId: string, repo?: string): Promise<Stash
     "--date=unix",
   ]);
   const entries: StashEntry[] = [];
-  for (const group of stdout.split("\x1e")) {
+  for (const row of stdout.split("\x1e")) {
+    // `-z` puts a NUL after each entry, so one leads every row but the first.
+    const group = row.replace(/^\0/, "");
     if (!group) continue;
     const [ref, message = "", date] = group.split("\x1f");
     if (!ref) continue;
-    const match = /stash@\{(\d+)\}/.exec(ref);
+    /* `--date` dates the selector as well: `%gd` is then `stash@{1797954206}`, a
+       moment and not a place. The list is newest first, so the place is the row's. */
+    const index = entries.length;
     entries.push({
-      index: match ? Number(match[1]) : entries.length,
-      ref,
+      index,
+      ref: stashRef(index),
       message,
       at: date && /^\d+$/.test(date) ? Number(date) : null,
     });

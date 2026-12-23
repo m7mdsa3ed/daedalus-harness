@@ -10,14 +10,14 @@
  *
  * Which database that is comes from `test-database-url.js`, the same module
  * the tests derive it from, so the two can never disagree about the name. It
- * refuses anyway if the answer comes out equal to the install's.
+ * refuses anyway if the answer is an install's or is not named as a test one.
  */
 import pg from "pg";
 import { testDatabaseUrl } from "./test-database-url.js";
 
-const { install, scratch, name, isInstall } = testDatabaseUrl();
-if (isInstall) {
-  console.error(`refusing: ${name} is the configured database, not a scratch one`);
+const { install, scratch, name, refusal } = testDatabaseUrl();
+if (refusal) {
+  console.error(`refusing to drop: ${refusal}`);
   process.exit(1);
 }
 const installName = decodeURIComponent(install.pathname.replace(/^\//, ""));

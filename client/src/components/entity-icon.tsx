@@ -23,6 +23,7 @@ import {
   BookOpenIcon,
   BotIcon,
   GlobeIcon,
+  InboxIcon,
   ListChecksIcon,
   TerminalIcon,
   UsersIcon,
@@ -138,6 +139,7 @@ const BUILTIN_MCP_MARKS = {
   agents: UsersIcon,
   harness: WrenchIcon,
   plan: ListChecksIcon,
+  inbox: InboxIcon,
   browser: AppWindowIcon,
 } as const
 
@@ -168,6 +170,7 @@ const BUILTIN_MCP_HUES: Record<McpServerBuiltin["builtin"], number> = {
   agents: 38,
   harness: 330,
   plan: 95,
+  inbox: 285,
   browser: 195,
 }
 

@@ -33,7 +33,8 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
 - Server `cd server && pnpm dev` (prints token) / `pnpm test`. Client `cd client && pnpm dev`
   / `build` / `electron:dev` / `electron:dist:win`. Agent `cd agent && pnpm test`.
 - Typecheck `pnpm exec tsc -b` (client), `pnpm exec tsc --noEmit` (server).
-- **`client-gpui/` is a second, native client on GPUI** (Rust, `gpui-kit =1.0.0`): Windows (D3D11) and web (wasm, single-threaded on stable). `cargo run` / `trunk serve` / `trunk build --release`; check both targets with `cargo check --target wasm32-unknown-unknown` and `--target x86_64-pc-windows-msvc`. It mirrors `API`/`MIN_SERVER_API` from `server/src/compat.ts` in `src/compat.rs` — **bump both together**. The React `client/` stays authoritative. → `client-gpui/README.md`.
+- **`client-rust/` is a second client on GPUI** (Rust, `gpui-kit =1.0.0`): one crate for the desktop (`cargo run`) and the web PWA (`trunk serve` / `trunk build --release`, wasm, single-threaded on stable). The Windows `.exe` is built from WSL by `scripts/windows.sh`. Check every target: `cargo test`, `cargo check --target wasm32-unknown-unknown` and `--target x86_64-pc-windows-msvc`. It mirrors `API`/`MIN_SERVER_API` from `server/src/compat.ts` in `src/compat.rs` — **bump both together**. Its fold (`src/fold.rs`) is held to snapshots of the React reducer (`node scripts/fold-snapshot.mjs --check`) and its themes come from `client/` (`node scripts/themes.mjs --check`): change either there first, then regenerate. The React `client/` stays authoritative for behaviour and copy; the look and the motion are its own, and everything that opens over a page goes through `src/float.rs`. → `client-rust/README.md`.
+- **`agent-rust/` is the same runtime in Rust**, one binary with a terminal UI: `daedalus-rs` (TUI), `daedalus-rs <prompt>`, `daedalus-rs acp`. `agent/` stays the reference and the default; a row is moved by its `command`/`args`. **A behaviour change in `agent/` is made in both, with a scenario in `agent-rust/tests/parity/`**; its prompts and tool schemas are generated from `agent/` (`node scripts/assets.mjs`, `--check`). Run cargo from inside the directory. Checks: `cargo test`, `cargo clippy --all-targets`, `node tests/parity/run.mjs`, `node tests/parity/cli.mjs`, `node tests/tui/run.mjs`. → `agent-rust/README.md`.
 - `tsconfig` uses `erasableSyntaxOnly` — no TS constructor parameter properties.
 - eslint crashes at startup (typescript-eslint vs typescript 7 — pre-existing).
 - **Schema change: edit `server/src/db/schema.ts`, run `pnpm db:push`.** No migration files
@@ -41,6 +42,9 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   **A table push does not know about is a table
   push drops** — anything the server reads must be declared there. The FTS index is maintained
   outside Drizzle.
+- **Never test on, drop or empty the install's database.** The server suites wipe whatever
+  database they are given, so `DAEDALUS_TEST_DATABASE_URL` is never set to `databaseUrl`, and
+  the guard (`server/scripts/test-database-url.ts`) is fixed when it refuses, never worked around.
 - **Agents spawn by their globally installed binary, never `npx`** (~0.4s vs ~3.2s, and a
   thread spawns on create, revive and every profile/model change). codex-acp **≥ 1.12.0**,
   claude-agent-acp **≥ 0.78.0** — the release both adapters put the tool's own name on the
@@ -107,7 +111,7 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   (`restart.kept`): the clear is what made a setting change cost every peer a rebuild, and it
   took the turn boundaries `rewindPoint`, the turn rail and every window are read from with
   it. Kept only where the log is *holding* this conversation — live process, non-empty log,
-  no respawn queued — never for a rewind (clearing IS its truncation), and taken back by a
+  no respawn queued — a rewind truncates at its cut first, then keeps — and taken back by a
   `historyLost`. Where it is not kept the old bargain stands: **while a restart runs the
   doomed socket's events are dropped** — a cleared journal being refilled is the transcript
   already on screen, said again — and **a replay that replaces a transcript commits once,
@@ -116,10 +120,14 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   the client's `@daedalus/acp`. Import `acp` from there, never from the package. The version
   is pinned exactly in all three manifests.
 - **`session_config` is absolute — never make it a delta.** Replay start is *stated* on
-  `attached`, never inferred. **A fresh attach replays the whole journal and a resume the
-  delta after the device's cursor — nothing is withheld and nothing is paged back**: the
-  windowed replay and `load_earlier` are removed. Thread-scoped callbacks go through `send`,
-  never `dispatch`.
+  `attached`, never inferred. **A resume replays the delta after the device's cursor; a fresh attach replays
+  the thread's newest part to a client that asks (`window=1`, feature `threadWindow`) and the
+  whole log to one that does not.** The part is cut where a page can be folded on its own
+  (`session-window.ts`), so an older page (`GET …/earlier?before=`) is put above what is on
+  screen and nothing is ever folded twice; a long thread lets its oldest rows go the same way
+  (`client/src/lib/store/part.ts`). **Anything that reads the whole of `thread.items` reads what
+  is loaded**: count from `thread.turns`, or say so. Thread-scoped callbacks go through `send`,
+  never `dispatch`. → `docs/protocol.md` "Part of a thread".
 - **ACP schema is the source for modes, config options and usage** — render generically,
   never hardcode per-agent knowledge in the client.
 - **The client mints session ids and threads start as drafts**: no row and no agent until the
@@ -130,7 +138,9 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   *proven* id may replace a proven one. **The journal is a cache for reading, never a source
   for resuming** — the agent restores from its own store: `session/resume` (no replay) when
   the journal is whole (`Session.journalClean`, false at boot) and the agent offers it,
-  `session/load` otherwise. A rewind always clears and loads.
+  `session/load` otherwise. A rewind truncates the journal at the cut (`truncateFrom`) and
+  keeps the rest, then loads the fork quietly — a clear-and-reload lost every row the
+  harness wrote (turn boundaries, workflow cards).
 - **A process is the pool's; a session is the thread's** (`acp-connection.ts`). One
   `AcpConnection` per process, one `initialize`, frames routed by session id, creations
   serialised. **Only a runtime that takes a thread's env per session shares**
@@ -426,6 +436,12 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   closes Claude Code's `TodoWrite` beside an allow rule for `mcp__plan`, the Daedalus agent drops
   `write_todos` and never defers the plan tools, and a runtime that declares nothing (Codex,
   OpenCode) is told in the trailer. `docs/plans/plan-mcp.md`.
+- **A thread's inbox is its own feed, and only answers and blockers leave it** (`builtin:inbox`,
+  `inbox_post({kind, text, replyTo?})`, `server/src/thread-inbox.ts`, table `thread_inbox`).
+  Those two are also raised in `notifications` as source `inbox`, unless the thread is muted. An
+  agent posts everything but a `question` and a person posts only that, told apart by the
+  loopback's actor. A question is said to the agent through `deliverToThread` (`deliver.ts`), the
+  one door the workflow notices use too. Linked by choice, required by no runtime. → `docs/mcp-and-workflows.md`.
 
 ## Client and UI → `docs/client.md`
 

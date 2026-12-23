@@ -22,7 +22,7 @@ import {
   withLive,
 } from "./thread/statuses.ts"
 import { applyServerEvent, debounced, eventsUrl } from "./server-events.ts"
-import { gitSummaryKey, pendingKey, workflowRunKey } from "./queries/keys.ts"
+import { gitSummaryKey, pendingKey, threadInboxKey, workflowRunKey } from "./queries/keys.ts"
 
 let passed = 0
 const test = async (name, fn) => {
@@ -213,6 +213,7 @@ await test("each hint invalidates its own key family; sessions asks for a refres
       { key: "pending" },
       { key: "gitSummary" },
       { key: "workflowRun", sessionId: "sess", runId: "run" },
+      { key: "threadInbox", sessionId: "sess" },
       { key: "sessions" },
     ],
   }, sinks)
@@ -220,6 +221,7 @@ await test("each hint invalidates its own key family; sessions asks for a refres
     JSON.stringify(pendingKey(server)),
     JSON.stringify(gitSummaryKey(server)),
     JSON.stringify(workflowRunKey(server, "sess", "run")),
+    JSON.stringify(threadInboxKey(server, "sess")),
   ])
   assert.strictEqual(refreshes, 1)
   applyServerEvent(server, { ev: "hello", statuses: { a: status() } }, sinks)

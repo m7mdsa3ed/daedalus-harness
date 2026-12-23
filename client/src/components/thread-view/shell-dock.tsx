@@ -1,11 +1,12 @@
 import * as React from "react"
-import { AnimatePresence, m, useReducedMotion } from "motion/react"
+import { useReducedMotion } from "motion/react"
 import { ChevronRightIcon, TerminalIcon } from "lucide-react"
 import type { BackgroundShell } from "@daedalus/protocol"
 import { useNow } from "@/components/composer/agents-indicator"
-import { DISCLOSE_EXIT, StepMeta } from "@/components/step-row"
+import { StepMeta } from "@/components/step-row"
 import { BackgroundJobs, JumpableJobs } from "@/components/thread-view/thread-status"
-import { BADGE, RUN_OPEN, RunHead } from "@/components/workflow-run"
+import { Fold } from "@/components/ui/fold"
+import { BADGE, RunHead } from "@/components/workflow-run"
 import { useLayoutOptionsContext } from "@/lib/layout-options"
 import { formatDuration } from "@/lib/tokens"
 import { cn } from "@/lib/utils"
@@ -37,7 +38,6 @@ export function ShellDock({
   const systemReducedMotion = useReducedMotion()
   const reduceMotion = view.calmMotion || !!systemReducedMotion
   const [open, setOpen] = React.useState(false)
-  const bodyRef = React.useRef<HTMLDivElement>(null)
   const now = useNow(true)
   const toggle = () => setOpen((v) => !v)
 
@@ -86,32 +86,19 @@ export function ShellDock({
           </div>
         </div>
         <div data-cap-body="">
-          <AnimatePresence initial={false}>
-            {open && (
-              <m.div
-                key="shell-body"
-                ref={bodyRef}
-                initial={reduceMotion ? false : { height: 0 }}
-                animate={{ height: "auto" }}
-                exit={{ height: 0, transition: reduceMotion ? { duration: 0 } : DISCLOSE_EXIT }}
-                transition={reduceMotion ? { duration: 0 } : RUN_OPEN}
-                /* Capped to the room over the composer and scrolled inside it,
-                   once it has opened, as a docked run's board is. */
-                onAnimationComplete={() => {
-                  if (open && bodyRef.current) bodyRef.current.style.overflow = "hidden auto"
-                }}
-                className="max-h-[min(60dvh,30rem)] overflow-hidden overscroll-contain"
-              >
-                <div className="flex min-w-0 flex-col gap-3 border-t pt-3 pb-1.5">
-                  {locate ? (
-                    <JumpableJobs jobs={list} locate={locate} onCancel={onCancel} />
-                  ) : (
-                    <BackgroundJobs jobs={list} onCancel={onCancel} />
-                  )}
-                </div>
-              </m.div>
-            )}
-          </AnimatePresence>
+          {/* Capped to the room over the composer and scrolled inside it, as a
+              docked run's board is. */}
+          <Fold open={open}>
+            <div className="max-h-[min(60dvh,30rem)] overflow-y-auto overscroll-contain">
+              <div className="flex min-w-0 flex-col gap-3 border-t pt-3 pb-1.5">
+                {locate ? (
+                  <JumpableJobs jobs={list} locate={locate} onCancel={onCancel} />
+                ) : (
+                  <BackgroundJobs jobs={list} onCancel={onCancel} />
+                )}
+              </div>
+            </div>
+          </Fold>
         </div>
       </div>
     </div>

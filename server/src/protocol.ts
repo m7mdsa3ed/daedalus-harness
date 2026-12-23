@@ -302,7 +302,7 @@ export interface ThreadGoal {
 }
 
 /**
- * A shell command the agent moved to the background, while it runs — one row of
+ * A shell command a person moved to the background, while it runs — one row of
  * the `shells` event and of `caught_up.shells`. The Daedalus agent's own
  * (`_daedalus/session/background_shell`, agent/src/background.ts), which
  * re-says the list as a job prints, so `tail` is the job's progress: its newest
@@ -1051,6 +1051,12 @@ export type ThreadCommand =
       that already ended, never an error. The agent's own `shells` event is
       what redraws the list. */
   | { id: number; cmd: "kill_shell"; jobId: string }
+  /** Move the command of a running tool call to the background: a person's act,
+      and the only way one gets there. Only a call the agent marked
+      `_meta.daedalus.canBackground` (`_daedalus/session/background_command`);
+      answers `{moved}` — false for a command that ended first, never an error.
+      The call's own result and the `shells` event redraw it. */
+  | { id: number; cmd: "background_command"; toolCallId: string }
   /** Drive the session's goal. Only an action the runtime listed in
       `session_config.goalActions`. `set` and `resume` start work, so they
       go through the harness's own prompt door (a `/goal …` message — queued
@@ -1148,6 +1154,29 @@ export interface TurnTick {
   reply: string
 }
 
+/** What a windowed replay has to say about the part it leaves out. */
+export interface ThreadWindow {
+  /** Said before the window began and still true in it, oldest first: the
+      settings, the commands on offer, the message of a turn the window starts
+      inside of, and how each call or child it reports on began. Folded before
+      the first frame. */
+  head: JournaledEvent[]
+  /** What the turns that ended before it spent, and how long they took. */
+  usage: acp.Usage | null
+  durationMs: number
+  toolDurationMs: number
+}
+
+/** `GET /api/sessions/:id/earlier`: the page that ends where the client's part begins. */
+export interface EarlierPage {
+  /** Where this page begins; 0 is the start of the thread. */
+  from: number
+  /** Said before it and needed in it: the message of the turn it starts inside of,
+      and how each call or child it reports on began. Oldest first. */
+  head: JournaledEvent[]
+  frames: { ev: "replay"; events: JournaledEvent[] }[]
+}
+
 export const JOURNALED_EVENTS: readonly ThreadEventKind[] = [
   "update",
   "session_config",
@@ -1194,6 +1223,11 @@ export type ThreadEvent =
           it (absent, not empty — the client already holds the thread and an
           absent list must not clear that). */
       turns?: TurnTick[];
+      /** Set on a fresh attach that asked for it (`?window=1`, feature
+          `threadWindow`): the replay starts at `from` and what is before that was
+          left out. The client asks for it with
+          `GET /api/sessions/:id/earlier?before=<from>` as the reader gets there. */
+      window?: ThreadWindow;
     }
   /** `queue` rides here because the queue is not journaled (see the `queue`
       event): a peer attaching has to be handed it the way it is handed an
@@ -1652,7 +1686,10 @@ export type SignalNotificationRef = {
 export type NotificationRef =
   | ({ source: "signal" } & SignalNotificationRef)
   /** A report is one durable row per key, rewritten in place (addOrUpdateReport). */
-  | { source: "report"; reportKey: string; projectId: string | null };
+  | { source: "report"; reportKey: string; projectId: string | null }
+  /** An answer or a blocker from a thread's own inbox (`thread_inbox`); the
+      notice's `sessionId` is the link, this names the entry. */
+  | { source: "inbox"; entryId: string; replyTo: string | null };
 
 export type InvalidateHint =
   /** The thread list: a create, delete, restore, rename or title, pin, hide,
@@ -1664,6 +1701,8 @@ export type InvalidateHint =
   | { key: "gitSummary" }
   /** One workflow run's journal moved. */
   | { key: "workflowRun"; sessionId: string; runId: string }
+  /** One thread's inbox feed (`GET /api/sessions/:id/inbox`) gained or lost an entry. */
+  | { key: "threadInbox"; sessionId: string }
   /** The signal engine moved: a run, a job, an ask, a notification or a
       definition. One hint for the whole surface; the page refetches what it
       shows. */

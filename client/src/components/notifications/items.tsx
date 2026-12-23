@@ -22,6 +22,8 @@ import {
   CircleCheckIcon,
   CircleXIcon,
   MessageCircleQuestionIcon,
+  MessageSquareReplyIcon,
+  OctagonAlertIcon,
   RadioTowerIcon,
   ShieldAlertIcon,
   type LucideIcon,
@@ -51,6 +53,8 @@ export const KIND_META: Record<
   turn_failed: { label: "Turn failed", needsYou: false, icon: CircleXIcon, tone: "bad" },
   signal: { label: "Signal", needsYou: false, icon: RadioTowerIcon, tone: "neutral" },
   report: { label: "Report", needsYou: false, icon: ChartColumnIcon, tone: "neutral" },
+  inbox_answer: { label: "Answer", needsYou: false, icon: MessageSquareReplyIcon, tone: "info" },
+  inbox_blocker: { label: "Blocked", needsYou: true, icon: OctagonAlertIcon, tone: "warn" },
 }
 
 /** A signal notice is as loud as its level; a thread notice as its kind. */

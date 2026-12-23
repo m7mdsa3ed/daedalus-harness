@@ -1248,7 +1248,7 @@ function groupCodexLifecycle(
     a `notice` row flagged `config` (store/items.ts) so a view option can hide
     it. Not a break in the conversation — a line about the run it landed in. */
 /* ── A background job's report, joined to the call that started it ──
-   A command that outlives its call (`bash` past its wait, `run_in_background`)
+   A command that outlives its call (one the reader moved, a runtime's own)
    answers with the job's id, and its end arrives later as a
    `<task-notification>` carrying that same id. The id is the only thing the
    two share, and it is the runtime's own (`shell-2`, a Claude Code shell id),

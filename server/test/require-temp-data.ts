@@ -42,11 +42,11 @@ if (!process.env.DAEDALUS_DATA_DIR) {
   process.exit(1);
 }
 
-const { scratch, name, isInstall } = testDatabaseUrl();
-if (isInstall) {
+const { scratch, refusal } = testDatabaseUrl();
+if (refusal) {
   console.error(
-    `refusing to run: the test database (${name}) is the configured one.\n` +
-      "These tests empty tables. Set DAEDALUS_TEST_DATABASE_URL to a database you are willing to lose.",
+    `refusing to run: ${refusal}.\n` +
+      "These tests empty every table. Unset DAEDALUS_TEST_DATABASE_URL, or point it at a database made for tests.",
   );
   process.exit(1);
 }

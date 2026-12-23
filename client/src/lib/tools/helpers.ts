@@ -46,6 +46,11 @@ export const vendorMeta = (
 export const stepIdOf = (meta: unknown): string | undefined =>
   str(vendorMeta(meta, "daedalus")?.stepId) ?? undefined
 
+/** Whether a person may move this call's command to the background
+    (`_meta.daedalus.canBackground`, ours), said once the command is running. */
+export const canBackgroundCall = (meta: unknown): boolean =>
+  vendorMeta(meta, "daedalus")?.canBackground === true
+
 /** Where the wait before a model request went, said on its first call
     (`_meta.daedalus.lead`, ours): the agent's own clock for the causes it
     booked, the time to the model's first output and how long it wrote before

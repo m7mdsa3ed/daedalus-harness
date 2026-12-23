@@ -450,7 +450,7 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   splitDiffs: false,
   stepDividers: false,
   hideWorkspaceTabs: false,
-  showTabDetails: true,
+  showTabDetails: false,
   tabNavigation: "ask",
   tabSwitchHint: true,
   tabAgentIcon: true,

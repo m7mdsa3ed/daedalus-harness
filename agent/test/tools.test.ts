@@ -284,7 +284,7 @@ function freshCwd(): string {
   console.log("tools: plan mode ok");
 }
 
-// --- background shell: a command that outlives its wait moves to the background ---
+// --- background shell: only a person moves a running command to the background ---
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const completedText = (harness: ReturnType<typeof makeClient>["harness"], id: string) =>
   JSON.stringify(
@@ -300,8 +300,27 @@ const waitFor = async (check: () => boolean, ms = 5_000) => {
     await sleep(25);
   }
 };
-const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
-  testEnv({ backgroundAfterMs: 200, backgroundMinMs: 100, ...overrides });
+type Harness = ReturnType<typeof makeClient>["harness"];
+type Ask = { request<T>(method: string, params: unknown): Promise<T> };
+const offered = (harness: Harness, id: string) =>
+  harness.updatesOf("tool_call_update").some((u) => {
+    const update = u.update as { toolCallId?: string; _meta?: { daedalus?: { canBackground?: boolean } } };
+    return update.toolCallId === id && update._meta?.daedalus?.canBackground === true;
+  });
+const printed = (harness: Harness, id: string) =>
+  harness
+    .updatesOf("tool_call_update")
+    .map((u) => u.update as { toolCallId?: string; _meta?: { terminal_output_delta?: { data?: string } } })
+    .filter((u) => u.toolCallId === id)
+    .map((u) => u._meta?.terminal_output_delta?.data ?? "")
+    .join("");
+/** The person's button: pressed once the call says it can be moved and, given a
+    marker, has printed it. */
+const moveCommand = async (ctx: Ask, harness: Harness, sessionId: string, id: string, marker?: string) => {
+  await waitFor(() => offered(harness, id));
+  if (marker) await waitFor(() => printed(harness, id).includes(marker));
+  return ctx.request<{ moved: boolean }>("_daedalus/session/background_command", { sessionId, toolCallId: id });
+};
 
 // Between turns, under the harness (the default): the job's end is handed to
 // the harness as `notice` to prompt the thread with — the model was told to
@@ -311,7 +330,7 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
   const cwd = freshCwd();
   const seen: string[] = [];
   const agent = buildAgentApp({
-    env: bgEnv({ subagents: "harness" }),
+    env: testEnv({ subagents: "harness" }),
     makeModel: recordingModel(
       [toolCallScript("bash", { command: "echo early-marker; sleep 0.6; echo late-marker" }), textScript("Started. ")],
       seen,
@@ -322,7 +341,9 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
     await initialize(ctx);
     const { sessionId } = await ctx.request("session/new", { cwd, mcpServers: [] });
     harness.answerPermission("allow");
-    await ctx.request("session/prompt", { sessionId, prompt: promptOf("build") });
+    const turn = ctx.request("session/prompt", { sessionId, prompt: promptOf("build") });
+    assert.equal((await moveCommand(ctx, harness, sessionId, "call-1", "early-marker")).moved, true);
+    await turn;
     const result = completedText(harness, "call-1");
     assert.ok(result.includes("you continue from there"), result);
     await waitFor(() => harness.background.some((b) => typeof b.notice === "string"));
@@ -340,13 +361,13 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
   console.log("tools: background shell idle notice wakes the harness ok");
 }
 
-// Between turns with the wake switch off: the call answers at the wait, the
+// Between turns with the wake switch off: the call answers when it is moved, the
 // job ends later, and its end is *said* — journaled and live — never a turn.
 {
   const cwd = freshCwd();
   const seen: string[] = [];
   const agent = buildAgentApp({
-    env: bgEnv({ subagents: "harness", backgroundWake: false }),
+    env: testEnv({ subagents: "harness", backgroundWake: false }),
     makeModel: recordingModel(
       [
         toolCallScript("bash", { command: "echo early-marker; sleep 0.6; echo late-marker" }),
@@ -362,17 +383,18 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
     await initialize(ctx);
     const { sessionId } = await ctx.request("session/new", { cwd, mcpServers: [] });
     harness.answerPermission("allow");
-    const started = Date.now();
-    await ctx.request("session/prompt", { sessionId, prompt: promptOf("build") });
-    assert.ok(Date.now() - started < 600, "the turn did not wait for the command");
+    const turn = ctx.request("session/prompt", { sessionId, prompt: promptOf("build") });
+    await moveCommand(ctx, harness, sessionId, "call-1", "early-marker");
+    await turn;
+    assert.equal(harness.permissionRequests.length, 1, "the person's own act asks them nothing more");
     assert.equal(
       (harness.permissionRequests[0]?.toolCall.rawInput as { timeout_ms?: number }).timeout_ms,
-      200,
-      "the wait is in what the person approves",
+      120_000,
+      "the timeout is in what the person approves",
     );
     const result = completedText(harness, "call-1");
     assert.ok(result.includes("early-marker"), "what it printed so far is returned");
-    assert.ok(result.includes("moved to the background as job shell-1"), result);
+    assert.ok(result.includes("the user moved this command to the background as job shell-1"), result);
     assert.equal(harness.background[0]?.running, 1, "the job counts as background work");
     const listed = harness.background[0]?.jobs ?? [];
     assert.equal(listed.length, 1, "and is listed, so a reader can see what runs");
@@ -410,43 +432,44 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
   console.log("tools: background shell idle notice ok");
 }
 
-// The wait running out is its own question: the person is asked whether THIS
-// command keeps running, and a no stops it — a one-time answer, so it neither
-// inherits nor writes a standing `bash` rule.
+// The model has no way to background a command: the argument is not in the
+// schema, a long command is waited for, and what one leaves behind with `&`
+// goes when it ends. A command nobody can move is not there to be moved.
 {
   const cwd = freshCwd();
   const agent = buildAgentApp({
-    env: bgEnv({ subagents: "harness" }),
+    env: testEnv({ subagents: "harness" }),
     makeModel: scriptedModel([
-      toolCallScript("bash", { command: "echo half-done-marker; sleep 30" }),
-      textScript("Stopped it. "),
+      toolCallScript("bash", { command: "sleep 0.5; echo waited-marker", run_in_background: true }),
+      toolCallScript("bash", { command: "sleep 30 >/dev/null 2>&1 & echo LEFT:$!" }, { id: "call-2" }),
+      textScript("Done. "),
     ]),
   });
   const { app: client, harness } = makeClient();
   await connectPair(agent, client, async (ctx) => {
     await initialize(ctx);
     const { sessionId } = await ctx.request("session/new", { cwd, mcpServers: [] });
-    /* The command may run; keeping it past its wait is answered no. */
-    harness.queuePermission("allow", "reject");
+    await ctx.request("session/set_mode", { sessionId, modeId: "bypassPermissions" });
     await ctx.request("session/prompt", { sessionId, prompt: promptOf("run it") });
-
-    assert.equal(harness.permissionRequests.length, 2, "a command that outlives its wait asks twice");
-    const keep = harness.permissionRequests[1]!;
-    assert.match(String(keep.toolCall.title), /^Keep running\? /, String(keep.toolCall.title));
-    assert.deepEqual(
-      keep.options.map((o) => o.kind),
-      ["allow_once", "reject_once"],
-      "no standing answer is offered about one command",
-    );
-    assert.equal((keep.toolCall.rawInput as { background?: boolean }).background, true);
     const result = completedText(harness, "call-1");
-    assert.ok(result.includes("half-done-marker"), result);
-    assert.ok(result.includes("stopped: not kept running."), result);
-    assert.ok(!result.includes("task-notification"), "a stopped command is not a job");
-    assert.ok(!harness.background.some((b) => b.running > 0), "nothing was left running");
-    assert.ok(!harness.updatesOf("user_message_chunk").length, "and no notice was written for it");
+    assert.ok(result.includes("waited-marker"), result);
+    assert.ok(!result.includes("background"), result);
+    const pid = Number(/LEFT:(\d+)/.exec(completedText(harness, "call-2"))?.[1]);
+    assert.ok(pid > 0, "the second command answered");
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    await waitFor(() => !alive());
+    assert.equal(harness.background.length, 0, "no job was ever started");
+    const late = await ctx.request<{ moved: boolean }>("_daedalus/session/background_command", { sessionId, toolCallId: "call-1" });
+    assert.equal(late.moved, false, "a command that already ended is a no-op, not an error");
   });
-  console.log("tools: background shell asks before keeping a command alive ok");
+  console.log("tools: the model cannot background a command ok");
 }
 
 // Mid-turn: a job that ends while the turn still runs joins it at the next
@@ -454,7 +477,7 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
 {
   const cwd = freshCwd();
   const agent = buildAgentApp({
-    env: bgEnv(),
+    env: testEnv(),
     makeModel: scriptedModel([
       toolCallScript("bash", { command: "sleep 0.3; echo job-done-marker" }),
       toolCallScript("bash", { command: "sleep 0.8", timeout_ms: 5_000 }, { id: "call-2" }),
@@ -466,7 +489,9 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
     await initialize(ctx);
     const { sessionId } = await ctx.request("session/new", { cwd, mcpServers: [] });
     await ctx.request("session/set_mode", { sessionId, modeId: "bypassPermissions" });
-    await ctx.request("session/prompt", { sessionId, prompt: promptOf("run both") });
+    const turn = ctx.request("session/prompt", { sessionId, prompt: promptOf("run both") });
+    await moveCommand(ctx, harness, sessionId, "call-1");
+    await turn;
     const notices = harness
       .updatesOf("user_message_chunk")
       .filter((u) => JSON.stringify(u.update).includes("<task-notification>"));
@@ -478,13 +503,13 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
 }
 
 // bash_kill: the model stops its own job, gets the output back, and is told
-// nothing more about it. run_in_background answers at once.
+// nothing more about it. No call named, everything running is moved.
 {
   const cwd = freshCwd();
   const agent = buildAgentApp({
-    env: bgEnv({ subagents: "harness" }),
+    env: testEnv({ subagents: "harness" }),
     makeModel: scriptedModel([
-      toolCallScript("bash", { command: "echo server-up; sleep 30", run_in_background: true }),
+      toolCallScript("bash", { command: "echo server-up; sleep 30" }),
       toolCallScript("bash_kill", { job_id: "shell-1" }, { id: "call-2" }),
       textScript("Stopped. "),
     ]),
@@ -494,8 +519,12 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
     await initialize(ctx);
     const { sessionId } = await ctx.request("session/new", { cwd, mcpServers: [] });
     await ctx.request("session/set_mode", { sessionId, modeId: "bypassPermissions" });
-    await ctx.request("session/prompt", { sessionId, prompt: promptOf("start then stop") });
-    assert.ok(completedText(harness, "call-1").includes("started in the background as job shell-1"));
+    const turn = ctx.request("session/prompt", { sessionId, prompt: promptOf("start then stop") });
+    await waitFor(() => offered(harness, "call-1"));
+    const moved = await ctx.request<{ moved: boolean }>("_daedalus/session/background_command", { sessionId });
+    assert.equal(moved.moved, true);
+    await turn;
+    assert.ok(completedText(harness, "call-1").includes("to the background as job shell-1"));
     assert.ok(completedText(harness, "call-2").includes("[shell-1 stopped]"), completedText(harness, "call-2"));
     await sleep(100);
     assert.equal(harness.updatesOf("user_message_chunk").length, 0, "a kill the model asked for says nothing");
@@ -510,12 +539,11 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
 {
   const cwd = freshCwd();
   const agent = buildAgentApp({
-    env: bgEnv({ subagents: "harness" }),
+    env: testEnv({ subagents: "harness" }),
     makeModel: scriptedModel([
       toolCallScript("bash", {
         command: "printf 'step 1\\rstep 2\\n\\033[32mok\\033[0m\\n'; sleep 0.3; echo tick; sleep 30",
         description: "Run the suite",
-        run_in_background: true,
       }),
       textScript("Started. "),
       toolCallScript("bash_kill", { job_id: "shell-1" }, { id: "call-2" }),
@@ -527,7 +555,9 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
     await initialize(ctx);
     const { sessionId } = await ctx.request("session/new", { cwd, mcpServers: [] });
     await ctx.request("session/set_mode", { sessionId, modeId: "bypassPermissions" });
-    await ctx.request("session/prompt", { sessionId, prompt: promptOf("start the suite") });
+    const turn = ctx.request("session/prompt", { sessionId, prompt: promptOf("start the suite") });
+    await moveCommand(ctx, harness, sessionId, "call-1");
+    await turn;
     const started = harness.background[0]?.jobs[0];
     assert.equal(started?.id, "shell-1");
     assert.equal(started?.description, "Run the suite");
@@ -543,12 +573,12 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
   console.log("tools: background shell progress ok");
 }
 
-// A workflow step or an ask's child never backgrounds: its turn ending is the
-// answer, so the old contract — killed at the timeout — stands.
+// A workflow step or an ask's child offers no move: its turn ending is the
+// answer, so nobody would hear how the command ended.
 {
   const cwd = freshCwd();
   const agent = buildAgentApp({
-    env: bgEnv({ subagents: "off" }),
+    env: testEnv({ subagents: "off" }),
     makeModel: scriptedModel([
       toolCallScript("bash", { command: "sleep 5", timeout_ms: 1_000 }),
       textScript("Too slow. "),
@@ -561,6 +591,7 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
     await ctx.request("session/set_mode", { sessionId, modeId: "bypassPermissions" });
     await ctx.request("session/prompt", { sessionId, prompt: promptOf("wait") });
     assert.ok(completedText(harness, "call-1").includes("timed out after 1000ms and was killed"));
+    assert.ok(!offered(harness, "call-1"));
   });
   console.log("tools: no background for a step ok");
 }
@@ -571,9 +602,9 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
 {
   const cwd = freshCwd();
   const agent = buildAgentApp({
-    env: bgEnv({ subagents: "harness" }),
+    env: testEnv({ subagents: "harness" }),
     makeModel: scriptedModel([
-      toolCallScript("bash", { command: "echo kept-alive-marker; sleep 30", run_in_background: true }),
+      toolCallScript("bash", { command: "echo kept-alive-marker; sleep 30" }),
       textScript("Started. "),
     ]),
   });
@@ -582,7 +613,9 @@ const bgEnv = (overrides: Parameters<typeof testEnv>[0] = {}) =>
     await initialize(ctx);
     const { sessionId } = await ctx.request("session/new", { cwd, mcpServers: [] });
     await ctx.request("session/set_mode", { sessionId, modeId: "bypassPermissions" });
-    await ctx.request("session/prompt", { sessionId, prompt: promptOf("start it") });
+    const turn = ctx.request("session/prompt", { sessionId, prompt: promptOf("start it") });
+    await moveCommand(ctx, harness, sessionId, "call-1");
+    await turn;
     assert.equal(harness.background[0]?.running, 1, "the job counts as background work");
     await waitFor(() => harness.background.some((b) => b.jobs[0]?.id === "shell-1"));
 

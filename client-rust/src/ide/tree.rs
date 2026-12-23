@@ -1,0 +1,601 @@
+//! What a project's folder holds. A folder is read when it is opened and again when the server says
+//! something in it moved. It writes too, and says what it did to a path; what that means for the
+//! files that are open is the panel's to decide.
+
+use super::{
+    nav::{above, bad_name, folder, join, name, within},
+    parts::{self, confirm, note, nothing, toolbar},
+    state::{Drafts, Watch, drafts, look, set_look, watch},
+};
+use crate::{
+    float::{Contextual as _, Item},
+    i,
+    motion::{Glider, Ground},
+    net::encode,
+    pages::{failed, fetch},
+    store::store,
+    theme::{Colors, MONO, colors, px},
+    ui::{Dim, Input, Look, col, icon, key, row, skeleton},
+};
+use gpui_kit::{
+    component::input::{InputEvent, InputState},
+    prelude::FluentBuilder as _,
+    *,
+};
+use serde_json::json;
+use std::{collections::BTreeSet, time::Duration};
+
+pub enum TreeEvent {
+    /// A file, and the line to land on when a search found one.
+    Open(String, Option<usize>),
+    /// A file or a folder.
+    Renamed(String, String),
+    Gone(String),
+}
+impl EventEmitter<TreeEvent> for Tree {}
+
+/// A name being typed.
+struct Naming {
+    input: Entity<InputState>,
+    /// The folder it goes in, or the path that is being renamed.
+    at: String,
+    folder: bool,
+    rename: bool,
+    _heard: Subscription,
+}
+
+/// One line of the tree. All of them are the same height.
+#[derive(Clone, Debug, PartialEq)]
+enum Line {
+    Entry { path: String, name: String, folder: bool, depth: usize },
+    Naming { depth: usize },
+    Coming { depth: usize, nth: usize },
+    Note { depth: usize, words: &'static str },
+}
+
+pub struct Tree {
+    project: String,
+    pub selected: Option<String>,
+    open: BTreeSet<String>,
+    query: Entity<InputState>,
+    /// What is looked for, once the typing has paused.
+    needle: String,
+    pausing: Option<Task<()>>,
+    in_files: bool,
+    naming: Option<Naming>,
+    /// The line the arrows are on.
+    cursor: Option<String>,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    /// A path to bring into sight once its row is there.
+    reveal: Option<String>,
+    glider: Glider,
+    drafts: Entity<Drafts>,
+    _watch: Entity<Watch>,
+}
+
+/// Where a level starts: the chevron's place and a gap, from the edge.
+fn indent(depth: usize) -> f32 {
+    depth as f32 * 24. + 4.
+}
+
+impl Tree {
+    pub fn new(project: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&store(cx), |_, _, cx| cx.notify()).detach();
+        let drafts = drafts(cx);
+        cx.observe(&drafts, |_, _, cx| cx.notify()).detach();
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Find a file"));
+        cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.pausing = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(200)).await;
+                    let _ = this.update(cx, |this, cx| this.settle(cx));
+                }));
+                cx.notify();
+            }
+        })
+        .detach();
+        let watch = watch(&project, cx);
+        Self {
+            project,
+            selected: None,
+            open: BTreeSet::new(),
+            query,
+            needle: String::new(),
+            pausing: None,
+            in_files: false,
+            naming: None,
+            cursor: None,
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            reveal: None,
+            glider: Glider::default(),
+            drafts,
+            _watch: watch,
+        }
+    }
+
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        self.needle = self.query.read(cx).value().trim().to_string();
+        cx.notify();
+    }
+
+    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.query.update(cx, |q, cx| q.set_value("", window, cx));
+        self.pausing = None;
+        self.settle(cx);
+    }
+
+    /// The file on show. Its folders open with it, once: one shut by hand stays shut.
+    pub fn select(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        if self.selected == path {
+            return;
+        }
+        if let Some(path) = &path {
+            self.open.extend(above(path));
+            self.reveal = Some(path.clone());
+        }
+        self.selected = path;
+        cx.notify();
+    }
+
+    fn route(&self, what: &str) -> String {
+        format!("/api/projects/{}/{what}", self.project)
+    }
+
+    fn listing(&self, dir: &str, cx: &mut App) -> String {
+        let look = look(cx);
+        self.route(&format!("tree?path={}{}{}", encode(dir), if look.hidden { "&hidden=1" } else { "" }, if look.ignored { "&ignored=1" } else { "" }))
+    }
+
+    /// The open folders laid out as one run of lines.
+    fn lines(&self, dir: &str, depth: usize, out: &mut Vec<Line>, cx: &mut App) {
+        let naming = self.naming.as_ref().filter(|n| !n.rename && n.at == dir);
+        if naming.is_some() {
+            out.push(Line::Naming { depth });
+        }
+        let route = self.listing(dir, cx);
+        let Some(found) = fetch(&route, cx) else {
+            match failed(&route, cx) {
+                Some(_) => out.push(Line::Note { depth, words: "This folder could not be read." }),
+                None => out.extend((0..3).map(|nth| Line::Coming { depth, nth })),
+            }
+            return;
+        };
+        let entries = found["entries"].as_array().map_or(&[][..], Vec::as_slice);
+        if entries.is_empty() && naming.is_none() {
+            out.push(Line::Note { depth, words: "This folder is empty." });
+        }
+        for entry in entries {
+            let path = entry["path"].as_str().unwrap_or_default().to_string();
+            let folder = entry["type"] == "dir";
+            if self.naming.as_ref().is_some_and(|n| n.rename && n.at == path) {
+                out.push(Line::Naming { depth });
+            } else {
+                out.push(Line::Entry { name: entry["name"].as_str().unwrap_or(&path).into(), path: path.clone(), folder, depth });
+            }
+            if folder && self.open.contains(&path) {
+                self.lines(&path, depth + 1, out, cx);
+            }
+        }
+        if found["truncated"] == true {
+            out.push(Line::Note { depth, words: "This folder holds more than is listed." });
+        }
+    }
+
+    fn turn(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.open.remove(path) {
+            self.open.insert(path.into());
+        }
+        cx.notify();
+    }
+
+    /// The tree reads itself again and so does whatever else looks at the project's files.
+    fn refresh(&self, cx: &mut App) {
+        let stale = [self.route("tree"), self.route("files/"), self.route("git/status")];
+        store(cx).update(cx, |s, cx| s.invalidate(&stale.each_ref().map(String::as_str), cx));
+    }
+
+    fn name_it(&mut self, at: String, folder: bool, rename: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !rename && !at.is_empty() {
+            self.open.extend(above(&at));
+            self.open.insert(at.clone());
+        }
+        let old = if rename { name(&at).to_string() } else { String::new() };
+        // The name without its ending, which is the part that changes.
+        let stem = old.rfind('.').filter(|n| *n > 0).unwrap_or(old.len());
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(old));
+        input.update(cx, |i, cx| {
+            i.focus(window, cx);
+            i.set_selections(vec![(0..stem, false)], cx);
+        });
+        let heard = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.named(window, cx),
+            // A half-typed name is not a thing to keep.
+            InputEvent::Blur => {
+                this.naming = None;
+                cx.notify();
+            }
+            _ => {}
+        });
+        self.naming = Some(Naming { input, at, folder, rename, _heard: heard });
+        cx.notify();
+    }
+
+    fn named(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(naming) = self.naming.take() else { return };
+        window.focus(&self.focus, cx);
+        cx.notify();
+        let typed = naming.input.read(cx).value().trim().to_string();
+        if typed.is_empty() {
+            return;
+        }
+        if bad_name(&typed) {
+            return store(cx).update(cx, |s, cx| s.toast(crate::store::Tone::Error, "That name is not allowed", "A name cannot contain a backslash, start with /, or contain . or .. segments.", cx));
+        }
+        let (method, body, to) = if naming.rename {
+            let to = join(folder(&naming.at), &typed);
+            if to == naming.at {
+                return;
+            }
+            ("PATCH", json!({"from": naming.at, "to": to}), to)
+        } else {
+            let to = join(&naming.at, &typed);
+            ("POST", json!({"path": to, "type": if naming.folder { "dir" } else { "file" }}), to)
+        };
+        let route = self.route("files");
+        let call = store(cx).update(cx, |s, cx| s.call(method, &route, Some(body), cx));
+        cx.spawn(async move |this, cx| {
+            let result = call.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Err(error) => store(cx).update(cx, |s, cx| s.failed(if naming.rename { "Couldn't rename it" } else { "Couldn't create it" }, &error, cx)),
+                    Ok(_) if naming.rename => {
+                        this.open = std::mem::take(&mut this.open).into_iter().map(|dir| super::nav::remap(&dir, &naming.at, &to)).collect();
+                        cx.emit(TreeEvent::Renamed(naming.at.clone(), to));
+                    }
+                    Ok(_) if naming.folder => {}
+                    Ok(_) => cx.emit(TreeEvent::Open(to, None)),
+                }
+                this.refresh(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn remove(&mut self, path: String, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let unsaved = self.drafts.read(cx).unsaved(&self.project).iter().filter(|p| within(p, &path)).count();
+        let detail = format!(
+            "{}{}This cannot be undone.",
+            if folder { "The folder and everything in it are deleted from disk. " } else { "The file is deleted from disk. " },
+            match unsaved {
+                0 => String::new(),
+                1 => "Its unsaved edit will be lost. ".into(),
+                n => format!("{n} unsaved edits will be lost. "),
+            }
+        );
+        let this = cx.entity().downgrade();
+        let title = format!("Delete {}?", name(&path));
+        confirm(title, detail, "Delete", true, window, cx, move |_, cx| {
+            let path = path.clone();
+            let _ = this.update(cx, |this, cx| {
+                let route = this.route("files");
+                let call = store(cx).update(cx, |s, cx| s.call("DELETE", &route, Some(json!({"path": path})), cx));
+                cx.spawn(async move |this, cx| {
+                    let result = call.await;
+                    let _ = this.update(cx, |this, cx| {
+                        match result {
+                            Ok(_) => cx.emit(TreeEvent::Gone(path)),
+                            Err(error) => store(cx).update(cx, |s, cx| s.failed("Couldn't delete it", &error, cx)),
+                        }
+                        this.refresh(cx);
+                    });
+                })
+                .detach();
+            });
+        });
+    }
+
+    /// The arrows walk the lines as they walk a tree: right and left fold out and in.
+    fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = event.keystroke.modifiers;
+        if self.naming.is_some() || m.control || m.alt || m.platform || !self.needle.is_empty() {
+            return;
+        }
+        let mut lines = Vec::new();
+        self.lines("", 0, &mut lines, cx);
+        let rows: Vec<(usize, &str, bool, usize)> = lines.iter().enumerate().filter_map(|(n, l)| if let Line::Entry { path, folder, depth, .. } = l { Some((n, path.as_str(), *folder, *depth)) } else { None }).collect();
+        let at = self.cursor.as_ref().and_then(|c| rows.iter().position(|r| r.1 == c));
+        let here = at.map(|n| rows[n]);
+        let to = match event.keystroke.key.as_str() {
+            "down" => Some(at.map_or(0, |n| n + 1)),
+            "up" => Some(at.map_or(0, |n| n.saturating_sub(1))),
+            "home" => Some(0),
+            "end" => rows.len().checked_sub(1),
+            "right" => match here {
+                Some((_, path, true, _)) if !self.open.contains(path) => {
+                    let path = path.to_string();
+                    self.turn(&path, cx);
+                    None
+                }
+                Some((_, _, true, _)) => at.map(|n| n + 1),
+                _ => None,
+            },
+            "left" => match here {
+                Some((_, path, true, _)) if self.open.contains(path) => {
+                    let path = path.to_string();
+                    self.turn(&path, cx);
+                    None
+                }
+                Some((_, _, _, depth)) => rows[..at.unwrap_or(0)].iter().rposition(|r| r.3 < depth),
+                None => None,
+            },
+            "enter" | "space" => {
+                if let Some((_, path, folder, _)) = here {
+                    let path = path.to_string();
+                    if folder { self.turn(&path, cx) } else { cx.emit(TreeEvent::Open(path, None)) }
+                }
+                None
+            }
+            "f2" => {
+                if let Some((_, path, folder, _)) = here {
+                    let path = path.to_string();
+                    self.name_it(path, folder, true, window, cx);
+                }
+                None
+            }
+            "delete" => {
+                if let Some((_, path, folder, _)) = here {
+                    let path = path.to_string();
+                    self.remove(path, folder, window, cx);
+                }
+                None
+            }
+            _ => return,
+        };
+        cx.stop_propagation();
+        if let Some((n, path, ..)) = to.and_then(|n| rows.get(n.min(rows.len().saturating_sub(1)))) {
+            self.scroll.scroll_to_item(*n, ScrollStrategy::Nearest);
+            self.cursor = Some(path.to_string());
+            cx.notify();
+        }
+    }
+
+    fn mark(folder: bool, open: bool, c: &Colors) -> Svg {
+        if folder { icon(if open { i!("folder-open") } else { i!("folder") }, 16., c.tint) } else { icon(i!("file"), 16., c.muted_fg) }
+    }
+
+    fn line(&self, line: &Line, focused: bool, unsaved: &[String], c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let high = px(if crate::ui::narrow() { 36. } else { 28. });
+        let base = |depth: usize| row().w_full().h(high).pl(px(indent(depth))).pr(px(8.)).gap(px(4.)).rounded(px(8.)).text_size(px(14.));
+        match line {
+            Line::Coming { depth, nth } => base(*depth).child(skeleton(("coming", *nth), 150. - *nth as f32 * 26., 14., c)).into_any_element(),
+            Line::Note { depth, words } => base(*depth).text_size(px(12.)).text_color(c.muted_fg).child(*words).into_any_element(),
+            Line::Naming { depth } => {
+                let Some(naming) = &self.naming else { return div().h(high).into_any_element() };
+                base(*depth)
+                    .bg(c.muted)
+                    // The key that ends the naming is not also a key of the tree's.
+                    .on_key_down(|e: &KeyDownEvent, _, cx| if e.keystroke.key == "enter" { cx.stop_propagation() })
+                    .child(div().size(px(20.)).flex_shrink_0())
+                    .child(Self::mark(naming.folder, false, c))
+                    .child(div().flex_1().min_w_0().h(px(24.)).flex().items_center().px(px(4.)).rounded(px(5.)).border_1().border_color(c.tint).bg(c.background).child(Input::new(&naming.input).appearance(false)))
+                    .into_any_element()
+            }
+            Line::Entry { path, name, folder, depth } => {
+                let (open, on) = (*folder && self.open.contains(path), self.selected.as_ref() == Some(path));
+                let dirty = unsaved.iter().any(|p| if *folder { within(p, path) } else { p == path });
+                let turned = crate::motion::follow(SharedString::from(format!("chev-{path}")), if open { 0.25 } else { 0. }, crate::motion::QUICK, window, cx);
+                let this = cx.entity().downgrade();
+                let (at, is_folder, tip) = (path.clone(), *folder, path.clone());
+                let click = path.clone();
+                base(*depth)
+                    .id(SharedString::from(format!("entry-{path}")))
+                    .role(Role::TreeItem)
+                    .aria_label(name.clone())
+                    .aria_selected(on)
+                    .when(*folder, |d| d.aria_expanded(open))
+                    .relative()
+                    .cursor_pointer()
+                    .when(on, |d| d.font_weight(FontWeight::MEDIUM).child(self.glider.mark(path)))
+                    .when(!on, |d| d.hover(|s| s.bg(c.hover)))
+                    .when(focused && self.cursor.as_ref() == Some(path), |d| d.shadow(vec![BoxShadow { inset: true, ..BoxShadow::new(px(0.), px(0.), c.tint.opacity(0.5)).spread_radius(px(2.)) }]))
+                    .child(row().justify_center().flex_shrink_0().size(px(20.)).when(*folder, |d| d.child(icon(i!("chevron-right"), 14., c.muted_fg).with_transformation(Transformation::rotate(percentage(turned))))))
+                    .child(Self::mark(*folder, open, c))
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .when(dirty, |d| d.child(div().id("dirty").flex_shrink_0().size(px(6.)).rounded_full().bg(c.warning).tooltip(crate::ui::tip_of("Unsaved edits"))))
+                    .when(!dirty && name.len() > 26, |d| d.tooltip(crate::ui::tip_of(tip)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.focus, cx);
+                        this.cursor = Some(click.clone());
+                        if is_folder { this.turn(&click, cx) } else { cx.emit(TreeEvent::Open(click.clone(), None)) }
+                    }))
+                    .context(move |menu, _, _| {
+                        // In the folder that was pointed at, or beside the file that was.
+                        let dir = if is_folder { at.clone() } else { self::folder(&at).to_string() };
+                        let act = |label: &'static str, glyph, f: fn(&mut Self, String, bool, &mut Window, &mut Context<Self>), path: String, folder: bool| {
+                            let this = this.clone();
+                            Item::new(label).glyph(glyph).on_click(move |_, window, cx| {
+                                let _ = this.update(cx, |this, cx| f(this, path.clone(), folder, window, cx));
+                            })
+                        };
+                        menu.width(200.)
+                            .item(act("New file", i!("file-plus"), |t, at, _, w, cx| t.name_it(at, false, false, w, cx), dir.clone(), false))
+                            .item(act("New folder", i!("folder-plus"), |t, at, _, w, cx| t.name_it(at, true, false, w, cx), dir, false))
+                            .separator()
+                            .item(act("Rename", i!("pencil"), |t, at, folder, w, cx| t.name_it(at, folder, true, w, cx), at.clone(), is_folder))
+                            .item(act("Delete", i!("trash"), Self::remove, at.clone(), is_folder).danger())
+                    })
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// What a search found: names, or the lines that hold the words.
+    fn found(&self, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+        let body = col().w_full().p(px(4.));
+        if self.in_files && self.needle.chars().count() < 2 {
+            return body.child(note("Type at least two characters.", 4., c)).into_any_element();
+        }
+        let route = self.route(&format!("files/{}={}&limit={}", if self.in_files { "grep?q" } else { "search?q" }, encode(&self.needle), if self.in_files { 100 } else { 60 }));
+        let Some(answer) = fetch(&route, cx) else {
+            return body.child(if failed(&route, cx).is_some() { note("The project could not be searched.", 4., c) } else { parts::rows_coming("finding", 3, 4., c) }).into_any_element();
+        };
+        let list = answer[if self.in_files { "matches" } else { "entries" }].as_array().map_or(&[][..], Vec::as_slice);
+        if list.is_empty() {
+            let words = if self.in_files { format!("No file contains \u{201c}{}\u{201d}.", self.needle) } else { format!("Nothing here is named like \u{201c}{}\u{201d}.", self.needle) };
+            return body.child(nothing(None, words, c)).into_any_element();
+        }
+        let line = |n: usize| div().id(("found", n)).w_full().px(px(8.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(c.hover));
+        let rows: Vec<AnyElement> = list
+            .iter()
+            .enumerate()
+            .map(|(n, hit)| {
+                let path = hit["path"].as_str().unwrap_or_default().to_string();
+                let (short, dir) = (name(&path).to_string(), folder(&path).to_string());
+                if self.in_files {
+                    let at = hit["line"].as_u64().unwrap_or(1) as usize;
+                    let text = hit["text"].as_str().unwrap_or_default().trim().to_string();
+                    return line(n)
+                        .py(px(4.))
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .text_size(px(12.))
+                                .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(short))
+                                .child(div().flex_shrink_0().text_color(c.muted_fg).child(format!(":{at}")))
+                                .child(div().flex_1().min_w_0().truncate().text_right().text_size(px(11.)).text_color(c.muted_fg).child(dir)),
+                        )
+                        .child(div().w_full().truncate().font_family(MONO).text_size(px(11.)).text_color(c.muted_fg).child(text))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(TreeEvent::Open(path.clone(), Some(at)))))
+                        .into_any_element();
+                }
+                let is_folder = hit["type"] == "dir";
+                line(n)
+                    .flex()
+                    .items_center()
+                    .h(px(if crate::ui::narrow() { 36. } else { 28. }))
+                    .gap(px(4.))
+                    .text_size(px(14.))
+                    .child(Self::mark(is_folder, false, c))
+                    .child(div().flex_1().min_w_0().truncate().child(short))
+                    .child(div().max_w(relative(0.45)).flex_shrink_0().truncate().text_size(px(12.)).text_color(c.muted_fg).child(if dir.is_empty() { "project root".to_string() } else { dir }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if !is_folder {
+                            return cx.emit(TreeEvent::Open(path.clone(), None));
+                        }
+                        // Where a folder is, is what the tree answers.
+                        this.clear(window, cx);
+                        this.open.extend(above(&path));
+                        this.open.insert(path.clone());
+                        this.reveal = Some(path.clone());
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        body.children(rows).when(self.in_files && answer["truncated"] == true, |d| d.child(note("More lines match than are listed.", 8., c))).into_any_element()
+    }
+}
+
+impl Render for Tree {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = colors(cx);
+        let look = look(cx);
+        let typed = !self.query.read(cx).value().is_empty();
+        let dir = self.selected.as_deref().map(folder).unwrap_or_default().to_string();
+        let start = |id: &'static str, glyph, label: &'static str, folder: bool, cx: &mut Context<Self>| {
+            let dir = dir.clone();
+            key(id, glyph, label).dim(Dim::Xs).on_click(cx.listener(move |this, _, window, cx| this.name_it(dir.clone(), folder, false, window, cx)))
+        };
+        let head = toolbar(&c)
+            .px(px(4.))
+            .child(div().flex_1().min_w_0().truncate().px(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child("Files"))
+            .child(start("new-file", i!("file-plus"), "New file", false, cx))
+            .child(start("new-folder", i!("folder-plus"), "New folder", true, cx))
+            .child(key("dotfiles", if look.hidden { i!("eye") } else { i!("eye-off") }, if look.hidden { "Hide dotfiles" } else { "Show dotfiles" }).dim(Dim::Xs).on_click(|_, _, cx| set_look(cx, |l| l.hidden = !l.hidden)))
+            .child(
+                key("ignored", i!("package"), if look.ignored { "Hide ignored files (node_modules, build output)" } else { "Show ignored files (node_modules, build output)" })
+                    .dim(Dim::Xs)
+                    .when(look.ignored, |b| b.tint(c.tint))
+                    .on_click(|_, _, cx| set_look(cx, |l| l.ignored = !l.ignored)),
+            );
+        let box_ = row()
+            .h(px(30.))
+            .px(px(8.))
+            .gap(px(6.))
+            .rounded(px(9.))
+            .bg(c.well)
+            .child(icon(i!("search"), 14., c.muted_fg))
+            .child(div().flex_1().min_w_0().text_size(px(12.)).child(Input::new(&self.query).appearance(false)))
+            .when(typed, |d| d.child(key("clear", i!("x"), "Clear").dim(Dim::Xs).size(px(20.)).on_click(cx.listener(|this, _, window, cx| this.clear(window, cx)))))
+            .child(
+                key("in-files", i!("text-search"), if self.in_files { "Searching the text of files - switch to names" } else { "Searching names - switch to the text of files" })
+                    .dim(Dim::Xs)
+                    .size(px(22.))
+                    .look(if self.in_files { Look::Secondary } else { Look::Ghost })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.in_files = !this.in_files;
+                        let hint = if this.in_files { "Search in files" } else { "Find a file" };
+                        this.query.update(cx, |q, cx| q.set_placeholder(hint, window, cx));
+                        cx.notify();
+                    })),
+            );
+        let body = if self.needle.is_empty() {
+            let mut lines = Vec::new();
+            self.lines("", 0, &mut lines, cx);
+            if let Some(path) = &self.reveal
+                && let Some(at) = lines.iter().position(|l| matches!(l, Line::Entry { path: p, .. } if p == path))
+            {
+                self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+                self.reveal = None;
+            }
+            if let Some(at) = lines.iter().position(|l| matches!(l, Line::Naming { .. })) {
+                self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+            }
+            let unsaved = self.drafts.read(cx).unsaved(&self.project);
+            let count = lines.len();
+            let focused = self.focus.is_focused(window);
+            div()
+                .relative()
+                .size_full()
+                .overflow_hidden()
+                .child(self.glider.ground(Ground::new(c.lift, 8.)))
+                .child(
+                    uniform_list("tree", count, cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                        let c = colors(cx);
+                        range.filter_map(|n| lines.get(n)).map(|line| this.line(line, focused, &unsaved, &c, window, cx)).collect::<Vec<_>>()
+                    }))
+                    .size_full()
+                    .p(px(4.))
+                    .track_scroll(&self.scroll),
+                )
+                .into_any_element()
+        } else {
+            div().id("found").size_full().overflow_y_scroll().child(self.found(&c, cx)).into_any_element()
+        };
+        col().size_full().min_h_0().bg(c.card).child(head).child(div().w_full().p(px(4.)).border_b_1().border_color(c.border).child(box_).on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+            if e.keystroke.key == "escape" && !this.query.read(cx).value().is_empty() {
+                cx.stop_propagation();
+                this.clear(window, cx);
+            }
+        }))).child(
+            div()
+                .id("tree-body")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .role(Role::Tree)
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                    if e.keystroke.key == "escape" && this.naming.take().is_some() {
+                        cx.stop_propagation();
+                        window.focus(&this.focus, cx);
+                        return cx.notify();
+                    }
+                    this.keys(e, window, cx);
+                }))
+                .child(body),
+        )
+    }
+}
+

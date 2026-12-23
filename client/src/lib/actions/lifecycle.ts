@@ -230,10 +230,10 @@ export function lifecycleActions(core: ActionsCore) {
     /**
      * Roll the thread back to before `turnId`, discarding that turn and
      * everything after it. The server does fork, restore, respawn and
-     * journal clear in one call, so a tab closing mid-rewind cannot leave a
-     * half-rewound thread — and the journal ends up cleared and refilled
-     * from the fork, so the caller reattaches from 0 exactly as it does
-     * after a non-live config change (see `changeThreadConfig` in `config.ts`).
+     * journal truncation in one call, so a tab closing mid-rewind cannot leave a
+     * half-rewound thread — and the journal ends up cut at the turn, its seq
+     * counter restarting there, so the caller reattaches from 0 exactly as it
+     * does after a non-live config change (see `changeThreadConfig` in `config.ts`).
      *
      * - `conversation` = fork the agent session at the previous turn's last
      *   message and respawn onto it. Needs the agent's rewind door
@@ -252,18 +252,26 @@ export function lifecycleActions(core: ActionsCore) {
       scope: "conversation" | "files" | "both"
     ): Promise<void> {
       const server = serverOf(sessionId)
+      const conn = threads.for(sessionId)
+      const attached = conn.live?.connected === true
+      let announced = false
       try {
-        await postJson(server, `/api/sessions/${sessionId}/rewind`, { turnId, scope })
+        const reply = await postJson<{ announced?: boolean }>(server, `/api/sessions/${sessionId}/rewind`, { turnId, scope })
+        announced = reply.announced === true
       } catch (error) {
         recordError(sessionId, error, "Couldn't rewind this thread")
         throw error
       }
       const listed = await refreshSessions(server)
-      /* The journal was cleared under this socket, so the saved cursor is
+      /* Every attached device is told to rebuild (`restart`), this one with
+         them; driving a second reattach from here would close the socket the
+         first is opening. Read off the answer, so an older server that says
+         nothing still gets the reattach below. */
+      if (announced && attached && conn.live) return
+      /* The journal was cut under this device, so the saved cursor is
          past the end of a log that has just started again — drop the socket
          and the cursor with it, exactly as the respawn tail above does, and
          rebuild from 0. */
-      const conn = threads.for(sessionId)
       conn.forgetJournal()
       conn.markReviving()
       try {

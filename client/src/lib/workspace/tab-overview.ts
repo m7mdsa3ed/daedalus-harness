@@ -17,6 +17,8 @@
    instead of restarting a fixed curve; a tap runs the same spring from rest. */
 import * as React from "react"
 
+import { OVERVIEW_DRAG_PX } from "@/lib/workspace/overview-shape"
+
 /** Where the overview grows from and shrinks back into, in viewport px: the
     strip's tab (the one tab a phone's strip shows), or the strip where it has
     none. `strip` is kept so the surface can find the tab itself — the tab in
@@ -40,8 +42,6 @@ export type TabOverviewState = {
   origin: OverviewOrigin | null
 }
 
-/** Finger travel that takes the overview from 0 to 1, px. */
-export const OVERVIEW_DRAG_PX = 220
 /** Released past this, or flicked, the overview opens; short of it, it goes back. */
 const COMMIT = 0.35
 /** px/ms: a release this fast commits whatever the distance. */
@@ -153,7 +153,9 @@ function springTo(target: 0 | 1, velocity: number, done: () => void) {
       v += (-stiffness * (x - target) - damping * v) * h
       x += v * h
     }
-    if (Math.abs(x - target) < 0.0015 && Math.abs(v) < 0.02) {
+    /* Closer than it looks: the last of the pull moves the box ten times as far
+       as the first, and a landing 3px short was a step. */
+    if (Math.abs(x - target) < 0.0004 && Math.abs(v) < 0.02) {
       frame = 0
       setProgress(target)
       done()

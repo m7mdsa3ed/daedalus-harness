@@ -30,9 +30,11 @@ import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 import { useRender } from "@base-ui/react/use-render"
 import { mergeProps } from "@base-ui/react/merge-props"
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, SearchIcon, XIcon } from "lucide-react"
+import { Glider } from "@/components/ui/glider"
 import { useCoarsePointer } from "@/hooks/use-device"
 import { useReveal } from "@/hooks/use-reveal"
-import { SIZE_MOTION, SURFACE_MOTION, VIEW_MOTION } from "@/lib/surface-motion"
+import { type Source, growRun, sourceOf } from "@/lib/grow-run"
+import { SIZE_MOTION, VIEW_MOTION } from "@/lib/surface-motion"
 import { cn } from "@/lib/utils"
 import { VIEW_ROOT as ROOT, useViewStack, viewLayerMotion, type ViewStack } from "@/lib/view-stack"
 
@@ -118,6 +120,7 @@ export function typeaheadBuffer(current: string, key: string, lastAt: number, no
 /* The view stack is `lib/view-stack.ts`'s, shared with the thread's step
    groups; a panel adds where a right-click opened it and its close. */
 type PanelRootState = ViewStack & {
+  open: boolean
   /** Where a right-click opened it; the content anchors there. */
   point: { x: number; y: number } | null
   openAt: (x: number, y: number) => void
@@ -180,7 +183,10 @@ export function Panel({
     [reset, setOpen]
   )
 
-  const state = React.useMemo<PanelRootState>(() => ({ ...views, point, openAt, close }), [views, point, openAt, close])
+  const state = React.useMemo<PanelRootState>(
+    () => ({ ...views, open, point, openAt, close }),
+    [views, open, point, openAt, close]
+  )
 
   return (
     <PanelContext.Provider value={state}>
@@ -218,6 +224,8 @@ export function PanelTrigger(props: PopoverPrimitive.Trigger.Props) {
 
 /** How long a touch is held before it counts as a right-click. */
 const LONG_PRESS_MS = 500
+/** Bubbles from a `PanelContextTrigger` as its menu opens. */
+export const PANEL_PRESS_EVENT = "panel-context-press"
 const LONG_PRESS_SLOP = 10
 
 /**
@@ -242,6 +250,12 @@ export function PanelContextTrigger({
     press.current = null
   }
   React.useEffect(() => cancelPress, [])
+  /* Said on the element as well: a drag that starts from the same touch
+     (the phone's tab strip) has to know the touch is already spent. */
+  const open = (from: Element, x: number, y: number) => {
+    from.dispatchEvent(new CustomEvent(PANEL_PRESS_EVENT, { bubbles: true }))
+    state?.openAt(x, y)
+  }
   return useRender({
     render,
     ref,
@@ -251,12 +265,12 @@ export function PanelContextTrigger({
         className: cn("select-none", className),
         onContextMenu: (event: React.MouseEvent<HTMLDivElement>) => {
           event.preventDefault()
-          state?.openAt(event.clientX, event.clientY)
+          open(event.currentTarget, event.clientX, event.clientY)
         },
         onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
           fired.current = false
           if (event.pointerType !== "touch") return
-          const { clientX: x, clientY: y } = event
+          const { clientX: x, clientY: y, currentTarget: from } = event
           cancelPress()
           press.current = {
             x,
@@ -264,7 +278,7 @@ export function PanelContextTrigger({
             timer: window.setTimeout(() => {
               press.current = null
               fired.current = true
-              state?.openAt(x, y)
+              open(from, x, y)
             }, LONG_PRESS_MS),
           }
         },
@@ -492,10 +506,7 @@ export function PanelSearch(props: PanelSearchOptions) {
 /* ── Content ── */
 
 const SHELL =
-  cn(
-  "z-50 flex max-h-(--available-height) flex-col overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl bg-popover text-sm text-popover-foreground border border-border shadow-2xl outline-hidden",
-  SURFACE_MOTION
-)
+  "relative isolate z-50 flex max-h-(--available-height) flex-col overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl bg-popover text-sm text-popover-foreground border border-border shadow-2xl outline-hidden"
 
 const LAYOUT = {
   menu: "w-(--anchor-width) min-w-48 p-1.5",
@@ -562,6 +573,57 @@ export function AutoHeight({ children }: { children: React.ReactNode }) {
       </div>
     </div>
   )
+}
+
+/* The panel comes out of what opened it and goes back into it
+   (`lib/grow-run.ts`). Beside the popup and not in it, because the popup clips
+   and this is outside it on the way. A right-click has only a point to come out
+   of. A reader who asked for less movement gets the panel, there and gone. */
+function PanelGround({ open, anchor, point }: {
+  open: boolean
+  anchor: PopoverPrimitive.Positioner.Props["anchor"]
+  point: PanelRootState["point"]
+}) {
+  const ref = React.useRef<HTMLDivElement>(null)
+  const run = React.useRef<ReturnType<typeof growRun> | null>(null)
+  const latest = React.useRef({ anchor, point })
+  const placed = React.useRef(point)
+  React.useLayoutEffect(() => {
+    latest.current = { anchor, point: point ?? latest.current.point }
+  })
+  React.useLayoutEffect(() => {
+    const ground = ref.current
+    /* Not its next sibling: Base UI puts focus guards round the popup. */
+    const popup = ground?.parentElement?.querySelector<HTMLElement>(":scope > [data-slot='panel-content']")
+    if (!ground?.parentElement || !popup) return
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || document.visibilityState !== "visible") return
+    if (!open) return run.current?.shrink()
+    let trigger: Element | null = null
+    const source = (): Source | null => {
+      const { anchor: given, point: at } = latest.current
+      if (at) return { box: { x: at.x, y: at.y, width: 2, height: 2 }, round: 8 }
+      const own = typeof given === "function" ? given() : given && "current" in given ? given.current : given
+      if (own instanceof Element) return sourceOf(own)
+      if (own) return { box: own.getBoundingClientRect(), round: 8 }
+      /* Kept: a trigger stops naming its panel the moment the panel is closed. */
+      trigger = popup.ownerDocument.querySelector(`[aria-controls="${CSS.escape(popup.id)}"]`) ?? trigger
+      return trigger?.isConnected ? sourceOf(trigger) : null
+    }
+    run.current ??= growRun(ground, popup, ground.parentElement, source)
+    run.current.grow()
+  }, [open])
+  React.useLayoutEffect(() => {
+    if (placed.current && point && placed.current !== point) run.current?.move()
+    placed.current = point
+  }, [point])
+  React.useEffect(
+    () => () => {
+      run.current?.stop()
+      run.current = null
+    },
+    []
+  )
+  return <div ref={ref} aria-hidden data-slot="panel-ground" className="pointer-events-none absolute top-0 left-0 hidden" />
 }
 
 const layerMotion = viewLayerMotion
@@ -730,6 +792,7 @@ export function PanelContent({
         collisionPadding={collisionPadding}
         className="isolate z-50 outline-none"
       >
+        <PanelGround open={state?.open ?? true} anchor={anchor} point={state?.point ?? null} />
         <PopoverPrimitive.Popup
           data-slot="panel-content"
           data-layout={layout}
@@ -762,6 +825,7 @@ export function PanelContent({
               />
             ))}
           </AutoHeight>
+          <Glider rows='[data-slot="panel-item"]' className="rounded-xl bg-muted" />
         </PopoverPrimitive.Popup>
       </PopoverPrimitive.Positioner>
     </PopoverPrimitive.Portal>
@@ -789,7 +853,7 @@ export function PanelDescription({ className, ...props }: PopoverPrimitive.Descr
 /* ── Menu parts ── */
 
 const ITEM =
-  "group/panel-item relative flex min-h-8 w-full min-w-0 cursor-default items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-start text-sm outline-none select-none transition-[background-color,color,transform] duration-150 active:scale-[0.985] motion-reduce:active:scale-100 hover:bg-muted focus-visible:bg-muted data-inset:ps-9 data-[variant=destructive]:text-destructive data-[variant=destructive]:hover:bg-destructive/10 data-[variant=destructive]:focus-visible:bg-destructive/10 data-disabled:pointer-events-none data-disabled:opacity-50 pointer-coarse:min-h-10 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-destructive"
+  "group/panel-item relative flex min-h-8 w-full min-w-0 cursor-default items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-start text-sm outline-none select-none transition-[background-color,color,transform] duration-150 active:scale-[0.985] motion-reduce:active:scale-100 hover:bg-[var(--row-ground,var(--muted))] focus-visible:bg-[var(--row-ground,var(--muted))] data-inset:ps-9 data-[variant=destructive]:text-destructive data-[variant=destructive]:hover:bg-[var(--row-ground,color-mix(in_oklab,var(--destructive)_10%,transparent))] data-[variant=destructive]:focus-visible:bg-[var(--row-ground,color-mix(in_oklab,var(--destructive)_10%,transparent))] data-disabled:pointer-events-none data-disabled:opacity-50 pointer-coarse:min-h-10 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-destructive"
 
 export type PanelItemProps = Omit<React.ComponentPropsWithRef<"button">, "onClick"> & {
   /** Another element to be the row (a link). */

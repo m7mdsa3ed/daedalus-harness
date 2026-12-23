@@ -60,7 +60,7 @@ export type FluidHoverHighlightProps = (HighlightFromHook | HighlightFromRect) &
   /** Radius, z-index, anything else. Merged onto
    *  `absolute bg-hover pointer-events-none`. */
   className?: string;
-  /** The positional spring. Defaults to `spring.fast`. Pass `false` to snap
+  /** The positional spring. Defaults to `spring.moderate`. Pass `false` to snap
    *  to the new rect with no travel (a layout reflow that moved the rows
    *  underneath, not a hover change). The opacity fade is always 0.08s. */
   transition?: Transition | false;
@@ -85,7 +85,7 @@ export function resolveHighlightTransition(
   reduceMotion: boolean
 ): Transition {
   const positional =
-    transition === false || reduceMotion ? snap : (transition ?? spring.fast);
+    transition === false || reduceMotion ? snap : (transition ?? spring.moderate);
   return { ...positional, opacity: fade };
 }
 

@@ -1,16 +1,24 @@
 /* ── The ⋯ menu's reading ── what the row does not say. */
 import * as React from "react"
+import { DiffCount } from "@/components/composer/changes-indicator"
+import { COMPACTION_WARN } from "@/components/composer/context-indicator"
 import { AgentIcon, ProjectIcon } from "@/components/entity-icon"
+import { Meter } from "@/components/reading-kit"
 import { activityAt, type SessionMeta } from "@/lib/settings"
+import { formatTokens } from "@/lib/tokens"
+import { useGitSummary } from "@/lib/queries/git-summary"
+import { useThreadPlan } from "@/lib/queries/plan"
 import { useAgents, useProfiles, useAllProjects } from "@/lib/queries/catalog"
 import { useStoreSelect } from "@/lib/store"
 import { useConnectedServers, useServer } from "@/lib/server-context"
 import { TagChip, effectiveTags, useThreadTags } from "@/lib/thread-tags"
+import { cn } from "@/lib/utils"
 import type { ThreadStatus } from "./thread-row"
 
 /** The reading's one shape: a title over a two-column list of label → value.
-    Shared with the folder's hover card (`groups.tsx`), so a thread and a
-    project are read the same way wherever the sidebar shows one. */
+    Shared with the folder's hover card (`groups.tsx`) and the dock tab's
+    (`workspace/tab-card.tsx`), so a thread, a project and an open panel are
+    read the same way wherever one is pointed at. */
 export function ReadingCard({ title, rows }: { title: React.ReactNode; rows: [string, React.ReactNode][] }) {
   return (
     <div className="flex flex-col gap-2 text-left text-sm">
@@ -40,16 +48,21 @@ export function readingStamp(ts: number) {
 }
 
 /** What the row does not say: the thread's status, who runs it and where,
-    and when it began. It is the row's hover card and the ⋯ menu's header —
-    the actions are the menu's, never the hover card's. */
+    how far it has got, and when it began. It is the row's hover card, its dock
+    tab's, and the ⋯ menu's header — the actions are the menu's, never the hover
+    card's. Mounted only while open, so its reads cost a closed list nothing. */
 export function ThreadInfoCard({
   session,
   state,
   trash,
+  extra,
 }: {
   session: SessionMeta
   state: ThreadStatus
   trash: boolean
+  /** Facts about where the card was opened from, after the status: a dock
+      tab's pin and copy number. */
+  extra?: [string, React.ReactNode][]
 }) {
   /* Three catalog reads. This card is rendered per row of the sidebar; the
      catalog lives in the query cache, so only a refresh of one of these three
@@ -101,8 +114,28 @@ export function ThreadInfoCard({
                     : session.draft
                       ? "Not started"
                       : "Idle"
+  /* A draft has no row on the server and a trashed thread no work to report. */
+  const started = !trash && !session.draft
+  const git = useGitSummary(session.id, started)
+  const { plan } = useThreadPlan(session.id, started)
+  const doing = plan?.todos.find((todo) => todo.status === "in_progress")?.text
+  const context = started && session.context && session.context.size > 0 ? session.context : null
+  const percent = context ? Math.min(100, Math.round((context.used / context.size) * 100)) : 0
   const rows: [string, React.ReactNode][] = [
-    ["Status", status],
+    [
+      "Status",
+      /* The row's own colours for the two readings that want somebody. */
+      <span
+        key="status"
+        className={cn(
+          !trash && state === "waiting" && "text-warning",
+          !trash && state === "failed" && "text-destructive"
+        )}
+      >
+        {status}
+      </span>,
+    ],
+    ...(extra ?? []),
     [
       "Agent",
       <span key="agent" className="flex items-center gap-1.5">
@@ -128,6 +161,38 @@ export function ThreadInfoCard({
       "Path",
       <span key="path" className="font-mono text-xs" title={project.cwd}>
         {project.cwd}
+      </span>,
+    ])
+  if (git?.branch)
+    rows.push([
+      "Branch",
+      <span key="branch" className="flex items-center gap-1.5" title={git.branch}>
+        <span className="min-w-0 truncate font-mono text-xs">{git.branch}</span>
+        {git.files > 0 && <DiffCount added={git.additions} removed={git.deletions} />}
+      </span>,
+    ])
+  if (plan && plan.progress.total > 0)
+    rows.push([
+      "Todos",
+      <span key="todos" title={doing}>
+        <span className="tabular-nums">
+          {plan.progress.done} of {plan.progress.total}
+        </span>
+        {doing && <span className="text-muted-foreground"> · {doing}</span>}
+      </span>,
+    ])
+  if (context)
+    rows.push([
+      "Context",
+      <span key="context" className="flex flex-col gap-1">
+        <span className="truncate tabular-nums">
+          {percent}%
+          <span className="text-muted-foreground">
+            {" "}
+            · {formatTokens(context.used)} of {formatTokens(context.size)}
+          </span>
+        </span>
+        <Meter value={context.used} max={context.size} tone={percent >= COMPACTION_WARN ? "warn" : undefined} />
       </span>,
     ])
   rows.push(["Started", readingStamp(session.createdAt)])

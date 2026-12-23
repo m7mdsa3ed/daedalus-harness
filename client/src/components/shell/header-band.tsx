@@ -59,16 +59,15 @@ export function HeaderBand({
         className
       )}
     >
-      {/* The strip is an overlay at every width (`index.css`) and the
-          transcript scrolls up under the tabs and this bar, so the bar carries
-          a progressive blur that takes those lines out of focus before they
-          reach the chips. Caveat: a backdrop filter turns off the window's
-          vibrancy/acrylic across the band. */}
+      {/* A phone's strip is an overlay (`index.css`) and the transcript scrolls
+          up under the tab and this bar, so the bar carries a progressive blur
+          that takes those lines out of focus before they reach the chips. Wider,
+          the row is a ground of its own and nothing passes under it. */}
       <ProgressiveBlur
         position="top"
         height="calc(100% + 1rem)"
         blurLevels={[0.4, 0.8, 1.4, 2.2, 3.4, 5.4, 8.6, 14]}
-        className={cn("absolute inset-x-0 top-0 -z-10", sidebarVariant === "inset" && "hidden")}
+        className={cn("absolute inset-x-0 top-0 -z-10 md:hidden", sidebarVariant === "inset" && "hidden")}
       />
       {/* One 4px gutter at every width, the same one the tab strip keeps
           between its tabs and its +/list buttons (`tab-actions.tsx`). */}

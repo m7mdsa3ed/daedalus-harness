@@ -1,0 +1,81 @@
+[package]
+name = "daedalus-client"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The Daedalus Harness client on GPUI: desktop and web (PWA) from one crate."
+
+[[bin]]
+name = "daedalus-client"
+path = "src/main.rs"
+
+[features]
+default = []
+# Linux X11 backend. Needs libxkbcommon-x11-dev and libx11-xcb-dev; Wayland is always built.
+x11 = ["gpui-kit/x11"]
+
+[dependencies]
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "syntect"] }
+anyhow = "1"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+uuid = { version = "1", features = ["v4"] }
+web-time = "1"
+regex = "1"
+log = "0.4"
+similar = "2.7"
+# Word, Excel and PowerPoint files are zips of XML. Both are GPUI's own dependencies already.
+roxmltree = "0.21"
+miniz_oxide = "0.8"
+vt100 = "0.18"
+base64 = "0.22"
+# Only for the frame a picture is handed to GPUI in; it is the version GPUI itself decodes with.
+image = { version = "0.25", default-features = false }
+rust-embed = { version = "8", features = ["debug-embed", "include-exclude"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "stream"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
+dirs = "6"
+env_logger = "0.11"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+uuid = { version = "1", features = ["v4", "js"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "NodeList", "Node", "CssStyleDeclaration", "Location", "History", "Storage", "WebSocket", "MessageEvent", "CloseEvent", "ErrorEvent", "BinaryType", "Navigator", "Notification", "NotificationOptions", "NotificationPermission", "VisibilityState", "UrlSearchParams", "HtmlInputElement", "FileList", "File", "Blob", "BlobPropertyBag", "Url"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[dev-dependencies]
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["test-support"] }
+gpui_renderer_wgpu = "0.3"
+
+# GPUI 0.3 cannot blur what stands behind a box. These renderers can: `src/backdrop.rs` in each is ours, the
+# rest is upstream's. Take it out when GPUI learns to.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+gpui-base = { path = "vendor/gpui-base" }
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+# Not the whole of it: wasm-opt reads which features the module uses from a section `true` drops.
+strip = "debuginfo"

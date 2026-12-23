@@ -57,6 +57,8 @@ export { applySessionUpdate } from "./store/session-update"
 
 export { pushUserMessage, addUsage } from "./store/messages"
 
+export { hasEarlier, requestCount, TRIM_AT } from "./store/part"
+
 export type { Action } from "./store/reducer"
 export { reducer } from "./store/reducer"
 

@@ -38,7 +38,7 @@ import type {
 import { optionFor, stanceFor, type AutonomyPolicy } from "./autonomy.js";
 import type { Peer } from "./sessions.js";
 import { WEB_SEARCH_SERVER_NAME } from "./websearch.js";
-import { AGENTS_SERVER_NAME, PLAN_SERVER_NAME } from "./workflows/types.js";
+import { AGENTS_SERVER_NAME, INBOX_SERVER_NAME, PLAN_SERVER_NAME } from "./workflows/types.js";
 import type { BuiltinToolOverrides } from "./db/schema.js";
 import type { AcpConnection, ConnectionRoute } from "./acp-connection.js";
 import type { OrphanPrompt, SavedSession, WireLedger } from "./adopt-state.js";
@@ -559,7 +559,13 @@ const RETRY_NOW_CAPABILITY = "daedalus/retry-now";
    cancel on a job row, because ACP itself has no per-job control. */
 const KILL_SHELL_METHOD = "_daedalus/session/kill_shell";
 const KILL_SHELL_CAPABILITY = "daedalus/kill-shell";
-/* A shell command the agent moved to the background when it outlived its wait
+/* A person moving a running command to the background, spelled the same in
+   `agent/src/background.ts`. The agent marks each call that can take it
+   (`_meta.daedalus.canBackground` on the tool call), which is what a client
+   draws the button from. */
+const BACKGROUND_COMMAND_METHOD = "_daedalus/session/background_command";
+const BACKGROUND_COMMAND_CAPABILITY = "daedalus/background-command";
+/* The shell commands a person moved to the background
    (`agent/src/background.ts`). Absolute: `running` — how many are still going,
    which is background work on this thread — and `jobs`, those same jobs with
    their newest output, said again as they print (`BackgroundShell`). A job
@@ -1028,6 +1034,9 @@ export interface BridgeOptions {
   /** The harness's `plan` server is this thread's todo list — the runtime's own
       is switched off beside it, or the plan lives in two places. */
   planViaMcp?: boolean;
+  /** The harness's `inbox` server is linked: its one tool is allowed without a
+      permission, or telling a person something would first have to ask them. */
+  inboxViaMcp?: boolean;
   /** The thread's persona, for an agent whose `personaVia` is one of the
       bridge's doors (`BridgePersonaVia`) — see `personaRequestFields`.
       Undefined for an `"env"` agent and for a thread with no persona; an
@@ -1504,7 +1513,9 @@ export class AcpBridge implements ConnectionRoute {
       disallowedTools.push(...builtin.plan);
       allowedTools.push(`mcp__${PLAN_SERVER_NAME}`);
     }
-    if (disallowedTools.length > 0) Object.assign(options, { disallowedTools, allowedTools });
+    if (opts.inboxViaMcp && builtin) allowedTools.push(`mcp__${INBOX_SERVER_NAME}`);
+    if (disallowedTools.length > 0) options.disallowedTools = disallowedTools;
+    if (allowedTools.length > 0) options.allowedTools = allowedTools;
 
     // "persona" = spawn instructions, see personas.ts. One door, never two, or
     // it is said twice — `personaRequestFields` picks it; the `systemPrompt`
@@ -2985,6 +2996,19 @@ export class AcpBridge implements ConnectionRoute {
       jobId,
     });
     return { stopped: reply?.stopped ?? false };
+  }
+
+  /** Move the command of a running tool call to the background. Answers whether
+      it moved; one that ended first is `false`, never an error. */
+  async backgroundCommand(toolCallId: string): Promise<{ moved: boolean }> {
+    const meta = this.agentCapabilities._meta as Record<string, unknown> | null | undefined;
+    if (!meta?.[BACKGROUND_COMMAND_CAPABILITY]) throw new Error("this agent cannot move a running command to the background");
+    const sessionId = this.requireSession();
+    const reply = await this.connection.agent.request<{ moved?: boolean }>(BACKGROUND_COMMAND_METHOD, {
+      sessionId,
+      toolCallId,
+    });
+    return { moved: reply?.moved ?? false };
   }
 
   async compact(): Promise<CompactReply> {

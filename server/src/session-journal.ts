@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gt, gte, inArray, lt, or, sql, type SQL } from "drizzle-orm";
 import { db as defaultDb, scrubJson, sessionEvents as eventsTable, type Tx } from "./db/index.js";
 import { deleteSearchIndex, indexEventRow, indexEventRows } from "./search.js";
+import { WindowHead, windowStart, type Noted } from "./session-window.js";
 import {
   REPLAY_CHUNK_BYTES,
   REPLAY_CHUNK_SIZE,
@@ -8,6 +9,7 @@ import {
   TURN_TICK_TEXT,
   type JournaledEvent,
   type ThreadEvent,
+  type ThreadWindow,
   type TurnTick,
 } from "./protocol.js";
 
@@ -35,7 +37,11 @@ export interface TurnEnd {
  * one instance and decides *when* — this class only knows the table.
  */
 export class SessionJournal {
-  constructor(private db: DbHandle = defaultDb) {}
+  private readonly head: WindowHead;
+
+  constructor(private db: DbHandle = defaultDb) {
+    this.head = new WindowHead(db);
+  }
 
   /**
    * Journaled events not yet written to Postgres.
@@ -66,6 +72,9 @@ export class SessionJournal {
    * assumes it means: *the log is written*, not *a write has started*.
    */
   private flushing: Promise<void> | null = null;
+  /** Sessions whose log is being truncated: their buffered rows wait for the
+      delete, or it would take rows written after the cut (`truncateFrom`). */
+  private readonly cutting = new Set<string>();
 
   /** Append one event to the session's log and stamp it with its seq. */
   append(session: JournalOwner, event: ThreadEvent): ThreadEvent {
@@ -91,6 +100,7 @@ export class SessionJournal {
       payload: clean === raw ? stamped : (JSON.parse(clean) as ThreadEvent),
       at: Date.now(),
     });
+    this.head.note(session.id, stamped as Noted);
     if (!this.flushScheduled) {
       this.flushScheduled = true;
       setImmediate(() => void this.flush()).unref();
@@ -118,9 +128,9 @@ export class SessionJournal {
   }
 
   private async flushOnce(): Promise<void> {
-    if (this.pendingWrites.length === 0) return;
-    const rows = this.pendingWrites;
-    this.pendingWrites = [];
+    const rows = this.pendingWrites.filter((row) => !this.cutting.has(row.sessionId));
+    if (rows.length === 0) return;
+    this.pendingWrites = this.pendingWrites.filter((row) => this.cutting.has(row.sessionId));
     try {
       await this.db.transaction(async (tx) => {
         /* One multi-row insert for the batch and one for its prose. A turn is
@@ -416,6 +426,38 @@ export class SessionJournal {
     }
   }
 
+  /**
+   * The newest part of a log, for a client that asked for no more than that
+   * (`session-window.ts`): where it begins, and what it has to be told because it
+   * was said before. Null when the part is the whole. The caller holds a read
+   * (`holdRead`) from here to the end of the replay.
+   */
+  async window(sessionId: string, to: number): Promise<({ from: number } & ThreadWindow) | null> {
+    await this.flush();
+    const cut = await windowStart(this.db, sessionId, to, { going: await this.head.going(sessionId) });
+    return cut.from === 0 ? null : { from: cut.from, ...(await this.head.read(sessionId, cut)) };
+  }
+
+  /** The page that ends at `before`, and goes back at least `through` when that is
+      named, as the pieces of one JSON document. */
+  async *earlier(sessionId: string, before: number, through?: number): AsyncGenerator<string> {
+    await this.flush();
+    const release = await this.holdRead(sessionId);
+    try {
+      const { from, owed } = await windowStart(this.db, sessionId, before, { through });
+      const head = from === 0 ? [] : await this.head.standIns(sessionId, { from, owed });
+      yield `{"from":${from},"head":${JSON.stringify(head)},"frames":[`;
+      let first = true;
+      for await (const frame of this.replayPages(sessionId, from, true, before)) {
+        yield first ? frame : `,${frame}`;
+        first = false;
+      }
+      yield "]}";
+    } finally {
+      release();
+    }
+  }
+
   private async *replayPages(
     sessionId: string,
     from: number,
@@ -615,7 +657,7 @@ export class SessionJournal {
    * are given — Claude up to the message, Codex up to its turn — so forking at
    * the previous turn's last id is what leaves the previous turn in and the
    * target turn out. `before: null` means `turnId` is the thread's very first
-   * turn: there is nothing to fork from, and a rewind there means starting
+   * turn, with no loaded conversation in front of it either (`loadedBefore`): there is nothing to fork from, and a rewind there means starting
    * over, not forking. A `before` whose `messageId` is null is a real answer
    * too — the earlier turn predates the field, or never produced an assistant
    * chunk — and the caller refuses on it rather than forking at nothing.
@@ -640,7 +682,10 @@ export class SessionJournal {
           eq(eventsTable.kind, "turn_started"),
           sql`${eventsTable.payload}->>'turnId' = ${turnId}`,
         ),
-      );
+      )
+      // A steer says the running turn's id again; the turn begins at the first.
+      .orderBy(asc(eventsTable.seq))
+      .limit(1);
     const turnSeq = started?.seq;
     if (turnSeq === undefined) return null;
     const [prev] = await this.db
@@ -655,7 +700,7 @@ export class SessionJournal {
       )
       .orderBy(desc(eventsTable.seq))
       .limit(1);
-    if (!prev) return { turnSeq, before: null };
+    if (!prev) return { turnSeq, before: await this.loadedBefore(sessionId, turnSeq) };
     const prevTurnId = (prev.payload as { turnId?: string } | null)?.turnId;
     if (!prevTurnId) return { turnSeq, before: { messageId: null } };
     const [ended] = await this.db
@@ -670,6 +715,35 @@ export class SessionJournal {
       );
     const lastMessageId = (ended?.payload as { lastMessageId?: string } | null)?.lastMessageId;
     return { turnSeq, before: { messageId: lastMessageId ?? null } };
+  }
+
+  /**
+   * What stands before a log's first `turn_started`, for a thread that did not
+   * begin here: a branch, an import, or a log a `session/load` refilled holds
+   * its conversation as replayed updates with no turn boundaries. Null only
+   * when there is none — read as "the very first turn", such a thread's rewind
+   * started the agent over and dropped everything it had been handed. The cut
+   * is the last message the load named; none named is a refusal.
+   */
+  private async loadedBefore(sessionId: string, turnSeq: number): Promise<{ messageId: string | null } | null> {
+    const kind = sql`${eventsTable.payload}->'update'->>'sessionUpdate'`;
+    const messageId = sql<string | null>`${eventsTable.payload}->'update'->>'messageId'`;
+    const [last] = await this.db
+      .select({ messageId: sql<string | null>`case when ${kind} <> 'user_message_chunk' then ${messageId} end` })
+      .from(eventsTable)
+      .where(
+        and(
+          eq(eventsTable.sessionId, sessionId),
+          eq(eventsTable.kind, "update"),
+          lt(eventsTable.seq, turnSeq),
+          sql`${eventsTable.payload}->>'historyReplay' = 'true'`,
+          sql`${eventsTable.payload}->>'sessionId' is null`,
+          sql`${kind} in ('user_message_chunk', 'agent_message_chunk', 'agent_thought_chunk')`,
+        ),
+      )
+      .orderBy(sql`(${kind} <> 'user_message_chunk' and ${messageId} is not null) desc`, desc(eventsTable.seq))
+      .limit(1);
+    return last ? { messageId: last.messageId } : null;
   }
 
   /* ---- fork ---- */
@@ -703,7 +777,10 @@ export class SessionJournal {
           eq(eventsTable.kind, "turn_started"),
           sql`${eventsTable.payload}->>'turnId' = ${turnId}`,
         ),
-      );
+      )
+      // A steer says the running turn's id again; the turn begins at the first.
+      .orderBy(asc(eventsTable.seq))
+      .limit(1);
     const turnSeq = started?.seq;
     if (turnSeq === undefined) return null;
     const [ended] = await this.db
@@ -720,12 +797,54 @@ export class SessionJournal {
     return { turnSeq, messageId: lastMessageId ?? null };
   }
 
+  /**
+   * Cut one session's log at `fromSeq`: every row at or after it goes, its
+   * buffered rows and search entries included, and the counter restarts there.
+   *
+   * A rewind's truncation. It used to be `clear` plus a `session/load` refill,
+   * and the load restates only what the agent's own store holds — so every row
+   * the harness wrote itself went with the turns being discarded: the turn
+   * boundaries `rewindPoint`/`forkPoint` read (no earlier turn could be rewound
+   * or branched again) and the workflow cards the engine journals on the
+   * parent. Everything before the cut is the conversation the fork keeps, so it
+   * stays exactly as written.
+   *
+   * The counter restarts at the cut for `clear`'s reason: a cursor past the end
+   * of the log is how an attach knows the log shrank under it (`attach`'s
+   * clamp), and that only holds if the next seq is not past the old end.
+   */
+  async truncateFrom(session: JournalOwner, fromSeq: number): Promise<void> {
+    /* All in one tick, before the first await: a workflow of this thread may
+       write a beat onto it at any moment, and that beat belongs after the cut.
+       Stamped from the old counter it would be deleted with the discarded rows,
+       or land on a seq the counter then hands out again. */
+    this.cutting.add(session.id);
+    this.head.forget(session.id);
+    this.pendingWrites = this.pendingWrites.filter((row) => row.sessionId !== session.id || row.seq < fromSeq);
+    session.eventCount = Math.min(session.eventCount, fromSeq);
+    try {
+      await this.flush(); // whatever was already in the air lands before the delete
+      await this.db
+        .delete(eventsTable)
+        .where(and(eq(eventsTable.sessionId, session.id), gte(eventsTable.seq, fromSeq)));
+      await this.db
+        .execute(sql`delete from session_events_fts where session_id = ${session.id} and seq >= ${fromSeq}`)
+        .catch((error) =>
+          console.warn(`[${session.id.slice(0, 8)}] couldn't drop the search index of a truncated log`, error),
+        );
+    } finally {
+      this.cutting.delete(session.id);
+    }
+    await this.flush(); // the rows that waited
+  }
+
   /** Wipe one session's log — its buffered rows included — and zero its
       counter. The revive path (`respawnNow`) is the caller that matters. */
   async clear(session: JournalOwner): Promise<void> {
     /* Drop this session's buffered rows rather than writing them: they belong
        to the log being thrown away, and landing them after the delete would
        leave orphans that the next append then collides with on seq. */
+    this.head.forget(session.id);
     this.pendingWrites = this.pendingWrites.filter((row) => row.sessionId !== session.id);
     await this.db.delete(eventsTable).where(eq(eventsTable.sessionId, session.id));
     /* The counter is the correctness half and the index is a cache, so the

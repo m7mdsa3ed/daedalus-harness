@@ -860,6 +860,30 @@ path, and the native desktop view still to come).
 - **One level, like `agents`**: a child thread — a workflow step or a subagent — is never
   handed it.
 
+## The thread inbox (prototype)
+
+`builtin:inbox` (`server/src/inbox-mcp.ts`) gives a thread one tool, `inbox_post({kind, text,
+replyTo?})`, so an agent can say something to a person without ending its turn. Kinds are
+`decision`, `finding`, `milestone`, `blocker` and `answer`.
+
+- **The feed is the thread's** (`thread_inbox`, `thread-inbox.ts`): every entry, deleted with the
+  thread and carried by a backup. `GET /api/sessions/:id/inbox` answers the newest 200, oldest first.
+- **Only `answer` and `blocker` reach the main inbox**, as notification source `inbox` (kinds
+  `inbox_answer`, `inbox_blocker`; `ref` names the entry). Progress there would bury what a person is
+  waiting on. A muted thread keeps its feed and raises nothing. No push is sent.
+- **A person posts a `question` and nothing else; an agent posts everything else.** The `/hm`
+  loopback's `x-harness-actor` tells them apart. `replyTo` must name an entry of the same thread.
+- **Top-level threads only**, like `plan`: a subagent's report goes to its caller (409).
+- **Claude Code gets an allow rule for `mcp__inbox`**, or posting would raise a permission.
+- **A question is said to the agent** (`deliver.ts`, the door a finished run's notice takes): it
+  joins a running turn at its next step boundary, queues on a held one, and wakes an idle or retired
+  thread. It carries the entry's id, so the answer can name it in `replyTo`. It is stored first and
+  removed if delivery throws (502), and refused on a thread without the server (409, `canAsk: false`).
+- **The feed is drawn in Details** (`thread-inbox.tsx`), replies under what they answer. Every write
+  sends a `threadInbox` hint for that thread on `/events`.
+- **A question waits for the step in flight**, so a long command delays its answer. Nothing answers
+  on the agent's behalf meanwhile.
+
 ## Pausing a run
 
 - **A run pauses as a state of the run, never as a cancel-and-restart.** The Codex

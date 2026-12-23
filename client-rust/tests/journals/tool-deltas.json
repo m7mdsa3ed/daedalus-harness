@@ -1,0 +1,140 @@
+{
+ "settle": true,
+ "events": [
+  {
+   "at": 100,
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "Looking"
+    }
+   }
+  },
+  {
+   "at": 120,
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " around"
+    }
+   }
+  },
+  {
+   "at": 130,
+   "update": {
+    "sessionUpdate": "agent_thought_chunk",
+    "content": {
+     "type": "text",
+     "text": "hmm"
+    }
+   }
+  },
+  {
+   "at": 200,
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "a",
+    "title": "Bash",
+    "kind": "execute",
+    "status": "pending",
+    "_meta": {
+     "claudeCode": {
+      "toolName": "Bash"
+     },
+     "jetbrains": {
+      "air": {
+       "a": 1,
+       "deep": {
+        "x": 1
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 210,
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "a",
+    "_meta": {
+     "terminal_output_delta": {
+      "data": "one\n"
+     },
+     "jetbrains": {
+      "air": {
+       "commandTitle": "Build",
+       "deep": {
+        "y": 2
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 220,
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "a",
+    "_meta": {
+     "terminal_output_delta": {
+      "data": "two"
+     }
+    }
+   }
+  },
+  {
+   "at": 240,
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "a",
+    "status": "completed",
+    "_meta": {
+     "terminal_exit": {
+      "exit_code": 0
+     }
+    }
+   }
+  },
+  {
+   "at": 241,
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "b",
+    "title": "Read a file",
+    "kind": "read",
+    "status": "completed",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "x"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "at": 250,
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "c",
+    "title": "grep",
+    "kind": "search",
+    "status": "in_progress"
+   }
+  },
+  {
+   "at": 260,
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "nobody",
+    "status": "completed"
+   }
+  }
+ ]
+}

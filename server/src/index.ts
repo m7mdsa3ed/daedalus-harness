@@ -25,6 +25,7 @@ import { durable, sandbox } from "./sandbox/index.js";
 import { WorkflowEngine } from "./workflows/engine.js";
 import { workflowRoutes } from "./workflows/routes.js";
 import { harnessRoutes } from "./routes/harness.js";
+import { inboxRoutes } from "./routes/inbox.js";
 import { planRoutes } from "./routes/plan.js";
 import { sqlRoutes } from "./routes/sql.js";
 import { signalRoutes } from "./routes/signals.js";
@@ -355,6 +356,7 @@ app.use("/api/*", async (c, next) => {
  * have a codec sitting between a line and the reader.
  */
 app.use("/api/sessions/:id/replay", compress());
+app.use("/api/sessions/:id/earlier", compress());
 
 /* The routes, by domain (src/routes/). Registered after the middleware so
    everything under /api is behind the token; /api/health exempts itself above,
@@ -382,6 +384,7 @@ searchProviderRoutes(app);
 transcriptionRoutes(app);
 taskRoutes(app, { sessions, tasks });
 planRoutes(app, { sessions });
+inboxRoutes(app, { sessions });
 mentionRoutes(app, { sessions });
 workflowRoutes(app, { engine: workflows, sessions });
 harnessRoutes(app, { runner: workflows });
@@ -572,7 +575,7 @@ server.on("upgrade", (req, socket, head) => {
     // know — and with it the `caught_up` inside, so the thread would hang
     // half-connected forever rather than merely render slowly.
     const batch = url.searchParams.get("batch") === "1";
-    void sessions.attach(sessionId, ws, cursor, batch).then(
+    void sessions.attach(sessionId, ws, cursor, batch, url.searchParams.get("window") === "1").then(
       (refused) => {
         if (refused) ws.close(4004, refused);
       },

@@ -438,16 +438,28 @@ export interface ShellItem {
   parentId?: string
 }
 
-export type ThreadItem =
-  | TextItem
-  | ToolItem
-  | PlanItem
-  | ErrorItem
-  | CompactionItem
-  | SubagentItem
-  | AutonomyItem
-  | AsyncTaskItem
-  | ShellItem
+/** Where an item stands in a thread that is only partly loaded (`store/part.ts`). */
+export interface Placed {
+  /** The server's log up to here is everything before this item began. */
+  seq?: number
+  /** What in front of it was unfinished then, by id: later events may be about those. */
+  open?: string[]
+  /** It began before the part that is loaded, and stands in for the real one until that is. */
+  borrowed?: true
+}
+
+export type ThreadItem = Placed &
+  (
+    | TextItem
+    | ToolItem
+    | PlanItem
+    | ErrorItem
+    | CompactionItem
+    | SubagentItem
+    | AutonomyItem
+    | AsyncTaskItem
+    | ShellItem
+  )
 
 export interface PendingPermission {
   /** The server's id for the question, so an answer from another device can be

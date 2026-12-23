@@ -288,8 +288,8 @@ function ResponsiveDialogContent({
           tall
             ? "max-h-[min(92svh,calc(100dvh-var(--keyboard-inset,0px)-2rem))]"
             : "max-h-[min(85svh,calc(100dvh-var(--keyboard-inset,0px)-2rem))]",
-          MODAL_MOTION,
           KEYBOARD_CENTER,
+          MODAL_MOTION,
           className
         )}
         {...props}

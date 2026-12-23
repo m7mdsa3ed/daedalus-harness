@@ -21,6 +21,9 @@
    here instead of the outer dock. */
 import { MENU_WIDTH } from "@/components/menu-row"
 import { watchSashReset } from "@/components/workspace/dock-sizes"
+import { keepInStep } from "@/components/workspace/dock-step"
+import { watchPages } from "@/components/workspace/strip-motion"
+import { landPanes, slideBack, slideIn, slideOut } from "@/components/workspace/pane-slide"
 import * as React from "react"
 import {
   DockviewReact,
@@ -50,6 +53,7 @@ import { AgentIcon } from "@/components/entity-icon"
 import { useIsMobile } from "@/hooks/use-device"
 import { TabControl } from "@/components/workspace/tab-control"
 import { cn } from "@/lib/utils"
+import { useTabGlide } from "@/lib/workspace/tab-glide"
 import { Button } from "@/components/ui/button"
 import { Panel, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { ThreadSection, type ThreadSectionKind } from "@/components/thread-view/thread-inspector"
@@ -127,6 +131,12 @@ const SLOT: Record<Exclude<ThreadPanelKind, "transcript">, Slot> = {
   terminal: "below",
 }
 
+/** Bring a panel to the front, and back if it was closing. */
+function show(panel: IDockviewPanel) {
+  slideBack(panel)
+  panel.api.setActive()
+}
+
 /** Put a panel in, or show the one there is. Stacked (a phone), every panel is
     a tab in the transcript's group. */
 function place(
@@ -141,7 +151,7 @@ function place(
   const existing = api.getPanel(id)
   if (existing) {
     if (params) existing.api.updateParameters(params as Record<string, unknown>)
-    existing.api.setActive()
+    show(existing)
     return
   }
   if (stacked) {
@@ -186,15 +196,20 @@ function place(
           { initialWidth: kind === "changes" ? Math.max(340, Math.round(api.width * 0.7)) : slot === "side" ? 340 : 520 }),
   })
   /* Joined to a column that was already there, it would keep that column's width. */
-  if (kind === "changes") api.getPanel(id)?.group.api.setSize({ width: Math.max(340, Math.round(api.width * 0.7)) })
+  const panel = api.getPanel(id)
+  if (kind === "changes") panel?.group.api.setSize({ width: Math.max(340, Math.round(api.width * 0.7)) })
+  if (panel && !home) slideIn(panel)
 }
 
 /** Fold every group into the transcript's — a layout split on a wide screen,
-    read on a narrow one. */
+    read on a narrow one. A moved panel comes to the front, so the one being read
+    is put back there. */
 function stack(api: DockviewApi) {
   const home = api.getPanel("transcript")?.group
   if (!home) return
+  const reading = api.activePanel
   for (const panel of api.panels) if (panel.group !== home) panel.api.moveTo({ group: home })
+  reading?.api.setActive()
   syncStrips(api)
 }
 
@@ -212,29 +227,31 @@ function syncStrips(api: DockviewApi) {
 /** A strip that is shown at the top of this dock is under the app header when
     the outer group is a banded overlay (flush layout): the nested dock has no
     padding of its own, so each group clears whatever the header covers of *it*
-    (`.dock-nested` reads `--dock-header-overlap` for the strip's margin). */
+    (`.dock-nested` reads `--dock-header-overlap` for the strip's margin). Measured
+    here, and written by what it returns (`dock-step.ts`). */
 function clearHeader(api: DockviewApi) {
   const header = document.querySelector<HTMLElement>("[data-app-header]")
   const bottom = header?.getBoundingClientRect().bottom ?? 0
-  for (const group of api.groups) {
-    const top = group.element.getBoundingClientRect().top
-    const covered = group.header.hidden ? 0 : Math.max(0, Math.round(bottom - top))
-    group.element.style.setProperty("--dock-header-overlap", `${covered}px`)
+  const covers = api.groups.map(({ element, header: strip }) => {
+    const covered = strip.hidden ? 0 : Math.max(0, Math.round(bottom - element.getBoundingClientRect().top))
+    return { element, covered: `${covered}px` }
+  })
+  return () => {
+    for (const { element, covered } of covers)
+      if (element.style.getPropertyValue("--dock-header-overlap") !== covered) element.style.setProperty("--dock-header-overlap", covered)
   }
 }
 
 export { useThreadDockHandle, useThreadDockSession }
 
-export function ThreadDock({
+/** Memoized: the chat panel around it renders whenever its tab comes forward or
+    goes behind, and nothing in here is asking which. */
+export const ThreadDock = React.memo(function ThreadDock({
   sessionId,
   actions,
-  details = true,
 }: {
   sessionId: string
   actions: Actions
-  /** Open beside the Details panel when the thread has no arrangement of its
-      own (a wide screen). The landing console has nothing to read yet. */
-  details?: boolean
 }) {
   const outer = useDock()
   const meta = useSessionMeta(sessionId)
@@ -272,7 +289,7 @@ export function ThreadDock({
         const projectId = current.projectId ?? HOME_PROJECT_ID
         if (kind === "terminal") {
           const shell = api.panels.find((panel) => panel.api.component === "terminal")
-          if (shell && reuse) return shell.api.setActive()
+          if (shell && reuse) return show(shell)
           const cwd = current.worktree?.path
           createTerminal(projectId, { cwd, sessionId: current.id }).then(
             (created) => {
@@ -298,7 +315,7 @@ export function ThreadDock({
              not asking for it to forget where it was pointed. */
           const panel: PanelDescriptor = { kind: "web", viewId: "default", projectId }
           const open = api.getPanel(panelId(panel))
-          if (open) return open.api.setActive()
+          if (open) return show(open)
           add(panelId(panel), "web", panel)
           return
         }
@@ -312,7 +329,7 @@ export function ThreadDock({
             /* Pointing a view at a tab is a parameter, like any reload's: the
                panel `watch`es whatever its descriptor names. */
             if (tabId) open.api.updateParameters({ ...(open.params ?? {}), tabId })
-            return open.api.setActive()
+            return show(open)
           }
           const panel: PanelDescriptor = {
             kind: "browser",
@@ -348,7 +365,7 @@ export function ThreadDock({
         if (id === "transcript") return
         const guard = guardsRef.current.get(id)
         if (guard && !(await guard())) return
-        apiRef.current?.removePanel(panel)
+        if (apiRef.current) slideOut(apiRef.current, panel)
       },
       registerCloseGuard: (id, guard) => {
         guardsRef.current.set(id, guard)
@@ -371,7 +388,6 @@ export function ThreadDock({
     (api: DockviewApi) => {
       apiRef.current = api
       const layout = threadLayout(sessionId)
-      const unarranged = !layout
       if (layout) {
         try {
           api.fromJSON(layout)
@@ -390,10 +406,6 @@ export function ThreadDock({
           ...(first ? { position: { referencePanel: first.id, direction: "left" as const } } : {}),
         })
       }
-      /* A thread nobody has arranged reads itself: Details beside the
-         transcript. Said once, here — a layout that has since closed it is a
-         layout, and is saved as one. */
-      if (unarranged && details && !stackedRef.current) place(api, "details", "details", undefined, false)
       if (stackedRef.current) stack(api)
       api.getPanel("transcript")?.api.setActive()
       syncStrips(api)
@@ -401,10 +413,6 @@ export function ThreadDock({
       /* A divider resets on a double-click. A new pane is *not* evened out here:
          each kind opens at the width it was given (`place`), a readings column
          narrower than a preview. */
-      /* A draft is a throwaway: its arrangement is the default's. */
-      const keepLayout = (target: DockviewApi) => {
-        if (!metaRef.current?.draft) saveThreadLayout(sessionId, target.toJSON())
-      }
       const stopReset = watchSashReset(api)
       let timer: ReturnType<typeof setTimeout> | undefined
       /* Measured a frame late: a rect read inside the event that moved a group
@@ -414,7 +422,7 @@ export function ThreadDock({
         if (frame !== undefined) cancelAnimationFrame(frame)
         frame = requestAnimationFrame(() => {
           frame = undefined
-          clearHeader(api)
+          clearHeader(api)()
         })
       }
       const strips = () => {
@@ -422,29 +430,33 @@ export function ThreadDock({
         clear()
       }
       strips()
+      const stopStep = keepInStep(api, () => clearHeader(api))
+      const stopPages = watchPages(api)
       const disposables = [
         api.onDidLayoutChange(() => {
           clearTimeout(timer)
-          timer = setTimeout(() => keepLayout(api), 400)
+          timer = setTimeout(() => saveThreadLayout(sessionId, api.toJSON()), 400)
         }),
         api.onDidAddPanel(strips),
         api.onDidRemovePanel(strips),
         /* A drag runs under dockview's lock and raises neither of the two above. */
         api.onDidMovePanel(strips),
         api.onDidAddGroup(strips),
-        api.onDidLayoutChange(clear),
         { dispose: subscribeDockLayout(clear) },
       ]
       return () => {
         clearTimeout(timer)
         if (frame !== undefined) cancelAnimationFrame(frame)
-        keepLayout(api)
+        landPanes(api)
+        saveThreadLayout(sessionId, api.toJSON())
+        stopStep()
+        stopPages()
         stopReset()
         disposables.forEach((disposable) => disposable.dispose())
         if (apiRef.current === api) apiRef.current = null
       }
     },
-    [sessionId, details]
+    [sessionId]
   )
 
   const components = React.useMemo(() => {
@@ -521,7 +533,7 @@ export function ThreadDock({
       </ThreadDockContext.Provider>
     </DockContext.Provider>
   )
-}
+})
 
 /* ── Auto-open on an agent's first browser call ──
    `browser_activity` is said once per thread per server boot, the first time
@@ -598,6 +610,8 @@ function ThreadTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const onActive = React.useCallback((fn: () => void) => api.onDidActiveChange(fn), [api])
   const onTitle = React.useCallback((fn: () => void) => api.onDidTitleChange(fn), [api])
   const active = useApiValue(onActive, () => api.isActive)
+  const ref = React.useRef<HTMLDivElement>(null)
+  useTabGlide(ref, active)
   const title = useApiValue(onTitle, () => api.title ?? "")
   const kind = api.component as ThreadPanelKind
   const Icon = KINDS[kind]?.icon
@@ -619,6 +633,7 @@ function ThreadTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   }
   return (
     <div
+      ref={ref}
       data-active={active || undefined}
       className={cn(
         "dock-tab relative flex h-full w-full min-w-0 items-center gap-2 px-3 text-xs leading-4 font-medium",

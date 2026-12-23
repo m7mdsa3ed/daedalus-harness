@@ -371,7 +371,7 @@ type SeedAgent = AgentDef & {
    * below) is the case this exists for: it can merge the key in without
    * touching whatever else the user put there.
    */
-  backfill?: (existing: AgentDef) => Partial<AgentDef>;
+  backfill?: (existing: SeededRow) => Partial<AgentDef>;
 };
 
 /** The `{placeholder}` that resolves to a generated Codex model catalog. Named
@@ -755,16 +755,16 @@ const BEHAVIOR: Record<string, AgentBehaviorSwitch[]> = {
     },
     {
       key: "DAEDALUS_AGENT_BACKGROUND_SHELL",
-      label: "Move long commands to the background",
+      label: "Allow moving commands to the background",
       description:
-        "A shell command still running when its wait runs out (10s by default, or what the model asks for within 1s-10m) is offered to you to keep running — a one-time question showing what it has printed, asked when the wait is gone. Kept, the call returns what it printed so far and the result is written into the thread when it exits; stopped, it answers as a timeout always did. Tune the wait with DAEDALUS_AGENT_BACKGROUND_AFTER_MS, _MIN_MS and _MAX_MS. Off, a command is killed at its timeout. Workflow steps and asks never background.",
+        "Put a button on a running shell command that moves it to the background: the agent goes on with what it printed so far, and the result is written into the thread when it exits. Only you can do this; the agent cannot start a command in the background. Off, there is no button. Either way a command left alone is killed at its timeout. Workflow steps and asks never offer it.",
       fallback: true,
     },
     {
       key: "DAEDALUS_AGENT_BACKGROUND_WAKE",
       label: "Continue when a background command ends",
       description:
-        "When a command moved to the background exits after the turn has ended, prompt the thread with its result so the agent carries on from where it left off — that is a turn, billed like one. Off, the result waits in the thread until you send the next message.",
+        "When a command you moved to the background exits after the turn has ended, prompt the thread with its result so the agent carries on from where it left off — that is a turn, billed like one. Off, the result waits in the thread until you send the next message.",
       fallback: true,
     },
   ],
@@ -778,13 +778,17 @@ const REQUIRED_MCP: Record<string, string[]> = {
   daedalus: ["builtin:agents", "builtin:plan"],
 };
 
+/** An agent row as the seed finds it: its definition, and how far it was carried. */
+type SeededRow = AgentDef & { seededVersion: number };
+
 /** Seed 44 adds `builtin:plan` to a row that already names its required servers,
     once — a row that names its own list keeps everything else it had, and one
     that has since dropped the id keeps it dropped (the backfill runs at the bump,
     not on every boot). */
-function withRequiredPlan(existing: AgentDef): string[] | null {
+function withRequiredPlan(existing: SeededRow): string[] | null {
   const seeded = REQUIRED_MCP[existing.id] ?? null;
   if (!existing.requiredMcp) return seeded;
+  if (existing.seededVersion >= 44) return existing.requiredMcp;
   const plan = "builtin:plan";
   return seeded?.includes(plan) && !existing.requiredMcp.includes(plan) ? [...existing.requiredMcp, plan] : existing.requiredMcp;
 }
@@ -1366,7 +1370,9 @@ const DEFAULT_AGENTS: SeedAgent[] = [
     // Seed 44 adds the `plan` server to what the runtime always has
     // (`requiredMcp`, `withRequiredPlan`): its plan is on the board, and
     // `write_todos` stands down when it is linked.
-    since: 44,
+    // Seed 45 rewords the background-shell switch: only a person moves a
+    // command to the background now.
+    since: 45,
     introduced: 14,
     backfill: (existing) => ({
       ...backfill20(existing),

@@ -456,6 +456,18 @@ export function sendActions(
       }
     },
 
+    /** Move a running command to the background, so the agent goes on without
+        waiting for it. Nothing is dispatched: the call's own result and the
+        `shells` event redraw it. */
+    async backgroundCommand(sessionId: string, toolCallId: string) {
+      try {
+        return await requireLive(sessionId).backgroundCommand(toolCallId)
+      } catch (error) {
+        recordError(sessionId, error, "Couldn't move the command to the background")
+        throw error
+      }
+    },
+
     async compact(sessionId: string) {
       try {
         const reply = await requireLive(sessionId).compact()

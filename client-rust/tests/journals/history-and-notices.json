@@ -1,0 +1,165 @@
+{
+ "events": [
+  {
+   "at": 1,
+   "update": {
+    "sessionUpdate": "user_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "hello"
+    }
+   },
+   "historyReplay": true
+  },
+  {
+   "at": 1,
+   "update": {
+    "sessionUpdate": "user_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " again"
+    }
+   },
+   "historyReplay": true
+  },
+  {
+   "at": 2,
+   "update": {
+    "sessionUpdate": "user_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "[Request interrupted by user]"
+    }
+   },
+   "historyReplay": true
+  },
+  {
+   "at": 3,
+   "update": {
+    "sessionUpdate": "user_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "live chunks are ignored"
+    }
+   }
+  },
+  {
+   "at": 4,
+   "update": {
+    "sessionUpdate": "session_info_update",
+    "_meta": {
+     "jetbrains": {
+      "air": {
+       "sessionFailure": {
+        "id": "f",
+        "revision": 1,
+        "title": "Overloaded",
+        "severity": "warning",
+        "category": "x",
+        "actions": [
+         "retry"
+        ]
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 5,
+   "update": {
+    "sessionUpdate": "session_info_update",
+    "_meta": {
+     "jetbrains": {
+      "air": {
+       "sessionFailure": {
+        "id": "f",
+        "revision": 2,
+        "title": "Failed",
+        "severity": "error",
+        "category": "x",
+        "actions": []
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 6,
+   "update": {
+    "sessionUpdate": "session_info_update",
+    "_meta": {
+     "jetbrains": {
+      "air": {
+       "sessionFailure": {
+        "id": "f",
+        "revision": 1,
+        "title": "Stale",
+        "severity": "error",
+        "category": "x",
+        "actions": []
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 7,
+   "update": {
+    "sessionUpdate": "_daedalus/shell",
+    "shellId": "s",
+    "status": "running",
+    "command": "ls"
+   }
+  },
+  {
+   "at": 8,
+   "update": {
+    "sessionUpdate": "_daedalus/shell",
+    "shellId": "s",
+    "status": "done",
+    "command": "ls",
+    "output": "a",
+    "exitCode": 0
+   }
+  },
+  {
+   "at": 9,
+   "update": {
+    "sessionUpdate": "async_task_spawned",
+    "asyncTaskId": "w",
+    "taskType": "workflow",
+    "name": "audit",
+    "description": "d",
+    "showInTranscript": true,
+    "canStop": true
+   }
+  },
+  {
+   "at": 10,
+   "update": {
+    "sessionUpdate": "async_task_state_update",
+    "asyncTaskId": "w",
+    "state": "completed"
+   }
+  },
+  {
+   "at": 11,
+   "update": {
+    "sessionUpdate": "notice",
+    "title": "Heads up",
+    "severity": "warning"
+   }
+  },
+  {
+   "at": 12,
+   "update": {
+    "sessionUpdate": "notice",
+    "title": "Heads up",
+    "severity": "warning"
+   }
+  }
+ ]
+}

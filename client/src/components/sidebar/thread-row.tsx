@@ -16,7 +16,7 @@ import { ThreadServerProvider } from "@/lib/server-context"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { threadMenuItems, trashMenuItems } from "@/components/thread-menu"
 import { TagChip, effectiveTags, useThreadTags } from "@/lib/thread-tags"
-import { activityAt, childKindOf, type SessionMeta } from "@/lib/settings"
+import { activityAt, childKindOf, type SessionMeta, type ThreadTag } from "@/lib/settings"
 import { threadPath } from "@/lib/router"
 import { startRouteDrag } from "@/lib/workspace/route-drag"
 import { middleClickProps, openWithGesture } from "@/lib/workspace/open-gesture"
@@ -60,6 +60,32 @@ export interface ThreadRowHandlers {
   onToggleNotify: (session: SessionMeta) => void
   onRemoveWorktree?: (session: SessionMeta) => void
   onClose?: (session: SessionMeta) => void
+}
+
+/** Tags a row draws before it counts the rest. */
+const ROW_TAGS = 3
+
+/** The thread's tags on its row: the first by name, the next two by icon, the
+    rest as a count, so the title keeps most of a narrow line. The card names
+    them all. `deleted`/`hidden` never draw here (Trash and the Hidden group say
+    those); `closed`/`done`/sources do. */
+function RowTags({ session, vocabulary }: { session: SessionMeta; vocabulary: ThreadTag[] }) {
+  const tags = effectiveTags(session, vocabulary).filter((t) => t.id !== "deleted" && t.id !== "hidden")
+  if (tags.length === 0) return null
+  const rest = tags.slice(ROW_TAGS)
+  return (
+    <span className="inline-flex shrink-0 items-center gap-0.5">
+      {tags.slice(0, ROW_TAGS).map((tag, i) => (
+        <TagChip key={tag.id} tag={tag} compact={i > 0} className={i === 0 ? "max-w-20" : undefined} />
+      ))}
+      {rest.length > 0 && (
+        <span title={rest.map((t) => t.title).join(", ")} className="text-[11px] tabular-nums text-muted-foreground">
+          <span aria-hidden>+{rest.length}</span>
+          <span className="sr-only">{rest.map((t) => t.title).join(", ")}</span>
+        </span>
+      )}
+    </span>
+  )
 }
 
 export const ThreadRow = React.memo(function ThreadRow({
@@ -244,14 +270,7 @@ export const ThreadRow = React.memo(function ThreadRow({
           <span className="sr-only"> on: {session.asideQuote}</span>
         </Badge>
       )}
-      {/* The thread's tags, first chip only — a row has one slot for them and
-          the rest are in its card. `deleted`/`hidden` never draw here (Trash
-          and the Hidden group say those); `closed`/`done`/sources do. */}
-      {!trash &&
-        effectiveTags(session, vocabulary)
-          .filter((t) => t.id !== "deleted" && t.id !== "hidden")
-          .slice(0, 1)
-          .map((tag) => <TagChip key={tag.id} tag={tag} />)}
+      {!trash && <RowTags session={session} vocabulary={vocabulary} />}
       {projectLabel && showProject && (
         <span className="max-w-[35%] shrink-0 truncate text-xs text-muted-foreground">{project}</span>
       )}

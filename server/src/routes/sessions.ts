@@ -2,7 +2,7 @@ import { HttpError } from "../http-error.js";
 import { spliceStderr } from "../stderr-ring.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { z } from "zod";
 import { callHelper } from "../helpers/call.js";
 import { getAgent, profileHasAgent } from "../registry.js";
@@ -664,11 +664,11 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
   /* Roll the thread back to before a turn — the conversation forked at the
      boundary (where the runtime can), the files restored to the turn's own
      tree (where git can), either or both by `scope`. Like `/config`, one call
-     does the whole job: fork, restore, respawn and journal clear happen
+     does the whole job: fork, restore, journal cut and respawn happen
      server-side, because split across round trips a tab closing in the middle
-     would leave a half-rewound thread. The journal ends up cleared and
-     refilled from the fork, so the caller reattaches from 0 exactly as it
-     does after a non-live config change. Refusals are HttpErrors with their
+     would leave a half-rewound thread. The journal is cut at the turn, so every
+     attached peer is told to rebuild from 0 (`restart`, `announced` in the
+     answer) and a caller with no socket reattaches itself. Refusals are HttpErrors with their
      statuses (`SessionManager.rewind`), which app.onError shapes. */
   app.post("/api/sessions/:id/rewind", async (c) => {
     const session = sessions.get(c.req.param("id"));
@@ -730,7 +730,20 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
      chunk, which is what lets it still be a status code. */
   app.get("/api/sessions/:id/replay", (c) => {
     const cursor = Number(c.req.query("cursor") ?? 0);
-    const result = sessions.snapshot(c.req.param("id"), Number.isFinite(cursor) ? cursor : 0);
+    return sendLog(c, sessions.snapshot(c.req.param("id"), Number.isFinite(cursor) ? cursor : 0, c.req.query("window") === "1"));
+  });
+
+  /* The page of the log that ends at `before`, for a client that opened the
+     thread on its newest part (`window=1`). Same frames, no bracket. `through`
+     is a position the page has to reach back to: the turn somebody jumped to. */
+  app.get("/api/sessions/:id/earlier", (c) => {
+    const before = Number(c.req.query("before"));
+    if (!Number.isInteger(before) || before <= 0) return c.json({ error: "`before` must be a position in the thread" }, 400);
+    const through = Number(c.req.query("through") ?? NaN);
+    return sendLog(c, sessions.earlier(c.req.param("id"), before, Number.isInteger(through) && through >= 0 ? through : undefined));
+  });
+
+  function sendLog(c: Context, result: ReturnType<typeof sessions.snapshot>) {
     if ("refused" in result) {
       // "no such thread" is the only one of the three that is a missing row;
       // the other two are a thread that exists and cannot be read this way.
@@ -750,7 +763,7 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
       },
     });
     return c.body(stream, 200, { "content-type": "application/json; charset=utf-8" });
-  });
+  }
 
   // What the agent process has been printing. The client shows this when a thread
   // fails in a way ACP won't explain — the agent's own stack trace is the answer

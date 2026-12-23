@@ -21,7 +21,7 @@ import {
 } from "@/components/workflow-run"
 import { SubagentStep } from "@/components/thread-items/rows"
 import { thoughtsGroup, useLayoutOptions, LayoutOptionsContext } from "@/lib/layout-options"
-import { workLive, type ThreadState } from "@/lib/store"
+import { hasEarlier, workLive, type ThreadState } from "@/lib/store"
 import { formatTokens, sumUsage } from "@/lib/tokens"
 import { buildRows, subagentLabel, type Row, type SubagentGroup } from "@/lib/transcript-rows"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -141,7 +141,7 @@ export function AgentsTab({
   if (rows.length === 0)
     return (
       <div className="p-3">
-        <Empty>No subagents in this thread yet.</Empty>
+        <Empty>{hasEarlier(thread) ? "No subagents in what is loaded of this thread." : "No subagents in this thread yet."}</Empty>
       </div>
     )
 
@@ -286,6 +286,9 @@ export function AgentsOverview({ thread, groups, onJump }: { thread: ThreadState
           {all ? <ChevronUpIcon className="size-3" /> : <ChevronDownIcon className="size-3" />}
           {all ? "Show less" : `Show all ${ordered.length}`}
         </button>
+      )}
+      {hasEarlier(thread) && (
+        <p className="px-1.5 text-xs text-muted-foreground">Agents from further back are listed once you scroll to them.</p>
       )}
       <Collapsible className="mt-1 border-t pt-1">
         <CollapsibleTrigger className="group/layouts flex w-full items-center gap-1 rounded-sm px-1.5 py-1 text-start text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring">

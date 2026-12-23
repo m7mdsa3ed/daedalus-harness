@@ -36,7 +36,7 @@
    message's id (`MessageScrollerItem messageId=…` in thread-view) and which one
    the reader is currently anchored on. Two hooks replace its DOM archaeology. */
 import * as React from "react"
-import { useFollowRelease, useTranscriptJump } from "@/components/thread-view/dormant"
+import { useFollowPlaced, useFollowRelease, useTranscriptJump } from "@/components/thread-view/dormant"
 import { Panel, PanelContent, PanelTrigger } from "@/components/ui/panel"
 import { useCoarsePointer } from "@/hooks/use-device"
 import type { TurnTick } from "@daedalus/protocol"
@@ -88,6 +88,8 @@ interface Tick {
   /** Row id of the user bubble — null until it has been folded. */
   id: string | null
   turnId: string | null
+  /** Its place in the server's log; null for one the server has not listed. */
+  seq: number | null
   /** 1-based, as the preview card labels it. */
   n: number
   text: string
@@ -111,6 +113,7 @@ function buildTicks(server: TurnTick[], items: ThreadItem[]): Tick[] {
         ticks.push({
           id: item.id,
           turnId: item.turnId ?? null,
+          seq: null,
           n: ticks.length + 1,
           text: item.text,
           reply: "",
@@ -123,13 +126,19 @@ function buildTicks(server: TurnTick[], items: ThreadItem[]): Tick[] {
     }
     return ticks
   }
-  const loadedByTurn = new Map<string, { index: number; id: string; text: string }>()
+  /* A message steered into a turn says the turn's id again, so a turn has as many
+     rows as it was sent messages. */
+  const loadedByTurn = new Map<string, { index: number; id: string; text: string }[]>()
   const untagged: { index: number; id: string; text: string }[] = []
   items.forEach((item, index) => {
-    if (item.kind !== "user") return
-    if (item.turnId && !loadedByTurn.has(item.turnId)) {
-      loadedByTurn.set(item.turnId, { index, id: item.id, text: item.text })
-    } else if (!item.turnId) {
+    // A borrowed one is not drawn: its row comes with its page.
+    if (item.kind !== "user" || item.borrowed) return
+    if (item.turnId) {
+      const rows = loadedByTurn.get(item.turnId)
+      const row = { index, id: item.id, text: item.text }
+      if (rows) rows.push(row)
+      else loadedByTurn.set(item.turnId, [row])
+    } else {
       untagged.push({ index, id: item.id, text: item.text })
     }
   })
@@ -144,35 +153,45 @@ function buildTicks(server: TurnTick[], items: ThreadItem[]): Tick[] {
     }
     return parts.join("\n")
   }
-  const seen = new Set<string>()
+  const listed = new Map<string, number>()
+  for (const { turnId } of server) listed.set(turnId, (listed.get(turnId) ?? 0) + 1)
+  const met = new Map<string, number>()
   const ticks: Tick[] = server.map((t, i) => {
-    const row = loadedByTurn.get(t.turnId)
+    const rows = loadedByTurn.get(t.turnId) ?? []
+    const nth = met.get(t.turnId) ?? 0
+    met.set(t.turnId, nth + 1)
+    /* Fewer rows than were listed: it is the first of them that are not loaded. */
+    const row = rows[nth - Math.max(0, listed.get(t.turnId)! - rows.length)]
     if (row) {
-      seen.add(t.turnId)
       return {
         id: row.id,
         turnId: t.turnId,
+        seq: t.seq,
         n: i + 1,
         text: row.text,
         reply: replyBetween(row.index) || t.reply,
       }
     }
-    return { id: null, turnId: t.turnId, n: i + 1, text: t.text, reply: t.reply }
+    return { id: null, turnId: t.turnId, seq: t.seq, n: i + 1, text: t.text, reply: t.reply }
   })
-  for (const [turnId, row] of loadedByTurn) {
-    if (seen.has(turnId)) continue
-    ticks.push({
-      id: row.id,
-      turnId,
-      n: ticks.length + 1,
-      text: row.text,
-      reply: replyBetween(row.index),
-    })
+  for (const [turnId, rows] of loadedByTurn) {
+    /* The turns taken since the list was sent, and what was steered into them. */
+    for (const row of rows.slice(listed.get(turnId) ?? 0)) {
+      ticks.push({
+        id: row.id,
+        turnId,
+        seq: null,
+        n: ticks.length + 1,
+        text: row.text,
+        reply: replyBetween(row.index),
+      })
+    }
   }
   for (const row of untagged) {
     ticks.push({
       id: row.id,
       turnId: null,
+      seq: null,
       n: ticks.length + 1,
       text: row.text,
       reply: replyBetween(row.index),
@@ -186,10 +205,16 @@ function buildTicks(server: TurnTick[], items: ThreadItem[]): Tick[] {
 export const ThreadRail = React.memo(function ThreadRail({
   items,
   turns,
+  from = 0,
+  onLoadTurn,
 }: {
   items: ThreadItem[]
   /** The journal's whole turn list, oldest first — see `ThreadState.turns`. */
   turns?: TurnTick[]
+  /** Where what is loaded of the thread begins, and how to have a turn before
+      that (lib/store/part.ts). */
+  from?: number
+  onLoadTurn?: (seq: number) => Promise<void>
 }) {
   const ticks = React.useMemo(() => buildTicks(turns ?? [], items), [turns, items])
   const coarse = useCoarsePointer()
@@ -297,8 +322,8 @@ export const ThreadRail = React.memo(function ThreadRail({
     return () => cancelAnimationFrame(raf)
   }, [scrubPointer, scrub?.haptics, selectAt])
 
-  /* A tick whose row is on screen jumps straight there. One with no row yet
-     (its bubble has not been folded) has nowhere to go. */
+  /* A tick whose row is on screen jumps straight there. One with no row yet is
+     from before what is loaded, and is loaded first. */
   /* ── The glide ──
      A smooth scroll across a long thread is neither smooth nor a glide: every
      row on the way wakes and is laid out, so thirty thousand pixels arrived as
@@ -309,10 +334,24 @@ export const ThreadRail = React.memo(function ThreadRail({
      the turn's bubble takes it with one ring. */
   const jumpRef = React.useRef(0)
   const release = useFollowRelease()
+  const placed = useFollowPlaced()
+  /* A turn asked for that is not here yet: its page is on the way, and the jump is
+     made when its row is. The newest asked for is the one gone to. */
+  const [awaited, setAwaited] = React.useState<number | null>(null)
   const jump = React.useCallback(
     (tick: Tick) => {
       const id = tick.id
-      if (!id) return
+      if (!id) {
+        const { seq } = tick
+        if (!onLoadTurn || seq === null || seq >= from) return
+        jumpRef.current++
+        release?.()
+        setAwaited(seq)
+        /* Landed, the effect below has gone there; failed, the row at the top says so. */
+        void onLoadTurn(seq).then(() => window.setTimeout(() => setAwaited((now) => (now === seq ? null : now)), 1000))
+        return
+      }
+      setAwaited(null)
       const viewport = hostRef.current?.parentElement?.querySelector<HTMLElement>('[data-slot="message-scroller-viewport"]')
       const row = () => viewport?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`) ?? null
       const off = () => {
@@ -358,11 +397,13 @@ export const ThreadRail = React.memo(function ThreadRail({
           scrollToMessage(id, { align: "start", behavior: "auto" })
           if (Math.abs(viewport.scrollTop - before) > 6 && tries > 0) {
             viewport.scrollTop = before
+            placed?.()
             glide()
             landed(tries - 1)
           } else ring()
         }
-        viewport.addEventListener("scrollend", check)
+        /* Two frames on: the step back above ends a scroll of its own. */
+        requestAnimationFrame(() => requestAnimationFrame(() => !done && viewport.addEventListener("scrollend", check)))
         /* No scroll, no `scrollend`: the turn was already there. */
         window.setTimeout(check, 1100)
       }
@@ -377,6 +418,7 @@ export const ThreadRail = React.memo(function ThreadRail({
          turn on the side the reader came from, and glide the rest. */
       release?.()
       viewport.scrollTop += delta - Math.sign(delta) * lead
+      placed?.()
       /* The rows now in view are being woken and laid out, and a glide started
          under that is two frames of it. It starts once two frames in a row
          have come on time, or after half a second, whichever is first. */
@@ -393,8 +435,12 @@ export const ThreadRail = React.memo(function ThreadRail({
       }
       requestAnimationFrame(whenCalm)
     },
-    [scrollToMessage, release]
+    [scrollToMessage, release, placed, onLoadTurn, from]
   )
+  const arrived = awaited === null ? undefined : ticks.find((tick) => tick.seq === awaited && tick.id)
+  React.useEffect(() => {
+    if (arrived) jump(arrived)
+  }, [arrived, jump])
 
   // One tick is not a timeline, it is a dot. Two is the first thread you could
   // actually be lost in.
@@ -528,12 +574,14 @@ export const ThreadRail = React.memo(function ThreadRail({
           {ticks.map((tick, index) => {
             const active = index === activeIndex
             const selected = index === sel?.index
+            const waited = tick.seq !== null && tick.seq === awaited
             return (
               <button
-                key={tick.turnId ?? tick.id ?? `n${tick.n}`}
+                key={tick.seq ?? tick.id ?? `n${tick.n}`}
                 type="button"
                 aria-label={`Jump to turn ${tick.n}: ${firstWords(tick.text) || "no text"}`}
                 aria-current={active || undefined}
+                aria-busy={waited || undefined}
                 className={cn(
                   "group/tick flex w-full items-center px-1.5 outline-none",
                   edge === "right" ? "justify-end" : "justify-start"
@@ -560,13 +608,14 @@ export const ThreadRail = React.memo(function ThreadRail({
                 <span
                   className={cn(
                     "h-0.5 rounded-full transition-[width,background-color] duration-150",
-                    active
+                    waited && "animate-pulse",
+                    active || waited
                       ? "bg-primary"
                       : selected
                         ? "bg-foreground"
                         : "bg-muted-foreground/40 group-hover/tick:bg-foreground/70"
                   )}
-                  style={{ width: active || selected ? 14 : restWidth(tick.text) }}
+                  style={{ width: active || selected || waited ? 14 : restWidth(tick.text) }}
                 />
               </button>
             )

@@ -89,7 +89,8 @@ two done columns or leaving done never changes the tag.
 - `lib/thread-tags.tsx` is the one place an icon name becomes a glyph
   (`TAG_ICONS`), plus the vocabulary hook, `effectiveTags` (derived three
   included even under a server without the feature) and `TagChip`.
-- Row: first non-derived chip after the title; the info card lists all.
+- Row: the first tag by name after the title, the next two as icons, then
+  `+N` (`deleted`/`hidden` never; both clients); the info card lists all.
   Header: the active thread's chips (first three). Menu: a **Tags** submenu
   (stored tags with checks; derived ones are their own actions) and
   **Close/Reopen**.

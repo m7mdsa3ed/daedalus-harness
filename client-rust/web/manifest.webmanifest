@@ -1,0 +1,47 @@
+{
+  "id": "/",
+  "name": "Daedalus",
+  "short_name": "Daedalus",
+  "description": "The Daedalus Harness client",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": [
+    "window-controls-overlay",
+    "standalone"
+  ],
+  "background_color": "#e5edef",
+  "theme_color": "#e5edef",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "New tab",
+      "url": "/"
+    },
+    {
+      "name": "Tasks",
+      "url": "/board"
+    },
+    {
+      "name": "Inbox",
+      "url": "/notifications"
+    }
+  ]
+}

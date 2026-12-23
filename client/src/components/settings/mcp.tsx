@@ -107,6 +107,7 @@ const BUILTINS: {
   { kind: "agents", label: "Agents", detail: "agents and workflows", hint: "Let the agent hand work to another worker: a subagent on its own model, another profile and agent pair (Codex, Claude Code, Daedalus), or a multi-step workflow — each drawn as a subagent in the calling thread" },
   { kind: "harness", label: "Harness", detail: "manage the harness", hint: "Let the agent manage the harness itself — read and write tasks on the board, list projects, and add profiles" },
   { kind: "plan", label: "Plan", detail: "plan and todos on the task board", hint: "Let the agent keep its plan and todos on a task of the board, where you can follow them and a restarted thread picks them up — plan_get, plan_set, plan_step and plan_note. Replaces the runtime's own todo list where it can be switched off; the Daedalus agent always has it" },
+  { kind: "inbox", label: "Inbox", detail: "posts while it works", hint: "Let the agent tell you things without ending its turn: decisions, findings, milestones, blockers and answers. The full feed stays with the thread; answers and blockers also reach your inbox" },
   { kind: "browser", label: "Browser", detail: "drive the project browser", hint: "Let the agent drive the project's browser, the one in the Browser panel, with Chrome DevTools — snapshots, real clicks and typing, screenshots, console and network, traces and Lighthouse. Needs Chrome and chrome-devtools-mcp 1.14+ on the server" },
 ]
 
@@ -218,9 +219,12 @@ export function McpPage() {
       reportError(err, `Couldn't add the ${kind} server`)
     }
   }
-  /* The browser row is only offered by a server that serves it. */
+  /* The browser and inbox rows are only offered by a server that serves them. */
   const browserMcp = useFeature("browserMcp")
-  const missing = BUILTINS.filter((b) => !has(b.kind) && (b.kind !== "browser" || browserMcp))
+  const threadInbox = useFeature("threadInbox")
+  const missing = BUILTINS.filter(
+    (b) => !has(b.kind) && (b.kind !== "browser" || browserMcp) && (b.kind !== "inbox" || threadInbox)
+  )
 
   /* The same key and fetch `useMcpCatalog` makes, so a card's own read (the
      mark's) and this one are a single cache entry and a single request — the

@@ -419,3 +419,6 @@ export const HARNESS_SERVER_NAME = "harness";
 
 /** The `plan` MCP server (`plan-mcp.ts`): a thread's plan and todos, kept on the task board. */
 export const PLAN_SERVER_NAME = "plan";
+
+/** The `inbox` MCP server (`inbox-mcp.ts`): what an agent posts for a person while it works. */
+export const INBOX_SERVER_NAME = "inbox";

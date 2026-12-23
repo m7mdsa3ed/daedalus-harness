@@ -50,7 +50,9 @@ import {
    `stepUsage`, `stepNameOf`) are declared *here* and imported by thread-items,
    because the one-way edge already points this way. */
 import { useReducedMotion } from "motion/react"
-import { DISCLOSE_EXIT, foldTiming, formatElapsed, StepMeta, useElapsed } from "@/components/step-row"
+import { Fold } from "@/components/ui/fold"
+import { useFollowHold } from "@/components/thread-view/dormant"
+import { FOLD_CLOCK, formatElapsed, StepMeta, useElapsed } from "@/components/step-row"
 import { land, pulse, takeoff, useMarkMorph } from "@/lib/morph"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -1243,11 +1245,6 @@ function settledBy(
     (no events socket, or it is down — `useWorkflowRun` stands the poll down
     otherwise): briskly while open, lazily while folded (the badge and the hold
     toggle still have to be right), never once settled. */
-/* The run's body opening, and the same two timings as the segments' flight to
-   their tiles is told them (lib/morph.ts), so both move on one clock. */
-export const RUN_OPEN = { duration: 0.4, ease: [0.16, 1, 0.3, 1] as const }
-const RUN_FOLD = { open: foldTiming(RUN_OPEN), close: foldTiming(DISCLOSE_EXIT) }
-
 const POLL_OPEN_MS = 2_000
 const POLL_FOLDED_MS = 10_000
 
@@ -1527,7 +1524,7 @@ function RunRow({
   }, [drawn, flight, docked])
   /* Opened, each segment of the closed face flies to the tile of the step it
      stands for and grows into it; folded, the tiles fly back up into the line. */
-  useMarkMorph(capRef, !open, RUN_FOLD, reduceMotion, { scale: true, max: 40 })
+  useMarkMorph(capRef, !open, FOLD_CLOCK, reduceMotion, { scale: true, max: 40 })
   /* The frame says the state: parked on a person or a retry, waiting on a
      clock or a signal, or settled with a failure in it. */
   const tone = paused
@@ -1539,7 +1536,11 @@ function RunRow({
         : !active && (failedCount > 0 || rest?.status === "failed")
           ? "failed"
           : undefined
-  const toggle = () => setOpen((v) => !v)
+  const holdPage = useFollowHold()
+  const toggle = () => {
+    if (!docked) holdPage?.()
+    setOpen((v) => !v)
+  }
 
   if (docked && !drawn) return null
   if (away) return <RunAnchor name={name} dockKey={dockKey!} />
@@ -1621,14 +1622,13 @@ function RunRow({
         </div>
       </div>
       <div data-cap-body="">
-        {open && (
-          /* The body takes its height at once, so a tile on its way in from
-             the head is never cut by a clip. Docked, the board is capped to
-             the room over the composer and scrolls inside it. */
-          <div className={cn("overflow-visible", docked && "max-h-[min(60dvh,30rem)] overflow-y-auto overscroll-contain")}>
+        {/* Docked, the board is capped to the room over the composer and
+            scrolls inside it. */}
+        <Fold open={open}>
+          <div className={cn(docked && "max-h-[min(60dvh,30rem)] overflow-y-auto overscroll-contain")}>
             <div className={cn("flex min-w-0 flex-col gap-3 pt-3 pb-1.5", docked && "border-t")}>{steps}</div>
           </div>
-        )}
+        </Fold>
       </div>
     </div>
   )

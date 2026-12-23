@@ -4,7 +4,7 @@
    (thread-cards) and the recursive row cluster (thread-items) can both use it
    without importing each other. */
 import * as React from "react"
-import { m, useReducedMotion } from "motion/react"
+import { useReducedMotion } from "motion/react"
 import { ChevronRightIcon } from "lucide-react"
 import { toast } from "@/lib/toast"
 import { reportError } from "@/lib/errors"
@@ -13,6 +13,9 @@ import { Spinner } from "@/components/ui/spinner"
 import { FileBadge, CHIP } from "@/components/tool-parts"
 import type { FileRange } from "@/lib/tools"
 import { useLayoutOptionsContext } from "@/lib/layout-options"
+import { FOLD_CLOSE, FOLD_OPEN, springCss, type Feel } from "@/lib/glide"
+import { Fold } from "@/components/ui/fold"
+import { useFollowHold } from "@/components/thread-view/dormant"
 import { leavePlace, nudge, pulse, takePlace, titleSettles, type FoldTiming } from "@/lib/morph"
 import { cn } from "@/lib/utils"
 import { useRowState } from "@/lib/row-open"
@@ -70,16 +73,13 @@ export const GLYPH = "step-mark shrink-0"
 export const BATCH_CHIP = "shrink-0 bg-primary/10 font-medium tabular-nums text-primary"
 
 /* ── The fold's clock ──
-   A step's box takes its height at once — there is no fold to wait on — so
-   this timing is what the line's ground and the glyphs' flight still run on:
-   the frame's fill, ring and lift ease in over the same duration the marks
-   carry home (lib/morph.ts uses `foldTiming`). */
-export const DISCLOSE_EXIT = { duration: 0.26, ease: [0.4, 0, 0.2, 1] as const }
-/** A disclosure's motion timing, as the morph's (WAAPI: ms and a CSS curve). */
-export const foldTiming = (motion: { duration: number; ease: readonly number[] }): FoldTiming => ({
-  duration: motion.duration * 1000,
-  easing: `cubic-bezier(${motion.ease.join(", ")})`,
-})
+   What a row holds opens on `ui/fold.tsx`; the glyphs that fly between a
+   header and its rows (lib/morph.ts) are told the same spring, as a curve. */
+const curve = (feel: Feel): FoldTiming => {
+  const { ms, easing } = springCss(feel)
+  return { duration: ms, easing }
+}
+export const FOLD_CLOCK = { open: curve(FOLD_OPEN), close: curve(FOLD_CLOSE) }
 
 /**
  * A step's disclosure: the reader's answer when they have given one, else the
@@ -198,38 +198,6 @@ export function settleMark(el: HTMLElement | null) {
   window.setTimeout(() => {
     delete el.dataset.settled
   }, SETTLE_MS)
-}
-
-/** What an opened step shows, under its title. The box takes its height at
-    once — a step is not grown open — so a detail the reader opened only fades
-    in where it stands, and one the row mounted with stands still. `enter` is
-    read once, when it mounts. */
-function StepDetail({
-  enter,
-  flush,
-  bare,
-  children,
-}: {
-  enter: boolean
-  flush: boolean
-  bare: boolean
-  children: React.ReactNode
-}) {
-  const [fades] = React.useState(enter)
-  return (
-    <m.div
-      className={cn(
-        "step-detail",
-        flush && "step-detail-flush",
-        bare && "step-detail-bare"
-      )}
-      initial={fades ? { opacity: 0 } : false}
-      animate={{ opacity: 1 }}
-      transition={{ duration: 0.18, ease: "easeOut" }}
-    >
-      {children}
-    </m.div>
-  )
 }
 
 export function useElapsed(startedAt: number, active: boolean): number | null {
@@ -471,8 +439,6 @@ export const StepRow = React.memo(function StepRow({
   const { calmMotion } = useLayoutOptionsContext()
   const systemReducedMotion = useReducedMotion()
   const reduceMotion = calmMotion || systemReducedMotion
-  /* The detail opens as a plain reveal — its content fading in place; the box
-     takes its height at once, so the transcript below never waits on a fold. */
   const markRef = React.useRef<HTMLSpanElement>(null)
   /* The same step, regrouped: it travels from where it stood rather than
      rising in again (lib/morph.ts, "The same row, somewhere else"). */
@@ -499,12 +465,14 @@ export const StepRow = React.memo(function StepRow({
     }
     wasActive.current = now
   }, [status, reduceMotion])
-  /* Whether the row stood before its detail mounted: only a detail the reader
-     opened slides in, never one a row mounted with (an edit's diff on replay). */
-  const mounted = React.useRef(false)
-  React.useEffect(() => {
-    mounted.current = true
-  }, [])
+  /* What was clicked stays under the pointer: pinned to its end, the transcript
+     would carry the row away as it opened, and a second click would land on
+     another one. */
+  const hold = useFollowHold()
+  const toggle = () => {
+    hold?.()
+    setOpen((o) => !o)
+  }
   const belowContent = typeof below === "function" ? below(open, setOpen) : below
   const active = status === "in_progress" || status === "pending"
   /* The title is one element for as long as the step runs, so a command
@@ -579,7 +547,7 @@ export const StepRow = React.memo(function StepRow({
         <button
           type="button"
           disabled={!expandable}
-          onClick={() => setOpen((o) => !o)}
+          onClick={toggle}
           aria-expanded={expandable ? open : undefined}
           className={cn("flex min-w-0 flex-1 items-start gap-2 text-start outline-none focus-visible:outline-none", plain && "gap-0", stackMeta && "basis-full @panel-sm:basis-0")}
         >
@@ -708,7 +676,7 @@ export const StepRow = React.memo(function StepRow({
         {expandable && disclosure === "end" && (
           /* Pointer-only: the title's button is the control a keyboard and a
              screen reader get, and it already says expanded or not. */
-          <span aria-hidden onClick={() => setOpen((o) => !o)} className="flex h-6 shrink-0 cursor-pointer items-center">
+          <span aria-hidden onClick={toggle} className="flex h-6 shrink-0 cursor-pointer items-center">
             <ChevronRightIcon
               className={cn(
                 "step-chevron text-muted-foreground transition-transform duration-(--step-fold-open) ease-surface group-hover/step:text-foreground",
@@ -726,13 +694,10 @@ export const StepRow = React.memo(function StepRow({
            still kept its `mb-1`, 4px of blank under every such row. */
         <div className={cn("harness-fade-in mb-1 min-w-0 empty:hidden", !belowFlush && !plain && "step-below")}>{belowContent}</div>
       )}
-      {/* The detail takes its height at once: the surrounding transcript
-          follows the content without a fold, and an open step can stream or
-          scroll normally. */}
-      {expandable && open && !plain && (
-        <StepDetail enter={mounted.current && !reduceMotion} flush={detailFlush} bare={detailBare}>
-          {detail}
-        </StepDetail>
+      {!plain && (
+        <Fold open={expandable && open}>
+          <div className={cn("step-detail", detailFlush && "step-detail-flush", detailBare && "step-detail-bare")}>{detail}</div>
+        </Fold>
       )}
     </div>
   )

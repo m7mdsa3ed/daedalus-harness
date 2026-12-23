@@ -1,6 +1,6 @@
 import { AgentError, type ThreadCallbacks } from "../thread-socket"
 import { emptyThread } from "../store"
-import { carryOf } from "./carry"
+import { carryOf, drawnTurns } from "./carry"
 import { recordThreadError } from "./record-error"
 import type { FoldContext } from "./fold-context"
 
@@ -33,6 +33,7 @@ export const foldAttached: Fold<"onAttached"> = (
   const { host, sink } = ctx
   const id = host.id
   const { send } = sink
+  host.state.cursor = from
   ctx.attachedArchived = archived
   sink.open()
   /* How long this is going to be, before any of it arrives. Zero total
@@ -53,7 +54,9 @@ export const foldAttached: Fold<"onAttached"> = (
        sent and not yet had acknowledged, and any failure this client had
        recorded — which is exactly how a failed send became an empty
        thread with no explanation in it. */
-    ctx.carried = carryOf(host.getState().threads[id]?.items ?? [])
+    const onScreen = host.getState().threads[id]?.items ?? []
+    ctx.carried = carryOf(onScreen)
+    ctx.drawn = drawnTurns(onScreen)
     /* What each turn did to the worktree survives the reset: it is not
        part of what the replay rebuilds — it is the server's own
        measurement, keyed by turn id and seeded once by
@@ -168,6 +171,7 @@ export const foldCaughtUp: Fold<"onCaughtUp"> = (
     send({ type: "thread-carry", id, items: ctx.carried })
     ctx.carried = []
   }
+  ctx.drawn.clear()
   if (promptActive) send({ type: "turn-active", id, active: true })
   // Not journaled, so it rides here — the way an open permission is handed
   // over after the replay rather than replayed.

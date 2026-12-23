@@ -48,7 +48,13 @@ const BAND_RIGHT = "--dock-band-right"
  */
 const BAND_MIN_TABS = 120
 
-export function syncHeaderOverlap(api: DockviewApi): void {
+const said = new WeakMap<DockviewApi, string>()
+
+export const syncHeaderOverlap = (api: DockviewApi): void => measureHeaderOverlap(api)()
+
+/** The same in two halves: measured here, written by what it returns
+    (`dock-step.ts`). */
+export function measureHeaderOverlap(api: DockviewApi): () => void {
   const header = document.querySelector<HTMLElement>("[data-app-header]")
   const band = header?.getBoundingClientRect()
   const bandBottom = band?.bottom ?? 0
@@ -78,18 +84,27 @@ export function syncHeaderOverlap(api: DockviewApi): void {
   const leftBound = Math.max(contentLeft, cluster("[data-header-left]")?.right ?? contentLeft)
   const rightBound = Math.min(contentRight, cluster("[data-header-right]")?.left ?? contentRight)
 
+  /* What a panel pads by is a matter of heights alone, and every panel of every
+     thread kept open hears about it: a divider or the sidebar moving says it once
+     a frame, so it is said when one of these has changed. */
+  let heights = `${bandBottom}`
+  const writes: Array<() => void> = []
+  const put = (element: HTMLElement, name: string, value: string) => {
+    if (element.style.getPropertyValue(name) !== value) element.style.setProperty(name, value)
+  }
   for (const group of api.groups) {
     const element = group.element
     /* Marks only the outer workspace dock. Its tab-strip preference must not
        hide the separate tabs inside a thread's own pane dock. */
-    element.setAttribute("data-workspace-dock", "")
+    if (!element.hasAttribute("data-workspace-dock")) element.setAttribute("data-workspace-dock", "")
     /* A hidden strip must not leave the header's measured reservation behind. */
     const hidden = element.ownerDocument.documentElement.dataset.workspaceTabs === "hidden"
     if (hidden) {
-      element.style.setProperty(HEADER_OVERLAP, "0px")
-      element.style.setProperty(BAND_LEFT, "0px")
-      element.style.setProperty(BAND_RIGHT, "0px")
-      element.removeAttribute("data-header-band")
+      writes.push(() => {
+        for (const name of [HEADER_OVERLAP, BAND_LEFT, BAND_RIGHT]) put(element, name, "0px")
+        element.removeAttribute("data-header-band")
+      })
+      heights += ` ${group.id}:hidden`
       continue
     }
     /* A popped-out group is in another window, where this document's header
@@ -97,6 +112,7 @@ export function syncHeaderOverlap(api: DockviewApi): void {
        how a second monitor would inherit a phone's notch. */
     const detached = element.ownerDocument !== document
     const rect = element.getBoundingClientRect()
+    heights += ` ${group.id}:${Math.round(rect.top)}`
     const covered = !detached && bandBottom > rect.top
     /* What reaches *into* this group, never the bound's own width: a column the
        header's claim does not overlap owes it nothing. */
@@ -105,21 +121,25 @@ export function syncHeaderOverlap(api: DockviewApi): void {
     const padRight = covered ? reach(rect.right - rightBound) : 0
     const banded = covered && rect.width - padLeft - padRight >= BAND_MIN_TABS
 
-    element.toggleAttribute("data-header-band", banded)
-    element.style.setProperty(BAND_LEFT, `${Math.round(banded ? padLeft : 0)}px`)
-    element.style.setProperty(BAND_RIGHT, `${Math.round(banded ? padRight : 0)}px`)
-    element.style.setProperty(
-      HEADER_OVERLAP,
-      `${Math.round(
-        banded
-          ? Math.max(0, rowTop - rect.top)
-          : covered
-            ? Math.max(0, Math.min(bandBottom - rect.top, bandBottom))
-            : 0
-      )}px`
-    )
+    const overlap = banded
+      ? Math.max(0, rowTop - rect.top)
+      : covered
+        ? Math.max(0, Math.min(bandBottom - rect.top, bandBottom))
+        : 0
+    writes.push(() => {
+      element.toggleAttribute("data-header-band", banded)
+      put(element, BAND_LEFT, `${Math.round(banded ? padLeft : 0)}px`)
+      put(element, BAND_RIGHT, `${Math.round(banded ? padRight : 0)}px`)
+      put(element, HEADER_OVERLAP, `${Math.round(overlap)}px`)
+    })
+    heights += banded ? "+" : "-"
   }
-  notifyDockLayout()
+  return () => {
+    for (const write of writes) write()
+    if (said.get(api) === heights) return
+    said.set(api, heights)
+    notifyDockLayout()
+  }
 }
 
 /* -- A header that mounts later --

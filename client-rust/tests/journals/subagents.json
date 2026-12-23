@@ -1,0 +1,140 @@
+{
+ "settle": true,
+ "events": [
+  {
+   "at": 10,
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "t",
+    "title": "Task",
+    "status": "in_progress"
+   }
+  },
+  {
+   "at": 12,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "kid",
+    "title": "Explorer",
+    "description": "look",
+    "state": {
+     "state": "running"
+    },
+    "capabilities": {
+     "cancel": true
+    }
+   }
+  },
+  {
+   "at": 20,
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "child says"
+    }
+   },
+   "sessionId": "kid"
+  },
+  {
+   "at": 25,
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "parent says"
+    }
+   }
+  },
+  {
+   "at": 30,
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " more"
+    }
+   },
+   "sessionId": "kid"
+  },
+  {
+   "at": 35,
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "k1",
+    "title": "ls",
+    "status": "completed",
+    "_meta": {
+     "claudeCode": {
+      "parentToolUseId": "t"
+     }
+    }
+   }
+  },
+  {
+   "at": 50,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "kid",
+    "state": {
+     "state": "idle",
+     "stopReason": "end_turn"
+    }
+   }
+  },
+  {
+   "at": 60,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "kid",
+    "state": {
+     "state": "running"
+    }
+   }
+  },
+  {
+   "at": 75,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "kid",
+    "title": null,
+    "state": {
+     "state": "idle",
+     "stopReason": "cancelled"
+    }
+   }
+  },
+  {
+   "at": 80,
+   "update": {
+    "sessionUpdate": "subagent_spawned",
+    "subagentSessionId": "old",
+    "name": "Old shape",
+    "task": "x",
+    "capabilities": {}
+   }
+  },
+  {
+   "at": 90,
+   "update": {
+    "sessionUpdate": "subagent_state_update",
+    "subagentSessionId": "nobody",
+    "state": "failed"
+   }
+  },
+  {
+   "at": 95,
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "o1",
+    "title": "cat",
+    "status": "completed",
+    "_meta": {
+     "opencode/child-session": {
+      "id": "old"
+     }
+    }
+   }
+  }
+ ]
+}

@@ -86,7 +86,7 @@ import {
   type TouchGesture,
 } from "@/lib/workspace/browser-input"
 import { BrowserSocket, browserSocketUrl, type BrowserSocketState } from "@/lib/workspace/browser-socket"
-import { usePublishPanelStatus } from "@/lib/workspace/panel-status"
+import { usePublishPanelAddress, usePublishPanelStatus } from "@/lib/workspace/panel-status"
 import { useThreadDockSession } from "@/lib/workspace/thread-docks"
 
 type Params = { projectId: string; viewId: string; tabId?: string }
@@ -269,6 +269,7 @@ function BrowserSurface({
   React.useEffect(() => {
     api.setTitle(frontTab?.title?.trim() || hostOf(frontTab?.url) || "Browser")
   }, [api, frontTab?.title, frontTab?.url])
+  usePublishPanelAddress(api.id, frontTab?.url)
   usePublishPanelStatus(
     api.id,
     state.status === "ended"
@@ -1058,7 +1059,7 @@ function AgentOverlay({
     <div aria-live="polite" className="pointer-events-none absolute inset-0 z-10">
       {ring && (
         <div
-          className="absolute rounded-sm ring-2 ring-primary ring-offset-1 ring-offset-background/40 transition-all duration-150"
+          className="absolute rounded-sm ring-2 ring-primary ring-offset-1 ring-offset-background/40 transition-[left,top,width,height] duration-150"
           style={{ left: ring.x, top: ring.y, width: ring.width, height: ring.height }}
         />
       )}

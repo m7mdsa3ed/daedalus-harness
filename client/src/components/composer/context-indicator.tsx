@@ -16,7 +16,7 @@ import {
   Ring,
 } from "@/components/composer/indicator"
 import { useFeature } from "@/lib/queries/surfaces"
-import { addUsage, sameJson, useThreadSelect, type ThreadState } from "@/lib/store"
+import { addUsage, requestCount, sameJson, useThreadSelect, type ThreadState } from "@/lib/store"
 import { spendTime, subagentSpend } from "@/lib/subagent-spend"
 import {
   formatDuration,
@@ -31,7 +31,7 @@ import { ChevronRightIcon } from "lucide-react"
 import { tpsAverage } from "@daedalus/tps"
 
 /** Above this the agent is about to compact, so the popover says so. */
-const COMPACTION_WARN = 85
+export const COMPACTION_WARN = 85
 
 /** One figure on one line: the label at the start, the value at the end, so a
     column of them reads down like a receipt rather than across like a grid. */
@@ -76,7 +76,7 @@ function contextReadingOf(thread: ThreadState) {
     tps: thread.tps,
     turnToolDuration: thread.turnToolDuration,
     turnUsage: thread.turnUsage,
-    requests: thread.items.filter((item) => item.kind === "user").length,
+    requests: requestCount(thread),
     spend: subagentSpend(thread.items),
   }
 }

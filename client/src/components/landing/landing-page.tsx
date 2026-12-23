@@ -186,7 +186,7 @@ function LandingComposer({ actions }: { actions: Actions }) {
   return (
     <LandingConsoleContext.Provider value={landing}>
       <ThreadServerProvider sessionId={sessionId}>
-        <ThreadDock key={sessionId} sessionId={sessionId} actions={actions} details={false} />
+        <ThreadDock key={sessionId} sessionId={sessionId} actions={actions} />
       </ThreadServerProvider>
     </LandingConsoleContext.Provider>
   )

@@ -1,0 +1,78 @@
+[
+ {
+  "kind": "agent",
+  "text": "Looking around",
+  "parentId": null,
+  "startedAt": null,
+  "endedAt": 120
+ },
+ {
+  "kind": "thought",
+  "text": "hmm",
+  "parentId": null,
+  "startedAt": 120,
+  "endedAt": 130
+ },
+ {
+  "kind": "tool",
+  "id": "a",
+  "title": "Bash",
+  "name": "bash",
+  "status": "completed",
+  "toolKind": "execute",
+  "content": 0,
+  "terminal": "one\ntwo",
+  "meta": {
+   "claudeCode": {
+    "toolName": "Bash"
+   },
+   "jetbrains": {
+    "air": {
+     "a": 1,
+     "deep": {
+      "x": 1,
+      "y": 2
+     },
+     "commandTitle": "Build"
+    }
+   },
+   "terminal_output_delta": {
+    "data": "two"
+   },
+   "terminal_exit": {
+    "exit_code": 0
+   }
+  },
+  "parentId": null,
+  "startedAt": 200,
+  "endedAt": 240
+ },
+ {
+  "kind": "tool",
+  "id": "b",
+  "title": "Read a file",
+  "name": null,
+  "status": "completed",
+  "toolKind": "read",
+  "content": 1,
+  "terminal": null,
+  "meta": null,
+  "parentId": null,
+  "startedAt": 240,
+  "endedAt": 241
+ },
+ {
+  "kind": "tool",
+  "id": "c",
+  "title": "grep",
+  "name": "grep",
+  "status": "failed",
+  "toolKind": "search",
+  "content": 0,
+  "terminal": null,
+  "meta": null,
+  "parentId": null,
+  "startedAt": 250,
+  "endedAt": null
+ }
+]

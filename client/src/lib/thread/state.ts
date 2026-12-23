@@ -332,8 +332,9 @@ export function timingOf(thread: {
   items: readonly { kind: string; parentId?: string; at?: number }[]
   turnDuration: Record<string, number>
   turnActive: boolean
+  part?: { durationMs: number } | null
 }): Timing {
-  const settled = Object.values(thread.turnDuration).reduce((sum, ms) => sum + ms, 0)
+  const settled = Object.values(thread.turnDuration).reduce((sum, ms) => sum + ms, thread.part?.durationMs ?? 0)
   if (!thread.turnActive) return { since: null, settled }
   /* The open turn began at its message: the newest of the thread's own bubbles.
      A subagent's message is its own turn and is skipped. */

@@ -11,6 +11,7 @@ import type {
   StagedConfig,
   ThreadGoal,
   ThreadRetry,
+  ThreadWindow,
   TurnChanges,
   TurnTick,
   TpsStats,
@@ -29,6 +30,7 @@ import type { ServerStatus, State, ThreadState } from "./thread"
 import { applyMetaUpdate, beginBatch, settleTools } from "./session-update"
 import { addTps } from "@daedalus/tps"
 import { addUsage, pushUserMessage } from "./messages"
+import { joinEarlier, openPart, placeLast, trimThread } from "./part"
 
 // ---- reducer ----
 
@@ -167,6 +169,15 @@ export type Action =
       Absolute, never accumulated: a fresh attach replaces, a resume sends
       nothing and leaves it alone. */
   | { type: "thread-turns"; id: string; turns: TurnTick[] }
+  /** The thread was opened on its newest part, and what that needs of the rest
+      has just been folded (`store/part.ts`). */
+  | { type: "thread-part"; id: string; from: number; window: ThreadWindow }
+  /** The page before the part, folded on its own. `before` is where the part began
+      when it was asked for: another part by now, and it is nobody's. */
+  | { type: "thread-earlier"; id: string; before: number; from: number; older: ThreadState }
+  | { type: "thread-earlier-state"; id: string; loading: boolean; error: string | null }
+  /** Let the oldest rows of a long thread go. */
+  | { type: "thread-trim"; id: string }
   /** The connection moved. One writer, one action — see `ThreadState.phase`. */
   | { type: "thread-phase"; id: string; phase: ConnPhase }
   /** Put back the rows a replaced transcript took with it — this device's own
@@ -181,6 +192,8 @@ export type Action =
       allowUserChunks?: boolean
       sessionId?: string
       at?: number
+      /** Everything before this position in the log is folded; the next thing is this. */
+      seq?: number
       /** Where the merged run this update stands for ended, on a replay — the
           other end of `at` (see the `update` event in protocol.ts). */
       endAt?: number
@@ -192,6 +205,8 @@ export type Action =
   | {
       type: "user-message"
       id: string
+      /** The row this message is already drawn as, on a replay that replaces it. */
+      itemId?: string
       text: string
       turnId?: string
       local?: boolean
@@ -199,6 +214,8 @@ export type Action =
       attachments?: TextItem["attachments"]
       /** The journal's stamp on a replayed turn; absent = now. */
       at?: number
+      /** As `update.seq`. A message this device typed has none. */
+      seq?: number
     }
   | { type: "tag-user-turn"; id: string; turnId: string }
   | { type: "settle-user-message"; id: string }
@@ -365,6 +382,16 @@ function sumWindows(windows: Record<string, { ids: string[]; total: number }>): 
   return { ids, total }
 }
 
+/** A row the server listed, over the one held: the same object when nothing
+    moved. The server names a thread once its first turn starts, so a list read
+    while that message is still on its way says "New thread" of one this device
+    already shows by name - and keeps the name. */
+function readRow(old: SessionMeta | undefined, listed: SessionMeta): SessionMeta {
+  if (!old) return listed
+  const next = listed.title === "New thread" && old.title ? { ...listed, title: old.title } : listed
+  return sameRow(old, next) ? old : next
+}
+
 export function reducer(state: State, action: Action): State {
   switch (action.type) {
     case "batch": {
@@ -392,10 +419,7 @@ export function reducer(state: State, action: Action): State {
          list, so a page only ever replaces or extends *that* server's window,
          and another server's rows are never this page's to drop. */
       const previous = new Map(state.sessions.map((session) => [session.id, session]))
-      const incoming = action.sessions.map((next) => {
-        const old = previous.get(next.id)
-        return old && sameRow(old, next) ? old : next
-      })
+      const incoming = action.sessions.map((next) => readRow(previous.get(next.id), next))
       const own = state.sessionWindows[action.serverId] ?? { ids: [], total: 0 }
       let sessions: SessionMeta[]
       let window: { ids: string[]; total: number }
@@ -463,10 +487,7 @@ export function reducer(state: State, action: Action): State {
     }
     case "session-extra": {
       const previous = new Map(state.sessions.map((session) => [session.id, session]))
-      const incoming = action.sessions.map((next) => {
-        const old = previous.get(next.id)
-        return old && sameRow(old, next) ? old : next
-      })
+      const incoming = action.sessions.map((next) => readRow(previous.get(next.id), next))
       const merged = dedupeRows([...state.sessions, ...incoming])
       /* Conservative no-op, so an ensure that named rows already held does not
          wake every subscriber. */
@@ -572,6 +593,23 @@ export function reducer(state: State, action: Action): State {
       })
     case "thread-turns":
       return withThread(state, action.id, { turns: action.turns })
+    case "thread-part":
+      return withThread(state, action.id, openPart(thread(state, action.id), action.from, action.window))
+    case "thread-earlier": {
+      const current = thread(state, action.id)
+      return current.part?.from === action.before
+        ? withThread(state, action.id, joinEarlier(current, action.older, action.from))
+        : state
+    }
+    case "thread-earlier-state": {
+      const { part } = thread(state, action.id)
+      return part ? withThread(state, action.id, { part: { ...part, loading: action.loading, error: action.error } }) : state
+    }
+    case "thread-trim": {
+      const current = thread(state, action.id)
+      const trimmed = trimThread(current)
+      return trimmed === current ? state : withThread(state, action.id, trimmed)
+    }
     case "thread-phase":
       return withThread(state, action.id, { phase: action.phase })
     case "thread-carry": {
@@ -621,35 +659,40 @@ export function reducer(state: State, action: Action): State {
           s.id === action.id ? { ...s, lastTurnError: action.error } : s
         ),
       }
-    case "update":
-      return {
-        ...state,
-        threads: {
-          ...state.threads,
-          [action.id]: applyMetaUpdate(
-            thread(state, action.id),
-            action.update,
-            action.allowUserChunks,
-            action.sessionId,
-            action.at,
-            action.historyText,
-            action.historyAttachments,
-            action.endAt
-          ),
-        },
-      }
-    case "user-message":
-      return withThread(state, action.id, {
+    case "update": {
+      const current = thread(state, action.id)
+      const before = current.items.length
+      const next = applyMetaUpdate(
+        current,
+        action.update,
+        action.allowUserChunks,
+        action.sessionId,
+        action.at,
+        action.historyText,
+        action.historyAttachments,
+        action.endAt
+      )
+      placeLast(next, before, action.seq)
+      return { ...state, threads: { ...state.threads, [action.id]: next } }
+    }
+    case "user-message": {
+      const current = thread(state, action.id)
+      const next = {
+        ...current,
         items: pushUserMessage(
-          thread(state, action.id).items,
+          current.items,
           action.text,
           action.at ?? Date.now(),
           action.turnId,
           action.local,
           action.attachments,
-          action.sending
+          action.sending,
+          action.itemId
         ),
-      })
+      }
+      placeLast(next, current.items.length, action.seq)
+      return withThread(state, action.id, next)
+    }
     case "tag-user-turn": {
       const items = thread(state, action.id).items
       /* The server reply acknowledges the newest optimistic bubble this device

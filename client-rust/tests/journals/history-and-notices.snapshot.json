@@ -1,0 +1,46 @@
+[
+ {
+  "kind": "user",
+  "text": "hello again",
+  "parentId": null,
+  "startedAt": null,
+  "endedAt": null
+ },
+ {
+  "kind": "notice",
+  "text": "Request interrupted by user",
+  "parentId": null,
+  "startedAt": null,
+  "endedAt": null
+ },
+ {
+  "kind": "error",
+  "title": "Failed",
+  "parentId": null,
+  "startedAt": null,
+  "endedAt": null
+ },
+ {
+  "kind": "shell",
+  "command": "ls",
+  "running": false,
+  "output": "a",
+  "parentId": null,
+  "startedAt": null,
+  "endedAt": null
+ },
+ {
+  "kind": "async-task",
+  "state": "completed",
+  "parentId": null,
+  "startedAt": 9,
+  "endedAt": null
+ },
+ {
+  "kind": "error",
+  "title": "Heads up",
+  "parentId": null,
+  "startedAt": null,
+  "endedAt": null
+ }
+]

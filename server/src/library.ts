@@ -56,6 +56,12 @@ export const BUILTIN_MCP: Record<BuiltinMcp, { id: string; name: string; descrip
     description:
       "Keep this thread's plan and todos where a person can follow them: four tools (plan_get, plan_set, plan_step, plan_note) that write to a task on the board — the thread's own, or one made for the plan — so it survives a respawn and shows beside the work. Replaces the runtime's own todo list where it can be switched off; the Daedalus agent always has this server.",
   },
+  inbox: {
+    id: "builtin:inbox",
+    name: "Inbox",
+    description:
+      "Let the agent post decisions, findings, milestones, blockers and answers while it works, without ending its turn (inbox_post). The full feed stays with the thread; answers and blockers also reach the main inbox.",
+  },
   browser: {
     id: "builtin:browser",
     name: "Browser",
@@ -66,7 +72,7 @@ export const BUILTIN_MCP: Record<BuiltinMcp, { id: string; name: string; descrip
 
 /**
  * The built-ins whose stdio server is synthesized from a *thread*: its env
- * names the calling session's own loopback URL (`agents`, `harness`, `plan` and
+ * names the calling session's own loopback URL (`agents`, `harness`, `plan`, `inbox` and
  * `browser`, whose `/cdp` relay maps the thread to its project's browser). There is no such
  * server without a thread, so a settings screen — or any caller with no session
  * behind it — can neither connect to one nor list its tools. The two that
@@ -74,7 +80,7 @@ export const BUILTIN_MCP: Record<BuiltinMcp, { id: string; name: string; descrip
  * `knowledge` (on the project). Kept here, beside `BUILTIN_MCP`, in the module
  * that owns the built-in kinds and low enough that nothing imports it upward.
  */
-const THREAD_SCOPED_BUILTINS = new Set<BuiltinMcp>(["agents", "harness", "browser", "plan"]);
+const THREAD_SCOPED_BUILTINS = new Set<BuiltinMcp>(["agents", "harness", "browser", "plan", "inbox"]);
 
 /** Whether a built-in only exists as a thread's own server — see above. */
 export function isThreadScopedBuiltin(kind: BuiltinMcp): boolean {
@@ -114,7 +120,7 @@ export const McpServerInputSchema = z.union([
   z.object({
     type: z.literal("builtin"),
     name: z.string().min(1),
-    builtin: z.enum(["web-search", "knowledge", "agents", "harness", "browser", "plan"]),
+    builtin: z.enum(["web-search", "knowledge", "agents", "harness", "browser", "plan", "inbox"]),
   }),
   z.object({
     type: z.literal("http"),

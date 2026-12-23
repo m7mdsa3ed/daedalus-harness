@@ -89,6 +89,8 @@ export interface CallbackHost {
       structurally so this stays a leaf module. */
   openFromStore: (opts: { revive?: boolean; seamless?: boolean }) => Promise<void>
   detach: () => void
+  /** Something was added to the thread while it ran. */
+  grown: () => void
   /** The thread's title, for a notification about it. */
   titleOf: () => string
 }
@@ -115,6 +117,11 @@ export interface FoldContext {
       that replaces the transcript. Captured at `attached` and put back at
       `caught_up` — see lib/thread/carry.ts for which rows and why. */
   carried: ThreadItem[]
+  /** The user rows on screen when this attach replaced them, by turn: a replayed
+      message takes the id its row already has, so React keeps the row instead of
+      mounting a copy of it (and cutting the flight still landing on it). A turn
+      steered into has several, in order. */
+  drawn: Map<string, string[]>
   /** Whether this attach is serving the journal alone. Read from `attached`,
       where the server states it, and NOT from `ThreadSocket.isArchived`: that
       field is assigned after the whole document has been folded, so at

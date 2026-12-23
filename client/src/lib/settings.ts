@@ -368,6 +368,8 @@ export function wsUrl(
   // Ask for the replay in bulk. Older servers ignore the parameter and stream
   // it one event at a time, which this client still handles.
   url.searchParams.set("batch", "1")
+  // And for no more than its newest part, when it is not a resume (store/part.ts).
+  url.searchParams.set("window", "1")
   return url.toString()
 }
 
@@ -715,9 +717,9 @@ export interface AcpRegistryPage {
 export interface McpServerBuiltin {
   type: "builtin"
   name: string
-  builtin: "web-search" | "knowledge" | "agents" | "harness" | "browser" | "plan"
+  builtin: "web-search" | "knowledge" | "agents" | "harness" | "browser" | "plan" | "inbox"
   /** Only ever present on the rows whose server is synthesized from a *thread*
-      (`agents`, `harness`, `plan`, `browser`): its connection is the
+      (`agents`, `harness`, `plan`, `inbox`, `browser`): its connection is the
       calling thread's own, so no session means nothing to connect to — the
       settings list explains that rather than reading a server that is not
       there. Absent on `web-search` and `knowledge`, which resolve without one. */
@@ -748,6 +750,7 @@ export function mcpSubtitle(s: McpServerDef): string {
     if (s.builtin === "agents") return "built-in · agents and workflows"
     if (s.builtin === "harness") return "built-in · manage the harness"
     if (s.builtin === "plan") return "built-in · plan and todos on the task board"
+    if (s.builtin === "inbox") return "built-in · posts to the inbox while it works"
     return "built-in · project knowledge base"
   }
   if (s.type !== "http") return [s.command, ...s.args].join(" ")

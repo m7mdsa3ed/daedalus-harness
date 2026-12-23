@@ -28,6 +28,7 @@ import {
   signalSimulations as signalSimulationsTable,
   sessionEvents as eventsTable,
   sessionQueue as queueTable,
+  threadInbox as threadInboxTable,
   sessions as sessionsTable,
   skills as skillsTable,
   spaces as spacesTable,
@@ -220,7 +221,7 @@ const McpServerRow = z.object({
      its three tools moved under the `agents` server, so a bundle written before
      that carries a library entry this install can no longer have. Reading it is
      the difference between an old backup restoring and an old backup failing. */
-  builtin: z.enum(["web-search", "knowledge", "workflow", "agents", "harness", "browser", "plan"]).nullish(),
+  builtin: z.enum(["web-search", "knowledge", "workflow", "agents", "harness", "browser", "plan", "inbox"]).nullish(),
   /** Absent in a bundle written before OAuth existed, which read as "none". */
   auth: z.enum(["none", "oauth"]).default("none"),
   /** A pre-registered OAuth client (see mcp_servers.oauth_client_*). The id
@@ -548,6 +549,16 @@ const QueueRow = z.object({
      the files beside them — so a restored queue row keeps saying what it was
      going to send and its chips resolve to the "missing" state. */
   attachmentIds: z.array(str).nullish(),
+  createdAt: int,
+});
+
+const ThreadInboxRow = z.object({
+  id: str.min(1),
+  sessionId: str.min(1),
+  kind: z.enum(["decision", "finding", "milestone", "blocker", "answer", "question"]),
+  text: str,
+  replyTo: optStr,
+  author: optStr,
   createdAt: int,
 });
 
@@ -946,9 +957,9 @@ const PushTokenRow = z.object({ token: str.min(1), createdAt: int });
 
 const NotificationRow = z.object({
   id: str.min(1),
-  kind: z.enum(["permission", "question", "turn_finished", "turn_failed", "signal", "report"]),
+  kind: z.enum(["permission", "question", "turn_finished", "turn_failed", "signal", "report", "inbox_answer", "inbox_blocker"]),
   /* A backup from before the inbox was polymorphic has neither: a thread notice. */
-  source: z.enum(["thread", "signal", "report"]).default("thread"),
+  source: z.enum(["thread", "signal", "report", "inbox"]).default("thread"),
   level: z.enum(["info", "warn", "error"]).nullish(),
   title: optStr,
   sessionId: optStr,
@@ -999,6 +1010,7 @@ export const BundleSchema = z.object({
   knowledge: z.array(KnowledgeRow).default([]),
   sessions: z.array(SessionRow).default([]),
   queue: z.array(QueueRow).default([]),
+  threadInbox: z.array(ThreadInboxRow).default([]),
   scheduled: z.array(ScheduledRow).default([]),
   wfRuns: z.array(WfRunRow).default([]),
   wfEvents: z.array(WfEventRow).default([]),
@@ -1102,6 +1114,7 @@ export async function exportBundle(opts: ExportOptions): Promise<Bundle> {
     knowledge: await db.select().from(knowledgeTable),
     sessions: withLinks(sessions, await readLinks(SESSION_LINKS, sessions.map((s) => s.id))),
     queue: await db.select().from(queueTable),
+    threadInbox: await db.select().from(threadInboxTable),
     /* Scheduled messages and routines are gone; the keys stay empty so an old
        reader still parses a new bundle, and are still READ on import. */
     scheduled: [] as z.infer<typeof ScheduledRow>[],
@@ -1156,7 +1169,7 @@ export type ImportMode = "merge" | "replace";
 
 export type ImportSummary = Record<
   | "agents" | "profiles" | "mcpServers" | "mcpOauth" | "skills" | "commands" | "personas" | "spaces" | "projects" | "projectHelpers" | "knowledge" | "settings"
-  | "rules" | "modelRoles" | "threadTags" | "themes" | "sessions" | "queue" | "scheduled" | "wfRuns" | "wfEvents" | "wfSaved" | "events" | "boards" | "boardStatuses" | "sprints" | "boardViews" | "boardLists" | "tasks" | "taskComments" | "taskActivity" | "taskLinks"
+  | "rules" | "modelRoles" | "threadTags" | "themes" | "sessions" | "queue" | "threadInbox" | "scheduled" | "wfRuns" | "wfEvents" | "wfSaved" | "events" | "boards" | "boardStatuses" | "sprints" | "boardViews" | "boardLists" | "tasks" | "taskComments" | "taskActivity" | "taskLinks"
   | "routines" | "routineTriggers" | "routineRuns" | "signals" | "signalVersions" | "signalSimulations"
   | "webSearchUsage" | "searchProviders" | "pushTokens" | "notifications" | "composerHistory",
   number
@@ -1372,7 +1385,7 @@ function convertRoutines(legacy: LegacyRoutine[], takenSlugs: Set<string>, summa
 export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<ImportSummary> {
   const summary: ImportSummary = {
     agents: 0, profiles: 0, mcpServers: 0, mcpOauth: 0, skills: 0, commands: 0, personas: 0, spaces: 0, projects: 0, projectHelpers: 0, knowledge: 0, settings: 0,
-    rules: 0, modelRoles: 0, threadTags: 0, themes: 0, searchProviders: 0, sessions: 0, queue: 0, scheduled: 0, wfRuns: 0, wfEvents: 0, wfSaved: 0, events: 0, boards: 0, boardStatuses: 0, sprints: 0, boardViews: 0, boardLists: 0, tasks: 0, taskComments: 0, taskActivity: 0, taskLinks: 0,
+    rules: 0, modelRoles: 0, threadTags: 0, themes: 0, searchProviders: 0, sessions: 0, queue: 0, threadInbox: 0, scheduled: 0, wfRuns: 0, wfEvents: 0, wfSaved: 0, events: 0, boards: 0, boardStatuses: 0, sprints: 0, boardViews: 0, boardLists: 0, tasks: 0, taskComments: 0, taskActivity: 0, taskLinks: 0,
     routines: 0, routineTriggers: 0, routineRuns: 0, signals: 0, signalVersions: 0, signalSimulations: 0,
     webSearchUsage: 0, pushTokens: 0, notifications: 0, composerHistory: 0,
     orphaned: 0, missingSecrets: false, notes: [],
@@ -1705,6 +1718,7 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
       for (let i = 0; i < owned.length; i += CHUNK) {
         const ids = owned.slice(i, i + CHUNK);
         await tx.delete(queueTable).where(inArray(queueTable.sessionId, ids));
+        await tx.delete(threadInboxTable).where(inArray(threadInboxTable.sessionId, ids));
         // Cascades to the run's events.
         await tx.delete(wfRunsTable).where(inArray(wfRunsTable.parentSessionId, ids));
         if (!bundle.redacted.journals) await tx.delete(eventsTable).where(inArray(eventsTable.sessionId, ids));
@@ -1713,6 +1727,9 @@ export async function importBundle(bundle: Bundle, mode: ImportMode): Promise<Im
     const queue = keep(bundle.queue);
     insertChunked(tx, queueTable, queue);
     summary.queue = queue.length;
+    const inbox = keep(bundle.threadInbox);
+    await insertChunked(tx, threadInboxTable, inbox);
+    summary.threadInbox = inbox.length;
     const runs = bundle.wfRuns.filter((r) => sessionIds.has(r.parentSessionId));
     summary.orphaned += bundle.wfRuns.length - runs.length;
     insertChunked(

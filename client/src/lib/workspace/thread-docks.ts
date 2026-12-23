@@ -73,12 +73,23 @@ export function threadDock(sessionId: string | null | undefined): ThreadDockHand
 }
 
 /* ── Layouts ──
-   Per thread. A thread nobody has arranged opens beside its Details panel on a
-   wide screen (`ThreadDock`'s `details`) — every other panel is asked for from
-   the + over the transcript. Device-local: how a thread is
-   laid out is the reader's, not the conversation's. */
+   Per thread. A thread nobody has arranged is its transcript alone — every
+   other panel is asked for from the + over the transcript. Device-local: how a
+   thread is laid out is the reader's, not the conversation's. */
 interface ThreadLayouts {
   by: Record<string, SerializedDockview>
+  /** 2 once the layouts Details opened itself into are gone. */
+  v: 2
+}
+
+/* Details opened beside every thread for a while, and each thread opened then
+   was saved with it: that pair is the old default and not an arrangement. */
+function withoutSeededDetails(by: ThreadLayouts["by"]): ThreadLayouts["by"] {
+  return Object.fromEntries(
+    Object.entries(by).filter(([, layout]) =>
+      Object.keys(layout.panels ?? {}).some((id) => id !== "transcript" && id !== "details")
+    )
+  )
 }
 
 // ponytail: a save re-inserts its key, so the cap drops the thread arranged
@@ -89,11 +100,10 @@ const layouts = createLocalStore<ThreadLayouts>(
   "daedalus.thread-dock.v1",
   (raw) => {
     const value = raw as Partial<ThreadLayouts> | null
-    return value && typeof value.by === "object" && value.by
-      ? { by: value.by }
-      : { by: {} }
+    if (!value || typeof value.by !== "object" || !value.by) return { by: {}, v: 2 }
+    return { by: value.v === 2 ? value.by : withoutSeededDetails(value.by), v: 2 }
   },
-  { by: {} }
+  { by: {}, v: 2 }
 )
 
 /* The Agents panel is a section of Details now. A layout that holds one has
@@ -128,14 +138,13 @@ export function threadLayout(sessionId: string): SerializedDockview | undefined 
   return layout && withoutAgentsPanel(layout)
 }
 
-/** Kept for every thread that is not a draft — including the transcript alone,
-    which is a decision now (the reader closed Details) and not the default. */
 export function saveThreadLayout(sessionId: string, layout: SerializedDockview): void {
   const { by } = layouts.get()
   const next = { ...by }
   delete next[sessionId]
-  next[sessionId] = layout
+  // ponytail: the transcript alone is the default, so it is not stored — a throwaway draft would otherwise age real layouts out.
+  if (Object.keys(layout.panels).length > 1) next[sessionId] = layout
   const keys = Object.keys(next)
   for (const key of keys.slice(0, Math.max(0, keys.length - KEEP))) delete next[key]
-  layouts.set({ by: next })
+  layouts.set({ by: next, v: 2 })
 }

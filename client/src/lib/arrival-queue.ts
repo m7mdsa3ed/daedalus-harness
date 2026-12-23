@@ -52,8 +52,12 @@ export function waitsForBeat(item: Arrival): boolean {
  * many are waiting from there.
  */
 export function admit(items: ReadonlyArray<Arrival>, admitted: Set<string>): { cut: number; waiting: number } {
+  /* What stands before something already shown is history paged in above it. */
+  let first = items.length
+  while (first > 0 && !admitted.has(items[first - 1].id)) first--
+  for (let i = 0; i < first; i++) admitted.add(items[i].id)
   let cut = items.length
-  for (let i = 0; i < items.length; i++) {
+  for (let i = first; i < items.length; i++) {
     const item = items[i]
     if (admitted.has(item.id)) continue
     if (!waitsForBeat(item)) {

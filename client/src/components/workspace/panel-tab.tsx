@@ -41,7 +41,6 @@
    and a whole thing can be told apart and pressed. */
 import * as React from "react"
 import type { IDockviewPanelHeaderProps } from "dockview-react"
-import { useNavigate } from "react-router"
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -57,6 +56,8 @@ import {
 import { Button } from "@/components/ui/button"
 import { TAB_CONTROL, TabControl } from "@/components/workspace/tab-control"
 import { Panel, PanelContent, PanelItem, PanelSeparator, PanelSub, PanelSubContent, PanelSubTrigger, PanelTrigger } from "@/components/ui/panel"
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
+import { TabCard, useTabCard } from "@/components/workspace/tab-card"
 import { MENU_WIDTH } from "@/components/menu-row"
 import {
   ItemContextMenu,
@@ -76,12 +77,13 @@ import { usePageHeadingFor } from "@/components/workspace/page-panel"
 import { activityAt, relativeAge } from "@/lib/settings"
 import { useLayoutOptions } from "@/lib/layout-options"
 import { useAgents, useAllProjects } from "@/lib/queries/catalog"
-import { settingsFormPath, threadPath } from "@/lib/router"
+import { navigateTo, settingsFormPath, threadPath } from "@/lib/router"
 import { useSessionMeta } from "@/lib/store"
 import { toast } from "@/lib/toast"
 import { useThreadFullscreen } from "@/lib/workspace/fullscreen"
 import { usePanelPinned } from "@/lib/workspace/panel-pins"
 import { usePanelStatus } from "@/lib/workspace/panel-status"
+import { useTabGlide } from "@/lib/workspace/tab-glide"
 import { useTabHistory } from "@/lib/workspace/tab-history"
 import { useRunHelper } from "@/lib/workspace/use-run-helper"
 import { PANEL_SPECS, isPanelKind, parsePanel } from "@/lib/workspace/panels"
@@ -111,9 +113,19 @@ function stepTabInGroup(api: PanelApi, delta: 1 | -1): void {
 
 /** Dockview's own tab element — the one carrying `role="tab"`, the roving
     tabindex and the `aria-*`. Our content is a child of it, so anything that
-    has to be true of the *tab* is reached from here. */
-const tabElementOf = (node: HTMLElement | null): HTMLElement | null =>
-  node?.closest<HTMLElement>(".dv-tab") ?? null
+    has to be true of the *tab* is reached from here. State and not a read: a tab
+    that moves is built a new box and this content is put in it without being
+    mounted again, so what was set on the old one has to be set again. */
+function useTabElement(ref: React.RefObject<HTMLElement | null>, containerApi: ContainerApi): HTMLElement | null {
+  const [tab, setTab] = React.useState<HTMLElement | null>(null)
+  React.useLayoutEffect(() => {
+    const read = () => setTab(ref.current?.closest<HTMLElement>(".dv-tab") ?? null)
+    read()
+    const subs = [containerApi.onDidMutateLayout(read), containerApi.onDidLayoutChange(read)]
+    return () => subs.forEach((sub) => sub.dispose())
+  }, [ref, containerApi])
+  return tab
+}
 
 /** Whether this tab is the one in front. Dockview owns the answer and pushes
     it, so it is a subscription and not a read: `api.isActive` at render time is
@@ -129,6 +141,23 @@ function useTabActive(api: PanelApi): boolean {
     ),
     () => api.isActive,
     () => false
+  )
+}
+
+/** The panel's title, as its panel last set it. A subscription for the reason
+    `useTabActive` is one: `api.title` read at render stays the kind's
+    placeholder until something else re-renders the tab. */
+function useTabTitle(api: PanelApi): string | undefined {
+  return React.useSyncExternalStore(
+    React.useCallback(
+      (onChange) => {
+        const disposable = api.onDidTitleChange(onChange)
+        return () => disposable.dispose()
+      },
+      [api]
+    ),
+    () => api.title,
+    () => undefined
   )
 }
 
@@ -219,16 +248,25 @@ function useTabNeighbours(api: PanelApi, containerApi: ContainerApi): TabNeighbo
     of it changes, which is also what recovers it from dockview rewriting the
     label on its own `setTitle`. */
 function useTabLabel(
-  ref: React.RefObject<HTMLElement | null>,
-  hoverDetails: string,
+  tab: HTMLElement | null,
+  details: string,
   parts: Array<string | undefined | false>
 ): void {
   const label = parts.filter(Boolean).join(", ")
   React.useEffect(() => {
-    const tab = tabElementOf(ref.current)
     tab?.setAttribute("aria-label", label)
-    tab?.setAttribute("title", hoverDetails)
-  }, [ref, label, hoverDetails])
+    /* The hover card's gist for a screen reader. Never a `title`: that is a
+       second popover over a tab that has a card. */
+    tab?.setAttribute("aria-description", details)
+    tab?.removeAttribute("title")
+  }, [tab, label, details])
+}
+
+/** The pin, on dockview's own box: it is the one with the width. */
+function useTabPin(tab: HTMLElement | null, pinned: boolean): void {
+  React.useLayoutEffect(() => {
+    tab?.toggleAttribute("data-pinned", pinned)
+  }, [tab, pinned])
 }
 
 /**
@@ -239,13 +277,12 @@ function useTabLabel(
  * `Ctrl`/`Cmd` combinations belong to the app's own shortcut table.
  */
 function useTabKeys(
-  ref: React.RefObject<HTMLElement | null>,
+  tab: HTMLElement | null,
   handlers: { onClose: () => void; onMenu: () => void }
 ): void {
   const latest = React.useRef(handlers)
   latest.current = handlers
   React.useEffect(() => {
-    const tab = tabElementOf(ref.current)
     if (!tab) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.target !== tab || event.altKey || event.ctrlKey || event.metaKey) return
@@ -259,18 +296,17 @@ function useTabKeys(
     }
     tab.addEventListener("keydown", onKeyDown)
     return () => tab.removeEventListener("keydown", onKeyDown)
-  }, [ref])
+  }, [tab])
 }
 
 /** A middle click closes the tab, as in every browser. Bound on dockview's tab
     element; `mousedown` is cancelled too, or the button starts the platform's
     autoscroll over the strip. Pinned tabs keep their pin: a middle click is a
     close, and a pin is what you said about closing. */
-function useMiddleClickClose(ref: React.RefObject<HTMLElement | null>, onClose: () => void, pinned: boolean): void {
+function useMiddleClickClose(tab: HTMLElement | null, onClose: () => void, pinned: boolean): void {
   const latest = React.useRef({ onClose, pinned })
   latest.current = { onClose, pinned }
   React.useEffect(() => {
-    const tab = tabElementOf(ref.current)
     if (!tab) return
     const onDown = (event: MouseEvent) => {
       if (event.button === 1) event.preventDefault()
@@ -286,7 +322,7 @@ function useMiddleClickClose(ref: React.RefObject<HTMLElement | null>, onClose: 
       tab.removeEventListener("mousedown", onDown)
       tab.removeEventListener("auxclick", onAux)
     }
-  }, [ref])
+  }, [tab])
 }
 
 /* ── Activation is dockview's, and it must stay dockview's ──
@@ -314,9 +350,10 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
 
   const descriptor = parsePanel(api.component, params)
   const fallback = isPanelKind(api.component) ? PANEL_SPECS[api.component].defaultTitle : "Panel"
-  const title = api.title ?? fallback
+  const title = useTabTitle(api) ?? fallback
 
   const active = useTabActive(api)
+  useTabGlide(ref, active)
   const pinned = usePanelPinned(api.id)
   const status = usePanelStatus(api.id)
   const neighbours = useTabNeighbours(api, containerApi)
@@ -368,11 +405,7 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
     return () => window.clearInterval(id)
   }, [])
   const age = descriptor?.kind === "chat" && meta && !meta.draft ? relativeAge(activityAt(meta)) : ""
-  const hoverDetails = [
-    title,
-    status?.label,
-    pinned && "Pinned",
-    neighbours.copy > 1 && `Tab ${neighbours.copy} of this thread`,
+  const details = [
     agent?.name && `Agent: ${agent.name}`,
     project?.name && `Project: ${project.name}`,
     descriptor?.kind === "terminal" && (descriptor.cwd ?? project?.cwd) &&
@@ -384,14 +417,16 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
     descriptor?.kind === "chat" && meta?.effort && `Effort: ${meta.effort}`,
   ]
     .filter((part): part is string => typeof part === "string" && part.length > 0)
-    .filter((part, index, parts) => parts.indexOf(part) === index)
-    .join("\n")
+    .join(", ")
 
   const close = React.useCallback(() => void dock.closePanel(api.id), [dock, api.id])
 
-  useTabLabel(ref, hoverDetails, [title, neighbours.copy > 1 && `copy ${neighbours.copy}`, status?.label, pinned && "pinned"])
-  useTabKeys(ref, { onClose: close, onMenu: () => setMenuOpen(true) })
-  useMiddleClickClose(ref, close, pinned)
+  const tab = useTabElement(ref, containerApi)
+  useTabLabel(tab, details, [title, neighbours.copy > 1 && `copy ${neighbours.copy}`, status?.label, pinned && "pinned"])
+  useTabKeys(tab, { onClose: close, onMenu: () => setMenuOpen(true) })
+  useMiddleClickClose(tab, close, pinned)
+  useTabPin(tab, pinned)
+  const card = useTabCard(tab, menuOpen || isMobile)
   const history = useTabHistory(api.id)
 
   const items = useTabMenuItems({
@@ -404,7 +439,10 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
     ...neighbours,
   })
 
+  /* The card wraps the right-click menu and not the other way round, as on the
+     sidebar's rows: a hover-card root draws no element to merge a menu onto. */
   return (
+    <HoverCard open={card.open} onOpenChange={card.onOpenChange}>
     <ItemContextMenu items={items}>
       {/* Air above and below, and none to the sides: the strip's `gap` is
           gone and the chip's own inset is the whole of the space between two
@@ -421,7 +459,10 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
           hard against the curve on the side with the least to say. The ⋮ and
           ✕ keep `--frame-p`: they are circles concentric with the corner and
           float over the content, so they answer to the shape and not to it. */}
-      <div className="flex h-full min-w-0 flex-1 items-center py-0.5">
+      <HoverCardTrigger
+        {...card.trigger}
+        render={<div className="flex h-full min-w-0 flex-1 items-center py-0.5" />}
+      >
         <div
           /* The ref lives here and not on the box above, which is the one
              `ItemContextMenu` merges its trigger onto: a `render` prop composes
@@ -434,6 +475,8 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
              (index.css) — said here, so no `:has([aria-expanded])` has to
              ask for it. */
           data-menu-open={menuOpen || undefined}
+          data-pinned={pinned || undefined}
+          data-running={status?.tone === "running" || undefined}
           className={cn(
             /* `--dock-chip-h` and not a height of its own: in the header's band
                the chip is the height of the sidebar toggle and the view-settings
@@ -474,8 +517,20 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
               into a pill's round end here. The project is the group's chip and
               the second row's; the agent alone is the face, at the size the
               two rows beside it add up to. */}
-          {options.tabAgentIcon && descriptor && (
-            <span data-tab-mark aria-hidden className="flex shrink-0 items-center">
+          {/* A pinned tab on the wide strip is its mark alone (`index.css`), so it is
+              drawn there whatever the reader chose, with the reading on its corner. */}
+          {(options.tabAgentIcon || pinned) && descriptor && (
+            <span data-tab-mark aria-hidden className="relative flex shrink-0 items-center">
+              {pinned && (
+                <PanelStatusDot
+                  status={status}
+                  data-tab-mark-status
+                  className="absolute -top-0.5 -right-0.5 hidden"
+                  aria-hidden
+                  role={undefined}
+                  title={undefined}
+                />
+              )}
               {descriptor.kind === "chat" ? (
                 <AgentIcon agentId={meta?.agentId} className="size-4 shrink-0" />
               ) : (
@@ -485,7 +540,7 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
           )}
           <span data-tab-title className="flex min-w-0 flex-1 flex-col justify-center">
             <span className="flex min-w-0 items-center gap-1.5">
-              <span className={cn("min-w-0 flex-1 truncate", status?.tone === "running" && "harness-shimmer")}>
+              <span data-tab-text className={cn("min-w-0 flex-1 truncate", status?.tone === "running" && "harness-shimmer")}>
                 {title}
               </span>
               {/* The second tab of one thread is otherwise indistinguishable
@@ -557,6 +612,7 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
               <TabControl
                 data-tab-action="pin"
                 label={`Unpin ${title}`}
+                title={undefined}
                 icon={PinOffIcon}
                 onClick={() => dock.togglePin(api.id)}
               />
@@ -564,14 +620,25 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
               <TabControl
                 data-tab-action="close"
                 label={`Close ${title}`}
+                title={undefined}
                 icon={XIcon}
                 onClick={close}
               />
             )}
           </span>
         </div>
-      </div>
+      </HoverCardTrigger>
     </ItemContextMenu>
+    <HoverCardContent
+      side="bottom"
+      align="start"
+      alignOffset={0}
+      sideOffset={6}
+      className="w-80 max-w-[calc(var(--float-w)-1rem)] p-3"
+    >
+      <TabCard panelId={api.id} panel={descriptor} title={title} pinned={pinned} copy={neighbours.copy} />
+    </HoverCardContent>
+    </HoverCard>
   )
 }
 
@@ -599,7 +666,6 @@ function useTabMenuItems({
   pinned: boolean
   history: { canBack: boolean; canForward: boolean }
 }): MenuItemSpec[] {
-  const navigate = useNavigate()
   const runHelper = useRunHelper(dock)
   /* Floating and popping out are wide-window gestures: on a phone a float covers
      the whole dock and a popout is a second browser window, neither of which is
@@ -847,7 +913,7 @@ function useTabMenuItems({
               { type: "separator" },
               {
                 label: "Manage helpers…",
-                onClick: () => void navigate(settingsFormPath("projects", project.id)),
+                onClick: () => navigateTo(settingsFormPath("projects", project.id)),
               },
             ],
           },

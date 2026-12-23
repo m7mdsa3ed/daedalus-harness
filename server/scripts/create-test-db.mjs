@@ -41,12 +41,9 @@ const fingerprint = `daedalus-test-schema:${createHash("sha256")
   .digest("hex")
   .slice(0, 32)}`;
 
-const { scratch, name, isInstall } = testDatabaseUrl();
-if (isInstall) {
-  console.error(
-    `the test database (${name}) is the configured one. These tests empty tables — ` +
-      "set DAEDALUS_TEST_DATABASE_URL to a database you are willing to lose.",
-  );
+const { scratch, name, refusal } = testDatabaseUrl();
+if (refusal) {
+  console.error(`refusing to prepare a test database: ${refusal}. This empties every table in it.`);
   process.exit(1);
 }
 

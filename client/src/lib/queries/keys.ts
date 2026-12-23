@@ -126,6 +126,8 @@ export const pendingKey = (s: ServerSettings) => scope(s).concat(["pending"])
     the composer's checklist reading beside the transcript's own list. */
 export const sessionPlanKey = (s: ServerSettings, sessionId: string) =>
   scope(s).concat(["plan", sessionId])
+/** A thread's own inbox feed (`GET /api/sessions/:id/inbox`). */
+export const threadInboxKey = (s: ServerSettings, sessionId: string) => scope(s).concat(["thread-inbox", sessionId])
 /** Everything the signal engine draws hangs off this prefix, so one
     `signals` invalidate hint refreshes the open page whatever tab it shows. */
 export const signalsKey = (s: ServerSettings) => scope(s).concat(["signals"])

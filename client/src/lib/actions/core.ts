@@ -668,6 +668,12 @@ export function sessionActions(core: ActionsCore) {
         .reconnect(false, () => serverReachable(core.serverOf(sessionId)), { revive: false })
     },
 
+    /** The page before what is loaded of a thread, or all of it back to a place in
+        its log (a turn of the rail, 0 for the start). See lib/store/part.ts. */
+    loadEarlier: (sessionId: string, through?: number) => core.threads.for(sessionId).loadEarlier(through),
+    /** The reader is back at the end: what they went back for may go again. */
+    leavePast: (sessionId: string) => core.threads.get(sessionId)?.trimSoon(),
+
     loadMoreSessions: core.loadMoreSessions,
     ensureSessionsLoaded: core.ensureSessionsLoaded,
 

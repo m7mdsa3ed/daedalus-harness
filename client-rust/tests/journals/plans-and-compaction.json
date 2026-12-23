@@ -1,0 +1,109 @@
+{
+ "events": [
+  {
+   "at": 1,
+   "update": {
+    "sessionUpdate": "plan",
+    "entries": [
+     {
+      "content": "a",
+      "status": "pending",
+      "priority": "medium"
+     }
+    ]
+   }
+  },
+  {
+   "at": 2,
+   "update": {
+    "sessionUpdate": "plan",
+    "entries": [
+     {
+      "content": "a",
+      "status": "completed",
+      "priority": "medium"
+     },
+     {
+      "content": "b",
+      "status": "pending",
+      "priority": "medium"
+     }
+    ]
+   }
+  },
+  {
+   "at": 3,
+   "update": {
+    "sessionUpdate": "plan_update",
+    "plan": {
+     "type": "markdown",
+     "planId": "p",
+     "content": "# One"
+    }
+   }
+  },
+  {
+   "at": 4,
+   "update": {
+    "sessionUpdate": "plan_update",
+    "plan": {
+     "type": "markdown",
+     "planId": "p",
+     "content": ""
+    },
+    "_meta": {
+     "jetbrains": {
+      "air": {
+       "contentDelta": "\nmore"
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 5,
+   "update": {
+    "sessionUpdate": "plan_update",
+    "plan": {
+     "type": "markdown",
+     "planId": "q",
+     "content": "gone"
+    }
+   }
+  },
+  {
+   "at": 6,
+   "update": {
+    "sessionUpdate": "plan_removed",
+    "planId": "q"
+   }
+  },
+  {
+   "at": 7,
+   "update": {
+    "sessionUpdate": "compaction_update",
+    "compactionId": "c",
+    "status": "in_progress"
+   }
+  },
+  {
+   "at": 8,
+   "update": {
+    "sessionUpdate": "compaction_summary_chunk",
+    "compactionId": "c",
+    "content": {
+     "type": "text",
+     "text": "sum"
+    }
+   }
+  },
+  {
+   "at": 9,
+   "update": {
+    "sessionUpdate": "compaction_update",
+    "compactionId": "c",
+    "status": "completed"
+   }
+  }
+ ]
+}

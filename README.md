@@ -45,6 +45,8 @@ cd client && pnpm electron:dist:win            # package for Windows (nsis + zip
 
 The client stores server URL + token in localStorage (connect screen) — no build-time env.
 
+The Rust client (`client-rust/`) is hosted, packaged and updated as `docs/client-rust-release.md` says.
+
 ## In-thread controls & metrics
 
 - The composer's bottom row surfaces whatever the agent advertises over ACP: the **permission

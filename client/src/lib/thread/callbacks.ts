@@ -43,7 +43,7 @@ export function makeThreadCallbacks(
      and the two rules that keep it honest. */
   const sink = makeReplaySink(host.dispatch, () => host.state.restarting)
   const { send, sendStream, flush } = sink
-  const ctx: FoldContext = { host, sink, owner, carried: [], attachedArchived: false }
+  const ctx: FoldContext = { host, sink, owner, carried: [], drawn: new Map(), attachedArchived: false }
   /* A muted thread says nothing — no toast, sound or OS notice. Read per event
      off the store's row, so a toggle lands on the next one. A thread not in the
      list (a draft's first turn) notifies as before. */
@@ -54,9 +54,10 @@ export function makeThreadCallbacks(
   }
   return {
     onUpdate: (update, historyReplay, sessionId, at, historyText, historyAttachments, endAt) => {
-      sendStream({ type: "update", id, update, allowUserChunks: historyReplay, sessionId, at, historyText, historyAttachments, endAt })
+      sendStream({ type: "update", id, update, allowUserChunks: historyReplay, sessionId, at, historyText, historyAttachments, endAt, seq: host.state.cursor })
       // `at` is set only while catching up, so this is the live stream alone.
       if (at === undefined && !historyReplay) toolStepCue(update)
+      if (at === undefined) host.grown()
     },
     onSessionTitle: (title) => send({ type: "agent-session-title", id, title }),
     /* The agent is blocked on this question until somebody answers it. The
@@ -408,7 +409,7 @@ export function makeThreadCallbacks(
        prompted, or this is the replay rebuilding the transcript. Only the
        first is live activity. */
     onTurnStarted: (turnId, text, catchingUp, attachments, at) => {
-      send({ type: "user-message", id, text, turnId, attachments, at })
+      send({ type: "user-message", id, itemId: ctx.drawn.get(turnId)?.shift(), text, turnId, attachments, at, seq: host.state.cursor })
       send({ type: "session-title", id, title: text.slice(0, 60) })
       if (!catchingUp) send({ type: "turn-active", id, active: true })
     },
@@ -417,6 +418,7 @@ export function makeThreadCallbacks(
        history and the live stream go into the same place, in the same order,
        through the same buffer. */
     onAttached: (...args) => foldAttached(ctx, ...args),
+    onPart: (from, window) => send({ type: "thread-part", id, from, window }),
     onReplayProgress: (...args) => foldReplayProgress(ctx, ...args),
     onCursor: (...args) => foldCursor(ctx, ...args),
     onPaused: (hold) => {

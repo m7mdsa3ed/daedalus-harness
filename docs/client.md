@@ -753,8 +753,9 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   and at the trailing edge how long ago the thread last spoke, which the ⋯
   floats over on hover. The rest —
   profile, model, the project's path, start time and, when it says something the
-  start time does not, last active — lives in `ThreadInfoCard`, and it is read
-  twice: as the row's **hover card** (`PreviewCard`, 400ms, a reading and
+  start time does not, last active, plus the branch with its uncommitted lines, the
+  plan's todos and the context window where they are known — lives in `ThreadInfoCard`, and it is read
+  in three places: on a dock tab (`workspace/tab-card.tsx`), as the row's **hover card** (`PreviewCard`, 400ms, a reading and
   nothing more) and as the header of the ⋯ dropdown, which carries the row's
   actions beside it. **The actions are the ⋯'s and the right-click menu's (long
   press on a phone) — never the hover card's.** The row's old native `title`
@@ -841,6 +842,59 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   row, "All settings", is lit when no section is (`section === null` in
   app-shell, which is also what drops the "Settings" suffix from the header).
 
+## Glide
+
+- **What travels moves on one spring, and it is client-rust's** (`lib/glide.ts`, a port of
+  `client-rust/src/motion.rs`: `QUICK`, `GLIDE`, `TRAIL`, `MORPH`). The web client was never
+  slow where it felt stiff (a step of the sidebar's slide costs about 1 ms of layout); it moved
+  on linear and keyframe timings that start over when they are interrupted. CSS says the same
+  spring as `linear()` curves: `ease-glide duration-(--spring-glide-dur)` and the `quick` pair.
+  The numbers in `index.css` are printed by `springCss`, and `pnpm test:glide` fails when the two
+  disagree. `lib/springs.ts` hands the same feels to motion.
+- **What opens and closes is a transition, never a keyframe** (`lib/surface-motion.ts`):
+  `data-starting-style` / `data-ending-style`, so a menu closed while it is opening turns round
+  from where it is. `animate-in` is for what only ever arrives. `MODAL_MOTION` goes *after*
+  `KEYBOARD_CENTER` in `cn`, or the keyboard's transition list replaces the dialog's.
+- **One highlight goes from row to row** (`ui/glider.tsx`, `lib/glide-slab.ts`; the sidebar and
+  every Panel). A row's own background stays the default and the `Glider` borrows one row at a
+  time, by setting `--row-ground` on it, so a row it cannot reach (on touch) keeps its plain
+  hover. A list that scrolls in a box of its own gets a highlight of its own (`boxOf`), clipped
+  by that box. The selected row is only borrowed for the journey (`--row-ground-on`): at rest it
+  wears its own ground, which no layout change can leave behind. New rows read their ground as
+  `hover:bg-[var(--row-ground,<colour>)]`. It measures layout offsets, not rects, because a menu
+  opens under a scale; it renders nothing per move and stops its frame loop at rest.
+- **The sidebar and the thread's panels move their real width** (`lib/column-slide.ts`,
+  `workspace/pane-slide.ts`), and everything beside them is laid out in the same frame
+  (`workspace/dock-step.ts`: one ResizeObserver for every dock, all writes, one measure, then
+  placement). The page used to take its final width at once and slide there on a transform: that
+  was an instant resize, and the strip it uncovered was painted in the page's colour over a tab
+  row of another, a black band. **The page's edge covers the sidebar, the sidebar does not leave**
+  (`tuck`, client-rust's shell): its contents move 48px and fade while it is cut at the edge; the
+  phone's is a drawer by its whole width on the same spring. With two or more panes and frames over 24 ms, the panes' contents
+  are laid out every other frame (`data-held`) and always whole at the end.
+- **A tab strip is one slab and tabs that know their width** (`workspace/panel-tab.tsx`,
+  `strip-motion.ts`, `lib/workspace/tab-glide.ts`): the front tab's ground travels, a new tab grows
+  from nothing, a closed one shuts, and the page arrives from its tab's side. Not on a phone,
+  whose strip draws one tab: the page before is gone at once, and a fade is the bare ground showing
+  through the tab overview as it folds away. One line per tab by
+  default (`showTabDetails` is off); a pinned tab is its mark alone. **Pointing at a tab opens the
+  sidebar's card, never a `title`** (`workspace/tab-card.tsx`): a thread's is `ThreadInfoCard` itself,
+  every other kind the same `ReadingCard` with that kind's facts. One card for the whole strip, warm
+  from tab to tab, shut by a press until the pointer comes back, opened by keyboard focus too, and
+  not on a phone. While dockview drags, it owns
+  the tabs and nothing here is on.
+- **A menu grows out of its button and goes back into it** (`lib/grow-run.ts`, `PanelGround` in
+  `ui/panel.tsx`): the ground is the shape that moves, the rows only fade. Reduced motion skips it.
+- **A fold is a run that can be turned round** (`lib/fold-run.ts`, `ui/fold.tsx`): height on the
+  spring, from wherever it is. The row pressed stays under the pointer (`FollowStream.hold`).
+- **Opening and closing answer in the frame of the click** (`AfterOpen` in `dock-surface.tsx`):
+  the tab and its empty page first, what is in it in a render behind that; a close takes the tab
+  out at once and lets React take the thread down in a transition.
+
+- **No `transition-all`.** It animates inherited properties too: every button ran a
+  `scrollbar-color` transition whenever a theme or a parent changed it. Use `transition`, or name
+  the sizes (`transition-[width]`).
+
 ## Morphs
 
 - **A thing that is the same thing either side of a change is moved, not swapped**
@@ -880,6 +934,14 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   animation id the dock's `--composer-dock-h` measurement waits out like a height
   transition); and the first message glides the centred composer down to its dock
   (`glide`, a `transform`, so it never fights the keyboard's `translate`).
+- **A thread's first message is drawn once, in the view that stays** (`lib/thread/handover.ts`).
+  Sending from the New tab page swaps the page's view for the thread's own. The router moves in
+  a transition and a send draws at once, so the bubble used to mount in the view about to go and
+  its flight was cut. `handOver` holds the send until the thread's view is on screen (2 s at
+  most); that view wears the page's greeting and strip until then, `rescope` gives it the words
+  already in flight, and the composer glides from where the page had it. The attach that follows
+  replays the message from seq 0, and a replayed user row takes the id it is already drawn under
+  (`FoldContext.drawn`, by turn), so React keeps the row. `pnpm test:first-message`.
 - **A dock panel opens and closes in place — it is not a morph.** Panels were once one
   gesture with the dock (a card growing out of the reading that asked for it, and the split
   travelling with it); that whole path is removed — no `flyCard`, no `PanelLanding`, no
@@ -901,20 +963,6 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   400 ms late used to find the flight over — the box sat on its start, then was at its
   end. The settle after the travel runs on the wall clock, and a timer gives the target
   back after four flight lengths whatever the frames did.
-- **A fold is morphed in place, with no ghost** (`unfoldFrom`/`foldInto`, `useFoldMorph`).
-  A step's detail opens out of the step's mark on the rail and shrinks back into it; a
-  run's rail and a work fold do the same with the header's stack of marks
-  (`RunAvatarStack`, the header button's first child). The box the disclosure already
-  animates is clipped to the mark's shape in the mark's column (`foldFrame`: an inset
-  with the mark's radius, kept inside the box for a right-to-left row) and slid to the
-  mark's centre line, on the same duration and curve as the height (`foldTiming` over
-  `DISCLOSE_OPEN`/`DISCLOSE_EXIT`/`RAIL_OPEN`) and started on the clock of the frame
-  that asked, or the width would trail the height through the long frame a detail mounts
-  in. In place because the layer is over the docked composer — a detail opening at the
-  foot of the transcript would sail across the card — and a copied diff is neither cheap
-  nor faithful. Only a change is drawn (a row that mounts open draws as it did), the
-  closing fold is filled forwards until motion removes the box and cancelled by a
-  re-open, and it needs no layer, so the helper transcripts and the island get it too.
 - **Steps are a timeline: a status node per step, a card when opened, a spine through a group**
   (`index.css`, "Steps are a timeline"). A step (`StepRow`, `.step`) is its node, its title and its
   readings on one `.step-line`. **The glyph wears its kind's colour** (`iconAccent`, `--kind-*`) on a
@@ -1098,6 +1146,25 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   Measured on a 307-row, 7,562-node worker: first frame of the open 252ms (was ~1.6–1.8s), no long
   frame under the height animation, fill frames 50–99ms, whole rail in about 4s. Until it is whole,
   find-in-page and copy see only the rows mounted so far.
+- **A thread holds the part of itself that is loaded** (`ThreadState.part`, `lib/store/part.ts`;
+  the server's half is `docs/protocol.md` "Part of a thread"). `EarlierRow` asks for the page
+  before when the top is two screens away; `foldEarlier` folds it through the same socket switch
+  and reducer into a store of its own, and `joinEarlier` puts it above: rows on screen keep their
+  identity. **An item that began before the part is `borrowed`**: it stands at the head until its
+  page comes and then goes to its place with all it has become. The message being answered is
+  borrowed and not drawn. Every other appended item knows where in the log it began and what was
+  open then (`seq`, `open`), which is what lets `trimThread` cut a thread past 700 items down to
+  about 300 while it runs. It never does while a view is away from the end (`readPast`) or text is
+  selected. A rail tick for a turn that is not loaded loads back to it and then jumps.
+- **The transcript keeps the reader's place itself** (`lib/scroll-anchor.ts`, in
+  `useFollowStream`), and the browser's `overflow-anchor` is off there. Chrome skips its own
+  correction when a row above changes size in the frame of a wheel tick, which is when it does as
+  somebody scrolls back, and whole answers flew past; Safari has none. The element nearest the top
+  is remembered by its place in the page and followed after layout, before paint. A scroll made by
+  hand has to say so in the same tick (`placed`), and a smooth one until it lands (`glide`).
+- **The follow scroll glides while an answer is written** (`useFollowStream(enabled, live)`): a
+  spring to the end that carries its speed from line to line, instead of a hop of a line at a time.
+  More than 160px at once, a send, calm and reduced motion go straight there.
 - **The transcript's history mounts asleep** (`Dormant`, `thread-view/dormant.tsx`). A settled
   row far from the viewport keeps its scroller item and swaps its contents for an empty box of
   its height; eligible is everything before the newest two turns *or* the newest 40 rows,
@@ -1836,14 +1903,24 @@ landed. Every rule here is gated on `useIsMobile()` (the device), never a panel'
   state in `lib/workspace/tab-overview.ts`): it follows the finger and is decided on release
   (35% of 220px, or a flick). **It is a morph of the tab, not a reveal**: the box grows from
   the tab's own pill (`originOf` measures `activeTabOf(strip)`, not the strip) to the whole
-  screen, and the pill travels to its row in the list as one ghost — `fly`'s shape
-  (`morph-ghost`, a copy of the tab gone by half way, a copy of the row whole by 0.7, corner
-  mixed, lifted mid-flight) but drawn on the overview's progress rather than a clock, because
-  a finger can hold it half way. The real tab waits unseen under a paused WAAPI opacity and
+  screen, and the pill travels to its row in the list as one ghost, drawn on the overview's
+  progress rather than a clock because a finger can hold it half way. **What both ends show
+  is carried, never crossfaded** (`Shared`: the mark and the title), over a ground that turns
+  from the tab's into the row's; only what one end has fades. The title's weight changes in steps
+  of 25, since a new weight per frame is a font cut per frame. The numbers are
+  `lib/workspace/overview-shape.ts` and its check holds them: the box's foot leaves at the finger's
+  pace and runs out later, the tab stays inside the box, the other rows open out of the tab, New tab
+  stands on the foot. Where things rest is measured once and again on leaving the rest, never per
+  frame. The real tab waits unseen under a paused WAAPI opacity and
   the real row takes over at 1. The tab's copy is `snapshotOf` (every node wears its computed
   style), because a dock tab is drawn by its strip's selectors and variables and a plain copy
   outside the strip is unstyled. A pick re-aims the ghost a frame later (`epoch`), so folding
-  away carries the picked row up into the strip. No ghost under reduced motion. **The phone's
+  away carries the picked row up into the strip. No ghost under reduced motion. **What is behind
+  the box holds still**: the scrim is whole by a fifth of the pull and the ground by the first
+  few pixels, because either one tied to the whole travel pulsed with the finger. **The rounding
+  is the ground's own `border-radius` and the rows are cut by a plain `inset()`**; a rounded clip
+  on the surface is a screen-sized mask redrawn per frame. A touch that opened the tab's menu is
+  spent (`PANEL_PRESS_EVENT`, `ui/panel.tsx`): `useTabSwipe` drops it. **The phone's
   strip has no switcher button** (the count beside the tab is removed: the tab is the handle);
   "All tabs" in the tab's menu (`panel-tab.tsx`, `openTabOverview`) plays the same morph for
   a reader who cannot drag, and a phone never gets the switcher as a dialog.
@@ -2971,7 +3048,7 @@ landing chips, sidebar and palette name it. See `docs/signals.md`.
   meeting at hairlines, and their strips are title bars with an underlined tab
   (`.dock-nested`), so a pane never reads as another thread. A hidden chat tab is
   `display: none` (`ChatPanel`): the inner dock's `always` overlays escape the outer's
-  `visibility`, and every thread drew over the others. **An unarranged thread opens beside Details** (`ThreadDock`'s `details`, off for the landing console and on a phone): the overview of everything the composer reads at a glance — goal, checklist/plan, changes + branch, agents (the old Agents panel, now a section: `thread-agents.tsx`), context, plan usage, then a folded "Thread" section. Each section is its own component with its own subscription, draws nothing when empty, and folds; the bodies are the composer popovers' own (`ChangedFileList`, `ContextBody`, `PlanBody`, `GoalBody`, `RepoRows`, `useThreadChecklist`), never a second copy. The arrangement is kept per thread on the device (`lib/workspace/thread-docks.ts`, capped at 100) — **including the transcript alone, which is a decision once Details is the default** — and never for a draft. A saved layout with an `agents` panel is migrated to `details` on read. **Why nested again, when the group panel was
+  `visibility`, and every thread drew over the others. **An unarranged thread opens as its transcript alone**, and Details is asked for from the + like every other panel: the overview of everything the composer reads at a glance — goal, checklist/plan, changes + branch, agents (the old Agents panel, now a section: `thread-agents.tsx`), context, plan usage, then a folded "Thread" section. Each section is its own component with its own subscription, draws nothing when empty, and folds; the bodies are the composer popovers' own (`ChangedFileList`, `ContextBody`, `PlanBody`, `GoalBody`, `RepoRows`, `useThreadChecklist`), never a second copy. The arrangement is kept per thread on the device (`lib/workspace/thread-docks.ts`, capped at 100), except the transcript alone, which is the default. Details once opened by default and every thread opened then was saved with it, so a store from before `v: 2` drops the layouts that hold only that pair. A saved layout with an `agents` panel is migrated to `details` on read. **Why nested again, when the group panel was
   removed** (see the tab-groups section): that group was general-purpose, so the outer dock had
   to see into it. A thread dock is closed — dockview refuses a drop from another instance unless
   `onUnhandledDragOver` accepts it, and nothing does — so no outer code asks about an inner

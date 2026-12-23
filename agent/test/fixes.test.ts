@@ -317,12 +317,91 @@ function mcpServer(pidFile: string): acp.McpServer {
   console.log("fixes: empty summary keeps history ok");
 }
 
+// --- (5b) a summarizer the provider refused says it was refused, not "empty" ---
+{
+  const env = testEnv({ contextWindow: 100 });
+  const prompts: unknown[][] = [];
+  const refusedScript: LanguageModelV4StreamPart[] = [
+    { type: "stream-start", warnings: [] },
+    {
+      type: "finish",
+      finishReason: { unified: "content-filter", raw: "refusal" } as never,
+      usage: {
+        inputTokens: { total: 5, noCache: 5, cacheRead: undefined, cacheWrite: undefined },
+        outputTokens: { total: 0, text: 0, reasoning: undefined },
+      } as never,
+    },
+  ];
+  const agent = buildAgentApp({
+    env,
+    makeModel: recordingModel(
+      [
+        textScript("A long first answer. ", { input: 90, output: 5 }),
+        refusedScript,
+        textScript("History intact. ", { input: 10, output: 5 }),
+      ],
+      prompts,
+    ),
+  });
+  const { app: client, harness } = makeClient();
+  await connectPair(agent, client, async (ctx) => {
+    await initialize(ctx);
+    const { sessionId } = await ctx.request("session/new", { cwd: freshCwd(), mcpServers: [] });
+    await ctx.request("session/prompt", { sessionId, prompt: promptOf("first") });
+    await ctx.request("session/prompt", { sessionId, prompt: promptOf("second") });
+    const failed = harness
+      .updatesOf("compaction_update")
+      .find((u) => (u.update as { status?: string }).status === "failed");
+    const error = (failed?.update as { error?: string } | undefined)?.error ?? "";
+    assert.match(error, /refused.*content filter/, `refusal named as one (got ${error})`);
+  });
+  console.log("fixes: refused summarizer names the refusal ok");
+}
+
+// --- (5c) the summarizer sends the turn's own request, on the model the session is on now ---
+{
+  const env = testEnv({ smallModel: "test-model", models: ["test-model", "test-model-2"] });
+  const calls: { model: string; system: string; tools: string }[] = [];
+  const scripts = [
+    textScript("First answer. "),
+    textScript("The gist. "),
+    [...textScript("Let me check. ").slice(0, -1), ...toolCallScript("read_file", { path: "/etc/hostname" }).slice(1)],
+  ];
+  const agent = buildAgentApp({
+    env,
+    makeModel: (_env, modelId) =>
+      new MockLanguageModelV4({
+        doStream: async (options) => {
+          const system = options.prompt.filter((m) => m.role === "system").map((m) => m.content).join("");
+          calls.push({ model: modelId, system, tools: JSON.stringify(options.tools) });
+          return { stream: convertArrayToReadableStream(scripts.shift()!) };
+        },
+      }),
+  });
+  const { app: client, harness } = makeClient();
+  await connectPair(agent, client, async (ctx) => {
+    await initialize(ctx);
+    const { sessionId } = await ctx.request("session/new", { cwd: freshCwd(), mcpServers: [] });
+    await ctx.request("session/prompt", { sessionId, prompt: promptOf("first") });
+    await ctx.request("session/set_config_option", { sessionId, configId: "model", value: "test-model-2" });
+    const reply = (await ctx.request("_daedalus/session/compact", { sessionId })) as { compacted: boolean };
+    assert.equal(reply.compacted, true);
+    assert.equal(calls[1]!.system, calls[0]!.system, "the turn's system prompt, byte for byte");
+    assert.equal(calls[1]!.tools, calls[0]!.tools, "and the turn's tools");
+    assert.equal(calls[1]!.model, "test-model-2", "on the model the session was moved to");
+
+    const failed = (await ctx.request("_daedalus/session/compact", { sessionId })) as { compacted: boolean };
+    assert.equal(failed.compacted, false, "a compaction that failed is not reported as done");
+    assert.match(JSON.stringify(harness.updatesOf("compaction_update").at(-1)), /called a tool instead/);
+    assert.equal(harness.updatesOf("tool_call").length, 0, "and the tool it asked for never ran");
+  });
+  console.log("fixes: summarizer sends the turn's request ok");
+}
+
 // --- (6) bash timeout kills the whole process group ---
-// The kill contract: with the background switch off (and for a step child),
-// a command is killed at its timeout rather than moved to the background.
 {
   const agent = buildAgentApp({
-    env: testEnv({ backgroundShell: false }),
+    env: testEnv(),
     makeModel: scriptedModel([
       toolCallScript("bash", {
         command: "sleep 30 & echo CHILD:$!; sleep 30",

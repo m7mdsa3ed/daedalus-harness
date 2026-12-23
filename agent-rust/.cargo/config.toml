@@ -1,0 +1,8 @@
+# `gcc` by name, not `cc`: rustc and the build scripts take the first `cc` on PATH, which on some
+# machines is a script of the owner's and not a compiler.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))']
+linker = "gcc"
+
+[env]
+CC_x86_64_unknown_linux_gnu = "gcc"
+CC_aarch64_unknown_linux_gnu = "gcc"

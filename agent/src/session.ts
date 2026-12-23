@@ -120,7 +120,10 @@ export class Session {
   /** A goal pause or clear that arrived mid-turn: the turn stops at its next
       step boundary and ends normally instead of continuing. Reset per turn. */
   goalHalt: boolean;
-  /** `bash` commands that outlived their wait (`background.ts`), by job id,
+  /** `bash` commands the turn is waiting on that a person may move to the
+      background, by tool call id: the act itself, false when it came too late. */
+  foregroundShells: Map<string, () => boolean>;
+  /** `bash` commands a person moved to the background (`background.ts`), by job id,
       kept after they end so `bash_output` can still read them. */
   shellJobs: Map<string, ShellJob>;
   shellJobSeq: number;
@@ -170,6 +173,7 @@ export class Session {
     this.readFiles = new Map();
     this.goal = null;
     this.goalHalt = false;
+    this.foregroundShells = new Map();
     this.shellJobs = new Map();
     this.shellJobSeq = 0;
     this.backgroundNotices = [];

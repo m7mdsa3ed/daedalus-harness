@@ -773,8 +773,13 @@ export function useWorkspaceDock(): DockController {
         ...closedRef.current.filter((entry) => panelId(entry.panel) !== panel.id),
       ].slice(0, REOPEN_DEPTH)
     }
-    releaseDraft(panel, api)
-    api.removePanel(panel)
+    /* Dockview takes the tab and its pane out of the page here and now. What React
+       held in them is taken down behind that, a slice at a time: a thread is
+       hundreds of components, and the reader is already looking at the next. */
+    React.startTransition(() => {
+      releaseDraft(panel, api)
+      api.removePanel(panel)
+    })
     return true
   }, [releaseDraft])
 

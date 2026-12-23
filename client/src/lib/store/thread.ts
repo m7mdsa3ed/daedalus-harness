@@ -19,6 +19,7 @@ import { IDLE_PHASE, isOpening, type ConnPhase } from "../thread/phase"
 import type { SessionMeta } from "../settings"
 import type { PendingElicitation, PendingPermission, ThreadItem } from "./items"
 import type { ThreadCall } from "../trace"
+import type { ThreadPart } from "./part"
 
 export interface ThreadState {
   items: ThreadItem[]
@@ -195,6 +196,9 @@ export interface ThreadState {
       rail draws every tick from the server's list. A resume carries none and leaves this
       alone; the reset on a fresh attach takes it back to empty first. */
   turns: TurnTick[]
+  /** How much of the thread this is (`store/part.ts`). Null on a server that only
+      sends whole logs, where it is all of it. */
+  part: ThreadPart | null
   /**
    * A profile/model/effort change **this device** has asked for and not
    * yet had confirmed — the picks buffered before the POST goes out, and the
@@ -317,6 +321,7 @@ export const emptyThread: ThreadState = {
   quota: null,
   archived: false,
   turns: [],
+  part: null,
   pendingConfig: null,
   stagedConfig: null,
   stagedSteerAt: null,

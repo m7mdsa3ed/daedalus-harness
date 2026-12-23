@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type * as acp from "./acp.js";
-import { streamText, type ModelMessage } from "ai";
+import { streamText, type ModelMessage, type ToolSet } from "ai";
 import type { AgentEnv } from "./env.js";
 import type { ModelFactory } from "./provider.js";
 import type { Session } from "./session.js";
 import type { Emitter } from "./updates.js";
 import type { CallHooks } from "./trace.js";
-import { cacheAffinity } from "./provider.js";
+import { stepOptions } from "./provider.js";
 
 /**
  * The harness's own compaction trigger, spelled the same in
@@ -38,11 +38,41 @@ export interface CompactResponse {
 const FALLBACK_WINDOW = 200_000;
 const THRESHOLD = 0.8;
 /* A summary is a page, not a transcript — and an uncapped summarizer pointed
-   at a near-full window can run away on the very request meant to shrink it. */
-const MAX_SUMMARY_TOKENS = 8_192;
+   at a near-full window can run away on the very request meant to shrink it.
+   Twice a page, because the turn's thinking setting comes with its request and
+   is spent from the same cap. */
+const MAX_SUMMARY_TOKENS = 16_384;
 
 const SUMMARY_PROMPT =
-  "Summarize this conversation so it can continue in a fresh context. Keep: the user's goal and constraints, decisions made, files touched and how, current state of the work, and what remains. Be specific about paths and names. Write the summary and nothing else.";
+  "Summarize this conversation so it can continue in a fresh context. Keep: the user's goal and constraints, decisions made, files touched and how, current state of the work, and what remains. Be specific about paths and names. Do not call any tools. Write the summary and nothing else.";
+
+/** What the turn sends in front of the conversation, for the summarizer to send
+    too (`turn.ts`'s `summarizerRequest`). The tools carry no `execute`. */
+export interface SummarizerRequest {
+  system: string;
+  tools: ToolSet;
+}
+
+/** The finish reasons that make whatever text came with them not a summary:
+    cut off by a refusal or an error, or a preamble to a tool call. */
+const UNFINISHED = new Set(["content-filter", "error", "tool-calls"]);
+
+/** Why a summarizer that wrote no usable summary did not, in the words
+    `turn.ts` uses for the same finish reasons on a turn. */
+export function emptySummaryReason(finishReason: string): string {
+  switch (finishReason) {
+    case "content-filter":
+      return "the model refused to summarize this conversation (content filter)";
+    case "error":
+      return "the model provider ended the summarizer's request with an error";
+    case "length":
+      return "the summarizer hit its output limit before writing anything";
+    case "tool-calls":
+      return "the summarizer called a tool instead of writing a summary";
+    default:
+      return `summarizer returned an empty summary (finish reason: ${finishReason})`;
+  }
+}
 
 /** What the window is for the model a request is actually going out on. */
 export interface ContextWindow {
@@ -100,6 +130,9 @@ export async function compact(
   emit: Emitter,
   announce: boolean,
   signal: AbortSignal,
+  /** Built inside the attempt, so a request that cannot be built is a failed
+      compaction like any other. */
+  request: () => SummarizerRequest,
   /** The summarizer's own call, metered and traced into the turn that asked for it. */
   hooks?: CallHooks,
 ): Promise<void> {
@@ -109,17 +142,32 @@ export async function compact(
   };
   await say({ sessionUpdate: "compaction_update", compactionId, status: "in_progress" });
   try {
+    /* An unset small model reads as the *spawn* model (`readEnv`), so only a
+       different one is a choice. Otherwise the session's, which is live: a
+       reader who moves off a model that refuses this history was still having
+       it summarized by that one. */
+    const modelId = env.smallModel && env.smallModel !== env.model ? env.smallModel : session.modelId;
+    let failure: unknown;
+    /* The turn's request with one more message. It used to go out bare — its
+       own one-line system prompt and no tools over a history full of tool calls
+       — which missed the turn's prefix cache on the most expensive request a
+       session makes, and which a provider refused every time on a history the
+       turns either side of it were answered on. */
+    const { system, tools } = request();
     const result = streamText({
-      model: makeModel(env, env.smallModel || session.modelId),
-      system: "You summarize agent coding sessions faithfully and concisely.",
+      model: makeModel(env, modelId),
+      system,
+      tools,
       messages: [...session.messages, { role: "user", content: SUMMARY_PROMPT }],
       abortSignal: signal,
-      maxOutputTokens: MAX_SUMMARY_TOKENS,
+      reasoning: session.effort ?? undefined,
+      maxOutputTokens: Math.min(MAX_SUMMARY_TOKENS, env.maxOutputTokens ?? MAX_SUMMARY_TOKENS),
       ...hooks,
-      /* The turn's own affinity key: a summarizer that lands on another
-         backend re-sends the whole history uncached, which is the most
-         expensive request a session makes. */
-      providerOptions: cacheAffinity(env, session.id),
+      providerOptions: stepOptions(env, session.id, modelId, session.effort),
+      // Kept for the throw below: the stream only ends, and says nothing of why.
+      onError: ({ error }) => {
+        failure = error;
+      },
     });
     let summary = "";
     for await (const text of result.textStream) {
@@ -131,8 +179,12 @@ export async function compact(
       });
     }
     /* An empty summary is a failed compaction, not a licence to wipe the
-       history — replacing the messages with it would lose the session. */
-    if (!summary.trim()) throw new Error("summarizer returned an empty summary");
+       history — replacing the messages with it would lose the session. Named
+       by its finish reason: "empty" hid a provider refusing the history
+       (`content-filter`), which no retry of the same request can get past. */
+    if (failure) throw failure;
+    const finishReason = await result.finishReason;
+    if (!summary.trim() || UNFINISHED.has(finishReason)) throw new Error(emptySummaryReason(finishReason));
     const replacement: ModelMessage = {
       role: "user",
       content: `Summary of the conversation so far (earlier messages were compacted):\n\n${summary}`,

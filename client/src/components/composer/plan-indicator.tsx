@@ -84,7 +84,7 @@ function WindowBar({ window, label }: { window: QuotaWindow; label: string }) {
           aria-valuemin={0}
           aria-valuemax={100}
         >
-          <div className={cn("h-full rounded-pill transition-all", tone.bar)} style={{ width: `${percent}%` }} />
+          <div className={cn("h-full rounded-pill transition-[width,background-color]", tone.bar)} style={{ width: `${percent}%` }} />
         </div>
       )}
       {reset && <p className="mt-1 text-xs text-muted-foreground">Resets {reset}</p>}

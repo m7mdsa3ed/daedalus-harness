@@ -2,7 +2,6 @@ import * as React from "react"
 import { ChevronRightIcon } from "lucide-react"
 
 import { Spinner } from "@/components/ui/spinner"
-import { DISCLOSE_EXIT, foldTiming } from "@/components/step-row"
 import { cn } from "@/lib/utils"
 
 /* ── A group's list ── the pieces a group of steps is built from (index.css,
@@ -18,12 +17,6 @@ import { cn } from "@/lib/utils"
     folded to make room for. The newest step is the one being written, so that
     is the one worth the room; anything earlier is a click away. */
 export const PEEK = 1
-
-/* One clock for a group opening. The list takes its height at once (no fold),
-   so these two timings drive only the flight that carries the header's glyphs
-   to their rows (lib/morph.ts). */
-export const LIST_OPEN = { duration: 0.4, ease: [0.16, 1, 0.3, 1] as const }
-export const LIST_FOLD = { open: foldTiming(LIST_OPEN), close: foldTiming(DISCLOSE_EXIT) }
 
 /** A group's header: a step's line, the whole of it the disclosure. The
     pointer's ground is the band's own (`index.css`, "A group is a card"
@@ -77,23 +70,6 @@ export function GroupChevron({ open, live, dir }: { open: boolean; live?: boolea
       )}
     </span>
   )
-}
-
-/**
- * A group's rows, uncovered at once: the list takes its height in the commit
- * that opens it, so the transcript below follows without waiting on a fold and
- * a row's glyph flying in from the header's ribbon is never cut by a clip.
- * Only the rows that are shown are drawn at all.
- */
-export function StepListClip({
-  show,
-  children,
-}: {
-  show: boolean
-  children: React.ReactNode
-}) {
-  if (!show) return null
-  return <div className="overflow-visible">{children}</div>
 }
 
 /** "N earlier steps" — the top of a peeking list, a line like the steps under

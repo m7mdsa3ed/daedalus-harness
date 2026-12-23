@@ -22,15 +22,18 @@ import {
 } from "@/components/workspace/dock-context"
 import type { DockController } from "@/components/workspace/dock"
 import { useRouteDrop } from "@/components/workspace/dock-drop"
-import { subscribeAppHeader, syncHeaderOverlap } from "@/components/workspace/dock-header"
+import { measureHeaderOverlap, subscribeAppHeader, syncHeaderOverlap } from "@/components/workspace/dock-header"
+import { keepInStep } from "@/components/workspace/dock-step"
+import { watchPages, watchTabs } from "@/components/workspace/strip-motion"
+import { PANEL_PRESS_EVENT } from "@/components/ui/panel"
 import { PanelContainer } from "@/components/workspace/panel-container"
 import { PanelTab } from "@/components/workspace/panel-tab"
 import { PagePanel } from "@/components/workspace/page-panel"
 import { WebPanel } from "@/components/workspace/web-panel"
 import { UnsupportedPanel } from "@/components/workspace/unsupported-panel"
 import { TabActions } from "@/components/workspace/tab-actions"
+import { OVERVIEW_DRAG_PX } from "@/lib/workspace/overview-shape"
 import {
-  OVERVIEW_DRAG_PX,
   dragTabOverview,
   originOf,
   releaseTabOverview,
@@ -235,17 +238,33 @@ function useTabSwipe(
       /* The system took the touch: a half-pulled overview goes back. */
       if (s?.grid) releaseTabOverview(-Infinity)
     }
+    /* A finger that rested long enough to open the tab's menu is holding the
+       menu: pulling the overview out from under it moved two dialogs at once. */
+    const pressed = () => {
+      if (!start?.locked) start = null
+    }
+    document.addEventListener(PANEL_PRESS_EVENT, pressed)
     document.addEventListener("pointerdown", down, true)
     document.addEventListener("pointermove", move, true)
     document.addEventListener("pointerup", up, true)
     document.addEventListener("pointercancel", cancel, true)
     return () => {
+      document.removeEventListener(PANEL_PRESS_EVENT, pressed)
       document.removeEventListener("pointerdown", down, true)
       document.removeEventListener("pointermove", move, true)
       document.removeEventListener("pointerup", up, true)
       document.removeEventListener("pointercancel", cancel, true)
     }
   }, [enabled])
+}
+
+/** Nothing in the frame a panel is opened in, and its page right after. The tab, the
+    strip making room and the empty page answer the click; a whole thread or the New
+    tab page mounted along with them was one block of work with nothing on screen
+    until all of it was done. The second render is one the next click can interrupt. */
+function AfterOpen({ children }: { children: React.ReactNode }) {
+  const ready = React.useDeferredValue(true, false)
+  return ready ? children : null
 }
 
 export function WorkspaceDock({
@@ -299,9 +318,11 @@ export function WorkspaceDock({
       (Panel: React.FC<IDockviewPanelProps>): React.FC<IDockviewPanelProps> =>
       (props) => (
         <PanelContainer>
-          <React.Suspense fallback={null}>
-            <Panel {...props} />
-          </React.Suspense>
+          <AfterOpen>
+            <React.Suspense fallback={null}>
+              <Panel {...props} />
+            </React.Suspense>
+          </AfterOpen>
         </PanelContainer>
       )
     for (const kind of PANEL_KINDS) map[kind] = contained(UnsupportedPanel)
@@ -379,10 +400,9 @@ export function WorkspaceDock({
            column widens every other one, and with it what each owes the
            header's clusters. */
         api.onDidMovePanel(sync),
-        /* Every other way a group's top can move: a sash drag, a maximize, a
-           float, the window itself. The strip's visibility has not changed in
-           any of them, so this is the overlap alone. */
-        api.onDidLayoutChange(syncOverlap),
+        /* Every other way a group's box can change (a sash drag, a maximize, the
+           sidebar, the window itself) is a size, and `keepInStep` measures in the
+           frame of it. */
       ]
       window.addEventListener("resize", syncOverlap)
       /* The header is the other half of the measurement and it moves on its
@@ -391,7 +411,17 @@ export function WorkspaceDock({
          when that resolves. Without this the band keeps the reservation it was
          first measured with — on a phone, half the width, which draws the tab
          over against the right edge and never corrects itself. */
-      const headerResize = new ResizeObserver(syncOverlap)
+      /* What it holds, never how wide it is: that is the dock's own width, and
+         `keepInStep` measures the two together. Measured from here, a frame
+         late, a new header was held against an old dock. */
+      let holds = ""
+      const headerResize = new ResizeObserver(() => {
+        const header = document.querySelector<HTMLElement>("[data-app-header]")
+        const now = [header?.offsetHeight, ...Array.from(header?.querySelectorAll<HTMLElement>("[data-header-left], [data-header-right]") ?? [], (el) => el.offsetWidth)].join()
+        if (now === holds) return
+        holds = now
+        syncOverlap()
+      })
       const observeHeader = () => {
         headerResize.disconnect()
         const header = document.querySelector<HTMLElement>("[data-app-header]")
@@ -411,11 +441,17 @@ export function WorkspaceDock({
       queueMicrotask(sync)
       apiRef.current = api
       onReady(api)
+      const stopStep = keepInStep(api, () => measureHeaderOverlap(api))
+      const stopTabs = watchTabs(api)
+      const stopPages = watchPages(api)
       /* Run by `DockSurface` on the next ready and on unmount. */
       return () => {
         if (overlapFrame !== undefined) cancelAnimationFrame(overlapFrame)
         window.removeEventListener("resize", syncOverlap)
         headerResize.disconnect()
+        stopStep()
+        stopTabs()
+        stopPages()
         stopHeader()
         disposables.forEach((disposable) => disposable.dispose())
       }

@@ -19,7 +19,7 @@
 /* The one sanctioned reader of a vendor's `_meta` block, re-exported because
    `_meta` is not only a tool call's: a `usage_update` carries one too, and the
    alternative was `lib/tokens.ts` spelling the namespace a second time. */
-export { stepIdOf, stepLeadOf, vendorMeta, type StepLead } from "./tools/helpers"
+export { canBackgroundCall, stepIdOf, stepLeadOf, vendorMeta, type StepLead } from "./tools/helpers"
 
 export { extractPlanBoardCall, latestPlanRev, planAlreadyShown, planBoardTodos, planWriteRefused, type PlanBoardCall } from "./tools/plan-board"
 

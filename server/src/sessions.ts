@@ -64,7 +64,7 @@ import { enrichError, pushStderr, resetStderr, spliceStderr } from "./stderr-rin
 import { checkInstalled } from "./agent-status.js";
 import { STEER_GRACE_MAX_MS, SessionQueue, steerGraceMs } from "./session-queue.js";
 import type { AutonomyPolicy } from "./autonomy.js";
-import { AGENTS_SERVER_NAME, HARNESS_SERVER_NAME, PLAN_SERVER_NAME } from "./workflows/types.js";
+import { AGENTS_SERVER_NAME, HARNESS_SERVER_NAME, INBOX_SERVER_NAME, PLAN_SERVER_NAME } from "./workflows/types.js";
 import { locateChrome } from "./browser-status.js";
 import { browserServer, getDevtoolsMcpStatus, type CdpUrlSource } from "./devtools-mcp-status.js";
 import { deleteSearchIndex } from "./search.js";
@@ -535,6 +535,8 @@ export async function mcpServersFor(
   /** The `plan` server — the thread's plan on the task board. Top-level
       threads only: a subagent's report goes to its caller, which keeps the plan. */
   plan: StdioMcpServer | null = null,
+  /** The `inbox` server — the thread's own feed. Top-level threads only, like `plan`. */
+  inbox: StdioMcpServer | null = null,
 ): Promise<{ servers: acp.McpServer[]; skipped: string[] }> {
   const linked = new Set(links.mcpServerIds);
   const servers: acp.McpServer[] = [];
@@ -557,7 +559,9 @@ export async function mcpServersFor(
                 ? browser
                 : s.builtin === "plan"
                   ? plan
-                  : harness;
+                  : s.builtin === "inbox"
+                    ? inbox
+                    : harness;
       if (built) servers.push(built);
     } else if (s.type === "http") {
       /* An OAuth row is handed to the agent as the shim's loopback URL, never
@@ -694,6 +698,15 @@ export function planServer(session: Pick<Session, "id">, source: HarnessUrlSourc
   return harnessMcpServer(PLAN_SERVER_NAME, "plan-mcp", [
     { name: "HARNESS_URL", value: source.harnessUrlFor(session) },
     { name: "PLAN_SESSION", value: session.id },
+  ]);
+}
+
+/** The harness's own `inbox` MCP server: what the agent posts for a person while
+    it works (`inbox-mcp.ts`), over the same `/hm` loopback as `plan`. */
+export function inboxServer(session: Pick<Session, "id">, source: HarnessUrlSource): StdioMcpServer {
+  return harnessMcpServer(INBOX_SERVER_NAME, "inbox-mcp", [
+    { name: "HARNESS_URL", value: source.harnessUrlFor(session) },
+    { name: "INBOX_SESSION", value: session.id },
   ]);
 }
 
@@ -2565,7 +2578,7 @@ export class SessionManager {
     if (shared) spec.env = {};
     const conn = adoptedBy?.conn ?? claimed ?? await pool.acquire(session.agentId, shared ? AcpPool.key(spec) : null, () => spawnProcess(spec));
     const proc = conn.proc;
-    const { mcpServers, websearchViaMcp, workflowViaMcp, planViaMcp } = servers;
+    const { mcpServers, websearchViaMcp, workflowViaMcp, planViaMcp, inboxViaMcp } = servers;
     session.websearchViaMcp = websearchViaMcp;
     session.websearchCalls = new Set(); // in-flight calls went with the old process
     // Both belong to the process about to be replaced, and the handshake below
@@ -2582,6 +2595,7 @@ export class SessionManager {
       websearchViaMcp,
       workflowViaMcp,
       planViaMcp,
+      inboxViaMcp,
       /* Which of the runtime's own tools the two servers above stand in for,
          and how to switch them off. The bridge used to hold the answer for one
          runtime as two literal name lists; it is the row's, so an agent with
@@ -2650,6 +2664,7 @@ export class SessionManager {
     websearchViaMcp: boolean;
     workflowViaMcp: boolean;
     planViaMcp: boolean;
+    inboxViaMcp: boolean;
   }> {
     // getConfig, not loadConfig: this runs on every spawn, and re-reading and
     // re-parsing config.json each time bought nothing — saveWebSearch is the
@@ -2679,6 +2694,7 @@ export class SessionManager {
        not the actor a person handed the harness to. */
     const harness = this.workflowRunner && !session.parentSessionId ? harnessServer(session, this.workflowRunner) : null;
     const plan = this.workflowRunner && !session.parentSessionId ? planServer(session, this.workflowRunner) : null;
+    const inbox = this.workflowRunner && !session.parentSessionId ? inboxServer(session, this.workflowRunner) : null;
     /* The rows this runtime cannot be without (`AgentDef.requiredMcp`), folded
        into the thread's links HERE rather than left to whoever edits them: the
        Daedalus agent's only way to delegate is the `agents` server, so a link
@@ -2714,6 +2730,7 @@ export class SessionManager {
       harness,
       browser,
       plan,
+      inbox,
     );
     const extra = this.extraMcp ? await this.extraMcp(session).catch((err) => {
       console.warn(`[mcp] ${session.id}: extra server left out — ${describe(err)}`);
@@ -2736,6 +2753,7 @@ export class SessionManager {
       /* Whether the plan is on offer, which is what switches the runtime's own
          todo list off where it can be (`builtinTools.plan`). */
       planViaMcp: mcpServers.some((s) => s.name === PLAN_SERVER_NAME),
+      inboxViaMcp: mcpServers.some((s) => s.name === INBOX_SERVER_NAME),
     };
   }
 
@@ -2992,8 +3010,8 @@ export class SessionManager {
         - something in the log — a thread whose only record is the load's own
           narration needs that narration;
         - nothing queued behind this respawn, because a respawn that *does*
-          clear (a rewind's) would then refill the log under peers that are no
-          longer dropping what they are told. */
+          clear would then refill the log under peers that are no longer
+          dropping what they are told. */
     const keep = !!session.bridge && !session.exited && session.eventCount > 0 && !session.respawnChain;
     const lostBefore = session.historyLost;
     this.emit(session, { ev: "restart", state: "started", kept: keep });
@@ -3652,7 +3670,7 @@ export class SessionManager {
     project: Project,
     model?: string,
     effort?: string,
-    opts: { keepJournal?: boolean; clear?: boolean; revive?: boolean } = {},
+    opts: { keepJournal?: boolean; revive?: boolean } = {},
   ): Promise<Session> {
     const session = this.sessions.get(id);
     if (!session) throw new Error(
@@ -3689,7 +3707,7 @@ export class SessionManager {
     model?: string,
     effort?: string,
     /** `attach` is boot adoption's (`bindAdopted`): no session request, no settings applied. */
-    opts: { keepJournal?: boolean; clear?: boolean; revive?: boolean; attach?: SavedSession } = {},
+    opts: { keepJournal?: boolean; revive?: boolean; attach?: SavedSession } = {},
   ): Promise<Session> {
     // Re-checked once the queue lets us through: the thread may have been
     // deleted (or purged) while a first respawn was still in flight.
@@ -3708,7 +3726,6 @@ export class SessionManager {
        — and only with nothing to change. */
     if (
       opts.revive &&
-      !opts.clear &&
       !session.stagedConfig &&
       session.bridge &&
       !session.exited &&
@@ -3811,8 +3828,10 @@ export class SessionManager {
        The default is the clear: the log is emptied and the load refills it.
        Awaited, because the clear is what zeroes the seq counter the reload then
        stamps from, and fire-and-forget it was a rejection nobody saw and a
-       counter nobody reset. It is also what a rewind's truncation *is*, which
-       is why that caller may never ask for the other one.
+       counter nobody reset. A rewind is not one of its callers any more: it
+       truncates the log at its cut (`truncateFrom`) and then keeps it, because
+       the load restates only the agent's store and the clear took every row
+       the harness wrote itself — turn boundaries and workflow cards — with it.
 
        The other is to keep the log and drop the narration instead
        (`Session.quietLoad`, read in `emit`) — for a caller that knows the
@@ -3825,9 +3844,8 @@ export class SessionManager {
        every window are read from and which the load never restates. */
     /* A journal known to be the whole conversation is kept on a revive too,
        not only on a live restart, and the agent is asked to `session/resume`
-       it — no narration at all. `clear` is the rewind's: truncating is what it
-       is for. */
-    const keep = !opts.clear && (opts.keepJournal || (session.journalClean && session.eventCount > 0));
+       it — no narration at all. */
+    const keep = opts.keepJournal || (session.journalClean && session.eventCount > 0);
     session.journalClean = false; // until this spawn's handshake says otherwise
     /* The clear is not taken until the new process has proven itself: the
        load's narration is held (`loadBuffer`) and written into the emptied log
@@ -3920,16 +3938,15 @@ export class SessionManager {
    *    resuming). The live process is forked at the turn before the one being
    *    discarded — `bridge.forkAt` on the messageId that turn's `turn_ended`
    *    recorded — and the row's `acpSessionId` moves to the fork. Everything
-   *    after that point is then dropped by the ordinary revive path: the
-   *    respawn below clears the journal and a `session/load` of the fork
-   *    refills it with only what is left, which is why this method adds no
-   *    truncation machinery of its own.
+   *    after that point is dropped from the journal too (`truncateFrom`), and
+   *    the respawn below keeps the rest of it.
    *  - the **files**: the worktree as it was when `turnId` began — the git
    *    tree `TurnChangesRecorder` photographed at its `turn_started`,
    *    restored by `git.restoreToTree` as a new commit, never a reset.
    *
    * A `before === null` rewind point — `turnId` is the thread's very first
-   * turn — has nothing to fork *from*, so the conversation half starts the
+   * turn, with no loaded conversation in front of it (a branch, an import) — has
+   * nothing to fork *from*, so the conversation half starts the
    * agent over: `acpSessionId` is cleared and the respawn runs a plain
    * `session/new`. That is a deliberate, user-asked discard, not the
    * accidental-overwrite case "only another proven id may replace a proven
@@ -3952,7 +3969,9 @@ export class SessionManager {
     id: string,
     turnId: string,
     scope: "conversation" | "files" | "both",
-  ): Promise<{ ok: true; acpSessionId: string | null | undefined; restored?: boolean; historyLost?: HistoryLost }> {
+    /** `announced`: every attached peer was told to rebuild (`restart`), so the
+        caller need not drive its own reattach if it had a socket. */
+  ): Promise<{ ok: true; acpSessionId: string | null | undefined; announced?: true; restored?: boolean; historyLost?: HistoryLost }> {
     const session = this.sessions.get(id);
     if (!session) throw new Error(
       "This thread is not on this server. It may have been deleted, or the server may have restarted without it.",
@@ -3975,28 +3994,24 @@ export class SessionManager {
     const conversational = scope === "conversation" || scope === "both";
     const physical = scope === "files" || scope === "both";
     let cut = false;
+    /* Where the conversation moves to, held here until the file half is through:
+       a "both" whose files refused used to leave the row naming the fork — or,
+       at the first turn, no conversation at all — under a transcript nothing
+       had been cut from. */
+    let forkId: string | undefined;
 
     if (conversational) {
       if ((await getAgent(session.agentId))?.rewindVia !== "acp-fork-point") {
         throw new HttpError("this agent cannot rewind its conversation — files can still be restored", 400);
       }
       if (point.before === null) {
-        session.acpSessionId = undefined;
-        session.acpSessionProvisional = false;
         cut = true;
       } else if (point.before.messageId === null) {
         throw new HttpError("the turn before this one has no recorded fork point, so the conversation cannot be cut there", 400);
       } else {
         const bridge = await this.whenSpawnable(session);
         if (bridge.promptActive) throw new HttpError("a turn is running — cancel it before rewinding", 409);
-        const { sessionId } = await bridge.forkAt(point.before.messageId);
-        // Adopted provisionally — no turn has settled on a fork — and the
-        // respawn's `session/load` answers it, which is what proves an id.
-        // That proof doubles as the check that the fork is loadable at all:
-        // a runtime that refused it lands in history-lost, loudly, like any
-        // other load that never came back.
-        session.acpSessionId = sessionId;
-        session.acpSessionProvisional = true;
+        forkId = (await bridge.forkAt(point.before.messageId)).sessionId;
         cut = true;
       }
     }
@@ -4010,12 +4025,38 @@ export class SessionManager {
     }
 
     if (cut) {
-      // Configuration unchanged on every axis — only the conversation moved —
-      // so the respawn gets the row's own values back, exactly as a revive of
-      // an untouched thread would.
-      await this.respawn(session.id, profile, session.agentId, project, session.model || undefined, session.effort || undefined, {
-        clear: true,
-      });
+      /* The journal is cut where the conversation was, and the rest of it is
+         kept: the fork holds exactly the turns before `turnId`, and so do the
+         rows before its `turn_started`. A clear-and-reload restated only the
+         agent's store, which lost every row the harness wrote itself — the
+         turn boundaries every later rewind and fork reads, and the workflow
+         cards the engine journals on this thread. The respawn then keeps the
+         log and drops the load's narration, as a kept restart does. */
+      /* Said to every peer, and never as `kept`: the rows before the cut stand,
+         but the ones after it are still on every other device's screen, and a
+         cursor past the cut would read the next turns as already folded. */
+      this.emit(session, { ev: "restart", state: "started", kept: false });
+      // Adopted provisionally — no turn has settled on a fork — and the
+      // respawn's load answers it, which is what proves an id. That proof
+      // doubles as the check that the fork is loadable at all: a runtime that
+      // refused it lands in history-lost, loudly, like any other load that
+      // never came back.
+      session.acpSessionId = forkId;
+      session.acpSessionProvisional = forkId !== undefined;
+      try {
+        await this.log.truncateFrom(session, point.turnSeq);
+        // Configuration unchanged on every axis — only the conversation moved —
+        // so the respawn gets the row's own values back, exactly as a revive of
+        // an untouched thread would.
+        await this.respawn(session.id, profile, session.agentId, project, session.model || undefined, session.effort || undefined, {
+          keepJournal: true,
+        });
+      } catch (error) {
+        const wire = toWireError(error);
+        this.emit(session, { ev: "restart", state: "failed", error: { ...wire, message: spliceStderr(session, wire.message) } });
+        throw error;
+      }
+      this.emit(session, { ev: "restart", state: "ready", kept: false });
       this.turnChanges.pruneFrom(session.id, turnId);
       /* The cut may have taken the message that carried a persona change with
          it: say the current one again. Harmless when it did not. */
@@ -4025,6 +4066,7 @@ export class SessionManager {
     return {
       ok: true,
       acpSessionId: session.liveAcpSessionId ?? session.acpSessionId,
+      ...(cut ? { announced: true as const } : {}),
       ...(physical ? { restored } : {}),
       ...(session.historyLost ? { historyLost: session.historyLost } : {}),
     };
@@ -5076,15 +5118,21 @@ export class SessionManager {
     ws: WebSocket,
     cursor = 0,
     batch = false,
+    window = false,
   ): Promise<string | null> {
     await this.ready;
-    return await this.socket.attach(id, ws, cursor, batch);
+    return await this.socket.attach(id, ws, cursor, batch, window);
   }
 
   /** The attach bracket as an HTTP document — what a thread is opened with
       now, before (and sometimes instead of) a socket. See `SessionSocket.snapshot`. */
-  snapshot(id: string, cursor = 0) {
-    return this.socket.snapshot(id, cursor);
+  snapshot(id: string, cursor = 0, window = false) {
+    return this.socket.snapshot(id, cursor, window);
+  }
+
+  /** The page of the log before the part a client holds. See `SessionSocket.earlier`. */
+  earlier(id: string, before: number, through?: number) {
+    return this.socket.earlier(id, before, through);
   }
 }
 

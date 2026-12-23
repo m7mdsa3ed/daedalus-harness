@@ -148,7 +148,7 @@ const foldCtx = (initial) => {
     isCurrent: () => true,
     apply: () => {},
   }
-  return { ctx: { host, sink, owner: () => null, carried: [], attachedArchived: false }, now: () => state }
+  return { ctx: { host, sink, owner: () => null, carried: [], drawn: new Map(), attachedArchived: false }, now: () => state }
 }
 const caughtUp = (ctx, { goal: g = null, goalActions } = {}) =>
   foldCaughtUp(ctx, 9, false, [], { paused: false }, null, null, null, null, false, g, goalActions)

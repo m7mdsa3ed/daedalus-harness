@@ -25,6 +25,7 @@ import {
   signalVersions as signalVersionsTable,
   sessionEvents as eventsTable,
   sessionQueue as queueTable,
+  threadInbox as threadInboxTable,
   sessions as sessionsTable,
   skills as skillsTable,
   boards as boardsTable,
@@ -103,6 +104,7 @@ async function seed() {
     { sessionId: "t1", seq: 1, kind: "turn_ended", payload: { ev: "turn_ended", turnId: "x" }, at: now },
   ]);
   await db.insert(queueTable).values({ id: "q1", sessionId: "t1", position: 0, text: "later", createdAt: now });
+  await db.insert(threadInboxTable).values({ id: "ix1", sessionId: "t1", kind: "decision", text: "chose B", createdAt: now });
   /* A number, because every task the app creates has one (`tasks-board.ts`
      takes it from the board's counter) — and the import backfills any task
      that lacks one, so a fixture without it is numbered on the way back in and

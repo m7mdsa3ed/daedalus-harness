@@ -144,7 +144,7 @@ export function useDormancyRoot(viewport: HTMLElement | null): DormancyRoot | nu
    pin would stay set: the first row whose size moved under the jump — a row
    waking, a chip landing — handed the viewport back to the end. A jump is the
    reader leaving the tail, so it says so, the way paging back does. */
-type JumpPrep = { release: () => void; wake?: (messageId: string) => void }
+type JumpPrep = { release: () => void; hold?: () => void; settle?: () => void; glide?: () => void; placed?: () => void; wake?: (messageId: string) => void }
 
 const JumpPrepContext = React.createContext<JumpPrep | null>(null)
 
@@ -159,7 +159,11 @@ export function useTranscriptJump() {
     (messageId: string, options?: Parameters<typeof scrollToMessage>[1]) => {
       prep?.wake?.(messageId)
       const moved = scrollToMessage(messageId, options)
-      if (moved) prep?.release()
+      if (moved) {
+        prep?.release()
+        if (options?.behavior === "smooth") prep?.glide?.()
+        else prep?.placed?.()
+      }
       return moved
     },
     [prep, scrollToMessage]
@@ -171,6 +175,23 @@ export function useTranscriptJump() {
     read, so it must not be handed straight back to the end of the transcript. */
 export function useFollowRelease(): (() => void) | undefined {
   return React.useContext(JumpPrepContext)?.release
+}
+
+/** The same for a row that folds where it is pressed: until it lands, nothing else
+    moves the page either. */
+export function useFollowHold(): (() => void) | undefined {
+  const prep = React.useContext(JumpPrepContext)
+  return prep?.hold ?? prep?.release
+}
+
+/** Said right after a scroll made by hand (`FollowStream.placed`). */
+export function useFollowPlaced(): (() => void) | undefined {
+  return React.useContext(JumpPrepContext)?.placed
+}
+
+/** The pin taken back once that row has stopped moving, if the end is in view. */
+export function useFollowSettle(): (() => void) | undefined {
+  return React.useContext(JumpPrepContext)?.settle
 }
 
 /** Whether the reader is holding something in this row. */

@@ -18,6 +18,7 @@ import {
   CircleDashedIcon,
   FileDiffIcon,
   GaugeIcon,
+  InboxIcon,
   NetworkIcon,
   PanelRightOpenIcon,
   PlugZapIcon,
@@ -41,14 +42,16 @@ import { PlanBody, usePlanReading } from "@/components/composer/plan-indicator"
 import { RepoRows, ownRepoOf } from "@/components/composer/repo-indicator"
 import { useThreadChecklist } from "@/components/composer/todo-indicator"
 import { AgentsOverview, activityGroups } from "@/components/thread-view/thread-agents"
+import { ThreadInboxBody } from "@/components/thread-view/thread-inbox"
 import { Count } from "@/components/settings/primitives"
 import { useOpenInspector } from "@/lib/inspector"
 import type { Actions } from "@/lib/actions"
 import { useAgents, useAllProjects, useProfiles } from "@/lib/queries/catalog"
 import { useFeature, useProjectRepos } from "@/lib/queries/surfaces"
+import { useThreadInbox } from "@/lib/queries/thread-inbox"
 import { boardPath, navigateTo } from "@/lib/router"
 import type { SessionMeta } from "@/lib/settings"
-import type { ThreadState } from "@/lib/store"
+import { hasEarlier, requestCount, type ThreadState } from "@/lib/store"
 import { formatDuration, formatTokens } from "@/lib/tokens"
 import { formatMcpName, loadedTools, parseMcpToolName, type LoadedTool } from "@/lib/tools"
 import type { Row } from "@/lib/transcript-rows"
@@ -171,6 +174,23 @@ function ChecklistSection({ sessionId }: { sessionId: string }) {
           </Button>
         )}
       </div>
+    </DetailsSection>
+  )
+}
+
+/** What the agent posted while it worked, and a box to ask it something. Drawn
+    once the thread has the inbox server, or a feed from when it did. */
+function InboxSection({ sessionId, meta }: { sessionId: string; meta: SessionMeta }) {
+  const inbox = useThreadInbox(sessionId, !meta.draft && !meta.parentSessionId)
+  if (!inbox || (!inbox.canAsk && inbox.items.length === 0)) return null
+  return (
+    <DetailsSection
+      id="inbox"
+      icon={<InboxIcon aria-hidden />}
+      title="Inbox"
+      meta={inbox.items.length > 0 ? <Count>{inbox.items.length}</Count> : undefined}
+    >
+      <ThreadInboxBody key={sessionId} sessionId={sessionId} items={inbox.items} canAsk={inbox.canAsk} />
     </DetailsSection>
   )
 }
@@ -328,7 +348,9 @@ export function DetailsTab({
   const profiles = useProfiles()
   const projects = useAllProjects()
   const groups = React.useMemo(() => activityGroups(rows), [rows])
-  const requests = thread.items.filter((item) => item.kind === "user").length
+  const requests = requestCount(thread)
+  /* Counted from the rows, so of what is loaded, and said so. */
+  const some = hasEarlier(thread) ? "+" : ""
   const turns = thread.turns.length || requests
   const ownItems = thread.items.filter((item) => !item.parentId)
   const loaded = React.useMemo(() => loadedTools(thread.items), [thread.items])
@@ -341,8 +363,8 @@ export function DetailsTab({
   }, 0)
   const queued = thread.queue.length
   const failedRows = ownItems.filter((item) => item.kind === "error" && !item.severity).length
-  const elapsed = Object.values(thread.turnDuration).reduce((sum, value) => sum + value, 0)
-  const toolTime = Object.values(thread.turnToolDuration).reduce((sum, value) => sum + value, 0)
+  const elapsed = Object.values(thread.turnDuration).reduce((sum, value) => sum + value, thread.part?.durationMs ?? 0)
+  const toolTime = Object.values(thread.turnToolDuration).reduce((sum, value) => sum + value, thread.part?.toolDurationMs ?? 0)
   const agent = agents.find((item) => item.id === meta.agentId)
   const profile = profiles.find((item) => item.id === meta.profileId)
   const project = projects.find((item) => item.id === meta.projectId)
@@ -371,6 +393,7 @@ export function DetailsTab({
 
       <GoalSection thread={thread} sessionId={sessionId} actions={actions} />
       <ChecklistSection sessionId={sessionId} />
+      <InboxSection sessionId={sessionId} meta={meta} />
       <ChangesSection sessionId={sessionId} meta={meta} />
       <AgentsSection thread={thread} rows={rows} onJump={onJump} />
       <ContextSection sessionId={sessionId} />
@@ -396,9 +419,9 @@ export function DetailsTab({
         <dl>
           <Metric label="Profile" value={profile?.name ?? meta.profileId} />
           <Metric label="Turns / requests" value={`${turns} / ${requests}`} />
-          <Metric label="Tools done / failed" value={`${completedTools} / ${failedTools}`} />
+          <Metric label="Tools done / failed" value={`${completedTools}${some} / ${failedTools}${some}`} />
           <Metric label="Turn / tool time" value={`${elapsed ? formatDuration(elapsed) : "—"} / ${toolTime ? formatDuration(toolTime) : "—"}`} />
-          <Metric label="Subagent tokens" value={subagentUsage ? formatTokens(subagentUsage) : "—"} />
+          <Metric label="Subagent tokens" value={subagentUsage ? formatTokens(subagentUsage) + some : "—"} />
           {queued > 0 && <Metric label="Queued messages" value={String(queued)} />}
           {failedRows > 0 && <Metric label="Turn errors" value={String(failedRows)} />}
           <Metric label="Created" value={new Date(meta.createdAt).toLocaleDateString()} />

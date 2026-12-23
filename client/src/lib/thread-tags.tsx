@@ -27,6 +27,7 @@ import { threadTagsKey } from "@/lib/queries/keys"
 import { useServer } from "@/lib/server-context"
 import { useFeature } from "@/lib/queries/surfaces"
 import type { SessionMeta, ThreadTag } from "@/lib/settings"
+import { cn } from "@/lib/utils"
 
 /** The icon a tag name draws. Unknown names fall back to the generic tag —
     a custom tag whose icon the client has never seen still draws. */
@@ -102,16 +103,22 @@ export function hasTag(session: SessionMeta, id: string): boolean {
 }
 
 /** One tag, drawn: its icon and title, the description as the tooltip. The
-    row chip and the header share it so a tag reads the same everywhere. */
-export function TagChip({ tag, className }: { tag: ThreadTag; className?: string }) {
+    row chip and the header share it so a tag reads the same everywhere.
+    `compact` draws the icon alone, for a row with no room for the word: the
+    title is then the tooltip and what a screen reader hears. */
+export function TagChip({ tag, compact, className }: { tag: ThreadTag; compact?: boolean; className?: string }) {
   const Icon = tagIcon(tag.icon)
   return (
     <span
-      title={tag.description || tag.title}
-      className={`inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground ${className ?? ""}`}
+      title={compact ? tag.title : tag.description || tag.title}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 rounded-full bg-muted py-0.5 text-[11px] font-medium text-muted-foreground",
+        compact ? "px-1" : "px-1.5",
+        className
+      )}
     >
-      <Icon aria-hidden className="size-3" />
-      {tag.title}
+      <Icon aria-hidden className={cn("size-3 shrink-0", compact && "my-0.5")} />
+      <span className={compact ? "sr-only" : "min-w-0 truncate"}>{tag.title}</span>
     </span>
   )
 }

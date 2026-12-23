@@ -25,6 +25,7 @@ import type {
   AutonomyItem,
   CompactionItem,
   ErrorItem,
+  Placed,
   PlanItem,
   ShellItem,
   SubagentItem,
@@ -46,7 +47,10 @@ import { fileCall, openTurnId, ownTailId } from "../trace"
 function stepFloor(items: ThreadItem[], owner: string | undefined): number | undefined {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
-    if (item.parentId !== owner) continue
+    // A plan has no clock, and is not a step.
+    if (item.parentId !== owner || item.kind === "plan") continue
+    /* Not the step before this one, but one from before what is loaded. */
+    if (item.borrowed) return undefined
     const end = "endedAt" in item ? item.endedAt : undefined
     const at = "at" in item ? item.at : undefined
     const start = "startedAt" in item ? item.startedAt : undefined
@@ -134,7 +138,7 @@ const metaOf = (update: object): Record<string, unknown> | undefined =>
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
 
-function mergeMeta(
+export function mergeMeta(
   prev: Record<string, unknown> | undefined,
   next: Record<string, unknown> | undefined
 ): Record<string, unknown> | undefined {
@@ -243,6 +247,13 @@ function toolIndexOf(items: ThreadItem[]): ToolIndex {
   if (entry.built < items.length) entry.built = items.length
   return entry
 }
+
+/** An item made again keeps its place (`store/part.ts`). */
+const placeOf = ({ seq, open, borrowed }: ThreadItem): Placed => ({
+  ...(seq !== undefined && { seq }),
+  ...(open && { open }),
+  ...(borrowed && { borrowed }),
+})
 
 /** Where the row for `id` stands, or -1. */
 function findTool(items: ThreadItem[], id: string): number {
@@ -523,7 +534,7 @@ function applyUpdate(
       /* Held with the clock it adjusts: a restatement does not forget a wait. */
       item.waitingSince = existing?.waitingSince
       item.waitedMs = existing?.waitedMs
-      if (existing) return replaceItem(items, found, item)
+      if (existing) return replaceItem(items, found, { ...item, ...placeOf(existing) })
       return appendItem(items, item)
     }
     case "tool_call_update": {
@@ -802,7 +813,7 @@ function applyUpdate(
     case "_daedalus/autonomy_answer": {
       const item: AutonomyItem = {
         kind: "autonomy",
-        id: `autonomy:${update.toolCallId ?? `${update.kind}:${items.length}`}`,
+        id: update.toolCallId ? `autonomy:${update.toolCallId}` : mintItemId(`autonomy:${update.kind}`),
         request: update.kind,
         ...(update.toolKind ? { toolKind: update.toolKind } : {}),
         ...(update.title ? { title: update.title } : {}),
@@ -1092,6 +1103,7 @@ function upsertSubagent(
     at: existing?.at ?? at,
     parentId: owner ?? existing?.parentId,
   }
+  if (existing) Object.assign(item, placeOf(existing))
   return existing ? items.map((i) => (i.kind === "subagent" && i.id === id ? item : i)) : [...items, item]
 }
 

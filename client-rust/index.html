@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <title>Daedalus</title>
+    <meta name="description" content="The Daedalus Harness client" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Daedalus" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/logo.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link data-trunk rel="copy-file" href="web/manifest.webmanifest" />
+    <link data-trunk rel="copy-file" href="web/sw.js" />
+    <link data-trunk rel="copy-file" href="../client/public/logo.svg" />
+    <link data-trunk rel="copy-file" href="../client/public/icon-192.png" />
+    <link data-trunk rel="copy-file" href="../client/public/icon-512.png" />
+    <link data-trunk rel="copy-file" href="../client/public/icon-512-maskable.png" />
+    <link data-trunk rel="copy-file" href="../client/public/apple-touch-icon.png" />
+    <link data-trunk rel="rust" data-bin="daedalus-client" data-initializer="web/boot.js" data-wasm-opt="s" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue" />
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #ffffff; overscroll-behavior: none; }
+      /* The whole app is one canvas, so what a browser lays over a thing that was tapped would cover all of it. */
+      html { -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+      canvas { display: block; outline: none; touch-action: none; user-select: none; -webkit-user-select: none; }
+      canvas::selection, body::selection { background: transparent; }
+      #boot { position: fixed; inset: 0; display: grid; place-items: center; color: #008388; }
+      #boot svg { width: 40px; height: 40px; }
+      #boot .ink { stroke-dasharray: 1; animation: draw 1.4s cubic-bezier(0.2, 0, 0, 1) infinite alternate; }
+      #boot .track { opacity: 0.18; }
+      #boot.counted .ink { animation: none; stroke-dashoffset: calc(1 - var(--part, 0)); transition: stroke-dashoffset 0.2s linear; }
+      #boot p { font: 14px/1.5 system-ui, sans-serif; max-width: 34ch; text-align: center; }
+      /* Under the logo without moving it, and only once there has been something to wait for. */
+      #boot .says { position: absolute; top: calc(50% + 36px); left: 0; right: 0; max-width: none; margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; color: #55696d; opacity: 0; transition: opacity 0.2s; }
+      #boot.slow .says { opacity: 1; }
+      @keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+      @media (prefers-color-scheme: dark) { html, body { background: #0a0a0a; } #boot { color: #65d2d2; } #boot .says { color: #93a7ab; } }
+      @media (prefers-reduced-motion: reduce) { #boot .ink { animation: none; } #boot.counted .ink { transition: none; } }
+    </style>
+  </head>
+  <body>
+    <div id="boot" role="progressbar" aria-label="Loading Daedalus" aria-valuemin="0" aria-valuemax="100">
+      <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path class="track" d="M38 8H46A10 10 0 0 1 56 18V46A10 10 0 0 1 46 56H18A10 10 0 0 1 8 46V18A10 10 0 0 1 18 8H26M28 45H25A6 6 0 0 1 19 39V25A6 6 0 0 1 25 19H39A6 6 0 0 1 45 25V39A6 6 0 0 1 39 45H36M32 31V33" />
+        <path class="ink" pathLength="1" d="M38 8H46A10 10 0 0 1 56 18V46A10 10 0 0 1 46 56H18A10 10 0 0 1 8 46V18A10 10 0 0 1 18 8H26" />
+        <path class="ink" pathLength="1" d="M28 45H25A6 6 0 0 1 19 39V25A6 6 0 0 1 25 19H39A6 6 0 0 1 45 25V39A6 6 0 0 1 39 45H36" />
+        <path class="ink" pathLength="1" d="M32 31V33" />
+      </svg>
+      <p class="says"></p>
+    </div>
+    <script>
+      // The splash goes when the app has a canvas to put in its place.
+      new MutationObserver((_, seen) => {
+        if (!document.querySelector("canvas")) return
+        document.getElementById("boot")?.remove()
+        seen.disconnect()
+      }).observe(document.body, { childList: true, subtree: true })
+      addEventListener("unhandledrejection", (event) => {
+        const boot = document.getElementById("boot")
+        if (boot) boot.setAttribute("role", "alert"), (boot.innerHTML = "<p></p>"), (boot.firstChild.textContent = "Daedalus could not start: " + (event.reason?.message ?? event.reason))
+      })
+      if ("serviceWorker" in navigator && !["localhost", "127.0.0.1"].includes(location.hostname)) navigator.serviceWorker.register("/sw.js")
+    </script>
+  </body>
+</html>

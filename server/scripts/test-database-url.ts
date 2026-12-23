@@ -21,26 +21,48 @@ import { fileURLToPath } from "node:url";
 const SERVER_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_DATABASE_URL = "postgres://postgres@localhost:5432/daedalus";
 
-/** The install's database: DATABASE_URL, then `data/config.json`, then the
-    default — the same order `config.ts` uses, against the real data dir. */
-export function installDatabaseUrl(): string {
-  if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
+/** Every database this checkout could call its install, first answer first:
+    DATABASE_URL, then `data/config.json`, then the default — the same order
+    `config.ts` uses, against the real data dir. */
+function installDatabaseUrls(): string[] {
+  const urls: string[] = [];
+  if (process.env.DATABASE_URL) urls.push(process.env.DATABASE_URL);
   for (const candidate of ["config.json", "config.json.bak"]) {
     const path = join(SERVER_ROOT, "data", candidate);
     if (!existsSync(path)) continue;
     try {
       const parsed = JSON.parse(readFileSync(path, "utf8")) as { databaseUrl?: string };
-      if (parsed.databaseUrl) return parsed.databaseUrl;
+      if (parsed.databaseUrl) urls.push(parsed.databaseUrl);
     } catch {
       // A torn write; try the backup, then the default.
     }
   }
-  return DEFAULT_DATABASE_URL;
+  urls.push(DEFAULT_DATABASE_URL);
+  return urls;
+}
+
+const databaseName = (url: URL) => decodeURIComponent(url.pathname.replace(/^\//, ""));
+
+/**
+ * Why `name` may not be emptied, or null when it may.
+ *
+ * Two rules, because the first alone once let a live database be wiped. It
+ * compared the scratch database with *the* install, meaning whichever source
+ * answered first — and a script that set DATABASE_URL to a scratch name made
+ * that the install, so the real one, handed in as DAEDALUS_TEST_DATABASE_URL,
+ * passed. A checkout with no `data/config.json` has the same blind spot. So
+ * every known install is refused, by name alone (`localhost` and `127.0.0.1`
+ * are one server), and the name itself has to say it is a test database.
+ */
+function refusalFor(name: string, installs: string[]): string | null {
+  if (installs.some((url) => databaseName(new URL(url)) === name)) return `${name} is the configured database`;
+  if (!/_test(_|$)/.test(name)) return `${name} is not named as a test database (\`<name>_test\` or \`<name>_test_<file>\`)`;
+  return null;
 }
 
 /**
- * `{ install, scratch, name }` — the install's URL, the suite's, and the
- * scratch database's bare name.
+ * `{ install, scratch, name, refusal }` — the install's URL, the suite's, the
+ * scratch database's bare name, and why it may not be used (null when it may).
  *
  * The scratch database is the install's with `_test_<file>` appended, so one
  * Postgres serves both and nothing has to be configured for a checkout to run
@@ -54,10 +76,11 @@ export function installDatabaseUrl(): string {
  * They are kept between runs rather than dropped, so only the first run of
  * each pays for `drizzle-kit push`; every test already empties what it uses.
  * `DAEDALUS_TEST_DATABASE_URL` overrides the whole scheme for a CI server that
- * hands out its own.
+ * hands out its own, and is held to the same refusals.
  */
 export function testDatabaseUrl() {
-  const install = new URL(installDatabaseUrl());
+  const installs = installDatabaseUrls();
+  const install = new URL(installs[0]!);
   const scratch = new URL(process.env.DAEDALUS_TEST_DATABASE_URL ?? install.toString());
   if (!process.env.DAEDALUS_TEST_DATABASE_URL) {
     /* `/tmp/daedalus-test-boards` → `boards`. Non-word characters become `_`
@@ -72,11 +95,6 @@ export function testDatabaseUrl() {
       .slice(0, 24);
     scratch.pathname = `${install.pathname}_test${suffix ? `_${suffix}` : ""}`;
   }
-  return {
-    install,
-    scratch,
-    name: decodeURIComponent(scratch.pathname.replace(/^\//, "")),
-    /** True when the two are the same database — always a refusal. */
-    isInstall: scratch.host === install.host && scratch.pathname === install.pathname,
-  };
+  const name = databaseName(scratch);
+  return { install, scratch, name, refusal: refusalFor(name, installs) };
 }

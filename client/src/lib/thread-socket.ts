@@ -21,6 +21,7 @@ import type {
   TurnTick,
   ThreadHold,
   ThreadRetry,
+  ThreadWindow,
   TpsStats,
   TurnGeneration,
   WireError,
@@ -86,7 +87,7 @@ export class AgentError extends Error {
  * format and a server that grows a field on `attached` grows it in both
  * transports at once.
  */
-interface ReplayDocument {
+export interface ReplayDocument {
   attached: Extract<ThreadEvent, { ev: "attached" }>
   frames: Extract<ThreadEvent, { ev: "replay" }>[]
   caughtUp: Extract<ThreadEvent, { ev: "caught_up" }>
@@ -254,6 +255,9 @@ export interface ThreadCallbacks {
     },
     historyLost?: HistoryLost
   ) => void
+  /** The replay is the thread's newest part: what it needed of the rest has just
+      been folded, and the part itself begins at `from` (store/part.ts). */
+  onPart: (from: number, window: ThreadWindow) => void
   /** A `replay` frame landed and its events have been folded. `done`/`total`
       are events, counted against the range the server named in `attached`, and
       exist so a long replay can say how long it is rather than apologising for
@@ -460,17 +464,24 @@ export class ThreadSocket {
   async load(opts: { cursor?: number } = {}): Promise<{ archived: boolean }> {
     this.callbacks.onStatus("connecting")
     const cursor = opts.cursor ?? 0
-    const params = new URLSearchParams({ cursor: String(cursor) })
+    /* Its newest part is enough to open on (store/part.ts). A server that only
+       knows whole logs ignores the word and sends one. */
+    const params = new URLSearchParams({ cursor: String(cursor), window: "1" })
     const doc = await api<ReplayDocument>(
       this.settings,
       `/api/sessions/${this.serverSessionId}/replay?${params}`
     )
-    this.handle(doc.attached)
-    for (const frame of doc.frames) this.handle(frame)
-    this.handle(doc.caughtUp)
+    this.play(doc)
     this.loaded = true
     this.archived = doc.attached.archived ?? false
     return { archived: this.archived }
+  }
+
+  /** Fold one whole bracket. */
+  play(doc: ReplayDocument): void {
+    this.handle(doc.attached)
+    for (const frame of doc.frames) this.handle(frame)
+    this.handle(doc.caughtUp)
   }
 
   /** Resolves once the replay is done and the thread is live. */
@@ -584,6 +595,12 @@ export class ThreadSocket {
           },
           event.historyLost
         )
+        /* What the part that follows needs of the rest, before any of it. Not a
+           place in the log to resume from, so the cursor stays where it is. */
+        if (event.window) {
+          for (const said of event.window.head) this.fold(said)
+          this.callbacks.onPart(event.from, event.window)
+        }
         return
       }
       case "caught_up":
@@ -662,11 +679,13 @@ export class ThreadSocket {
       case "config_notice":
       case "turn_started":
       case "turn_ended":
+        /* Folded first: until it is, the cursor is where this event begins, which
+           is what a row made by it is placed by (`onCursor`). */
+        this.fold(event)
         // Monotonic: a re-attach mid-flight must never walk the cursor back to
         // a position this device has already read past.
         this.cursor = Math.max(this.cursor, event.seq + 1)
         this.callbacks.onCursor(this.cursor)
-        this.fold(event)
         return
       case "session_title":
         this.callbacks.onSessionTitle(event.title)
@@ -868,6 +887,12 @@ export class ThreadSocket {
       agent's own `shells` event redraws the list. */
   async killShell(jobId: string): Promise<{ stopped: boolean }> {
     return (await this.request((id) => ({ id, cmd: "kill_shell", jobId }))) as { stopped: boolean }
+  }
+
+  /** Move the command of a running tool call to the background — only a call
+      the agent marked (`canBackgroundCall`). Answers whether it moved. */
+  async backgroundCommand(toolCallId: string): Promise<{ moved: boolean }> {
+    return (await this.request((id) => ({ id, cmd: "background_command", toolCallId }))) as { moved: boolean }
   }
 
   /** Drive the session's goal — only an action `session_config.goalActions`

@@ -32,6 +32,7 @@ import { LayoutPanelLeftIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, XIcon } fro
 import { Button } from "@/components/ui/button"
 import { Panel, PanelCheckboxItem, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { watchSashReset } from "@/components/workspace/dock-sizes"
+import { keepInStep } from "@/components/workspace/dock-step"
 import { PanelContainer } from "@/components/workspace/panel-container"
 import { useIsNarrow } from "@/hooks/use-device"
 import { saveScmLayout, savedScmLayout, SCM_PANES, type ScmPaneId } from "@/lib/workspace/scm-dock"
@@ -298,6 +299,7 @@ export function ScmDock({ panes, onControls }: { panes: Record<ScmPaneId, React.
     else restore(next)
     let timer: ReturnType<typeof setTimeout> | undefined
     const stopReset = watchSashReset(next)
+    const stopStep = keepInStep(next)
     const layout = next.onDidLayoutChange(() => {
       clearTimeout(timer)
       /* A stacked layout is the narrow panel's, not the reader's: never kept. */
@@ -306,6 +308,7 @@ export function ScmDock({ panes, onControls }: { panes: Record<ScmPaneId, React.
     return () => {
       clearTimeout(timer)
       stopReset()
+      stopStep()
       layout.dispose()
     }
   }

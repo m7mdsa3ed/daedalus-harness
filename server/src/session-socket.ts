@@ -1,6 +1,6 @@
 import { WebSocket } from "ws";
 import type * as acp from "./acp.js";
-import type { BackgroundShell, CancelReply, GoalAction, PromptReply, StagedConfig, ThreadCommand, ThreadEvent, ThreadGoal, ThreadHold, ThreadRetry, TpsStats, WireError } from "./protocol.js";
+import type { BackgroundShell, CancelReply, GoalAction, PromptReply, StagedConfig, ThreadCommand, ThreadEvent, ThreadGoal, ThreadHold, ThreadRetry, ThreadWindow, TpsStats, WireError } from "./protocol.js";
 import { toWireError } from "./acp-bridge.js";
 import { queueItems } from "./session-queue.js";
 import type { SessionJournal } from "./session-journal.js";
@@ -67,6 +67,15 @@ function goalFields(session: Session): { goal?: ThreadGoal; goalActions?: GoalAc
    hand-overs a replay cannot be trusted with: the run's own beats are journaled
    updates, so an archive folded from a killed run still ends on its last
    `running`. Read off the bridge, so a thread with no process says nothing. */
+/** The part's own account of itself, without where it begins (`attached.from`).
+    Said of a whole log too: it is how a client that asked knows `earlier` is there
+    for what it lets go of later. */
+function windowOf(part: ({ from: number } & ThreadWindow) | null): ThreadWindow {
+  if (!part) return { head: [], usage: null, durationMs: 0, toolDurationMs: 0 };
+  const { from: _from, ...window } = part;
+  return window;
+}
+
 /** Whether the thread has work still going — its agent's own background task, or a
     run of the harness's engine. The second does not need the agent: a workflow's
     steps are their own threads and report onto this one with its process gone,
@@ -174,6 +183,8 @@ export class SessionSocket {
     ws: WebSocket,
     cursor = 0,
     batch = false,
+    /** A fresh attach is answered with the newest part of the log (`session-window.ts`). */
+    window = false,
   ): Promise<string | null> {
     const session = this.host.getSession(id);
     if (!session) return "no such thread on this server";
@@ -234,7 +245,7 @@ export class SessionSocket {
        are made against is the log that is sent (`SessionJournal.holdRead`). */
     const release = await this.host.journal.holdRead(session.id);
     try {
-      return await this.attachReplay(session, peer, ws, cursor, to, batch);
+      return await this.attachReplay(session, peer, ws, cursor, to, batch, window);
     } finally {
       release();
     }
@@ -247,6 +258,7 @@ export class SessionSocket {
     cursor: number,
     to: number,
     batch: boolean,
+    window: boolean,
   ): Promise<string | null> {
     /* And a cursor inside a run that a closed turn's compaction has since
        rewritten as one row: the client holds the run's head and the row holds
@@ -256,10 +268,12 @@ export class SessionSocket {
     if (cursor > 0 && (await this.host.journal.cutsCompactedRun(session.id, cursor))) cursor = 0;
     const resumed = cursor > 0;
 
-    /* A fresh attach replays the whole log; a resume replays the delta after
-       this device's own cursor. Nothing is withheld either way. */
+    /* A resume replays the delta after this device's own cursor. A fresh attach
+       replays the whole log, or the newest part of it for a client that asked
+       for no more and can ask for the rest (`earlier`). */
     const journal = this.host.journal;
-    const from = cursor;
+    const part = window && !resumed ? await journal.window(session.id, to) : null;
+    const from = part?.from ?? cursor;
 
     this.send(peer, {
       ev: "attached",
@@ -277,6 +291,7 @@ export class SessionSocket {
          Omitted on a resume — the client already holds the thread and an
          absent list must not clear it. */
       ...(!resumed ? { turns: await journal.turnTicks(session.id) } : {}),
+      ...(window && !resumed ? { window: windowOf(part) } : {}),
     });
     /* Same events, same order, still inside the bracket — `batch` only decides
        how many frames carry them. One per event is a wake-up, a parse and a
@@ -358,21 +373,35 @@ export class SessionSocket {
   snapshot(
     id: string,
     cursor = 0,
+    window = false,
   ): { refused: string } | { body: AsyncGenerator<string> } {
+    const found = this.readable(id);
+    return "refused" in found ? found : { body: this.snapshotBody(found.session, cursor, window) };
+  }
+
+  /** The page of the log that ends at `before`: what a windowed attach left out,
+      asked for as the reader gets there. History alone, so there is no bracket. */
+  earlier(id: string, before: number, through?: number): { refused: string } | { body: AsyncGenerator<string> } {
+    const found = this.readable(id);
+    return "refused" in found ? found : { body: this.host.journal.earlier(id, Math.min(before, found.session.eventCount), through) };
+  }
+
+  // The three refusals the socket makes, verbatim — the client reads them
+  // the same way (a thread with no archive revives instead).
+  private readable(id: string): { refused: string } | { session: Session } {
     const session = this.host.getSession(id);
-    // The three refusals the socket makes, verbatim — the client reads them
-    // the same way (a thread with no archive revives instead).
     if (!session) return { refused: "no such thread on this server" };
     if (session.deletedAt !== null) return { refused: "this thread is in the trash" };
     if (session.exited && session.eventCount === 0) {
       return { refused: "this thread has no running agent — revive it first" };
     }
-    return { body: this.snapshotBody(session, cursor) };
+    return { session };
   }
 
   private async *snapshotBody(
     session: Session,
     cursor: number,
+    window: boolean,
   ): AsyncGenerator<string> {
     await this.host.whenAdopted(session.id);
     const to = session.eventCount;
@@ -383,7 +412,7 @@ export class SessionSocket {
     // Held across the decision and the replay, as `attach` does — see there.
     const release = await journal.holdRead(session.id);
     try {
-      yield* this.snapshotReplay(session, cursor, to);
+      yield* this.snapshotReplay(session, cursor, to, window);
     } finally {
       release();
     }
@@ -393,12 +422,15 @@ export class SessionSocket {
     session: Session,
     cursor: number,
     to: number,
+    window: boolean,
   ): AsyncGenerator<string> {
     const journal = this.host.journal;
     // And the same compacted-run check as `attach` — see there.
     if (cursor > 0 && (await journal.cutsCompactedRun(session.id, cursor))) cursor = 0;
     const resumed = cursor > 0;
-    const from = cursor;
+    // And the same window.
+    const part = window && !resumed ? await journal.window(session.id, to) : null;
+    const from = part?.from ?? cursor;
 
     const attached: ThreadEvent = {
       ev: "attached",
@@ -410,6 +442,7 @@ export class SessionSocket {
       ...(session.historyLost ? { historyLost: session.historyLost } : {}),
       // Same table of contents as the socket attach below — see there.
       ...(!resumed ? { turns: await journal.turnTicks(session.id) } : {}),
+      ...(window && !resumed ? { window: windowOf(part) } : {}),
     };
     yield `{"attached":${JSON.stringify(attached)},"frames":[`;
     let first = true;
@@ -577,6 +610,9 @@ export class SessionSocket {
         return;
       case "kill_shell":
         this.run(session, peer, command.id, () => bridge.killShell(command.jobId));
+        return;
+      case "background_command":
+        this.run(session, peer, command.id, () => bridge.backgroundCommand(command.toolCallId));
         return;
       case "set_mode":
         this.run(session, peer, command.id, () => bridge.setMode(command.modeId, peer));

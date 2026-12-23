@@ -23,13 +23,15 @@ import {
 import { TranscriptContent } from "@/components/thread-view/transcript-content"
 import type { Actions } from "@/lib/actions"
 import { KEYBOARD_CENTER_FLOW, KEYBOARD_LIFT, KEYBOARD_LIFT_FOCUSED } from "@/lib/keyboard-inset"
+import { handedFrom, handOver, takeOver } from "@/lib/thread/handover"
 import { holdOf } from "@/lib/thread/hold"
-import { glide, arrivesIn, growFromMark, HEIGHT_ANIMATION_ID, useRegroupTravel } from "@/lib/morph"
+import { endGlide, glide, arrivesIn, growFromMark, HEIGHT_ANIMATION_ID, useRegroupTravel } from "@/lib/morph"
 import { isOpening } from "@/lib/thread/phase"
 import { currentThreadId, navigateTo, threadPath } from "@/lib/router"
 import { openInNewTab } from "@/lib/workspace/open-threads"
 import {
   composerThreadOf,
+  hasEarlier,
   sameComposerThread,
   threadIsEmpty,
   useDispatch,
@@ -56,8 +58,10 @@ import { useArrivalQueue } from "@/hooks/use-arrival-queue"
 import { useFollowStream } from "@/hooks/use-follow-stream"
 import { cn, stagger } from "@/lib/utils"
 import { burstMs } from "@/lib/tool-batches"
+import { readPast } from "@/lib/thread/earlier"
 import { ThreadIdContext } from "@/lib/thread-id-context"
 import { OpenuiActionsContext } from "@/lib/openui/actions"
+import { BackgroundCommandContext } from "@/components/thread-items/background-command"
 import { StepTokensProvider, createStepTokensStore } from "@/components/token-usage"
 import { TurnFooter } from "@/components/thread-view/turn-footer"
 import { InlineElicitation } from "@/components/elicitation-form"
@@ -104,6 +108,7 @@ import { useThreadKeys } from "@/components/thread-view/thread-keys"
 import { useWaitShown } from "@/components/thread-view/starting-line"
 import { ThreadSkeleton } from "@/components/thread-view/skeleton"
 import { ThreadWelcome } from "@/components/thread-view/welcome"
+import { EarlierRow } from "@/components/thread-view/earlier"
 import { LandingConsoleContext } from "@/components/landing/landing-console"
 import { ThreadInspector } from "@/components/thread-view/thread-inspector"
 import { QuoteSelection } from "@/components/thread-view/quote-selection"
@@ -276,6 +281,8 @@ type TranscriptRowProps = React.ComponentProps<typeof RowView> &
     eligible: boolean
     /** Read once, at mount (`Dormant`). */
     asleepAtMount: boolean
+    /** Stands here for a row not loaded yet (lib/store/part.ts). */
+    borrowed: boolean
     divider: boolean
     /** Read once, at mount (`Entrance`). */
     animate: boolean
@@ -309,6 +316,7 @@ const TranscriptRow = React.memo(function TranscriptRow({
   tail,
   eligible,
   asleepAtMount,
+  borrowed,
   divider,
   animate,
   sources,
@@ -356,7 +364,7 @@ const TranscriptRow = React.memo(function TranscriptRow({
         not this wrapper's: `py-1` here is the bleed's room, cancelled
         by `-my-1`, and reading it as the rhythm is what let two rows of
         one kind sit a different distance apart than two of another. */
-    <MessageScrollerItem messageId={row.id} className={cn("-mx-2 -my-1 px-2 py-1", tail && AT_TAIL)}>
+    <MessageScrollerItem messageId={row.id} data-unanchored={borrowed ? "" : undefined} className={cn("-mx-2 -my-1 px-2 py-1", tail && AT_TAIL)}>
       {/* Everything the row draws sits in one box that can go
           dormant once the row is settled history — see dormant.tsx.
           The item itself stays, in flow, at its height. */}
@@ -557,11 +565,11 @@ export function ThreadView({
      `useSyncExternalStore`, and an external store's update is always urgent.
      Deferring the value is the only side of this that works. */
   const options = React.useDeferredValue(useLayoutOptions())
-  const follow = useFollowStream(options.autoScroll)
+  const follow = useFollowStream(options.autoScroll, thread.turnActive && !options.calmMotion)
   const dormancy = useDormancyRoot(follow.viewport)
   const jumpPrep = React.useMemo(
-    () => ({ release: follow.release, wake: dormancy?.wake }),
-    [follow.release, dormancy]
+    () => ({ release: follow.release, hold: follow.hold, settle: follow.settle, glide: follow.glide, placed: follow.placed, wake: dormancy?.wake }),
+    [follow.release, follow.hold, follow.settle, follow.glide, follow.placed, dormancy]
   )
   /* The reader's open/closed answers for rows that went dormant — this view's,
      not the thread's (`lib/row-open`). */
@@ -595,6 +603,9 @@ export function ThreadView({
       thread.items.filter(
         (item) =>
           !(item.kind === "error" && item.transient) &&
+          /* The message this part of the thread answers, sent before it began: known
+             so that the turn is, and drawn once its page is here. */
+          !(item.kind === "user" && item.borrowed) &&
           (options.showShellCommands || item.kind !== "shell") &&
           (options.showConfigNotices || item.kind !== "notice" || item.config !== true)
       ),
@@ -738,17 +749,18 @@ export function ThreadView({
   /* Rows before this index may sleep: the user row that opens the newest
      `DORMANT_KEEP_TURNS` turns, or the newest `DORMANT_KEEP_ROWS` rows when
      those turns are longer than that — or 0, none, in a thread too short to
-     bother. The rows still being written (`streamingRows`) are the tail, so
+     bother and whole. The rows still being written (`streamingRows`) are the tail, so
      the row floor already keeps them awake. */
+  const partly = hasEarlier(thread)
   const settledBefore = React.useMemo(() => {
-    if (rows.length <= DORMANT_MIN_ROWS) return 0
+    if (rows.length <= DORMANT_MIN_ROWS && !partly) return 0
     const floor = rows.length - DORMANT_KEEP_ROWS
     let turns = 0
     for (let i = rows.length - 1; i >= 0; i--) {
-      if (rows[i].kind === "user" && ++turns === DORMANT_KEEP_TURNS) return Math.max(i, floor)
+      if (rows[i].kind === "user" && ++turns === DORMANT_KEEP_TURNS) return Math.max(0, i, floor)
     }
-    return floor
-  }, [rows])
+    return Math.max(0, floor)
+  }, [rows, partly])
   /* Which rows are news: those after the last row of the previous commit. A
      row that mounts anywhere else is not arriving — a replaced transcript
      mints new keys for rows the reader has already seen (the old last row is
@@ -782,6 +794,12 @@ export function ThreadView({
     }
     return byId
   }, [thread.turns, thread.items])
+  /* Rows standing at the top for ones not loaded yet: they go to their place with
+     the page that has it, and must not take the reader along (lib/scroll-anchor). */
+  const borrowed = React.useMemo(
+    () => new Set(thread.items.flatMap((item) => (item.borrowed ? [item.id] : []))),
+    [thread.items]
+  )
   /* The thread's true tail, read off `thread.items` rather than the rows: it is
      what "is this row the one still being written" is asked against. Every item
      is drawn — under `answersOnly` the newest is the tail of the fold that holds
@@ -839,6 +857,15 @@ export function ThreadView({
   /* actions.send records its own failure in the transcript (with the text, so
      the row it leaves behind can offer Retry) — a toast on top would say the
      same thing twice. */
+  const loadEarlier = React.useCallback(() => void actions.loadEarlier(sessionId), [actions, sessionId])
+  const loadTurn = React.useCallback((seq: number) => actions.loadEarlier(sessionId, seq), [actions, sessionId])
+  /* Away from the end somebody is reading what is above, and a long thread may not
+     let go of it; back there, it may (lib/store/part.ts). */
+  const atEnd = follow.pinned
+  React.useEffect(() => {
+    if (!atEnd) return readPast(sessionId)
+    actions.leavePast(sessionId)
+  }, [atEnd, actions, sessionId])
   const refreshThread = React.useCallback(() => actions.refreshThread(sessionId), [actions, sessionId])
   const resume = () => void actions.send(sessionId, "Continue.").catch(() => {})
   const retry = (text: string) => void actions.send(sessionId, text).catch(() => {})
@@ -983,6 +1010,10 @@ export function ThreadView({
     if (!thread.canKillShell) return undefined
     return (jobId: string) => actions.killShell(sessionId, jobId).then(() => {})
   }, [thread.canKillShell, actions, sessionId])
+  const onBackgroundCommand = React.useCallback(
+    (toolCallId: string) => actions.backgroundCommand(sessionId, toolCallId),
+    [actions, sessionId]
+  )
   /* A picked suggestion fills the box with the kind's own words (`fill`: a
      follow-up as written, a command as its `!` line, a file as its `@` mention)
      — the same act the matching completer's pick is, and for the same reason:
@@ -1037,6 +1068,10 @@ export function ThreadView({
   const centred = empty && !pinComposer
   /* Set only by the New tab page, whose draft this is (`landing-console.ts`). */
   const landing = React.useContext(LandingConsoleContext)
+  /* The New tab page this view is replacing, when it is: until the message that
+     brought the reader here lands, it wears that page's dress. */
+  const [handed] = React.useState(() => (landing ? null : handedFrom(sessionId)))
+  const dress = landing ?? handed
   /* The stand-in for a transcript that is on its way: opening, nothing folded
      yet, and not a draft (which has no transcript to wait for). Gated out here
      rather than inside the component because a `MessageScrollerItem` that
@@ -1107,6 +1142,16 @@ export function ThreadView({
   }, [])
   useAsideHighlights(rootRef, sessionId, openAside)
   const composerRef = React.useRef<HTMLDivElement>(null)
+  const composerCard = () => composerRef.current?.querySelector('[data-slot="composer-card"]') ?? null
+  /* The page's first send waits for the thread's own view, and that view is this
+     same component in the other panel (`lib/thread/handover.ts`). */
+  const beforeSend = React.useMemo(
+    () => landing && ((text: string) => handOver(sessionId, rootRef.current, landing, text)),
+    [landing, sessionId]
+  )
+  React.useLayoutEffect(() => {
+    if (handed) return takeOver(sessionId, rootRef.current, composerRef.current)
+  }, [handed, sessionId])
 
   /* ── The inspector ──
      A column of this panel, never a dock split (see thread-inspector). Where
@@ -1121,7 +1166,9 @@ export function ThreadView({
   const [panelWidth, setPanelWidth] = React.useState(0)
   React.useLayoutEffect(() => {
     const root = rootRef.current
-    if (!root) return
+    /* In the thread's own dock there is no inspector to make room for, and a
+       width held in state renders the whole view for every one the edge passes. */
+    if (!root || docked) return
     const measure = (width: number) => {
       if (width > 0) setPanelWidth(width)
     }
@@ -1129,7 +1176,7 @@ export function ThreadView({
     const observer = new ResizeObserver(([entry]) => measure(entry?.contentRect.width ?? 0))
     observer.observe(root)
     return () => observer.disconnect()
-  }, [])
+  }, [docked])
   const wide = panelWidth >= INSPECTOR_WIDE
   const [sheetOpen, setSheetOpen] = React.useState(false)
   const dockOpen = React.useContext(InspectorContext)
@@ -1166,7 +1213,7 @@ export function ThreadView({
   itemsRef.current = thread.items
   const turnRow = React.useCallback(
     (turnId: string) =>
-      itemsRef.current.find((entry) => entry.kind === "user" && entry.turnId === turnId)?.id,
+      itemsRef.current.find((entry) => entry.kind === "user" && !entry.borrowed && entry.turnId === turnId)?.id,
     []
   )
   /* The docked composer is an overlay of unknown height — shelf rows, the
@@ -1221,14 +1268,18 @@ export function ThreadView({
   const wasCentred = React.useRef(centred)
   if (wasCentred.current !== centred) {
     wasCentred.current = centred
-    dockedFrom.current = animateEntrance
-      ? (composerRef.current?.querySelector('[data-slot="composer-card"]')?.getBoundingClientRect() ?? null)
-      : null
+    /* A create in flight is this device's own first message, whose phase lands
+       in the same render as its bubble. */
+    dockedFrom.current =
+      animateEntrance || (mounted.current && thread.phase.kind === "starting")
+        ? (composerCard()?.getBoundingClientRect() ?? null)
+        : null
   }
   React.useLayoutEffect(() => {
     const from = dockedFrom.current
     dockedFrom.current = null
-    const to = composerRef.current?.querySelector('[data-slot="composer-card"]')?.getBoundingClientRect()
+    if (from) endGlide(composerRef.current)
+    const to = composerCard()?.getBoundingClientRect()
     if (from && to) glide(composerRef.current, from.left - to.left, from.top - to.top)
   }, [centred])
 
@@ -1249,6 +1300,7 @@ export function ThreadView({
        for minmax(auto,1fr), whose auto minimum lets a long transcript push the
        row taller than the thread and scroll the whole pane. */
     <OpenuiActionsContext.Provider value={openuiActions}>
+    <BackgroundCommandContext.Provider value={onBackgroundCommand}>
     <MessageScrollerProvider>
     {/* The Provider sits at the grid root rather than around the transcript:
         the turn rail needs the scroller's `scrollToMessage`/`currentAnchorId`
@@ -1258,7 +1310,7 @@ export function ThreadView({
     <JumpPrepProvider value={jumpPrep}>
     <FilePreviewContext.Provider value={filePreview}>
     <InspectorContext.Provider value={docked ? dockOpen : meta ? openInspector : null}>
-    {docked && <PublishJump locate={locate} turnRow={turnRow} />}
+    {docked && <PublishJump locate={locate} turnRow={turnRow} loadTurn={loadTurn} />}
     <div
       ref={rootRef}
       /* Where this thread's morphs are matched and drawn (lib/morph.ts): a
@@ -1314,6 +1366,8 @@ export function ThreadView({
         <MessageScroller className="col-start-1 row-start-1 min-h-0 flex-1">
           <MessageScrollerViewport
             ref={follow.viewportRef}
+            /* The follow hook's anchor does this, for rows taken away as well. */
+            preserveScrollOnPrepend={false}
             /* Measured dock height: the follow/scroll-into-view offset keeps
                the live tail landing above the glass. Falls back while the
                first measurement lands. The top padding is the floating app
@@ -1350,7 +1404,9 @@ export function ThreadView({
             <RowMemoryContext.Provider value={rowMemory}>
             <RunDockContext.Provider value={dockIds}>
             <TranscriptContent ref={follow.contentRef} reserve={!centred}>
-
+              {thread.part && thread.part.from > 0 && (
+                <EarlierRow part={thread.part} viewport={follow.viewport} onLoad={loadEarlier} />
+              )}
               {rows.map((row, i) => {
                 /* A hairline above each of your messages (except the first)
                     separates one turn from the next when Turn dividers is on —
@@ -1373,9 +1429,11 @@ export function ThreadView({
                     key={row.id}
                     tail={i === rows.length - 1}
                     eligible={i < settledBefore}
-                    /* The first fill (an open, a reload): the history mounts
-                       asleep and only the screens around the tail render. */
-                    asleepAtMount={firstFill && i < rows.length - DORMANT_KEEP_ROWS}
+                    /* The first fill (an open, a reload) and a page put above:
+                       the history mounts asleep and only the screens around the
+                       reader render. */
+                    asleepAtMount={(firstFill || i < freshFrom) && i < rows.length - DORMANT_KEEP_ROWS}
+                    borrowed={borrowed.has(row.id)}
                     divider={divider}
                     animate={animateEntrance && i >= freshFrom}
                     row={row}
@@ -1591,7 +1649,7 @@ export function ThreadView({
               reader's Turn rail toggle, and the rail draws nothing under two
               turns, so a short thread pays for it only in a hook call. */}
           {options.turnRail && railItems.length > 0 && (
-            <ThreadRail items={railItems} turns={thread.turns} />
+            <ThreadRail items={railItems} turns={thread.turns} from={thread.part?.from ?? 0} onLoadTurn={loadTurn} />
           )}
         </MessageScroller>
       {/* min-w-0, and it is load-bearing: a grid item's automatic minimum is
@@ -1665,7 +1723,7 @@ export function ThreadView({
               ),
         )}
       >
-        {centred && <ThreadWelcome draft={meta?.draft} landing={!!landing} />}
+        {centred && <ThreadWelcome draft={meta?.draft} landing={!!dress} />}
         {/* Above the card and inside the measured wrapper, so the transcript
             reserves its line (`--composer-dock-h`). */}
         {!centred && (dockRuns.length > 0 || thread.shells.length > 0) && (
@@ -1688,7 +1746,7 @@ export function ThreadView({
           delivery={delivery}
           changes={latestChanges}
           autoFocus={landing ? true : undefined}
-          beforeSend={landing?.beforeSend}
+          beforeSend={beforeSend ?? undefined}
           onSend={options.autoScroll ? follow.follow : undefined}
         />
       </div>
@@ -1708,7 +1766,7 @@ export function ThreadView({
       {aside && <AsideWindow at={aside} actions={actions} onClose={closeAside} />}
       {/* The spacer that collapses. Nothing renders in it — its whole job is to
           be the bottom half of the centring while the thread is empty. */}
-      <div className="col-start-1 row-start-3 min-w-0">{centred && landing?.strip}</div>
+      <div className="col-start-1 row-start-3 min-w-0">{centred && dress?.strip}</div>
       {/* The morph layer: ghosts in flight are drawn here, over the docked
           composer and under the inspector's sheet. Empty at rest; its children
           are the engine's, never React's. `data-read-surface` gives a copied
@@ -1746,6 +1804,7 @@ export function ThreadView({
       />
     )}
     </MessageScrollerProvider>
+    </BackgroundCommandContext.Provider>
     </OpenuiActionsContext.Provider>
   )
 }
@@ -1757,9 +1816,11 @@ export function ThreadView({
 function PublishJump({
   locate,
   turnRow,
+  loadTurn,
 }: {
   locate: (id: string) => string | undefined
   turnRow: (turnId: string) => string | undefined
+  loadTurn: (seq: number) => Promise<void>
 }) {
   const target = React.useContext(ThreadJumpContext)
   const scrollToMessage = useTranscriptJump()
@@ -1772,11 +1833,17 @@ function PublishJump({
       }
       const turnId = turn ? turnRow(turn.turnId) : undefined
       if (turnId) jump(turnId)
-      else if (id) jump(id)
+      else if (id && locate(id)) jump(id)
+      /* Not loaded: its page, and then there. */
+      else if (turn)
+        void loadTurn(turn.seq).then(() => requestAnimationFrame(() => {
+          const row = turnRow(turn.turnId)
+          if (row) jump(row)
+        }))
     }
     return () => {
       target.current = null
     }
-  }, [target, locate, turnRow, scrollToMessage])
+  }, [target, locate, turnRow, loadTurn, scrollToMessage])
   return null
 }

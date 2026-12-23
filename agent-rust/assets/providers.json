@@ -1,0 +1,164 @@
+{
+ "provider": "9router",
+ "providers": {
+  "9router": {
+   "baseUrl": "http://localhost:20128/v1",
+   "apiKeyEnv": "NINE_ROUTER_API_KEY",
+   "protocol": "anthropic",
+   "defaultModel": "cc/claude-opus-5-5",
+   "models": {
+    "cc/claude-opus-5-5": [
+     1000000,
+     128000,
+     [
+      "text",
+      "image",
+      "pdf"
+     ]
+    ],
+    "cc/claude-sonnet-5-5": [
+     1000000,
+     128000,
+     [
+      "text",
+      "image",
+      "pdf"
+     ]
+    ],
+    "cc/claude-haiku-5-5": [
+     1000000,
+     128000,
+     [
+      "text",
+      "image",
+      "pdf"
+     ]
+    ],
+    "cc/claude-fable-5-2": [
+     1000000,
+     128000,
+     [
+      "text",
+      "image",
+      "pdf"
+     ]
+    ],
+    "cmc/gpt-6-luna": [
+     1050000,
+     128000,
+     [
+      "text",
+      "image",
+      "pdf"
+     ]
+    ],
+    "cmc/deepseek/deepseek-v4.1-flash": [
+     1000000,
+     20000,
+     [
+      "text",
+      "image"
+     ]
+    ],
+    "cmc/deepseek/deepseek-v4.1-flash-fast": [
+     1000000,
+     384000,
+     [
+      "text",
+      "image"
+     ]
+    ],
+    "cmc/z-ai/glm-5.3-flash": [
+     1000000,
+     131072,
+     [
+      "text",
+      "image",
+      "video",
+      "pdf"
+     ]
+    ],
+    "ag/gemini-4-hydrogen-low": [
+     1048576,
+     65536,
+     [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    ],
+    "oc/beam-free": [
+     1048576,
+     131072,
+     [
+      "text"
+     ]
+    ],
+    "oc/mimo-v2.6-flash-free": [
+     200000,
+     32000,
+     [
+      "text",
+      "image",
+      "audio",
+      "video"
+     ]
+    ],
+    "oc/glm-5.3-flash-free": [
+     200000,
+     32000,
+     [
+      "text",
+      "image",
+      "video",
+      "pdf"
+     ]
+    ],
+    "oc/deepseek-v4.1-flash-free": [
+     200000,
+     32000,
+     [
+      "text",
+      "image"
+     ]
+    ],
+    "oc/jev-1.13-free": [
+     200000,
+     64000,
+     [
+      "text"
+     ]
+    ],
+    "oc/big-pickle": [
+     200000,
+     32000,
+     [
+      "text"
+     ]
+    ],
+    "openrouter/meta/muse-ember-1.1:free": [
+     1048576,
+     524288,
+     [
+      "text",
+      "image",
+      "video",
+      "pdf",
+      "audio"
+     ]
+    ],
+    "openrouter/nvidia/nemotron-3.5-super-vl:free": [
+     1000000,
+     131072,
+     [
+      "text",
+      "image",
+      "video"
+     ]
+    ]
+   }
+  }
+ }
+}

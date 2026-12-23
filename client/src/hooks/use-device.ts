@@ -46,20 +46,10 @@ export function useIsNarrow(ref: React.RefObject<HTMLElement | null>) {
   return narrow
 }
 
+/** Right on the first render: an effect-late answer had the thread dock seed a
+    phone with the wide screen's Details panel. */
 export function useIsMobile() {
-  const [isMobile, setIsMobile] = React.useState<boolean | undefined>(undefined)
-
-  React.useEffect(() => {
-    const mql = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`)
-    const onChange = () => {
-      setIsMobile(window.innerWidth < MOBILE_BREAKPOINT)
-    }
-    mql.addEventListener("change", onChange)
-    setIsMobile(window.innerWidth < MOBILE_BREAKPOINT)
-    return () => mql.removeEventListener("change", onChange)
-  }, [])
-
-  return !!isMobile
+  return useMediaQuery(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`)
 }
 
 /* One `MediaQueryList` per query for the page's life. `matchMedia` builds a

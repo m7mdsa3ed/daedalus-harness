@@ -1,0 +1,209 @@
+{
+ "events": [
+  {
+   "at": 1797901557731,
+   "ev": "update",
+   "seq": 8,
+   "update": {
+    "content": {
+     "text": "Looking at the project layout first.",
+     "type": "text"
+    },
+    "messageId": "c1b7f427-d6c7-4dc5-b46b-4a3c0d9980d0",
+    "sessionUpdate": "agent_message_chunk"
+   },
+   "historyReplay": false,
+   "endAt": 1797901557832
+  },
+  {
+   "at": 1797901557878,
+   "ev": "update",
+   "seq": 9,
+   "update": {
+    "kind": "search",
+    "name": "glob",
+    "_meta": {
+     "daedalus": {
+      "lead": {
+       "ttftMs": 1,
+       "writeMs": 154
+      },
+      "stepId": "02db113c-17e4-41b1-8a27-93fa7f4848fb"
+     }
+    },
+    "title": "Find files matching pattern",
+    "status": "pending",
+    "toolCallId": "call_1797901557797_0",
+    "sessionUpdate": "tool_call"
+   },
+   "historyReplay": false
+  },
+  {
+   "at": 1797901557899,
+   "ev": "update",
+   "seq": 10,
+   "update": {
+    "kind": "read",
+    "name": "read_file",
+    "_meta": {
+     "daedalus": {
+      "stepId": "02db113c-17e4-41b1-8a27-93fa7f4848fb"
+     }
+    },
+    "title": "Read file",
+    "status": "pending",
+    "toolCallId": "call_1797901557797_1",
+    "sessionUpdate": "tool_call"
+   },
+   "historyReplay": false
+  },
+  {
+   "at": 1797901557913,
+   "ev": "update",
+   "seq": 11,
+   "update": {
+    "_meta": {
+     "daedalus": {
+      "stepId": "02db113c-17e4-41b1-8a27-93fa7f4848fb"
+     }
+    },
+    "title": "Find files matching **/*",
+    "status": "in_progress",
+    "rawInput": {
+     "pattern": "**/*"
+    },
+    "locations": [],
+    "toolCallId": "call_1797901557797_0",
+    "sessionUpdate": "tool_call_update"
+   },
+   "historyReplay": false
+  },
+  {
+   "at": 1797901558017,
+   "ev": "update",
+   "seq": 13,
+   "update": {
+    "_meta": {
+     "daedalus": {
+      "stepId": "02db113c-17e4-41b1-8a27-93fa7f4848fb"
+     }
+    },
+    "title": "Read README.md",
+    "status": "in_progress",
+    "rawInput": {
+     "path": "README.md"
+    },
+    "locations": [
+     {
+      "path": "README.md"
+     }
+    ],
+    "toolCallId": "call_1797901557797_1",
+    "sessionUpdate": "tool_call_update"
+   },
+   "historyReplay": false
+  },
+  {
+   "at": 1797901558026,
+   "ev": "update",
+   "seq": 14,
+   "update": {
+    "status": "completed",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "text": "/tmp/drs/work/harness/README.md\n/tmp/drs/work/harness/src/main.ts",
+       "type": "text"
+      }
+     }
+    ],
+    "rawOutput": {
+     "output": "/tmp/drs/work/harness/README.md\n/tmp/drs/work/harness/src/main.ts"
+    },
+    "toolCallId": "call_1797901557797_0",
+    "sessionUpdate": "tool_call_update"
+   },
+   "historyReplay": false
+  },
+  {
+   "at": 1797901558032,
+   "ev": "update",
+   "seq": 15,
+   "update": {
+    "status": "completed",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "text": "     1\t# Harness\n     2\t\n     3\tA sample project.\n     4\t",
+       "type": "text"
+      }
+     }
+    ],
+    "rawOutput": {
+     "output": "     1\t# Harness\n     2\t\n     3\tA sample project.\n     4\t"
+    },
+    "toolCallId": "call_1797901557797_1",
+    "sessionUpdate": "tool_call_update"
+   },
+   "historyReplay": false
+  },
+  {
+   "at": 1797901558107,
+   "ev": "update",
+   "seq": 17,
+   "update": {
+    "kind": "execute",
+    "name": "bash",
+    "_meta": {
+     "daedalus": {
+      "lead": {
+       "ttftMs": 1,
+       "writeMs": 0
+      },
+      "stepId": "e06cc2e2-0027-47b3-8620-b78ff8fad55e"
+     }
+    },
+    "title": "Run command",
+    "status": "pending",
+    "toolCallId": "call_1797901558085_0",
+    "sessionUpdate": "tool_call"
+   },
+   "historyReplay": false
+  },
+  {
+   "at": 1797901558153,
+   "ev": "update",
+   "seq": 19,
+   "update": {
+    "_meta": {
+     "daedalus": {
+      "stepId": "e06cc2e2-0027-47b3-8620-b78ff8fad55e"
+     }
+    },
+    "title": "Build the project",
+    "status": "in_progress",
+    "rawInput": {
+     "command": "echo building && ls -la && sleep 2 && echo done",
+     "description": "Build the project"
+    },
+    "locations": [],
+    "toolCallId": "call_1797901558085_0",
+    "sessionUpdate": "tool_call_update"
+   },
+   "historyReplay": false
+  },
+  {
+   "at": 1797901559803,
+   "ev": "update",
+   "seq": 21,
+   "update": {
+    "title": "Explore the build with tools and tell me how it fits together",
+    "updatedAt": "2026-12-22T01:05:59.798Z",
+    "sessionUpdate": "session_info_update"
+   },
+   "historyReplay": false
+  }
+ ]
+}

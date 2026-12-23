@@ -209,6 +209,11 @@
   --ease-in-out: var(--ease);
   /* `ease-surface`: how every floating surface arrives (`lib/surface-motion.ts`). */
   --ease-surface: var(--ease-emphasized);
+  /* `ease-glide` / `ease-quick`: the spring, with its own duration
+     (`duration-(--spring-glide-dur)`). */
+  --ease-glide: var(--spring-glide);
+  --ease-quick: var(--spring-quick);
+  --ease-slide: var(--spring-slide);
   --color-hover: var(--hover);
   --color-active: var(--active);
   --color-focus-ring: var(--focus-ring);
@@ -943,6 +948,16 @@
   }
 }
 
+/* A panel on its way out of its button, or back: `lib/grow-run.ts` draws the
+   surface under it, in the shape it has reached. */
+[data-slot="panel-content"][data-growing] {
+  background: none !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  will-change: transform, clip-path, opacity;
+}
+
 /* ── Glass over glass is not glass ──
    A frosted surface says "there is a layer here" by *revealing* what is behind
    it: the transcript's text and code go soft and the panel reads as a sheet
@@ -1204,7 +1219,7 @@
   [data-slot="sidebar-gap"],
   [data-slot="sidebar-container"],
   [data-slot="sheet-overlay"],
-  [data-slot="sheet-content"][data-mobile="true"] {
+  [data-slot="sidebar"][data-mobile="true"] {
     transition-duration: 0.01ms !important;
     transition-delay: 0ms !important;
   }
@@ -1226,6 +1241,16 @@
      settles long, for things that arrive (popups, views, rows, a box growing
      to its content). State changes stay on --ease. */
   --ease-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
+  /* The spring what travels moves on (`lib/glide.ts`), as CSS can say it: a
+     highlight, a sidebar, a popup. Transitions, never keyframes, so a change of
+     mind halfway goes on from where the thing is. Printed by `springCss` and
+     held to it by `pnpm test:glide`; edit the spring, not these numbers. */
+  --spring-glide: linear(0, 0.0258, 0.0892, 0.1739, 0.2681, 0.364, 0.4563, 0.5419, 0.6191, 0.6871, 0.746, 0.7961, 0.8382, 0.8731, 0.9016, 0.9248, 0.9433, 0.9579, 0.9694, 0.9783, 0.985, 0.9901, 0.9938, 0.9965, 1);
+  --spring-glide-dur: 280ms;
+  --spring-slide: linear(0, 0.0307, 0.1045, 0.2002, 0.304, 0.4068, 0.5031, 0.59, 0.6662, 0.7316, 0.7867, 0.8324, 0.8698, 0.9, 0.924, 0.943, 0.9578, 0.9692, 0.9779, 0.9845, 0.9894, 0.9929, 0.9955, 0.9974, 1);
+  --spring-slide-dur: 370ms;
+  --spring-quick: linear(0, 0.0495, 0.1582, 0.2864, 0.4129, 0.5273, 0.6256, 0.7073, 0.7736, 0.8263, 0.8677, 0.8998, 0.9246, 0.9435, 0.9578, 0.9686, 0.9767, 0.9828, 0.9873, 0.9906, 0.9931, 0.995, 0.9963, 0.9973, 1);
+  --spring-quick-dur: 270ms;
   --stream-ease: var(--ease);
   /* Sweep. The ramp is the CSS half of `TAIL_WORDS` — the pass stamps `--tail`
      in words, this is what divides it back into a 0…1 position — so the two
@@ -2380,23 +2405,30 @@ html[data-desktop-vibrancy="true"] [data-sidebar="sidebar"] {
 }
 
 /* ── The sidebar slides ──
-   shadcn animates the rail's `width` (and the container's `left`) over 200ms,
-   and that is the behaviour we keep: a toggle that snaps reads as a paint, not
-   as the column folding away. The cost is real — a width is a *layout*
-   property, so for the length of the animation the browser re-lays-out
-   everything to the right of it once per frame, and what is to the right of it
-   is the dock: a transcript whose rows are all in the DOM, inside `@panel-*`
-   container queries that re-evaluate with every one of those frames. On top of
-   the CSS cost, `ResizeObserver` delivers per frame too, so the six observers
-   watching the inset column (`workspace/dock-surface.tsx`, `panel-container.tsx`,
-   `composer-strip.tsx` ×2, `thread-view/thread-view.tsx`, `ide-panel.tsx`)
-   each force a layout read inside it. That cost scales with how long the
-   transcript is, which is why the snap was tried — and why, if the lag ever
-   returns, the fix is to stop the transcript laying out off-screen rows
-   (`content-visibility: auto` + `contain-intrinsic-size`, which the settled
-   rows already wear; see the note above that rule and thread-view.tsx) rather
-   than to drop the animation again. Below `md` the sidebar is a Sheet, which
-   animates a `transform` and costs nothing either way. */
+   No transition here: its width is a spring stepped from script
+   (`lib/column-slide.ts`), and the page beside it is laid out at every width on
+   the way. What that costs is the rows on screen: the settled ones past the edges
+   are asleep or skipped (`content-visibility`), and both nested docks answer in
+   the same frame (`workspace/dock-step.ts`). What is in it moves 48px and fades
+   while the page's edge covers it (`tuck`). Below `md` the sidebar is a Sheet: a
+   drawer that comes in by its whole width on the same spring, over a page that is
+   dimmed and not blurred, as in client-rust. */
+[data-slot="sidebar"][data-mobile="true"] {
+  opacity: 1;
+  transition: translate var(--spring-slide-dur) var(--spring-slide);
+}
+[data-slot="sidebar"][data-mobile="true"][data-side="left"]:is([data-starting-style], [data-ending-style]) {
+  translate: -100% 0;
+}
+[data-slot="sidebar"][data-mobile="true"][data-side="right"]:is([data-starting-style], [data-ending-style]) {
+  translate: 100% 0;
+}
+[data-slot="sheet-overlay"]:has(~ [data-slot="sidebar"][data-mobile="true"]) {
+  background-color: rgb(0 0 0 / 0.35);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  transition: opacity var(--spring-slide-dur) var(--spring-slide);
+}
 
 /* The web's own half of that pair. Under vibrancy the OS material is what the
    wrapper and the panel let through; with no window material behind them they
@@ -3068,7 +3100,7 @@ html[data-window-controls-overlay="true"] {
 }
 /* And no rule under the header: the card's own rule already sits on the
    header's bottom edge, and a body's would double it. */
-.run-cap[data-outline] > [data-cap-body] > div > div {
+.run-cap[data-outline] > [data-cap-body] > [data-slot="fold"] > div > div > div {
   border-top: 0;
   padding-top: 6px;
 }
@@ -3167,8 +3199,8 @@ html[data-window-controls-overlay="true"] {
 .step {
   transition:
     background-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease),
-    margin var(--dur-fast) var(--ease);
+    box-shadow var(--spring-slide-dur) var(--spring-slide),
+    margin var(--spring-slide-dur) var(--spring-slide);
 }
 /* The glyph's box: the same box a folded group's ribbon draws
    (`run-chips.tsx`), so a fold carries a glyph to its row as a move and
@@ -3423,14 +3455,11 @@ html[data-window-controls-overlay="true"] {
 }
 
 /* ── Opened, a step is a card ──
-   No fold and no height transition: the box takes its height in the commit
-   that opens it and the transcript below follows at once. The line's ground
-   still eases into the theme's card - its fill, its ring, its lift - on the
-   same clock the glyphs fly home on. */
+   Its detail is uncovered by `ui/fold.tsx`. The line's ground eases into the
+   theme's card - its fill, its ring, its lift - beside it, as transitions on
+   the same spring, so all of it turns round together. */
 :root {
-  --step-fold-open: 340ms;
-  --step-fold-close: 260ms;
-  --step-fold-close-ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --step-fold-open: var(--spring-slide-dur);
 }
 .step[data-open] {
   position: relative;
@@ -3439,9 +3468,9 @@ html[data-window-controls-overlay="true"] {
   background: var(--card);
   box-shadow: var(--step-card-lift);
   transition:
-    background-color var(--step-fold-open) var(--ease-emphasized),
-    box-shadow var(--step-fold-open) var(--ease-emphasized),
-    margin var(--step-fold-open) var(--ease-emphasized);
+    background-color var(--step-fold-open) var(--spring-slide),
+    box-shadow var(--step-fold-open) var(--spring-slide),
+    margin var(--step-fold-open) var(--spring-slide);
 }
 .step[data-open][data-state="failed"] {
   box-shadow: var(--step-card-failed), 0 8px 20px -12px rgb(0 0 0 / 0.22);
@@ -4859,6 +4888,11 @@ html .dv-render-overlay[style*="visibility: hidden"] {
   content-visibility: hidden;
 }
 
+/* Its contents are at the last frame's width for one more (`dock-step.ts`). */
+html .dv-render-overlay[data-held] {
+  overflow: clip;
+}
+
 html .dock-nested .dv-groupview {
   --dock-header-overlap: 0px;
   --dock-band-left: 0px;
@@ -4904,8 +4938,13 @@ html .dock-nested .dock-tab[data-active] {
   border-radius: 0;
 }
 
-html .dock-nested .dock-tab[data-active] {
+html .dock-nested .dock-tab[data-active]:where(:not([data-arriving])),
+html .dock-nested .dock-tab-slab {
   box-shadow: inset 0 -2px 0 var(--primary);
+}
+html .dock-nested .dock-tab-slab {
+  background-color: transparent;
+  border-radius: 0;
 }
 
 /* The title bar is 2rem (`--dv-tabs-and-actions-container-height` above), not
@@ -5341,6 +5380,9 @@ html {
   html .dock-tab [data-tab-action] {
     transition: none;
   }
+  html .dock-tab [data-tab-mark] {
+    animation: none !important;
+  }
 }
 
 /* ── How a tab is drawn, in every strip ──
@@ -5473,7 +5515,7 @@ html .dock-tab[data-active] [data-tab-mark] {
    short of the 7% that is a full step of the page's own ramp. A row of bare
    titles is not a strip — once four or five are open, the only thing marking one
    cell off the next is where the text happens to stop. */
-html .dock-tab:not([data-active]) {
+html .dock-tab:is(:not([data-active]), [data-arriving]) {
   background-color: color-mix(in oklab, var(--foreground) 4%, transparent);
   /* The same hairline as every raised item on the strip, at rest strength. */
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) calc(var(--app-edge) / 2), transparent);
@@ -5481,11 +5523,31 @@ html .dock-tab:not([data-active]) {
 
 /* Hover sits BETWEEN the two weights rather than on top of the active one: a
    step off the resting ground and still short of the card. */
-html .dock-tab:not([data-active]):hover {
+html .dock-tab:is(:not([data-active]), [data-arriving]):hover {
   background-color: color-mix(in oklab, var(--foreground) 8%, transparent);
 }
 
-html .dock-tab[data-active] {
+/* The slab on its way to the tab in front (`lib/workspace/tab-glide.ts`). It is
+   the active tab's ground, so the two share every rule that draws one; until it
+   lands that tab is `data-arriving` and drawn at rest. Over the tabs' grounds and
+   under what is written on them, which is what the level on a chip's children is
+   for (flex items, so it needs no position). `:where` keeps the weight the active
+   rules had: the ghost of a dragged tab has to go on outranking them. */
+html .dock-tab-slab {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  contain: strict;
+  border-radius: calc(var(--dock-tab-h) / 2);
+  pointer-events: none;
+}
+html .dock-tab > * {
+  z-index: 2;
+}
+
+html .dock-tab-slab,
+html .dock-tab[data-active]:where(:not([data-arriving])) {
   background-color: var(--background);
   /* The composer card's edge and depth, not a one-layer `shadow-sm`: the same
      `ring-edge` hairline and `shadow-glass` the box and the strip's controls
@@ -5512,114 +5574,119 @@ html .dock-tab[data-active] {
   }
 }
 
-/* ── Tabs in the flush layout ──
-   The three-weights rule above was written for the inset layout, where the
-   strip stands on the shell's ground and the card starts under it, so "the tab
-   you are on is the card's own `--background`" reads as a piece of that card.
-   Flush has no such card: the strip is a transparent overlay ON the page, and
-   `--background` on a tab over `--background` is nothing — the tab you were on
-   disappeared, while the ones you were not on kept a wash and a hairline, so
-   the row said the opposite of the truth.
-
-   So here the weights are turned the right way up, still one material:
-     · the tab in front wears the shell's own ground (`--composer` — the colour
-       the rail, the composer box and the phone's tabs already are) with the
-       composer's edge and depth: a raised shape on the page, readable in light
-       (a step of grey on white) and in dark (the lighter tone) alike;
-     · every other tab wears the same opaque ground, lifted a hair toward the
-       foreground so it reads as a tab rather than a title on the page, with a
-       short hairline between them. It used to be transparent, and over the
-       page that left every resting tab with nothing to aim at;
-     · the hairline steps aside wherever a shape is drawn — either side of the
-       tab in front, either side of the one under the pointer, and before the
-       first — so a line never runs into a ground;
-     · pointing at a bare tab raises a foreground scrim, short of the one in
-       front, so hover still never reads as selected.
-   Wide strips only: below `md` every tab already wears `--dock-mobile-tab-ground`
-   (the block above) and a phone draws one of them. The thread dock's own title
-   bar (`.dock-nested`) is its own design and is excluded, as it is everywhere. */
-@media (width >= 48rem) {
-  html:not([data-sidebar-layout="inset"]) .dock-tab:not(.dock-nested *):not([data-active]) {
-    background-color: color-mix(in oklab, var(--foreground) 4%, var(--composer));
-    box-shadow: none;
-  }
-
-  html:not([data-sidebar-layout="inset"]) .dock-tab:not(.dock-nested *):not([data-active]):hover {
-    background-color: color-mix(in oklab, var(--foreground) 7%, var(--composer));
-  }
-
-  /* The divider: centred in the 4px two chips' `mx-0.5` leave between them,
-     and on the chip rather than dockview's `.dv-tab`, whose `::after` is its
-     own focus and reorder marks. */
-  html:not([data-sidebar-layout="inset"]) .dock-tab:not(.dock-nested *)::before {
-    content: "";
-    position: absolute;
-    left: -2.5px;
-    top: 30%;
-    bottom: 30%;
-    width: 1px;
-    border-radius: 1px;
-    background-color: color-mix(in oklab, var(--foreground) 14%, transparent);
-    pointer-events: none;
-    transition: opacity 120ms ease;
-  }
-
-  html:not([data-sidebar-layout="inset"]) .dv-tab:first-child .dock-tab:not(.dock-nested *)::before,
-  html:not([data-sidebar-layout="inset"]) .dv-tab.dv-active-tab .dock-tab:not(.dock-nested *)::before,
-  html:not([data-sidebar-layout="inset"]) .dv-tab.dv-active-tab + .dv-tab .dock-tab:not(.dock-nested *)::before,
-  html:not([data-sidebar-layout="inset"]) .dv-tab:hover .dock-tab:not(.dock-nested *)::before,
-  html:not([data-sidebar-layout="inset"]) .dv-tab:hover + .dv-tab .dock-tab:not(.dock-nested *)::before,
-  html:not([data-sidebar-layout="inset"]) .dv-tab--dragging + .dv-tab .dock-tab:not(.dock-nested *)::before {
-    opacity: 0;
-  }
-
-  /* The ⋮ and ✕ hover wash (`hover:bg-foreground/10`) is the same step as the
-     tab's own hover here, so a control pointed at on a hovered tab would vanish
-     into it. A step up on the tab that is not in front keeps it a button. */
-  html:not([data-sidebar-layout="inset"]) .dock-tab:not(.dock-nested *):not([data-active]) [data-tab-action]:hover {
-    background-color: color-mix(in oklab, var(--foreground) 14%, transparent);
-  }
-
-
-  html:not([data-sidebar-layout="inset"]) .dock-tab:not(.dock-nested *)[data-active] {
-    background-color: var(--composer);
-    box-shadow:
-      inset 0 0 0 1px color-mix(in oklab, var(--foreground) var(--app-edge), transparent),
-      var(--shadow-glass);
-  }
-
-  /* The tab each OTHER group is showing. `data-active` is dockview's
-     `api.isActive` — selected AND its group focused — so with a split only the
-     focused group said which tab it was on; the other group's selected tab was
-     drawn bare and muted like every tab it hides, and the strip read as one
-     group with a selection and one without. `.dv-active-tab` is the
-     group-local answer, so that tab gets the middle weight: the same material
-     at half strength, the hairline at rest, no lift, and its title in the
-     foreground. Focus is still the lift and the full ground. */
-  html:not([data-sidebar-layout="inset"]) .dv-tab.dv-active-tab .dock-tab:not(.dock-nested *):not([data-active]) {
-    background-color: color-mix(in oklab, var(--composer) 55%, var(--background));
-    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) calc(var(--app-edge) / 2), transparent);
-    color: color-mix(in oklab, var(--foreground) 85%, transparent);
-  }
-
-  html:not([data-sidebar-layout="inset"]) .dv-tab.dv-active-tab .dock-tab:not(.dock-nested *):not([data-active]):hover {
-    background-color: var(--composer);
-    color: var(--foreground);
-  }
-
-  html:not([data-sidebar-layout="inset"]) .dv-tab.dv-active-tab .dock-tab:not(.dock-nested *):not([data-active]) [data-tab-mark] {
-    color: color-mix(in oklab, var(--foreground) 85%, transparent);
-  }
-
-  /* The tab in the hand keeps its lift (the ghost rule above is outranked here). */
-  html:not([data-sidebar-layout="inset"]) .dv-tab-ghost-drag .dock-tab:not(.dock-nested *) {
-    background-color: var(--composer);
-    box-shadow: 0 10px 24px -6px oklch(0 0 0 / 0.35);
-  }
-  html:not([data-sidebar-layout="inset"]) .dv-tab-ghost-drag .dock-tab:not(.dock-nested *)::before {
-    opacity: 0;
+/* A pinned tab has no name to shimmer, so its mark says the thread is at work. */
+@keyframes harness-tab-mark {
+  50% {
+    opacity: 0.4;
   }
 }
+
+/* ── The wide strip ──
+   client-rust's, in both layouts. The row is the shell's own ground with the page
+   starting under it, so a tab needs no ground to be told from the page: at rest it
+   is a mark and a name, pointed at it is washed, and the one in front is the only
+   shape in the row, a raised slab that goes from tab to tab
+   (`lib/workspace/tab-glide.ts`). It is wider than the rest, and gives the width
+   back as it leaves; squeezed, the others shrink to a floor and the strip scrolls.
+
+   Wide strips only: a phone draws one tab, over the page (the block above). The
+   thread dock's own title bar (`.dock-nested`) is its own design. */
+@media (width >= 48rem) {
+  html:not([data-sidebar-layout="inset"], [data-desktop-vibrancy="true"]) [data-app-header] {
+    background-color: var(--chrome);
+  }
+  html:not([data-sidebar-layout="inset"]) [data-app-header] {
+    box-shadow: inset 0 -1px 0 var(--border);
+  }
+  html .dv-groupview[data-header-band]:not(.dock-nested *) > .dv-tabs-and-actions-container {
+    position: relative;
+    inset-inline: auto;
+    top: auto;
+  }
+  /* A strip that is not in the header's row has the row's ground to itself. */
+  html:not([data-sidebar-layout="inset"]) .dv-groupview:not([data-header-band], .dock-nested *) > .dv-tabs-and-actions-container {
+    background-color: var(--chrome);
+    box-shadow: inset 0 -1px 0 var(--border);
+  }
+
+  html .dv-tab:not(.dock-nested *) {
+    width: 10.25rem;
+    min-width: 7.25rem;
+  }
+  /* Never during a drag: dockview clears its classes when its own transitions end. */
+  html .dv-tab:not(.dv-tab--shifting, .dv-tab--dragging, .dock-nested *) {
+    transition: width var(--spring-glide-dur) var(--spring-glide);
+  }
+  html .dv-tab.dv-active-tab:not(.dock-nested *) {
+    flex-shrink: 0;
+    width: 14.25rem;
+  }
+  /* Pinned: its mark and nothing else. The name is in the tooltip, and the way to
+     unpin it is the tab's menu. */
+  html .dv-tab[data-pinned]:not(.dock-nested *) {
+    flex-shrink: 0;
+    width: 2.375rem;
+    min-width: 2.375rem;
+  }
+  html .dock-tab[data-pinned]:not(.dock-nested *) {
+    justify-content: center;
+    padding-inline: 0;
+    :is([data-tab-title], [data-tab-controls]) {
+      position: absolute;
+      visibility: hidden;
+    }
+    [data-tab-mark-status] {
+      display: block;
+    }
+    &[data-running] [data-tab-mark] {
+      animation: harness-tab-mark 1.6s ease-in-out infinite;
+    }
+  }
+
+  html .dock-tab:not(.dock-nested *) {
+    --frame-r: 10px;
+    --tab-pad: 11px;
+    margin-inline: 1px;
+    font-size: 0.84375rem;
+  }
+  html .dock-tab-slab:not(.dock-nested *) {
+    border-radius: 10px;
+  }
+  html .dock-tab:not(.dock-nested *):is(:not([data-active]), [data-arriving]) {
+    background-color: transparent;
+    box-shadow: none;
+    transition: background-color var(--dur-fast) var(--ease);
+  }
+  html .dock-tab:not(.dock-nested *):is(:not([data-active]), [data-arriving]):hover {
+    background-color: color-mix(in oklab, var(--foreground) 5%, transparent);
+  }
+  html .dock-tab-slab:not(.dock-nested *),
+  html .dock-tab:not(.dock-nested *)[data-active]:where(:not([data-arriving])),
+  /* The tab each other group is showing: `data-active` is the focused group's. */
+  html .dv-active-tab .dock-tab:not(.dock-nested *):not([data-active]) {
+    background-color: var(--background);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--foreground) 10%, transparent),
+      0 1px 2px rgb(0 0 0 / 0.09);
+  }
+  .dark .dock-tab-slab:not(.dock-nested *),
+  .dark .dock-tab:not(.dock-nested *)[data-active]:where(:not([data-arriving])) {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--foreground) 13%, transparent),
+      0 1px 2px rgb(0 0 0 / 0.09);
+  }
+  html .dv-active-tab .dock-tab:not(.dock-nested *):not([data-active]) {
+    color: var(--foreground);
+  }
+  html .dv-active-tab .dock-tab:not(.dock-nested *) [data-tab-title] > :first-child {
+    font-weight: 500;
+  }
+  html .dv-tab-ghost-drag .dock-tab:not(.dock-nested *) {
+    background-color: var(--background);
+    box-shadow: 0 10px 24px -6px oklch(0 0 0 / 0.35);
+  }
+}
+
 
 /* ── Where the keyboard is ──
    Dockview gives the strip a roving tabindex, so exactly one tab is a tab stop
@@ -5770,6 +5837,28 @@ html .dock-tab [data-tab-action="pin"] {
   }
   html .dock-tab [data-tab-controls] {
     pointer-events: auto;
+  }
+}
+
+/* ── The wide strip has one key on a tab ──
+   The tab in front always shows its close; the rest show theirs, over the end of
+   the name, when pointed at. The menu is the right click there, and the keyboard's
+   (`Shift`+`F10`), which is when its key is drawn: a menu needs something to stand
+   under. A screen with no pointer has no right click, so it keeps both. */
+@media (width >= 48rem) and (hover: hover) {
+  html .dock-tab:not(.dock-nested *) [data-tab-action="menu"]:not([aria-expanded="true"]) {
+    opacity: 0;
+    pointer-events: none;
+  }
+  html .dock-tab[data-active]:not(.dock-nested *) [data-tab-action="close"],
+  html .dv-active-tab .dock-tab:not(.dock-nested *) [data-tab-action="close"] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  html .dock-tab:not(.dock-nested *):is([data-active], :hover),
+  html .dv-active-tab .dock-tab:not(.dock-nested *),
+  html .dv-tab:focus-visible .dock-tab:not(.dock-nested *) {
+    --tab-fade-w: calc(var(--dock-control-h) + 0.75rem);
   }
 }
 
@@ -5988,6 +6077,11 @@ html[data-sidebar-layout="inset"] .dv-render-overlay:not(.dock-nested *) {
   animation: none;
 }
 
+/* The transcript keeps the reader's place itself (lib/scroll-anchor.ts). A smooth
+   scroll is the browser's, and so is what moves under it. */
+[data-slot="message-scroller-viewport"][data-autoscrolling] {
+  overflow-anchor: auto !important;
+}
 [data-slot="message-scroller-viewport"][data-at-start="true"] {
   --scroll-fade-t: 0px;
 }

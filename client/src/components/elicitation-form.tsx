@@ -76,7 +76,7 @@ function StepDots({ total, current }: { total: number; current: number }) {
         <span
           key={index}
           className={cn(
-            "h-1.5 rounded-full transition-all duration-200",
+            "h-1.5 rounded-full transition-[width,background-color] duration-200",
             index === current
               ? "w-3.5 bg-primary"
               : index < current

@@ -117,18 +117,15 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   which is what makes it safe to journal and broadcast at once; never make it a delta.
   **Where the replay starts has two sources and only one meaning per attach**, which is
   why `attached` states it rather than leaving it to be inferred from `from > 0`: a fresh
-  attach starts at 0 and sends the **whole journal**; a *resume* starts at this device's own
+  attach starts at 0 and sends the **whole journal**, or at the start of its newest part for a
+  client that asked for no more ("Part of a thread", below); a *resume* starts at this device's own
   cursor (`journalCursors` / `resumeCursor` in `actions.ts`, so a dropped socket costs a delta
   and not the thread) — **which has to move with every journaled event, not be written once
   at `caught_up`**, the bug being that a cursor frozen at attach time described a transcript
   an hour out of date, so the resume asked for a delta the device already had and the whole
   hour was folded onto the end of itself a second time (`ThreadSocket.cursor`, raised in
   `handle`). A resume whose cursor lands inside a compacted run is answered from 0, which is
-  the case `resumed` exists to say. **Nothing is withheld and nothing is paged back**: the
-  windowed attach (a step and byte budget, `windowStart`), the "Load earlier steps" button
-  and `load_earlier` / `GET …/earlier` were removed, because re-folding a widened window
-  and putting the scroll position back by hand cost more than the bytes it saved once runs
-  are merged and the read is compressed. `attached` also carries `turns`, the journal's
+  the case `resumed` exists to say. `attached` also carries `turns`, the journal's
   whole turn list (one `turn_started` + excerpt per turn, oldest first —
   `SessionJournal.turnTicks`), which the turn rail draws its ticks from; omitted on a resume,
   where the client already holds the thread.
@@ -288,7 +285,8 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   Kept only where the log really is holding this conversation, and the check is
   `restartWith`'s: a live process (so `pruneJournals`, which only touches threads with none,
   has not dropped the archive), a non-empty log, and no second respawn queued behind this
-  one — a rewind's respawn *must* clear, because clearing and refilling is how it truncates.
+  one. A rewind keeps too, after cutting the log at its turn (`truncateFrom`): a clear and
+  refill restated only the agent's store and lost every row the harness wrote itself.
   Stated on `"started"` as well as `"ready"`, because the client's deafness starts there and
   a peer that goes deaf on the kept path drops the new process's `spawn_config` and
   `session_config` with no reattach coming to state them again. And taken back by
@@ -311,6 +309,33 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   takes a chain link of its own (`holdForRestart`, released at `ready`/`failed`/`destroy`,
   with a 60s floor so a socket dying mid-restart cannot wedge the chain forever). `ready()`
   needs no change; a send issued during a config restart waits it out and lands after it.
+
+
+## Part of a thread
+
+- **A thread is opened on its newest part, and the cut is inside a turn.** The threads that hurt
+  are a handful of turns of fifteen thousand events each (87 MB of log, 0.4-0.7 s of folding, 4-9 s
+  to open), so "the last turn" is everything. `window=1` on `/ws` and `GET …/replay` answers a
+  fresh attach from `windowStart` (`session-window.ts`): the log is read newest first until there
+  is enough (90 drawn things, 600 KB or 3,000 rows) **and** a clean seam, the start of a message,
+  a prompt or a paragraph with nothing after it that is about something before it. The same
+  threads open in about half a second on 1-2 MB.
+- **What a page owes is carried, not waited for.** A child that worked for an hour under a silent
+  agent has no clean seam. Past the upper budget the cut goes where the least is owed, and the
+  page brings how each owed thing began (`standIns`: the call and what it was called since, the
+  child's own course). `attached.window.head` is that plus what is said once and stays true: the
+  settings, the commands, the plan, the message being answered. `usage`, `durationMs` and
+  `toolDurationMs` are what the turns before it spent, so the thread's totals are the thread's.
+- **`GET /api/sessions/:id/earlier?before=<from>` is the page before**, same frames, no bracket;
+  `through=<seq>` makes it reach back to a turn somebody jumped to (0 is the start). It holds a
+  read like a replay does.
+- **What is unfinished at the end of the log is kept up, not looked for** (`WindowHead.note`):
+  finding out reads the log once per thread per boot, over two partial indexes whose predicates
+  are spelled in `schema.ts` exactly as the query spells them. Change one, change both.
+- **This is not the window that was removed.** That one could only cut at a turn, widened by
+  folding everything again, and put the scroll back by hand. Here a page is folded alone and
+  joined (`lib/store/part.ts`, about 4 ms), and `pnpm test:part` holds the result to one fold of
+  the whole log.
 
 ## Server events
 
@@ -447,7 +472,11 @@ browser and events traffic into one multiplexed socket was considered and refuse
   so the first revive after a restart still clears and loads, and that load is what makes it
   true again. An agent that does not advertise `sessionCapabilities.resume`, or refuses one,
   gets `session/load` with its narration dropped (`quietLoad`); only if that fails too does
-  the thread start fresh. A rewind passes `clear` — truncating is what it is for.
+  the thread start fresh. A rewind truncates the journal at its cut and then keeps it,
+  and says `restart` with `kept: false` to every peer: the discarded turns are still on the
+  other devices' screens. A thread whose log opens with a loaded conversation (a branch, an
+  import) has something before its first turn, so rewinding that turn cuts at the load's last
+  message instead of starting the agent over (`loadedBefore`).
   **The clear waits for the spawn to be proven**: the load's events are held in
   `Session.loadBuffer` and the journal is emptied and refilled only once `bridge.ready`
   resolves, so a revive that fails (agent missing, handshake timeout) leaves the archive
@@ -1173,27 +1202,29 @@ browser and events traffic into one multiplexed socket was considered and refuse
   inside six seconds, then a `RetryError` whose name the classifier did not match, so a 429
   that said "retry after a brief wait" went straight to a hold. `unwrapRetry` reads the
   inner error wherever a failure is read, in case the SDK ever wraps one again.
-- **A shell command that outlives its wait is background work, and being kept running is
-  its own approval** (`agent/src/background.ts`, `agent/src/tools/bash.ts`).
-  `bash` waits `DAEDALUS_AGENT_BACKGROUND_AFTER_MS` (10s; the model may ask for any wait
-  within `_MIN_MS`..`_MAX_MS`, and the wait is in the permission request it is approved
-  with), then — with the wait actually gone, and the person shown what it printed so far —
-  asks a second, **one-time** question (`ONE_TIME_OPTIONS`: Keep it running / Stop it, never
-  a standing answer) and answers the call either way. Kept, the process runs on in its own
-  group and the call returns a job id; stopped, the call answers as a kill at the timeout
-  always did. `run_in_background` asks the same question at once. Its end is a
-  `<task-notification>` — the shape Claude Code and our own runs use, drawn as a card — and
-  never an assistant message: the model reads its own turns as things it said, and a
-  trailing assistant message is a prefill. Mid-turn it joins at the next step boundary
-  (`drainSteers`, sent live and journaled). Between turns, or after the turn's last
-  boundary, it is written into the session's own history and said as a journaled
-  `user_message_chunk` — **history, never a prompt**: the harness used to be handed it as
-  `notice` on the notification and re-prompt the thread with it, which opened a turn nobody
-  asked for and billed it. The model reads it at the next step boundary of whatever turn a
-  person starts; the count on that notification is absolute (`running`), which is what makes
-  an idle sweep skip the process the jobs die with. A step child or an ask
-  (`subagents: "off"`) and an in-process subagent never background: their turn ending is
-  the answer.
+- **Only a person moves a command to the background; the model cannot**
+  (`agent/src/background.ts`, `agent/src/tools/bash.ts`). `bash` runs until the command
+  ends or its `timeout_ms` (default 2 min, at most 10) kills it: there is no
+  `run_in_background`, nothing moves on its own, and what a command leaves behind with `&`
+  or nohup is killed with its process group when it ends (a daemon that takes a session of
+  its own escapes that). Once a command is running the agent marks its call
+  `_meta.daedalus.canBackground`, live-only, which is what a client draws the button from
+  after two seconds (feature `backgroundCommand`): on the row, and on the header of a
+  folded group that holds it. The button is the `background_command` thread command ->
+  `_daedalus/session/background_command` (`{sessionId, toolCallId}`, answered `{moved}`;
+  without a `toolCallId` it moves every running command, which is the terminal UI's
+  `/background`). The act is the consent, so no permission is asked. The call answers at
+  once with what was printed so far and a job id, and the process runs on in its own group.
+  Its end is a `<task-notification>` — the shape Claude Code and our own runs use, drawn as
+  a card — and never an assistant message: the model reads its own turns as things it said,
+  and a trailing assistant message is a prefill. Mid-turn it joins at the next step boundary
+  (`drainSteers`, sent live and journaled). Between turns it is handed to the harness as
+  `notice`, which prompts the thread with it, or with `DAEDALUS_AGENT_BACKGROUND_WAKE` off
+  it is written into the session's own history as a journaled `user_message_chunk` that the
+  next turn reads. The count on that notification is absolute (`running`), which is what
+  makes an idle sweep skip the process the jobs die with. A step child or an ask
+  (`subagents: "off"`) and an in-process subagent offer no move: their turn ending is the
+  answer. Other runtimes background commands by their own rules; none of this reaches them.
 - **A background job is drawn, not just counted.** The same notification carries `jobs` —
   each running job's id, command, description, start, `toolCallId` (the `bash` call that
   started it) and `tail`, its newest three lines

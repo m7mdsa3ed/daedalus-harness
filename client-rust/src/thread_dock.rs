@@ -1,0 +1,986 @@
+//! The panels that open beside a conversation. A thread's tab is a dock of its own: the transcript, and
+//! whatever is about this thread moved, split and resized around it. Nothing crosses into the dock
+//! outside or out of it.
+//!
+//! It opens as the transcript alone, edge to edge. Once something stands beside it they are cards on one
+//! ground with air between them, and each wears its panels as a capsule of signs of which the front
+//! one says its name. What can be opened is one key in the corner that unfolds into all of them. On a
+//! phone there is no beside, so every panel is in the capsule with the transcript's own.
+//! None of this is how the web client looks, and it is not meant to be.
+
+use crate::{
+    browser::Browser,
+    float::{From, Item},
+    i,
+    ide::{Ide, Section},
+    keys,
+    motion,
+    panel,
+    platform::{self, load_json, save_json},
+    prefs,
+    splits::{self, Node, Side, side_at},
+    store::store,
+    terminal::{Spec, Terminal, TerminalEvent},
+    theme::{Colors, colors, px},
+    thread::ThreadView,
+    ui::{self, Dim, Glyph, Look, col, icon, key, row},
+};
+use gpui_kit::{prelude::FluentBuilder as _, *};
+use serde::{Deserialize, Serialize};
+use std::{cell::Cell, rc::Rc};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", tag = "kind", content = "at")]
+pub enum Kind {
+    Transcript,
+    Changes,
+    Details,
+    Trace,
+    /// The project's files, with the one that is open.
+    Files(Option<String>),
+    /// A view of the project's browser, and the tab it looks at.
+    Browser(Option<String>),
+    /// A shell, once it has one.
+    Terminal(Option<String>),
+    /// What one turn changed.
+    Turn(String),
+}
+
+/// Where each kind lives until it is moved.
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    /// A column down the right edge.
+    Side,
+    /// Next to the transcript.
+    Beside,
+    /// Under it, and shared with nothing else.
+    Below,
+}
+
+impl Kind {
+    fn slot(&self) -> Slot {
+        match self {
+            Kind::Terminal(_) => Slot::Below,
+            Kind::Files(_) | Kind::Browser(_) => Slot::Beside,
+            _ => Slot::Side,
+        }
+    }
+
+    fn glyph(&self) -> Glyph {
+        match self {
+            Kind::Transcript => i!("daedalus"),
+            Kind::Changes | Kind::Turn(_) => i!("git-compare"),
+            Kind::Details => i!("info"),
+            Kind::Trace => i!("activity"),
+            Kind::Files(_) => i!("app-window"),
+            Kind::Browser(_) => i!("globe"),
+            Kind::Terminal(_) => i!("square-terminal"),
+        }
+    }
+
+    fn title(&self) -> String {
+        match self {
+            Kind::Transcript => "Thread",
+            Kind::Changes => "Source Control",
+            Kind::Details => "Details",
+            Kind::Trace => "Trace",
+            Kind::Files(file) => return file.as_deref().and_then(|f| f.rsplit('/').next()).unwrap_or("Files").into(),
+            Kind::Browser(_) => "Browser",
+            Kind::Terminal(_) => "Terminal",
+            Kind::Turn(_) => "Turn changes",
+        }
+        .into()
+    }
+
+    /// One panel each, except for shells and views of the browser.
+    fn same(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+}
+
+/// The one table from a kind to its page. Another page for a kind is one line here.
+fn page(kind: &Kind, thread: &Entity<ThreadView>, session: &str, project: &str, window: &mut Window, cx: &mut App) -> AnyView {
+    match kind.clone() {
+        Kind::Transcript => thread.clone().into(),
+        Kind::Details => cx.new(|cx| Reading::new(thread.clone(), cx)).into(),
+        Kind::Changes => cx.new(|cx| Ide::beside(session, Section::Changes, window, cx)).into(),
+        Kind::Trace => cx.new(|cx| crate::trace::Trace::new(session.into(), true, cx)).into(),
+        Kind::Files(file) => cx.new(|cx| Ide::beside(session, Section::Files(file), window, cx)).into(),
+        Kind::Turn(turn) => cx.new(|cx| crate::changes::Turn::new(session.into(), turn, cx)).into(),
+        Kind::Browser(tab) => cx.new(|cx| Browser::new(project.into(), Some(session.into()), tab, window, cx)).into(),
+        Kind::Terminal(shell) => {
+            let cwd = store(cx).read(cx).session(session).and_then(|s| s.worktree.as_ref().map(|w| w.path.clone())).filter(|p| !p.is_empty());
+            cx.new(|cx| Terminal::new(Spec { project: project.into(), shell, session: Some(session.into()), cwd, ..Default::default() }, window, cx)).into()
+        }
+    }
+}
+
+/// What stands beside a conversation, drawn by the thread itself.
+struct Reading(Entity<ThreadView>);
+
+impl Reading {
+    fn new(thread: Entity<ThreadView>, cx: &mut Context<Self>) -> Self {
+        let live = thread.read(cx).live.clone();
+        cx.observe(&live, |_, _, cx| cx.notify()).detach();
+        cx.observe(&store(cx), |_, _, cx| cx.notify()).detach();
+        Self(thread)
+    }
+}
+
+impl Render for Reading {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0.update(cx, |thread, cx| thread.details(window, cx))
+    }
+}
+
+struct Panel {
+    id: u64,
+    kind: Kind,
+    view: AnyView,
+}
+
+struct Pane {
+    id: u64,
+    panels: Vec<Panel>,
+    active: usize,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Saved {
+    Pane { panels: Vec<Kind>, active: usize },
+    Split { row: bool, ratio: f32, a: Box<Saved>, b: Box<Saved> },
+}
+
+const KEY: &str = "daedalus.thread-docks";
+/// The thread arranged longest ago goes when there are more than this.
+const KEEP: usize = 100;
+
+fn arranged() -> Vec<(String, Saved)> {
+    load_json(KEY).unwrap_or_default()
+}
+
+#[derive(Clone)]
+struct Carried {
+    dock: EntityId,
+    panel: u64,
+    title: SharedString,
+}
+impl Render for Carried {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = colors(cx);
+        ui::carried(&c).w(px(180.)).h(px(30.)).px(px(12.)).rounded(px(9.)).text_size(px(12.)).child(div().min_w_0().truncate().child(self.title.clone()))
+    }
+}
+
+#[derive(Clone)]
+struct Edge(EntityId, Vec<bool>);
+impl Render for Edge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+pub struct ThreadDock {
+    session: String,
+    pub thread: Entity<ThreadView>,
+    root: Node,
+    panes: Vec<Pane>,
+    focused: u64,
+    /// The pane that fills the thread, while one does.
+    filled: Option<u64>,
+    next: u64,
+    /// Where what is being dragged would go: a pane, and a side of it or its middle.
+    mark: Option<(u64, Option<Side>)>,
+    /// The reader's own switch for the details, as it last stood. Turning it is what counts.
+    switch: (bool, bool),
+    stacked: bool,
+    /// The last time an agent's browser was brought forward.
+    browsed: i64,
+    saving: Option<Task<()>>,
+    /// How it was left, until the thread is known: its panels are about a project, and right after a
+    /// reload nobody can say which.
+    waiting: Option<Saved>,
+    /// The panel that is on its way out, whose card is closing on it.
+    leaving: Option<u64>,
+    /// The pointer is on the key in the corner.
+    reached: bool,
+    gliders: std::collections::HashMap<u64, motion::Glider>,
+}
+
+/// How long a card takes to close.
+const LEAVE: u64 = 240;
+
+impl ThreadDock {
+    pub fn new(session: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let thread = cx.new(|cx| ThreadView::new(session.clone(), window, cx));
+        let p = prefs::get(cx);
+        let mut this = Self {
+            session,
+            thread: thread.clone(),
+            root: Node::Pane(0),
+            panes: Vec::new(),
+            focused: 0,
+            filled: None,
+            next: 0,
+            mark: None,
+            switch: (p.details, p.details_sheet),
+            stacked: false,
+            browsed: 0,
+            saving: None,
+            waiting: None,
+            leaving: None,
+            reached: false,
+            gliders: Default::default(),
+        };
+        let saved = arranged().into_iter().find(|(id, _)| *id == this.session).map(|(_, s)| s);
+        let untouched = saved.is_none();
+        if this.project(cx).is_empty() {
+            this.waiting = saved;
+            this.restore(None, window, cx);
+        } else {
+            this.restore(saved, window, cx);
+        }
+        // For a reader who asked for it beside every thread. One they closed it in has been arranged.
+        if untouched && this.switch.0 && platform::width(window) >= 720. {
+            this.put(Kind::Details, window, cx);
+        }
+        this.focused = this.home().unwrap_or(0);
+        this.settle(window, cx);
+        panel::listen(cx);
+        cx.observe_in(&store(cx), window, |this, _, window, cx| {
+            if this.waiting.is_some() && !this.project(cx).is_empty() {
+                let saved = this.waiting.take();
+                this.restore(saved, window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        let live = thread.read(cx).live.clone();
+        cx.observe_in(&live, window, |this, live, window, cx| {
+            // An agent's first look at the browser brings it forward, once: a panel the reader has
+            // since closed is not opened again by the same news.
+            let Some((at, tab)) = live.read(cx).data.browser_tab.clone().filter(|(at, _)| *at != this.browsed) else { return };
+            this.browsed = at;
+            if prefs::get(cx).browser_auto_open && store(cx).read(cx).has("browserMcp") {
+                this.open(Kind::Browser(tab), true, window, cx);
+            }
+        })
+        .detach();
+        this
+    }
+
+    /// Lay it out as it was left. The transcript is always somewhere in it.
+    fn restore(&mut self, saved: Option<Saved>, window: &mut Window, cx: &mut Context<Self>) {
+        self.panes.clear();
+        if let Some(saved) = saved {
+            self.root = self.unpack(saved, window, cx);
+        }
+        if self.home().is_none() {
+            let id = self.mint();
+            let panel = self.panel(Kind::Transcript, window, cx);
+            self.panes.push(Pane { id, panels: vec![panel], active: 0, bounds: Default::default() });
+            self.root = if self.panes.len() == 1 { Node::Pane(id) } else { splits::beside(std::mem::replace(&mut self.root, Node::Pane(id)), id, Side::Left, 0.6) };
+        }
+        // A phone puts it all in one pane again as it draws.
+        (self.focused, self.filled, self.stacked) = (self.home().unwrap_or(0), None, false);
+    }
+
+    fn mint(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    fn project(&self, cx: &App) -> String {
+        store(cx).read(cx).session(&self.session).map(|s| s.project_id.clone()).unwrap_or_default()
+    }
+
+    fn panel(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) -> Panel {
+        let id = self.mint();
+        let project = self.project(cx);
+        let view = page(&kind, &self.thread, &self.session, &project, window, cx);
+        if let Ok(shell) = view.clone().downcast::<Terminal>() {
+            cx.subscribe_in(&shell, window, move |this, _, event: &TerminalEvent, window, cx| match event {
+                TerminalEvent::Made(shell) => {
+                    if let Some(p) = this.panes.iter_mut().flat_map(|p| &mut p.panels).find(|p| p.id == id) {
+                        p.kind = Kind::Terminal(Some(shell.clone()));
+                    }
+                    this.save(cx);
+                }
+                TerminalEvent::Finished => this.drop_panel(id, window, cx),
+            })
+            .detach();
+        }
+        Panel { id, kind, view }
+    }
+
+    fn unpack(&mut self, saved: Saved, window: &mut Window, cx: &mut Context<Self>) -> Node {
+        match saved {
+            Saved::Pane { panels, active } => {
+                let id = self.mint();
+                let panels: Vec<Panel> = panels.into_iter().map(|k| self.panel(k, window, cx)).collect();
+                let active = active.min(panels.len().saturating_sub(1));
+                self.panes.push(Pane { id, panels, active, bounds: Default::default() });
+                Node::Pane(id)
+            }
+            Saved::Split { row, ratio, a, b } => {
+                let a = Box::new(self.unpack(*a, window, cx));
+                Node::Split { row, ratio: ratio.clamp(0.1, 0.9), a, b: Box::new(self.unpack(*b, window, cx)) }
+            }
+        }
+    }
+
+    fn pack(&self, node: &Node, cx: &App) -> Saved {
+        match node {
+            Node::Pane(id) => {
+                let pane = self.panes.iter().find(|p| p.id == *id);
+                let kind = |p: &Panel| match &p.kind {
+                    Kind::Browser(_) => Kind::Browser(p.view.clone().downcast::<Browser>().ok().and_then(|b| b.read(cx).tab().map(str::to_string))),
+                    kind => kind.clone(),
+                };
+                Saved::Pane { panels: pane.iter().flat_map(|p| &p.panels).map(kind).collect(), active: pane.map_or(0, |p| p.active) }
+            }
+            Node::Split { row, ratio, a, b } => Saved::Split { row: *row, ratio: *ratio, a: Box::new(self.pack(a, cx)), b: Box::new(self.pack(b, cx)) },
+        }
+    }
+
+    /// How a thread is laid out is the reader's, so it is kept on this device. A draft is thrown away.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        self.saving = Some(cx.spawn(async move |this, cx| {
+            platform::sleep(400, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.stacked || this.waiting.is_some() || store(cx).read(cx).session(&this.session).is_none_or(|s| s.draft) {
+                    return;
+                }
+                let mut all = arranged();
+                all.retain(|(id, _)| *id != this.session);
+                all.push((this.session.clone(), this.pack(&this.root, cx)));
+                let extra = all.len().saturating_sub(KEEP);
+                all.drain(..extra);
+                save_json(KEY, &all);
+            });
+        }));
+    }
+
+    fn settle(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.save(cx);
+        cx.notify();
+    }
+
+    fn pane(&self, id: u64) -> Option<&Pane> {
+        self.panes.iter().find(|p| p.id == id)
+    }
+    fn pane_mut(&mut self, id: u64) -> Option<&mut Pane> {
+        self.panes.iter_mut().find(|p| p.id == id)
+    }
+    /// The pane the transcript is in.
+    fn home(&self) -> Option<u64> {
+        self.panes.iter().find(|p| p.panels.iter().any(|p| p.kind == Kind::Transcript)).map(|p| p.id)
+    }
+
+    fn find(&self, want: impl Fn(&Panel) -> bool) -> Option<(u64, usize)> {
+        self.panes.iter().find_map(|p| Some((p.id, p.panels.iter().position(&want)?)))
+    }
+
+    fn show(&mut self, pane: u64, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.focused = pane;
+        if self.filled.is_some_and(|f| f != pane) {
+            self.filled = None;
+        }
+        if let Some(pane) = self.pane_mut(pane) {
+            pane.active = index;
+        }
+        self.settle(window, cx);
+    }
+
+    /// Show the one there is, or open one. A shell and a view of the browser can be asked for afresh.
+    pub fn open(&mut self, kind: Kind, reuse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let own = matches!(&kind, Kind::Terminal(_) | Kind::Browser(_));
+        let held = if own && !reuse { None } else { self.find(|p| p.kind.same(&kind) && (!matches!(kind, Kind::Turn(_)) || p.kind == kind)) };
+        let Some((pane, index)) = held else {
+            self.put(kind, window, cx);
+            return self.settle(window, cx);
+        };
+        let view = self.pane(pane).map(|p| p.panels[index].view.clone());
+        match (&kind, view) {
+            (Kind::Browser(Some(tab)), Some(view)) => {
+                if let Ok(browser) = view.downcast::<Browser>() {
+                    browser.update(cx, |b, cx| b.look_at(tab.clone(), cx));
+                }
+            }
+            (Kind::Files(Some(file)), Some(view)) => {
+                let route = crate::route::Route::Files(self.project(cx), Some(file.clone()));
+                crate::pages::repoint(&view, &route, window, cx);
+                if let Some(p) = self.pane_mut(pane) {
+                    p.panels[index].kind = kind;
+                }
+            }
+            _ => {}
+        }
+        self.show(pane, index, window, cx);
+    }
+
+    /// Whether a page of this kind is open here, for a link inside it that stays inside it.
+    pub fn holds(&self, kind: &Kind) -> bool {
+        self.find(|p| p.kind.same(kind)).is_some()
+    }
+
+    /// A shell somebody else started, or one that is to run something.
+    pub fn open_shell(&mut self, spec: Spec, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let mut spec = Spec { session: Some(session.clone()), ..spec };
+        if spec.shell.is_none() && spec.cwd.is_none() {
+            spec.cwd = store(cx).read(cx).session(&session).and_then(|s| s.worktree.as_ref().map(|w| w.path.clone())).filter(|p| !p.is_empty());
+        }
+        let id = self.mint();
+        let kind = Kind::Terminal(spec.shell.clone());
+        let shell = cx.new(|cx| Terminal::new(spec, window, cx));
+        cx.subscribe_in(&shell, window, move |this, _, event: &TerminalEvent, window, cx| match event {
+            TerminalEvent::Made(shell) => {
+                if let Some(p) = this.panes.iter_mut().flat_map(|p| &mut p.panels).find(|p| p.id == id) {
+                    p.kind = Kind::Terminal(Some(shell.clone()));
+                }
+                this.save(cx);
+            }
+            TerminalEvent::Finished => this.drop_panel(id, window, cx),
+        })
+        .detach();
+        self.place(Panel { id, kind, view: shell.into() }, window, cx);
+        self.settle(window, cx);
+    }
+
+    fn put(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.panel(kind, window, cx);
+        self.place(panel, window, cx);
+    }
+
+    /// Each kind goes to its own place, not to wherever the focus is. Once a place has a pane its kinds
+    /// join it, and if that pane is moved the place has moved with it.
+    fn place(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        // A pane that fills the thread hides the rest, and would hide this.
+        self.filled = None;
+        let Some(home) = self.home() else { return };
+        let slot = panel.kind.slot();
+        let wide = panel.kind == Kind::Changes;
+        let beside: Vec<&Pane> = self.panes.iter().filter(|p| p.id != home).collect();
+        let has = |p: &&&Pane, want: &dyn Fn(Slot) -> bool| p.panels.iter().any(|p| want(p.kind.slot()));
+        let host = if self.stacked {
+            Some(home)
+        } else {
+            let own = beside.iter().find(|p| has(p, &|s| s == slot));
+            let shared = || beside.iter().filter(|p| slot != Slot::Below && has(p, &|s| s != Slot::Below)).max_by_key(|p| p.id == self.focused);
+            own.or_else(shared).map(|p| p.id)
+        };
+        if let Some(host) = host {
+            self.focused = host;
+            if let Some(pane) = self.pane_mut(host) {
+                pane.panels.push(panel);
+                pane.active = pane.panels.len() - 1;
+            }
+            if wide && !self.stacked {
+                self.widen(host);
+            }
+            return;
+        }
+        // The room there is, which nobody has measured before the first frame.
+        let p = prefs::get(cx);
+        let page = size(gpui_kit::px(platform::width(window)), window.viewport_size().height);
+        let whole = size(page.width - gpui_kit::px(if p.sidebar_open { p.sidebar_width } else { 0. }), page.height - crate::tabs::strip_h(cx));
+        let measured = self.pane(home).map(|p| p.bounds.get().size).filter(|s| s.width > gpui_kit::px(1.));
+        let all = self.panes.iter().map(|p| p.bounds.get()).filter(|b| b.size.width > gpui_kit::px(1.)).reduce(|a, b| a.union(&b)).map_or(whole, |b| b.size);
+        let room = measured.unwrap_or(whole);
+        let part = |want: f32, of: Pixels| (1. - f32::from(px(want)) / f32::from(of).max(1.)).clamp(0.2, 0.85);
+        let id = self.mint();
+        match slot {
+            Slot::Side => {
+                let ratio = if wide { 0.3 } else { part(340., all.width) };
+                self.root = splits::beside(std::mem::replace(&mut self.root, Node::Pane(id)), id, Side::Right, ratio);
+            }
+            Slot::Beside => {
+                splits::split(&mut self.root, home, id, Side::Right, part(520., room.width).min(0.55));
+            }
+            Slot::Below => {
+                splits::split(&mut self.root, home, id, Side::Bottom, part(260., room.height));
+            }
+        }
+        self.panes.push(Pane { id, panels: vec![panel], active: 0, bounds: Default::default() });
+        self.focused = id;
+    }
+
+    /// Reviewing a change wants most of the thread's width.
+    fn widen(&mut self, pane: u64) {
+        let Some(path) = splits::path_to(&self.root, pane) else { return };
+        if let Some(n) = (0..path.len()).find(|n| matches!(splits::at(&self.root, &path[..*n]), Node::Split { row: true, .. })) {
+            splits::set_ratio(&mut self.root, &path[..n], if path[n] { 0.3 } else { 0.7 });
+        }
+    }
+
+    /// Asked for by the reader, so a shell that is still running is asked about first.
+    fn close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.panes.iter().flat_map(|p| &p.panels).find(|p| p.id == id).map(|p| p.view.clone());
+        let Some(view) = view else { return };
+        let this = cx.entity().downgrade();
+        crate::dock::before_closing(&view, window, cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.drop_panel(id, window, cx));
+        });
+    }
+
+    fn drop_panel(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let last = self.panes.len() > 1 && self.panes.iter().any(|p| p.panels.len() == 1 && p.panels[0].id == id);
+        if last && !self.stacked && self.filled.is_none() && !motion::calm() && self.leaving != Some(id) {
+            // The last one in its card closes the card, and is gone when that has.
+            self.leaving = Some(id);
+            cx.spawn_in(window, async move |this, cx| {
+                platform::sleep(LEAVE, cx).await;
+                let _ = this.update_in(cx, |this, window, cx| this.drop_panel(id, window, cx));
+            })
+            .detach();
+            return cx.notify();
+        }
+        self.leaving.take_if(|l| *l == id);
+        if self.take(id).is_some() {
+            self.prune();
+            self.settle(window, cx);
+        }
+    }
+
+    fn take(&mut self, id: u64) -> Option<Panel> {
+        let pane = self.panes.iter_mut().find(|p| p.panels.iter().any(|p| p.id == id))?;
+        let at = pane.panels.iter().position(|p| p.id == id)?;
+        let panel = pane.panels.remove(at);
+        if at < pane.active || pane.active >= pane.panels.len() {
+            pane.active = pane.active.saturating_sub(1);
+        }
+        Some(panel)
+    }
+
+    fn prune(&mut self) {
+        let empty: Vec<u64> = self.panes.iter().filter(|p| p.panels.is_empty()).map(|p| p.id).collect();
+        for id in empty {
+            splits::remove(&mut self.root, id);
+            self.panes.retain(|p| p.id != id);
+            self.filled.take_if(|f| *f == id);
+            if self.focused == id {
+                self.focused = self.home().unwrap_or(0);
+            }
+        }
+    }
+
+    /// Let go over a pane: into it at a place among its tabs, or on a side of it.
+    fn drop_on(&mut self, dragged: u64, pane: u64, side: Option<Side>, before: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark = None;
+        let alone = self.pane(pane).is_some_and(|p| p.panels.len() == 1 && p.panels[0].id == dragged);
+        if alone {
+            return cx.notify();
+        }
+        let from = self.pane(pane).and_then(|p| p.panels.iter().position(|p| p.id == dragged));
+        let Some(panel) = self.take(dragged) else { return };
+        match side.filter(|_| !self.stacked) {
+            Some(side) => {
+                let id = self.mint();
+                splits::split(&mut self.root, pane, id, side, 0.5);
+                self.panes.push(Pane { id, panels: vec![panel], active: 0, bounds: Default::default() });
+                self.focused = id;
+            }
+            None => {
+                if let Some(target) = self.pane_mut(pane) {
+                    let end = target.panels.len();
+                    let at = before.map_or(end, |b| if from.is_some_and(|f| f < b) { b - 1 } else { b }).min(end);
+                    target.panels.insert(at, panel);
+                    target.active = at;
+                }
+                self.focused = pane;
+            }
+        }
+        self.filled = None;
+        self.prune();
+        self.settle(window, cx);
+    }
+
+    pub fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.find(|p| p.kind == Kind::Details) {
+            Some((pane, at)) if self.pane(pane).is_some_and(|p| p.active == at) => {
+                if let Some(id) = self.pane(pane).map(|p| p.panels[at].id) {
+                    self.drop_panel(id, window, cx);
+                }
+            }
+            _ => self.open(Kind::Details, true, window, cx),
+        }
+    }
+
+    /// Everything into the transcript's pane, for a window with no room for two.
+    fn stack(&mut self, cx: &mut Context<Self>) {
+        let Some(home) = self.home() else { return };
+        let front = self.pane(self.focused).and_then(|p| p.panels.get(p.active)).map(|p| p.id);
+        let mut order = Vec::new();
+        splits::order(&self.root, &mut order);
+        let mut rest: Vec<Panel> = Vec::new();
+        for id in order.into_iter().filter(|id| *id != home) {
+            if let Some(at) = self.panes.iter().position(|p| p.id == id) {
+                rest.extend(self.panes.remove(at).panels);
+            }
+        }
+        if let Some(pane) = self.pane_mut(home) {
+            pane.panels.extend(rest);
+            pane.active = pane.panels.iter().position(|p| Some(p.id) == front).unwrap_or(pane.active);
+        }
+        (self.root, self.focused, self.filled) = (Node::Pane(home), home, None);
+        cx.notify();
+    }
+
+    // ---- drawing ----
+
+    /// One panel in its card's capsule: a sign, and beside it the name of the one in front.
+    fn tab(&self, pane: &Pane, index: usize, c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let panel = &pane.panels[index];
+        let (id, pane_id) = (panel.id, pane.id);
+        let said = panel::said(&panel.view, cx);
+        let title: SharedString = said.title.clone().unwrap_or_else(|| panel.kind.title().into());
+        let front = index == pane.active;
+        let lit = front && self.focused == pane_id;
+        let tone = if front { c.foreground } else { c.muted_fg };
+        let mark = if panel.kind == Kind::Transcript {
+            let shared = store(cx);
+            let s = shared.read(cx);
+            let agent = s.session(&self.session).and_then(|x| s.agent(&x.agent_id)).map(|a| a.icon.clone()).unwrap_or("app".into());
+            ui::agent_mark(&agent, 15., tone)
+        } else {
+            icon(panel.kind.glyph(), 15., if lit { c.primary } else { tone }).into_any_element()
+        };
+        let closes = panel.kind != Kind::Transcript;
+        let running = matches!(said.status, Some((panel::Tone::Running, _)));
+        let own = cx.entity_id();
+        let drag = Carried { dock: own, panel: id, title: title.clone() };
+        let tip = match &said.status {
+            Some((_, label)) => format!("{title}\n{label}"),
+            None => title.to_string(),
+        };
+        let name = if running { ui::shimmer(("panel-name", id), title.clone(), tone).into_any_element() } else { div().truncate().child(title.clone()).into_any_element() };
+        let glider = self.gliders.get(&pane_id).cloned().unwrap_or_default();
+        let mark = motion::shared(("panel-mark", id), pane_id, mark).within(1.);
+        panel::sign(("panel", id).into(), mark, &title, name, front, &glider, c, window, cx)
+            .tooltip(ui::tip_of(tip))
+            .on_click(cx.listener(move |this, _, window, cx| this.show(pane_id, index, window, cx)))
+            .when(closes, |d| d.on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close(id, window, cx))))
+            .when(!self.stacked, |d| {
+                let tint = c.tint;
+                d.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                    .can_drop(move |any, _, _| any.downcast_ref::<Carried>().is_some_and(|d| d.dock == own))
+                    .drag_over::<Carried>(move |s, _, _, _| s.bg(tint.opacity(0.18)))
+                    .on_drop(cx.listener(move |this, drag: &Carried, window, cx| this.drop_on(drag.panel, pane_id, None, Some(index), window, cx)))
+            })
+            .children(panel::dot(&said.status, c).map(|dot| div().pl(px(5.)).child(dot)))
+            .into_any_element()
+    }
+
+    /// Whether the cards stand apart, as a number that takes its time.
+    fn apart(&self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        let own = cx.entity_id();
+        let leaving = self.leaving.is_some() && self.panes.len() == 2;
+        let on = !self.stacked && self.panes.len() > 1 && self.filled.is_none() && !leaving;
+        motion::follow(SharedString::from(format!("apart-{own}")), if on { 1. } else { 0. }, motion::MORPH, window, cx).clamp(0., 1.)
+    }
+
+    fn ground(c: &Colors) -> Hsla {
+        ui::blend(c.background, c.foreground, if c.dark { 0.035 } else { 0.045 })
+    }
+
+    fn draw(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let c = colors(cx);
+        let apart = self.apart(window, cx);
+        self.gliders.entry(id).or_default();
+        let Some(pane) = self.pane(id) else { return Empty.into_any_element() };
+        // The thread is not a tab until there is something to tell it from.
+        let bare = pane.panels.len() == 1 && pane.panels[0].kind == Kind::Transcript;
+        let strip = (!bare).then(|| {
+            let tabs: Vec<AnyElement> = (0..pane.panels.len()).map(|n| self.tab(pane, n, &c, window, cx)).collect();
+            let glider = self.gliders.get(&id).cloned().unwrap_or_default();
+            let lit = self.focused == id;
+            let active = pane.active;
+            let shown = pane.panels.get(active).map(|p| (p.id, p.kind != Kind::Transcript));
+            let filled = self.filled == Some(id);
+            let fills = self.filled.is_some() || self.panes.len() > 1;
+            row()
+                .w_full()
+                .h(px(44.))
+                .px(px(8.))
+                .gap(px(6.))
+                .flex_shrink_0()
+                .group("panel-head")
+                .child(
+                    panel::capsule(("panels", id).into(), lit, &glider, &c)
+                        .children(tabs),
+                )
+                .child(div().flex_1())
+                .child(
+                    row()
+                        .gap(px(2.))
+                        .opacity(if lit { 1. } else { ui::resting() })
+                        .group_hover("panel-head", |s| s.opacity(1.))
+                        .when(fills, |d| {
+                            d.child(key(("panel-fill", id), if filled { i!("minimize-2") } else { i!("maximize-2") }, if filled { "Restore the cards" } else { "Fill the thread" }).dim(Dim::Xs).on_click(cx.listener(move |this, _, window, cx| {
+                                this.filled = if this.filled.is_some() { None } else { Some(id) };
+                                this.show(id, active, window, cx);
+                            })))
+                        })
+                        .children(shown.filter(|s| s.1).map(|(panel, _)| key(("panel-close", id), i!("x"), "Close this panel").dim(Dim::Xs).on_click(cx.listener(move |this, _, window, cx| this.close(panel, window, cx))))),
+                )
+        });
+        let front = pane.panels.get(pane.active);
+        let view = front.map(|p| p.view.clone());
+        let shown = front.map_or(0, |p| p.id);
+        let transcript = front.is_some_and(|p| p.kind == Kind::Transcript);
+        let measured = pane.bounds.clone();
+        let own = cx.entity_id();
+        let mark = self.mark.filter(|(p, _)| *p == id && cx.has_active_drag()).map(|(_, side)| side);
+        let body = div()
+            .id(("body", id))
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .when_some(view, |d, v| {
+                let page = div().relative().size_full().child(v.cached(StyleRefinement::default().size_full()));
+                // What comes to the front rises into its card. The conversation is always just there.
+                d.child(if transcript { page.into_any_element() } else { ui::enter(("panel-in", shown), 300, page).into_any_element() })
+            })
+            .when(transcript, |d| d.child(div().absolute().top(px(8.)).right(px(10.)).child(self.launcher(&c, window, cx))))
+            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Carried>, _, cx| {
+                if e.drag(cx).dock != own {
+                    return;
+                }
+                let over = e.bounds.contains(&e.event.position).then(|| (id, side_at(e.bounds, e.event.position)));
+                let held = this.mark.filter(|(p, _)| *p != id);
+                let next = over.or(held);
+                if next != this.mark {
+                    this.mark = next;
+                    cx.notify();
+                }
+            }))
+            .can_drop(move |any, _, _| any.downcast_ref::<Carried>().is_some_and(|d| d.dock == own))
+            .on_drop(cx.listener(move |this, drag: &Carried, window, cx| {
+                let side = this.mark.filter(|(p, _)| *p == id).and_then(|(_, side)| side);
+                this.drop_on(drag.panel, id, side, None, window, cx)
+            }))
+            .when_some(mark, |d, side| d.child(div().absolute().inset_0().p(px(6.)).child(div().relative().size_full().child(crate::dock::landing(side, &c)))));
+        let frame = panel::frame(Self::ground(&c), apart, &c);
+        col()
+            .size_full()
+            .relative()
+            .rounded(px(panel::ROUND * apart))
+            .bg(c.background)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                if std::mem::replace(&mut this.focused, id) != id {
+                    cx.notify();
+                }
+            }))
+            .child(canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {}).absolute().inset_0())
+            .children(strip)
+            .child(body)
+            .children(frame)
+            .into_any_element()
+    }
+
+    fn node(&mut self, path: Vec<bool>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (across, ratio) = match splits::at(&self.root, &path) {
+            Node::Pane(id) => {
+                let id = *id;
+                return self.draw(id, window, cx);
+            }
+            Node::Split { row, ratio, .. } => (*row, *ratio),
+        };
+        let c = colors(cx);
+        let feel = if cx.has_active_drag() { motion::AT_ONCE } else { motion::MORPH };
+        // A card that is closing gives its room to what it stands beside.
+        let goes = |node: &Node| matches!(node, Node::Pane(id) if self.leaving.is_some_and(|l| self.pane(*id).is_some_and(|p| p.panels.len() == 1 && p.panels[0].id == l)));
+        let ratio = match splits::at(&self.root, &path) {
+            Node::Split { b, .. } if goes(b) => 1.,
+            Node::Split { a, .. } if goes(a) => 0.,
+            _ => ratio,
+        };
+        let own = cx.entity_id();
+        let ratio = motion::arrive(ElementId::Name(format!("inner-{own}-{path:?}").into()), 1., ratio, feel, window, cx).clamp(0.0, 1.);
+        let air = panel::AIR * self.apart(window, cx);
+        let (mut left, mut right) = (path.clone(), path.clone());
+        left.push(false);
+        right.push(true);
+        let a = self.node(left, window, cx);
+        let b = self.node(right, window, cx);
+        let (moved, evened) = (path.clone(), path.clone());
+        let grip = panel::grip(ElementId::Name(format!("edge-{path:?}").into()), across, air, &c)
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                if e.click_count() == 2 {
+                    splits::set_ratio(&mut this.root, &evened, 0.5);
+                    this.settle(window, cx);
+                }
+            }))
+            .on_drag(Edge(own, path.clone()), |drag, _, _, cx| cx.new(|_| drag.clone()));
+        div()
+            .id(ElementId::Name(format!("split-{path:?}").into()))
+            .size_full()
+            .flex()
+            .map(|d| if across { d.flex_row() } else { d.flex_col() })
+            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Edge>, _, cx| {
+                if e.drag(cx).0 != own || e.drag(cx).1 != moved {
+                    return;
+                }
+                let (at, b) = (e.event.position, e.bounds);
+                let ratio = if across { (at.x - b.left()) / b.size.width } else { (at.y - b.top()) / b.size.height };
+                splits::set_ratio(&mut this.root, &moved, ratio.clamp(0.1, 0.9));
+                this.save(cx);
+                cx.notify();
+            }))
+            .child(div().min_w_0().min_h_0().flex_shrink_1().map(|d| if across { d.w(relative(ratio)).h_full() } else { d.h(relative(ratio)).w_full() }).child(a))
+            .child(grip)
+            .child(div().relative().flex_1().min_w_0().min_h_0().overflow_hidden().child(b))
+            .into_any_element()
+    }
+
+    /// The key in the corner. The pointer on it unfolds everything that can stand beside the
+    /// conversation, and what is open already is lit.
+    fn launcher(&self, c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if ui::narrow() || self.stacked {
+            return row().size(px(32.)).justify_center().rounded(px(16.)).bg(c.card.opacity(0.92)).child(self.menu(cx)).into_any_element();
+        }
+        let own = cx.entity_id();
+        let (trace, browser) = (store(cx).read(cx).has("modelCalls"), crate::browser::available(cx));
+        let kinds: Vec<(Kind, &'static str)> = [
+            Some((Kind::Changes, "Source Control")),
+            Some((Kind::Details, "Details")),
+            trace.then_some((Kind::Trace, "Trace")),
+            Some((Kind::Files(None), "Files")),
+            browser.then_some((Kind::Browser(None), "Browser")),
+            Some((Kind::Terminal(None), "Terminal")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let grown = motion::follow(SharedString::from(format!("launcher-{own}")), if self.reached { 1. } else { 0. }, motion::MORPH, window, cx).clamp(0., 1.1);
+        let count = kinds.len();
+        let keys: Vec<AnyElement> = kinds
+            .into_iter()
+            .enumerate()
+            .map(|(n, (kind, name))| {
+                let held = self.find(|p| p.kind.same(&kind));
+                let on = held.is_some();
+                // The nearest to the key comes out first.
+                let late = (count - 1 - n) as f32 * 0.07;
+                let seen = ((grown - late) / (1. - late).max(0.1)).clamp(0., 1.);
+                let glyph = kind.glyph();
+                div()
+                    .opacity(seen)
+                    .child(key(SharedString::from(format!("launch-{name}")), glyph, if on { format!("Close {name}") } else { format!("Open {name}") }).dim(Dim::Sm).tint(if on { c.primary } else { c.muted_fg }).when(on, |k| k.bg(c.primary.opacity(0.12))).on_click(cx.listener(move |this, _, window, cx| {
+                        match this.find(|p| p.kind.same(&kind)) {
+                            Some((pane, at)) if this.pane(pane).is_some_and(|p| p.active == at) => {
+                                if let Some(id) = this.pane(pane).map(|p| p.panels[at].id) {
+                                    this.close(id, window, cx);
+                                }
+                            }
+                            _ => this.open(kind.clone(), true, window, cx),
+                        }
+                    })))
+                    .into_any_element()
+            })
+            .collect();
+        let wide = count as f32 * 30. * grown;
+        row()
+            .id("launcher")
+            .occlude()
+            .h(px(34.))
+            .p(px(2.))
+            .rounded(px(17.))
+            .bg(c.card.opacity(0.92 + 0.08 * grown.min(1.)))
+            .shadow(if grown > 0.3 { ui::shadow_card(c) } else { Vec::new() })
+            .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                this.reached = *on;
+                cx.notify();
+            }))
+            .child(div().overflow_hidden().w(px(wide)).h(px(30.)).flex().justify_end().child(row().flex_shrink_0().children(keys)))
+            .child(self.menu(cx))
+            .into_any_element()
+    }
+
+    /// The one door to the thread's panels, since the transcript wears no strip.
+    fn menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        key("open-panel", i!("panel-right"), "Panels of this thread").look(Look::Ghost).menu_from(From::TopRight, move |menu, _, cx| {
+            let s = store(cx);
+            let trace = s.read(cx).has("modelCalls");
+            let browser = crate::browser::available(cx);
+            let item = |label: &'static str, glyph: Glyph, kind: Kind, reuse: bool| {
+                let this = this.clone();
+                Item::new(label).glyph(glyph).on_click(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.open(kind.clone(), reuse, window, cx));
+                })
+            };
+            menu.item(item("Source Control", i!("git-compare"), Kind::Changes, true))
+                .item(item("Details", i!("info"), Kind::Details, true).keys(&keys::spoken("details", cx)))
+                .when(trace, |m| m.item(item("Trace", i!("activity"), Kind::Trace, true)))
+                .separator()
+                .item(item("Files", i!("folder-tree"), Kind::Files(None), true))
+                .when(browser, |m| m.item(item("Browser", i!("globe"), Kind::Browser(None), true)))
+                .item(item("New terminal", i!("square-terminal"), Kind::Terminal(None), false))
+        })
+    }
+}
+
+impl Render for ThreadDock {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A page's first frame has no width yet, and folding is not undone.
+        let narrow = ui::narrow() && platform::width(window) < 720.;
+        if narrow && !self.stacked {
+            self.stack(cx);
+        }
+        self.stacked = narrow;
+        let p = prefs::get(cx);
+        let switch = (p.details, p.details_sheet);
+        // The key and the composer's own button turn a switch that is every thread's. This is the one
+        // that is being read.
+        if std::mem::replace(&mut self.switch, switch) != switch && store(cx).read(cx).looking_at.as_deref() == Some(&self.session) {
+            let this = cx.entity().downgrade();
+            window.defer(cx, move |window, cx| {
+                let _ = this.update(cx, |this, cx| this.toggle_details(window, cx));
+            });
+        }
+        if !cx.has_active_drag() {
+            self.mark = None;
+        }
+        let body = match self.filled.filter(|f| self.pane(*f).is_some()) {
+            Some(pane) => self.draw(pane, window, cx),
+            None => self.node(Vec::new(), window, cx),
+        };
+        let c = colors(cx);
+        let apart = self.apart(window, cx);
+        div().size_full().p(px(panel::AIR * apart)).bg(ui::blend(c.background, Self::ground(&c), apart)).child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn an_arrangement_is_written_and_read_back() {
+        let saved = Saved::Split {
+            row: true,
+            ratio: 0.7,
+            a: Box::new(Saved::Pane { panels: vec![Kind::Transcript], active: 0 }),
+            b: Box::new(Saved::Pane { panels: vec![Kind::Details, Kind::Browser(Some("T1".into())), Kind::Terminal(None), Kind::Turn("x".into())], active: 1 }),
+        };
+        let text = serde_json::to_string(&saved).unwrap();
+        let Saved::Split { b, .. } = serde_json::from_str::<Saved>(&text).unwrap() else { panic!("not a split") };
+        let Saved::Pane { panels, active } = *b else { panic!("not a pane") };
+        assert_eq!((panels.len(), active, &panels[1]), (4, 1, &Kind::Browser(Some("T1".into()))));
+    }
+
+    #[test]
+    fn every_kind_has_a_place_and_a_shell_shares_with_nothing() {
+        assert!(Kind::Terminal(None).slot() == Slot::Below);
+        assert!([Kind::Changes, Kind::Details, Kind::Trace].iter().all(|k| k.slot() == Slot::Side));
+        assert!(Kind::Browser(None).same(&Kind::Browser(Some("a".into()))));
+        assert_eq!(Kind::Files(Some("src/main.rs".into())).title(), "main.rs");
+    }
+}

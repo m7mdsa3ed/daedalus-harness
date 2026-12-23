@@ -32,13 +32,14 @@ import type { Push } from "../push.js";
 import { clearNotifications, listNotifications, markNotificationsRead, unreadNotifications, type NotificationSource } from "../notifications.js";
 
 const sourceOf = (v: unknown): NotificationSource | undefined =>
-  v === "thread" || v === "signal" || v === "report" ? v : undefined;
+  v === "thread" || v === "signal" || v === "report" || v === "inbox" ? v : undefined;
 import { addComposerHistory, clearComposerHistory, listComposerHistory } from "../composer-history.js";
 import type { SessionManager } from "../sessions.js";
 import { appVersion, changelog } from "../meta.js";
 import { dbAvailable, dbStatus } from "../db/index.js";
 import { API, FEATURES, MIN_CLIENT_API } from "../compat.js";
 import { resolveLinkPreview } from "../link-preview.js";
+import { fetchImage } from "../mcp-logo.js";
 import { bearerToken, workspace } from "./helpers.js";
 
 /* A dockview's own shape and nothing deeper: its panels and its grid. */
@@ -99,6 +100,11 @@ export function miscRoutes(
   /* A pasted link's title and mark for its composer chip — fetched here and
      inlined (`link-preview.ts`), so the browser asks the page nothing. */
   app.get("/api/link-preview", async (c) => c.json(await resolveLinkPreview(c.req.query("url") ?? "")));
+
+  /* A logo for a client that draws on a canvas: a page may show a picture from
+     any site but not read its bytes, so this machine reads it (`fetchImage`:
+     https only, an image, small). `{ image: null }` is an answer, not an error. */
+  app.get("/api/image", async (c) => c.json({ image: await fetchImage(c.req.query("url") ?? "") }));
 
   /* Rules: standing instructions every thread spawns with, beneath
      any project's own rules (rules.ts). Individual rules with titles

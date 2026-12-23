@@ -52,7 +52,11 @@ export function sameStatus(a: ThreadStatus, b: ThreadStatus): boolean {
 }
 
 const hintKey = (hint: InvalidateHint): string =>
-  hint.key === "workflowRun" ? `workflowRun:${hint.sessionId}:${hint.runId}` : hint.key;
+  hint.key === "workflowRun"
+    ? `workflowRun:${hint.sessionId}:${hint.runId}`
+    : hint.key === "threadInbox"
+      ? `threadInbox:${hint.sessionId}`
+      : hint.key;
 
 export class ServerEvents {
   private source: ThreadStatusSource | null = null;

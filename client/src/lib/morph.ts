@@ -18,8 +18,6 @@
                                 into its card)
      morphOut(from, to)         `from` is unmounting (the card folding back)
                                 — the composer's pair, never a dock panel
-     unfoldFrom(el, mark)       no ghost: `el` opens out of `mark` where it
-     foldInto(el, mark)         stands, and closes back into it (a step's detail)
 
    The ghost is drawn in the thread's own layer (`[data-morph-layer]`, a child
    of `[data-morph-scope]`), above the docked composer: the transcript's
@@ -36,6 +34,7 @@
    reader's Calm motion, or a scope with no layer. */
 import * as React from "react"
 
+import { foldsIn } from "@/lib/fold-run"
 import { EMPHASIZED_CSS } from "@/lib/surface-motion"
 import type { Row } from "@/lib/transcript-rows"
 
@@ -76,6 +75,7 @@ const EMPHASIZED = EMPHASIZED_CSS
 /** The id on the height settle, so the dock's measurement can wait it out
     the way it waits out a height transition (`thread-view.tsx`). */
 export const HEIGHT_ANIMATION_ID = "morph-height"
+const GLIDE_ANIMATION_ID = "morph-glide"
 
 let flights: Flight[] = []
 /** Elements a ghost is on its way to: one flight per target, so an effect run
@@ -303,6 +303,13 @@ export function takeoff(name: MorphName, el: Element | null | undefined, words?:
   /* Nothing else prunes a flight nobody lands, and it holds a copy of the box
      (up to 2000 nodes) until the next takeoff or landing asks. */
   window.setTimeout(() => prune(performance.now()), TTL_MS + 50)
+}
+
+/** The view the boxes left is being replaced by another of the same thread
+    (`lib/thread/handover.ts`): what took off there lands here, on a fresh clock. */
+export function rescope(from: Element, to: Element): void {
+  const now = performance.now()
+  for (const flight of flights) if (flight.scope === from) Object.assign(flight, { scope: to, at: now })
 }
 
 /** The box it became is here. Lands the newest matching flight on `el`;
@@ -541,50 +548,13 @@ function fly(flight: Flight, el: HTMLElement, scope: Element, retarget?: () => H
   return true
 }
 
-/* ── In place ──
-   A step's detail and the mark it hangs from are one thing too, but not one a
-   ghost can carry: the layer is over the docked composer, so a detail opening
-   at the foot of the transcript would sail across the card, and a copy of a
-   diff or a terminal is neither cheap nor faithful outside the transcript's own
-   styles. So the box itself is animated where it stands: clipped to a disc the
-   mark's size, in the mark's column, and slid to the mark's centre line. The
-   caller keeps animating the box's height (a step's own disclosure does), and
-   gives its timing so the two move as one. */
+/* ── In place ── what is animated where it stands, with no ghost: a mark's beat, a
+   row growing out of its own. */
 
-type Box = Pick<DOMRect, "left" | "top" | "width" | "height">
 export interface FoldTiming {
   duration: number
   easing: string
 }
-
-/** Where `box` is when it is its mark: how far it slides, and how much of its
-    width is clipped away either side. As wide as the mark — a step's disc, a
-    run's stack of them as a pill — and kept inside the box's own width (a mark
-    at the row's end, in a right-to-left row, clips from the start instead).
-    Null when either has no box. */
-export function foldFrame(box: Box, mark: Box): { dx: number; dy: number; left: number; right: number; radius: number } | null {
-  if (box.width < 1 || mark.width < 1 || mark.height < 1) return null
-  const room = Math.max(0, box.width - mark.width)
-  const left = Math.min(room, Math.max(0, mark.left - box.left))
-  return {
-    dx: mark.left - (box.left + left),
-    dy: mark.top + mark.height / 2 - box.top,
-    left,
-    right: room - left,
-    radius: Math.min(mark.width, mark.height) / 2,
-  }
-}
-
-const AT_REST: Keyframe = {
-  transform: "translate(0px, 0px)",
-  clipPath: "inset(0px 0px 0px 0px round 0px)",
-  backgroundColor: "transparent",
-  opacity: 1,
-}
-/** How much of a detail is still drawn where it is its mark: the shape is the
-    mark's wash, so the words thin out on the way in rather than being cut. */
-const AT_MARK_OPACITY = 0.55
-const folding = new WeakMap<Element, Animation>()
 
 /* In place needs no layer, so it runs wherever the rows are drawn (the helper
    transcripts, the island): calm is read off the transcript the box is in, and
@@ -593,20 +563,6 @@ function quiet(el: Element): boolean {
   if (reduced?.matches || el.closest('[data-motion="calm"]')) return true
   const scope = scopeOf(el)
   return !!scope && still(scope)
-}
-
-function atMark(el: Element, mark: Element): Keyframe | null {
-  const frame = foldFrame(el.getBoundingClientRect(), mark.getBoundingClientRect())
-  if (!frame) return null
-  return {
-    transform: `translate(${frame.dx}px, ${frame.dy}px)`,
-    /* A mark is a tile with a soft corner, never a disc (run-chips.tsx). */
-    clipPath: `inset(0px ${frame.right}px 0px ${frame.left}px round ${Math.min(frame.radius, 6)}px)`,
-    /* The box wears its mark's colour where it is the mark: a detail with no
-       ground of its own would otherwise be words vanishing, not a shape. */
-    backgroundColor: `color-mix(in oklab, ${getComputedStyle(mark).color} 16%, transparent)`,
-    opacity: AT_MARK_OPACITY,
-  }
 }
 
 /** The widest thing that is still a mark (a tile, a chip, a short pill). */
@@ -671,38 +627,12 @@ function run(el: HTMLElement, frames: Keyframe[], timing: KeyframeAnimationOptio
   return animation
 }
 
-/** `el` has just started opening: it grows out of `mark`. With no mark it
-    only takes back a fold a re-open cut short. */
-export function unfoldFrom(el: HTMLElement | null | undefined, mark: Element | null | undefined, timing: FoldTiming): void {
-  if (!el || typeof el.animate !== "function") return
-  /* A fold is filled forwards, so it is cancelled whatever happens next. */
-  folding.get(el)?.cancel()
-  folding.delete(el)
-  if (!mark || quiet(el)) return
-  const from = atMark(el, mark)
-  if (!from) return
-  run(el, [from, AT_REST], timing)
-  beat(mark, 0)
-}
-
-/** `el` has just started closing: it shrinks into `mark`, and stays there
-    until whoever is closing it takes it away. */
-export function foldInto(el: HTMLElement | null | undefined, mark: Element | null | undefined, timing: FoldTiming): void {
-  if (!el || !mark || typeof el.animate !== "function" || quiet(el)) return
-  const to = atMark(el, mark)
-  if (!to) return
-  folding.get(el)?.cancel()
-  folding.set(el, run(el, [AT_REST, to], { ...timing, fill: "forwards" }))
-  beat(mark, timing.duration * 0.6)
-}
-
 /* ── A step arriving: a point opening into its card ──
    A new tool call, thought or group used to scale-pop in (`harness-row-land`,
    `harness-item-in`). That reads as a block being stamped onto the page — the
    opposite of a thing happening. Instead the row starts as its own mark: the
    step's glyph node, clipped to that node's box, and grows out of it to the
-   full line or card, the way an opened step grows out of its mark
-   (`unfoldFrom`). The *layout* height plays on the same clock, so the rows
+   full line or card. The *layout* height plays on the same clock, so the rows
    below are pushed down by the edge rather than jumped by a whole row on the
    frame the row mounts.
    Only a row's own mount starts this: a row that was already standing, or one
@@ -1009,29 +939,6 @@ export function useRegroupTravel(scroller: HTMLElement | null, shape: string, la
   }, [scroller, shape])
 }
 
-/** A disclosure whose box opens out of a mark and closes back into it. Only a
-    change is drawn: a box that mounts open (a default, a revived answer) and
-    strict mode's second run of the effect both find `open` where it was. `off`
-    is the caller's own reduced-motion answer, the one its height already obeys. */
-export function useFoldMorph(
-  open: boolean,
-  box: React.RefObject<HTMLElement | null>,
-  mark: () => Element | null | undefined,
-  timing: { open: FoldTiming; close: FoldTiming },
-  off = false
-): void {
-  const was = React.useRef(open)
-  React.useLayoutEffect(() => {
-    if (was.current === open) return
-    was.current = open
-    const at = off ? null : mark()
-    if (open) unfoldFrom(box.current, at, timing.open)
-    else foldInto(box.current, at, timing.close)
-    // The mark and the timings are read when the box moves, not watched.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, off])
-}
-
 /* ── A group's chips are its steps ──
    Folded, a group wears one glyph per step in its header's ribbon, and each
    glyph *is* that step — opened, it flies to its row and is the row's own;
@@ -1229,8 +1136,8 @@ const GROW = { duration: 260, easing: EMPHASIZED } as const
  * gliding — a thought's own fold, for one — so gliding the box as well does not
  * play one movement twice, off two clocks, which reads as lag.
  */
-function heightBusy(el: HTMLElement, own?: Animation | null): Animation[] {
-  const busy: Animation[] = []
+function heightBusy(el: HTMLElement, own?: Animation | null): { finished: Promise<unknown> }[] {
+  const busy: { finished: Promise<unknown> }[] = foldsIn(el)
   for (const animation of el.getAnimations({ subtree: true })) {
     if (animation === own || animation.playState !== "running") continue
     if (animation instanceof CSSTransition) {
@@ -1474,5 +1381,12 @@ export function glide(el: HTMLElement | null | undefined, dx: number, dy: number
   el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], {
     duration: FLIGHT_MS,
     easing: EMPHASIZED,
+    id: GLIDE_ANIMATION_ID,
   })
+}
+
+/** Put a gliding element at its place, so where it now stands can be measured
+    and a second glide begun from where the first was seen. */
+export function endGlide(el: HTMLElement | null | undefined): void {
+  for (const animation of el?.getAnimations?.() ?? []) if (animation.id === GLIDE_ANIMATION_ID) animation.cancel()
 }

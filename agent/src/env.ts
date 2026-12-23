@@ -103,24 +103,14 @@ export interface AgentEnv {
       `0` turns the continuation off: the goal is still tracked and the model
       still has `get_goal`/`update_goal`, but a run that stops ends the prompt. */
   goalMaxIterations: number;
-  /** Whether a long `bash` command moves to the background instead of being
-      killed at its limit (`tools/background.ts`). On unless `0`/`false`/`off`. */
+  /** Whether a person may move a running `bash` command to the background
+      (`background.ts`). The model never can. On unless `0`/`false`/`off`. */
   backgroundShell: boolean;
   /** Whether a background job that ends between turns opens a turn with its
       notice (`background.ts`), so the model carries on from where it said it
       would. On unless `0`/`false`/`off`; off, the notice waits in history
       for the next turn somebody starts. */
   backgroundWake: boolean;
-  /** How long `bash` waits in front of the model before a command moves to the
-      background (`DAEDALUS_AGENT_BACKGROUND_AFTER_MS`, default 10s) — the wait a
-      call gets when it names none, already clamped into the bounds below. */
-  backgroundAfterMs: number;
-  /** The bounds on that wait, for the default and for a `timeout_ms` the model
-      asks for (`DAEDALUS_AGENT_BACKGROUND_MIN_MS` / `_MAX_MS`, default 1s and
-      10 min). The wait travels in the permission request, so a person approves
-      it with the command; reaching it backgrounds the command, never kills it. */
-  backgroundMinMs: number;
-  backgroundMaxMs: number;
   home: string;
 }
 
@@ -145,16 +135,6 @@ function goalCap(v: string | undefined): number {
   const s = str(v);
   const n = s === null ? NaN : Math.floor(Number(s));
   return Number.isFinite(n) && n >= 0 ? n : 25;
-}
-
-/* The background wait and its bounds. The minimum is never under a second (a
-   wait shorter than a process takes to start backgrounds `ls`), the maximum
-   never under the minimum, and the default sits between them. */
-function backgroundWaits(env: NodeJS.ProcessEnv): Pick<AgentEnv, "backgroundAfterMs" | "backgroundMinMs" | "backgroundMaxMs"> {
-  const min = Math.max(1_000, num(env.DAEDALUS_AGENT_BACKGROUND_MIN_MS) ?? 1_000);
-  const max = Math.max(min, num(env.DAEDALUS_AGENT_BACKGROUND_MAX_MS) ?? 600_000);
-  const after = Math.min(max, Math.max(min, num(env.DAEDALUS_AGENT_BACKGROUND_AFTER_MS) ?? 10_000));
-  return { backgroundAfterMs: Math.floor(after), backgroundMinMs: Math.floor(min), backgroundMaxMs: Math.floor(max) };
 }
 
 /* A malformed map is treated as an absent one: the window falls back to the
@@ -277,7 +257,6 @@ export function readEnv(env: NodeJS.ProcessEnv = process.env): AgentEnv {
     backgroundWake: !["0", "false", "off"].includes(
       (str(env.DAEDALUS_AGENT_BACKGROUND_WAKE) ?? "").toLowerCase(),
     ),
-    ...backgroundWaits(env),
     home: str(env.DAEDALUS_AGENT_HOME) ?? join(homedir(), ".daedalus-agent"),
   };
 }

@@ -1,0 +1,469 @@
+[
+ {
+  "name": "read_file",
+  "description": "Read a file from the filesystem. Lines come back numbered (`     1\\tcontent`) — the numbers are display only, so strip them before using a line as `old_string` in edit_file. Reads the first 2000 lines unless `offset`/`limit` say otherwise. Prefer this over `cat` in bash. Do not call this for a file already shown in this conversation unless you changed it since — read the earlier result instead, and when you do need part of a large file again, ask for that range with `offset`/`limit` rather than the whole file.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string",
+     "description": "File path (absolute, or relative to the working directory)"
+    },
+    "offset": {
+     "description": "1-based line number to start from",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 9007199254740991
+    },
+    "limit": {
+     "description": "Maximum number of lines to return",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 9007199254740991
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "glob",
+  "description": "Find files by glob pattern (e.g. `**/*.ts`, `src/{a,b}/*.json`), newest first. Skips node_modules, .git and hidden directories.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "pattern": {
+     "type": "string",
+     "description": "Glob pattern, matched against paths relative to the search root"
+    },
+    "path": {
+     "description": "Directory to search in (default: working directory)",
+     "type": "string"
+    }
+   },
+   "required": [
+    "pattern"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "grep",
+  "description": "Search file contents with a regular expression. Uses ripgrep when available. Returns matching lines as path:line:text.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "pattern": {
+     "type": "string",
+     "description": "Regular expression to search for"
+    },
+    "path": {
+     "description": "Directory or file to search (default: working directory)",
+     "type": "string"
+    },
+    "glob": {
+     "description": "Only search files matching this glob (e.g. `*.ts`)",
+     "type": "string"
+    },
+    "ignore_case": {
+     "description": "Case-insensitive search",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "pattern"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "write_todos",
+  "description": "Write the current todo list for this task. Replaces the whole list; keep exactly one item in_progress while working.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "todos": {
+     "minItems": 1,
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "content": {
+        "type": "string",
+        "description": "The todo, in imperative form"
+       },
+       "status": {
+        "type": "string",
+        "enum": [
+         "pending",
+         "in_progress",
+         "completed"
+        ]
+       },
+       "priority": {
+        "type": "string",
+        "enum": [
+         "high",
+         "medium",
+         "low"
+        ]
+       }
+      },
+      "required": [
+       "content",
+       "status"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "todos"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "write_file",
+  "description": "Write a file, creating it (and its directories) or overwriting it entirely. Use edit_file for a change to part of an existing file; an existing file must have been read in this session before it can be overwritten.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string",
+     "description": "File path (absolute, or relative to the working directory)"
+    },
+    "content": {
+     "type": "string",
+     "description": "The full contents to write"
+    }
+   },
+   "required": [
+    "path",
+    "content"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "edit_file",
+  "description": "Edit a file by exact string replacement. `old_string` must appear in the file exactly — copy it from read_file (without the line-number prefix), including indentation — and must be unique unless `replace_all` is set. Include a line or two of surrounding context to make it unique rather than setting `replace_all`.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string",
+     "description": "File path (absolute, or relative to the working directory)"
+    },
+    "old_string": {
+     "type": "string",
+     "description": "The exact text to replace, copied from the file"
+    },
+    "new_string": {
+     "type": "string",
+     "description": "The replacement text"
+    },
+    "replace_all": {
+     "description": "Replace every occurrence (default: false)",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "path",
+    "old_string",
+    "new_string"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "bash",
+  "description": "Execute a shell command. Each call is a fresh `bash -c` in the session's working directory, so `cd` does not carry over between calls — use absolute paths or chain with `&&`. stdout and stderr stream back combined, and a non-zero exit is reported rather than thrown. stdin is closed, so never run an interactive command; prefer the read_file, glob and grep tools over cat, find and grep. The command is killed at the timeout, and a process it leaves behind (`&`, nohup) is stopped when it ends. You cannot run a command in the background; only the user can, by moving one that is running. The call then returns what it printed so far and a job id, and the result arrives later as a <task-notification> — do not poll or sleep for it. bash_output reads a job's new output, bash_kill stops it.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "command": {
+     "type": "string",
+     "description": "The shell command to run"
+    },
+    "description": {
+     "description": "Clear, concise description of what this command does in 5-10 words, in active voice (`ls` → \"List files in current directory\"). It is the line a reader sees beside the call.",
+     "type": "string"
+    },
+    "timeout_ms": {
+     "description": "Timeout in milliseconds (default 120000, max 600000). Raise it for a long build or test run.",
+     "type": "integer",
+     "minimum": 1000,
+     "maximum": 600000
+    }
+   },
+   "required": [
+    "command"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "bash_output",
+  "description": "Read what a background bash job printed since the last read, and whether it is still running. Its end arrives on its own as a <task-notification>, so call this only when you need its output before then — never in a loop.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "job_id": {
+     "type": "string",
+     "description": "The job id bash returned, e.g. shell-1"
+    }
+   },
+   "required": [
+    "job_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "bash_kill",
+  "description": "Stop a background bash job and everything it started. Returns the output it had not reported yet.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "job_id": {
+     "type": "string",
+     "description": "The job id bash returned, e.g. shell-1"
+    }
+   },
+   "required": [
+    "job_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "ask_user",
+  "description": "Ask the user one or more questions when you are blocked on a decision that is genuinely theirs to make. Prefer acting on sensible defaults over asking.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "questions": {
+     "minItems": 1,
+     "maxItems": 4,
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "question": {
+        "type": "string",
+        "description": "The full question to ask"
+       },
+       "options": {
+        "description": "Choices to offer; omit for free-text",
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "label": {
+           "type": "string"
+          },
+          "description": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "label"
+         ],
+         "additionalProperties": false
+        }
+       }
+      },
+      "required": [
+       "question"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "questions"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "task",
+  "description": "Launch a subagent to handle a self-contained multi-step task. It works in the same directory with the same tools (minus this one) and returns a final report — give it a complete brief, it cannot ask follow-ups.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "description": {
+     "type": "string",
+     "description": "A short (3-5 word) description of the task"
+    },
+    "prompt": {
+     "type": "string",
+     "description": "The full task brief for the subagent"
+    },
+    "role": {
+     "description": "Role to run the subagent on (see the roles listed in this tool's description).",
+     "type": "string"
+    },
+    "model": {
+     "description": "Exact model id to run the subagent on; overrides role.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "description",
+    "prompt"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "list_agents",
+  "description": "List subagents delegated from this session, including their stable IDs and whether they are running, completed, stopped, or failed. Use the ID with send_message to continue one.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {},
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "send_message",
+  "description": "Send a follow-up message to a subagent by ID or name. A stopped or failed subagent resumes from its saved conversation, with this message as its next prompt. A running subagent cannot receive a message until it finishes or is stopped.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "agent": {
+     "type": "string",
+     "description": "Subagent ID or name from list_agents"
+    },
+    "message": {
+     "type": "string",
+     "description": "The follow-up message for the subagent"
+    }
+   },
+   "required": [
+    "agent",
+    "message"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_goal",
+  "description": "Report the session's current goal: its objective, status and how much work it has taken so far.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {},
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "update_goal",
+  "description": "Mark the session goal \"complete\" once it is fully achieved, or \"blocked\" when you cannot make further progress without the user. Ends the goal's continuation; give a short reason.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "status": {
+     "type": "string",
+     "enum": [
+      "complete",
+      "blocked"
+     ]
+    },
+    "reason": {
+     "type": "string",
+     "description": "Why: what was achieved, or what is needed to continue"
+    }
+   },
+   "required": [
+    "status",
+    "reason"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "bash_foreground",
+  "description": "Execute a shell command. Each call is a fresh `bash -c` in the session's working directory, so `cd` does not carry over between calls — use absolute paths or chain with `&&`. stdout and stderr stream back combined, and a non-zero exit is reported rather than thrown. stdin is closed, so never run an interactive command; prefer the read_file, glob and grep tools over cat, find and grep. The command is killed at the timeout, and a process it leaves behind (`&`, nohup) is stopped when it ends.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "command": {
+     "type": "string",
+     "description": "The shell command to run"
+    },
+    "description": {
+     "description": "Clear, concise description of what this command does in 5-10 words, in active voice (`ls` → \"List files in current directory\"). It is the line a reader sees beside the call.",
+     "type": "string"
+    },
+    "timeout_ms": {
+     "description": "Timeout in milliseconds (default 120000, max 600000). Raise it for a long build or test run.",
+     "type": "integer",
+     "minimum": 1000,
+     "maximum": 600000
+    }
+   },
+   "required": [
+    "command"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "repl",
+  "description": "Run JavaScript that calls your other tools, in one step. Each tool is an async function taking the same input object you would pass it directly, and resolving to its usual text result — except an MCP tool that answered JSON, which resolves to the parsed value so it can be read without JSON.parse:\n{{names}}. Every tool is also reachable as tools[name], for a name that is not an identifier.\nUse it for any step that needs two or more tool calls — several reads or searches, edits across files, checking which of many paths exist, a few commands to run — with independent calls run together through Promise.all. Call a tool directly only for a step that is genuinely one call; when you need to see content before deciding, read it here, return the part you need, and act in the next script.\nThe body runs inside an async function: `await` freely and end with `return <value>`; only what you return (JSON) and console.log lines come back, so return what you need, not whole files. There is no require, import, process, fetch or filesystem — only the tool functions.\nEvery call still asks the user's permission like a direct call would; a rejected call throws inside the script, and changes already made stay made. The script is killed after 10 minutes.",
+  "schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "code": {
+     "type": "string",
+     "description": "The body of an async function. End with `return`."
+    },
+    "description": {
+     "description": "What the script does in 5-10 words, active voice. It is the line a reader sees beside the call.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "code"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "search_tools",
+  "description": "Loads the full schema of MCP tools that are deferred to save context. Every MCP tool on this thread is in the list at the bottom: it is complete, and it does not change as tools load. A deferred tool cannot be called until it is loaded — its schema is not in your tool list yet. Load it here first; it becomes callable from the next step and stays loaded for the rest of the conversation. A tool already loaded can be called directly.\n\nA search is a step of its own, so when the catalogue already names what you need, select it instead of describing it.\n\nQuery forms:\n- \"select:<name>\" loads the tools named, separated by commas or spaces. A name is the whole `mcp__<server>__<tool>`, or `<server>/<tool>`, or `<server>/*` for that server's tools (up to 25), or the bare tool name when only one tool in the catalogue carries it. Naming tools is never cut short.\n- \"+<server> <keywords>\" searches one server only; the server's name may be abbreviated. \"+<server>\" alone loads that server's tools.\n- Keywords (\"github issue\") load up to 5 of the best matches by name, then description; a match far weaker than the best is left out.\n\nMCP tools, by server:\n",
+  "schema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "minLength": 1
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "additionalProperties": false
+  }
+ }
+]

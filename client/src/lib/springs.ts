@@ -1,23 +1,20 @@
+import { GLIDE, MORPH, QUICK, motionSpring } from "@/lib/glide";
+
+// The app's spring (lib/glide.ts) in motion's words, so what motion moves and
+// what CSS or the Glider moves are one movement.
 export const spring = {
   fast: {
-    type: "spring" as const,
-    duration: 0.08,
-    bounce: 0,
+    ...motionSpring(QUICK),
     exit: { duration: 0.06 },
   },
-  // Critically damped: same perceived speed as a bouncier tier, but lands
-  // exactly with no overshoot — for short travel and panels/sheets that must
-  // settle precisely (dropdowns, tabs, drawers, merged selection backgrounds).
+  // What slides: a highlight between rows, a panel following its height. Passes
+  // its end by a fraction of a percent, which is not seen as a bounce.
   moderate: {
-    type: "spring" as const,
-    duration: 0.16,
-    bounce: 0,
+    ...motionSpring(GLIDE),
     exit: { duration: 0.12 },
   },
   slow: {
-    type: "spring" as const,
-    duration: 0.24,
-    bounce: 0.12,
+    ...motionSpring(MORPH),
     exit: { duration: 0.16 },
   },
 } as const;

@@ -2,7 +2,7 @@
 // and the rule that says two strings are one message. The flights themselves
 // are a browser's to check. Run: pnpm test:morph
 import assert from "node:assert/strict"
-import { arrivalClass, arrivesIn, foldFrame, referencedVars, sameWords, springAt, titleSettles } from "./morph.ts"
+import { arrivalClass, arrivesIn, referencedVars, sameWords, springAt, titleSettles } from "./morph.ts"
 
 // The spring starts at rest, ends exactly on its target, and never stalls.
 assert.equal(springAt(0), 0)
@@ -32,24 +32,6 @@ assert.ok(!sameWords("fix the bug", "ship the fix"))
 assert.ok(!sameWords("", "fix the bug"))
 assert.ok(!sameWords("fix the bug", " "))
 assert.ok(sameWords("", " "), "two empty boxes are the same box")
-
-// A step's detail, as its mark: a 24x20 mark column holds a 20px disc, 4px in
-// from the detail's start edge and one row above it.
-const detail = { left: 100, top: 228, width: 600, height: 0 }
-const mark = { left: 104, top: 202, width: 20, height: 24 }
-assert.deepEqual(foldFrame(detail, mark), { dx: 0, dy: -14, left: 4, right: 576, radius: 10 })
-// A run's stack of marks is wider than it is tall: the box folds to that pill.
-assert.deepEqual(foldFrame(detail, { left: 100, top: 202, width: 44, height: 24 }), { dx: 0, dy: -14, left: 0, right: 556, radius: 12 })
-// Right-to-left: the mark is at the row's end, so the box clips from its start.
-assert.deepEqual(foldFrame(detail, { left: 676, top: 202, width: 20, height: 24 }), { dx: 0, dy: -14, left: 576, right: 4, radius: 10 })
-// A mark outside the box's width is reached by sliding, never by a negative clip.
-assert.deepEqual(foldFrame(detail, { left: 60, top: 202, width: 20, height: 24 }), { dx: -40, dy: -14, left: 0, right: 580, radius: 10 })
-// A box narrower than its mark clips nothing.
-assert.deepEqual(foldFrame({ left: 0, top: 0, width: 12, height: 0 }, { left: 0, top: -24, width: 20, height: 24 }), { dx: 0, dy: -12, left: 0, right: 0, radius: 10 })
-// No mark on screen, or no box: nothing to draw.
-assert.equal(foldFrame(detail, { left: 0, top: 0, width: 0, height: 0 }), null)
-assert.equal(foldFrame(detail, { left: 0, top: 0, width: 20, height: 0 }), null)
-assert.equal(foldFrame({ left: 0, top: 0, width: 0, height: 0 }, mark), null)
 
 // A copy in flight carries the variables its own declarations read, because a
 // dock tab's size lives in its strip's (`var(--dock-control-h)`) and resolving

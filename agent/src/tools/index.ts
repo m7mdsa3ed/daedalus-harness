@@ -95,13 +95,13 @@ export function buildTools(rt: ToolRuntime, opts: BuildToolsOptions = {}): Built
   if (!planOnly) {
     tools.write_file = makeWriteTool(rt);
     tools.edit_file = makeEditTool(rt);
-    /* A command that outlives its wait moves to the background (`background.ts`)
+    /* A person may move a running command to the background (`background.ts`)
        — except where the turn ending IS the answer: a subagent loop, and a
        workflow step or an ask's child (`subagents: "off"`), whose caller reads
        the turn's last words and would never see a notice that came after. */
-    const background = rt.env.backgroundShell && !opts.subagent && rt.env.subagents !== "off";
-    tools.bash = makeBashTool(rt, background);
-    if (background) Object.assign(tools, makeBackgroundJobTools(rt));
+    const movable = rt.env.backgroundShell && !opts.subagent && rt.env.subagents !== "off";
+    tools.bash = makeBashTool(rt, movable);
+    if (movable) Object.assign(tools, makeBackgroundJobTools(rt));
     for (const [name, t] of Object.entries(rt.session.mcp?.tools ?? {})) {
       tools[name] = withMcpGate(rt, name, t);
     }

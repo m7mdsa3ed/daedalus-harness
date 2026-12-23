@@ -1,0 +1,26 @@
+[
+ {
+  "kind": "plan",
+  "entries": 2,
+  "markdown": null,
+  "parentId": null,
+  "startedAt": null,
+  "endedAt": null
+ },
+ {
+  "kind": "plan",
+  "entries": 0,
+  "markdown": "# One\nmore",
+  "parentId": null,
+  "startedAt": null,
+  "endedAt": null
+ },
+ {
+  "kind": "compaction",
+  "status": "completed",
+  "summary": 1,
+  "parentId": null,
+  "startedAt": null,
+  "endedAt": null
+ }
+]

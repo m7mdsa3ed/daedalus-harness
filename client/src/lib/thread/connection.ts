@@ -1,8 +1,11 @@
+import * as React from "react"
+
 import { ThreadSocket, type ThreadCallbacks } from "../thread-socket"
 import { api, ApiError, type Project, type ServerSettings, type SessionMeta } from "../settings"
 import { stampSessions } from "../server-map"
-import type { Action, State } from "../store"
+import { TRIM_AT, type Action, type State } from "../store"
 import { makeThreadCallbacks } from "./callbacks"
+import { foldEarlier, pastIsRead, readEarlier } from "./earlier"
 import { newFoldState, type FoldState } from "./fold-context"
 import { makeReconnectLadder, type ReconnectLadder } from "./ladder"
 import { describeError } from "../errors"
@@ -28,6 +31,8 @@ const READY_ROUNDS = 4
     conversation is seconds; this is the socket-died-in-between floor, not a
     budget anything is expected to reach. */
 const RESTART_HOLD_MS = 60_000
+/** Between something being added to a long thread and its oldest rows going. */
+const TRIM_AFTER_MS = 4_000
 
 /** `revive: true` means "this thread needs a running agent, and a socket to it"
     — spawn one rather than serving its journal read-only, and attach rather
@@ -1047,11 +1052,82 @@ export class ThreadConnection {
       to forget a thread, and it cannot disagree with itself. */
   destroy(): void {
     this.disposed = true
+    clearTimeout(this.trimTimer)
     this.clearRecovery()
     // …which releases any restart hold: a chain link nobody resolves would
     // outlive the object holding it.
     this.detach()
     this.state.cursor = 0
+  }
+
+  // ---- how much of the thread is held (store/part.ts) ----
+
+  /** The page being fetched, and where it ends. */
+  private earlier: { before: number; done: Promise<void> } | null = null
+
+  /**
+   * Bring in what is before the loaded part: the next page of it, or everything
+   * back to `through`. Resolves when it is in the store, or has failed, which the
+   * part itself says.
+   */
+  async loadEarlier(through?: number): Promise<void> {
+    for (;;) {
+      const from = this.partFrom()
+      if (from === 0 || (through !== undefined && from <= through)) return
+      /* One at a time, and the one that has landed is over: whoever sees its rows
+         may ask for the next before it has finished here. */
+      const running = this.earlier
+      if (running?.before !== from) {
+        const page = { before: from, done: Promise.resolve() }
+        this.earlier = page
+        page.done = this.readPage(from, through).finally(() => {
+          if (this.earlier === page) this.earlier = null
+        })
+        return page.done
+      }
+      await running.done
+      /* Somebody else's page was enough, or it failed and has said so. */
+      if (through === undefined || this.partFrom() === from) return
+    }
+  }
+
+  private partFrom(): number {
+    return this.deps.getState().threads[this.id]?.part?.from ?? 0
+  }
+
+  private async readPage(before: number, through?: number): Promise<void> {
+    const { dispatch } = this.deps
+    dispatch({ type: "thread-earlier-state", id: this.id, loading: true, error: null })
+    try {
+      const page = await readEarlier(this.server, this.id, before, through)
+      if (this.disposed) return
+      const older = foldEarlier(this.server, this.id, before, page)
+      React.startTransition(() =>
+        dispatch({ type: "thread-earlier", id: this.id, before, from: page.from, older })
+      )
+      /* A transition lands when it lands, and until then the part still begins
+         where it did: the next page would be this one again. */
+      for (let i = 0; i < 200 && this.partFrom() === before; i++) await new Promise((next) => setTimeout(next, 16))
+    } catch (error) {
+      console.warn(`Couldn't read further back in thread ${this.id}`, error)
+      dispatch({ type: "thread-earlier-state", id: this.id, loading: false, error: describeError(error).title })
+    }
+  }
+
+  private trimTimer: ReturnType<typeof setTimeout> | undefined
+
+  /** Let the oldest rows go before long, if there are too many and nobody is
+      looking back at them. */
+  trimSoon(): void {
+    if (this.trimTimer !== undefined || this.disposed) return
+    this.trimTimer = setTimeout(() => {
+      this.trimTimer = undefined
+      const thread = this.deps.getState().threads[this.id]
+      if (!thread?.part || thread.items.length <= TRIM_AT || pastIsRead(this.id)) return
+      /* Something may be selected in what would go. */
+      if (typeof document !== "undefined" && document.getSelection()?.isCollapsed === false) return
+      React.startTransition(() => this.deps.dispatch({ type: "thread-trim", id: this.id }))
+    }, TRIM_AFTER_MS)
   }
 
   /** Tell the server this peer's page has stopped running. */
@@ -1096,6 +1172,7 @@ export class ThreadConnection {
         forgetJournal: () => this.forgetJournal(),
         openFromStore: (opts) => this.openFromStore(opts),
         detach: () => this.detach(),
+        grown: () => this.trimSoon(),
         titleOf: () => this.titleOf(),
       },
       owner

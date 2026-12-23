@@ -13,7 +13,7 @@ import {
 } from "ai";
 import { makeRepairToolCall } from "./tools/repair.js";
 import { expandCommand } from "./commands.js";
-import { compact, needsCompaction, windowFor } from "./compaction.js";
+import { compact, needsCompaction, windowFor, type SummarizerRequest } from "./compaction.js";
 import type { AgentEnv } from "./env.js";
 import { findInstructionFiles, readInstructions } from "./instructions.js";
 import { oneResultPerCall, type SessionStore } from "./persistence.js";
@@ -74,6 +74,40 @@ interface Parked {
   reject: (err: unknown) => void;
 }
 const parkedBySession = new WeakMap<Session, Parked[]>();
+
+/** What goes in front of the conversation on a root request: the tools and the
+    system prompt that names them. One builder, because the summarizer sends the
+    turn's own (`summarizerRequest`) and has to match it byte for byte. */
+function requestPrefix(rt: ToolRuntime) {
+  const { session, env } = rt;
+  const { tools, meta } = buildTools(rt);
+  const deferral = deferMcpTools(tools, session.messages);
+  /* The system prompt names the tools that are never deferred; a loaded
+     MCP tool is said by the search result that loaded it, so a load never
+     rewrites the prompt — not this turn, and not the next one either. */
+  const sections = systemSections(session, env, { toolNames: deferral?.base ?? Object.keys(tools), delegate: delegationTool(tools) });
+  return { tools, meta, sections, system: sections.map((part) => part.text).join("\n\n") };
+}
+
+/** The turn's prefix for a request that must run nothing: same schemas, no
+    `execute`, so a tool the summarizer calls anyway is a call nobody answers. */
+export function summarizerRequest(deps: TurnDeps, session: Session, ctx: acp.AgentContext, emit: Emitter): SummarizerRequest {
+  const never = () => Promise.reject(new Error("the summarizer runs no tools"));
+  const { tools, system } = requestPrefix({
+    ctx,
+    session,
+    emit,
+    clientCaps: deps.clientCaps(),
+    env: deps.env,
+    runSubagent: never,
+    listSubagents: () => [],
+    sendMessage: never,
+  });
+  return {
+    system,
+    tools: Object.fromEntries(Object.entries(tools).map(([name, tool]) => [name, { ...tool, execute: undefined }])) as ToolSet,
+  };
+}
 
 export async function handlePrompt(
   deps: TurnDeps,
@@ -229,7 +263,7 @@ export async function handlePrompt(
     const announce = Boolean(deps.clientCaps()?.session?.compaction);
     try {
       await meter.during("compactMs", () =>
-        compact(session, deps.env, deps.makeModel, emit, announce, abort.signal, traced(tracer, emit, "compaction", meter.record)),
+        compact(session, deps.env, deps.makeModel, emit, announce, abort.signal, () => summarizerRequest(deps, session, ctx, emit), traced(tracer, emit, "compaction", meter.record)),
       );
       return true;
     } catch (err) {
@@ -388,14 +422,7 @@ export async function handlePrompt(
           sendMessage: (agent, message) =>
             runSubagent(deps, session, ctx, emit, `message-${randomUUID()}`, agent, message, tracer, meter.record, agent),
         };
-        const { tools, meta } = buildTools(rt);
-        const deferral = deferMcpTools(tools, session.messages);
-
-        /* The system prompt names the tools that are never deferred; a loaded
-           MCP tool is said by the search result that loaded it, so a load never
-           rewrites the prompt — not this turn, and not the next one either. */
-        const sections = systemSections(session, deps.env, { toolNames: deferral?.base ?? Object.keys(tools), delegate: delegationTool(tools) });
-        const system = sections.map((part) => part.text).join("\n\n");
+        const { tools, meta, sections, system } = requestPrefix(rt);
 
         const result = streamText({
           model,
@@ -1677,7 +1704,7 @@ ${
 - Explain a non-trivial bash command as you run it — what it does and why — especially one that changes the user's system.${
         has("bash_output")
           ? `
-- A bash command still running when its wait runs out moves to the background, and its end arrives on its own as a <task-notification>: do not poll it with bash_output or sleep for it — do other work, or end your turn if there is none. Pass a bigger \`timeout_ms\` when you need the answer in this call, and \`run_in_background\` for a server or a watcher.`
+- You cannot run a command in the background, and a process left behind with \`&\` or nohup is stopped when its command ends. Pass a bigger \`timeout_ms\` for a long build or test run. For a server or a watcher that has to stay up, say so before you start it: only the user can move a running command to the background. When they do, its end arrives on its own as a <task-notification>: do not poll it with bash_output or sleep for it — do other work, or end your turn if there is none.`
           : ""
       }`
     : `- Read with read_file and search with glob and grep. There is no shell this turn, so anything you would have reached for a command line to learn has to come from those three.`

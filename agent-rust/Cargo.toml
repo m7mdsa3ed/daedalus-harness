@@ -1,0 +1,58 @@
+[package]
+name = "daedalus-agent"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The Daedalus agent in Rust: an ACP runtime, a command and a terminal UI."
+
+[lib]
+name = "daedalus_agent"
+path = "src/lib.rs"
+
+[[bin]]
+name = "daedalus"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+crossterm = { version = "0.29", features = ["event-stream", "osc52"] }
+fancy-regex = "0.16"
+futures = "0.3"
+indexmap = "2"
+libc = "0.2"
+pulldown-cmark = { version = "0.13", default-features = false }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream", "json"] }
+rquickjs = "0.15"
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+similar = "2.7"
+tiktoken-rs = "0.12"
+tokio = { version = "1", features = ["rt", "macros", "sync", "time", "process", "io-util", "io-std", "net", "signal"] }
+tokio-util = "0.7"
+unicode-width = "0.2"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+
+# Failures are the slow path, and one that carries what it spent is worth its size.
+[lints.clippy]
+result_large_err = "allow"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# The tokenizer and the regexes are what a debug build is slow at.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"

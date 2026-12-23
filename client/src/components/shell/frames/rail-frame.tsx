@@ -31,6 +31,7 @@ import { useRailProjects } from "@/components/shell/rail/use-rail-projects"
 import { Sidebar, SidebarContent, SidebarHeader, SidebarInset, useSidebar } from "@/components/ui/sidebar"
 import { useKeyboardInset } from "@/hooks/use-keyboard-inset"
 import { useLayoutOptions, type RailSize } from "@/lib/layout-options"
+import { tuck, useColumnSlide } from "@/lib/column-slide"
 import { projectPath } from "@/lib/router"
 import type { ShellFrameProps } from "@/lib/shell-layouts"
 import { cn } from "@/lib/utils"
@@ -64,6 +65,25 @@ export function RailFrame({
   const { railSize, railReadings } = useLayoutOptions()
   const metrics = RAIL_METRICS[railSize]
   const navigate = useNavigate()
+  const shell = React.useRef<HTMLDivElement>(null)
+  const clip = React.useRef<HTMLDivElement>(null)
+  /* Where the list starts and how wide it is, read before the first write. */
+  const list = React.useRef<{ left: number; width: number } | null>(null)
+  /* The column's edge covers the list and uncovers it, beside the bar. */
+  useColumnSlide(
+    shell,
+    open,
+    (el) => el.offsetWidth,
+    (el, width) => {
+      const body = clip.current!.firstElementChild as HTMLElement
+      if (width === null) list.current = null
+      else list.current ??= { left: clip.current!.offsetLeft, width: Math.max(1, body.offsetWidth) }
+      el.style.width = el.style.minWidth = width === null ? "" : `${width}px`
+      /* Shut, the stylesheet parks it a whole width away. */
+      body.style.translate = width === null ? "" : "0px"
+      tuck(body, width === null ? null : (width - list.current!.left) / list.current!.width)
+    }
+  )
   const { projects, totals } = useRailProjects()
   const known = React.useMemo(() => new Set(projects.map((entry) => entry.project.id)), [projects])
   const [scope, setScope] = useRailScope(settings.id, known)
@@ -143,20 +163,21 @@ export function RailFrame({
     >
       {!isMobile && (
         <div
+          ref={shell}
           data-slot="sidebar"
           data-rail-shell
           className={cn(
-            "relative flex h-full shrink-0 transition-[width,min-width] duration-200 ease-linear data-resizing:transition-none motion-reduce:transition-none",
+            "relative flex h-full shrink-0",
             open ? "w-(--sidebar-width) min-w-[calc(var(--rail-w)+10rem)]" : "w-(--rail-w) min-w-(--rail-w)"
           )}
         >
           {rail("vertical")}
-          {/* The clip: the list keeps its own width and slides out under the
-              rail rather than re-flowing every row per frame of the fold. */}
-          <div className="relative min-w-0 flex-1 overflow-hidden" inert={!open}>
+          {/* The clip: the list keeps its own width and is covered by the page's
+              edge rather than re-flowing every row per frame of the fold. */}
+          <div ref={clip} className="relative min-w-0 flex-1 overflow-hidden" inert={!open}>
             <div
               className={cn(
-                "absolute inset-y-0 left-0 flex w-[calc(var(--sidebar-width)-var(--rail-w))] min-w-40 flex-col transition-transform duration-200 ease-linear motion-reduce:transition-none",
+                "absolute inset-y-0 left-0 flex w-[calc(var(--sidebar-width)-var(--rail-w))] min-w-40 flex-col",
                 !open && "-translate-x-full",
                 sidebarVariant === "sidebar" && "border-r border-sidebar-border"
               )}

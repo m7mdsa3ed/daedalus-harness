@@ -1,8 +1,8 @@
 /**
- * Background shell jobs: a `bash` command that outlived its wait.
+ * Background shell jobs: a running `bash` command a person moved out of the
+ * turn's way. The model cannot put one there itself.
  *
- * The call answers at the wait with what the command printed so far and a job
- * id; the process keeps running in its own group, and when it exits the model
+ * The call answers at once with what the command printed so far and a job id; the process keeps running in its own group, and when it exits the model
  * is told with a `<task-notification>` — the shape Claude Code and the
  * harness's own runs already use, which the client draws as a card rather than
  * a user bubble. Never an assistant message: the model reads its own turns as
@@ -55,6 +55,20 @@ export const KILL_SHELL_CAPABILITY = "daedalus/kill-shell";
     that already ended is `false`, never an error. */
 export interface KillShellResponse {
   stopped: boolean;
+}
+
+/** Harness → agent: move a running `bash` command to the background — a
+    person's act, and the only way a command gets there. Named by its tool call;
+    without one, every command running in front of the turn moves (the terminal
+    UI's key). A call that takes it says so on its own `_meta.daedalus.canBackground`,
+    which is what a client draws the button from. */
+export const BACKGROUND_COMMAND_METHOD = "_daedalus/session/background_command";
+export const BACKGROUND_COMMAND_CAPABILITY = "daedalus/background-command";
+
+/** The answer to `background_command`: whether a command moved. One that has
+    already ended is `false`, never an error. */
+export interface BackgroundCommandResponse {
+  moved: boolean;
 }
 
 /** One running job as the harness draws it. `tail` is its newest few lines of
@@ -174,6 +188,13 @@ export function moveToBackground(session: Session, ctx: acp.AgentContext, job: S
   session.shellJobs.set(job.id, job);
   trackPid(job);
   void announce(session, ctx);
+}
+
+/** A person moves what the turn is waiting on to the background
+    (`background_command`): the command of one call, or all of them. */
+export function moveForegroundShells(session: Session, toolCallId?: string): boolean {
+  const moves = toolCallId === undefined ? [...session.foregroundShells.values()] : [session.foregroundShells.get(toolCallId)];
+  return moves.map((move) => move?.() ?? false).some(Boolean);
 }
 
 /** The process closed. Records how, and says so unless the model asked for the

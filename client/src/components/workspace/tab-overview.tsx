@@ -4,12 +4,12 @@
    group's tabs, drawn as the sidebar draws threads (its ground, its rows,
    its status colours) so the two lists read as one. It is not a sheet that rises from the bottom
    edge while the finger is at the top — it **is the tab** the finger is
-   pulling, morphed (lib/morph.ts): the box grows from the tab's own pill to the
-   whole screen, and the pill itself travels to its row in the list — one ghost
-   carrying a copy of the tab that fades out and a copy of the row that fades
-   in, while the real tab and the real row wait unseen at either end. The other
-   rows rise in around it. It follows the finger the whole
-   way, then a spring carries it on from the finger's own speed (`lib/workspace/tab-overview.ts` is the state; `useTabSwipe` in
+   pulling: the box grows from the tab's own pill to the whole screen with its foot
+   under the finger, and the pill itself travels to its row in the list, its mark
+   and its title each going to their place in the row, while the real tab and
+   the real row wait unseen at either end. The other rows open out of it as it comes
+   down, and New tab stands on the box's foot (`lib/workspace/overview-shape.ts` has
+   the numbers). It follows the finger the whole way, then a spring carries it on from the finger's own speed (`lib/workspace/tab-overview.ts` is the state; `useTabSwipe` in
    dock-surface.tsx feeds it). Let go short of the line and it folds back into
    the tab; past it, or flicked, it opens. Picking a row, Done, Escape, or a
    pull up on its header fold it back into the strip the same way.
@@ -34,8 +34,8 @@ import { usePanelPinned } from "@/lib/workspace/panel-pins"
 import { usePanelStatus } from "@/lib/workspace/panel-status"
 import { PANEL_SPECS, isPanelKind } from "@/lib/workspace/panels"
 import { copyOf, radiusOf, snapshotOf } from "@/lib/morph"
+import { OVERVIEW_DRAG_PX, boxAt, clamp01, lerp, rowAbove, rowBelow, tabAt, type Box } from "@/lib/workspace/overview-shape"
 import {
-  OVERVIEW_DRAG_PX,
   activeTabOf,
   closeTabOverview,
   dragTabOverview,
@@ -54,8 +54,75 @@ const ROW =
 const GROUP_LABEL =
   "flex h-8 items-center gap-2 px-3 text-xs font-medium text-sidebar-foreground/70 [&>svg]:size-4 [&>svg]:shrink-0"
 
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t
-const clamp01 = (n: number) => Math.min(1, Math.max(0, n))
+/* ── What the tab and its row have in common ──
+   The mark and the title are the same two things drawn the same way at both ends,
+   so each travels as one object, from its place in the tab to its place in the row.
+   Only what one end shows and the other does not fades: the tab's menu key, the
+   row's close, its project, its status dot (a phone's tab has that under the key). */
+type Shared = "mark" | "title"
+const IN_TAB: Record<Shared, (tab: Element) => Element | null | undefined> = {
+  mark: (tab) => tab.querySelector("[data-tab-mark]")?.lastElementChild,
+  title: (tab) => tab.querySelector("[data-tab-text]"),
+}
+const IN_ROW: Record<Shared, (row: Element) => Element | null | undefined> = {
+  /* A thread's mark is a pair here (its agent and its project) and the agent alone in a tab. */
+  mark: (row) => row.querySelector('[data-overview-mark="chat"] > * > :first-child, [data-overview-mark="panel"] > :first-child'),
+  title: (row) => row.querySelector("[data-overview-title]"),
+}
+
+type Carried = {
+  what: Shared
+  node: HTMLElement | SVGElement
+  inRow: Element
+  /** Against the tab's own corner, and the row's. */
+  from: Box
+  to: Box
+  weight: [number, number]
+  size: [number, number]
+}
+
+const boxOf = (el: Element, base: { left: number; top: number }): Box => {
+  const r = el.getBoundingClientRect()
+  return { left: r.left - base.left, top: r.top - base.top, width: r.width, height: r.height }
+}
+
+/** What the tab in front stands on: its own ground, or the strip's slab while that
+    is still on its way to it. */
+function groundOf(tab: HTMLElement): string {
+  const clear = (color: string) => color === "transparent" || /[,/] ?0\)$/.test(color)
+  const own = getComputedStyle(tab).backgroundColor
+  if (!clear(own)) return own
+  const slab = tab.closest(".dv-tabs-and-actions-container")?.querySelector(".dock-tab-slab")
+  const under = slab ? getComputedStyle(slab).backgroundColor : own
+  return clear(under) ? "var(--sidebar-accent)" : under
+}
+
+function carry(what: Shared, tab: HTMLElement, row: HTMLElement): Carried | null {
+  const [a, b] = [IN_TAB[what](tab), IN_ROW[what](row)]
+  if (!a || !b) return null
+  const from = boxOf(a, tab.getBoundingClientRect())
+  const to = boxOf(b, row.getBoundingClientRect())
+  /* The strip fades a long title out under its keys; here it stops short of them. */
+  const keys = what === "title" ? tab.querySelector("[data-tab-controls]") : null
+  if (keys) from.width = Math.min(from.width, boxOf(keys, tab.getBoundingClientRect()).left - from.left)
+  if (from.width < 1 || to.width < 1) return null
+  const node = b.cloneNode(true) as HTMLElement | SVGElement
+  Object.assign(node.style, { position: "absolute", left: "0", top: "0", margin: "0", maxWidth: "none", transformOrigin: "0 0" })
+  node.style.width = `${to.width}px`
+  node.style.height = `${to.height}px`
+  const [was, is] = [getComputedStyle(a), getComputedStyle(b)]
+  if (what === "title") node.style.lineHeight = `${to.height}px`
+  node.style.color = is.color
+  return {
+    what,
+    node,
+    inRow: b,
+    from,
+    to,
+    weight: [Number(was.fontWeight) || 400, Number(is.fontWeight) || 400],
+    size: [parseFloat(was.fontSize), parseFloat(is.fontSize)],
+  }
+}
 
 /** Recents, as the sidebar draws them: listed threads with no tab open,
     newest activity first. Read only while `open`. Shared with the desktop
@@ -80,7 +147,8 @@ function fallbackOrigin(): OverviewOrigin {
   return { top: 8, left: 56, width: Math.max(0, w - 112), height: 36 }
 }
 
-const SURFACE_STYLE: React.CSSProperties = { clipPath: "inset(50%)" }
+/* Unseen until the first `apply` places it. */
+const UNPLACED: React.CSSProperties = { clipPath: "inset(50%)" }
 
 export function TabOverview({
   group,
@@ -107,10 +175,11 @@ export function TabOverview({
   const scrimRef = React.useRef<HTMLDivElement>(null)
   const surfaceRef = React.useRef<HTMLDivElement>(null)
   const groundRef = React.useRef<HTMLDivElement>(null)
-  const contentRef = React.useRef<HTMLDivElement>(null)
+  const windowRef = React.useRef<HTMLDivElement>(null)
   const headerRef = React.useRef<HTMLDivElement>(null)
   const listRef = React.useRef<HTMLUListElement>(null)
   const recentRef = React.useRef<HTMLElement>(null)
+  const scrollRef = React.useRef<HTMLDivElement>(null)
   const footerRef = React.useRef<HTMLDivElement>(null)
 
   /* Every frame of the morph is written here, straight to the DOM: the spring
@@ -118,6 +187,7 @@ export function TabOverview({
      frame (the whole list, every row's hooks) is what made it stutter. Nothing
      here has a CSS transition, so the spring is the only clock. */
   const origin = overview.origin
+  const hasFooter = !!onNew
   /* Bumped when the tab in front changes under the open overview (a pick): the
      ghost is rebuilt between the new tab and its row, so folding away after a
      pick carries the picked row up into the strip. */
@@ -127,46 +197,56 @@ export function TabOverview({
     /* The tab as it stands now: the strip's one tab is whichever is in front. */
     const pill = activeTabOf(origin?.strip)
     const live = pill?.getBoundingClientRect()
-    const o = live && live.width >= 1 && live.height >= 1 ? live : (origin ?? fallbackOrigin())
+    let o: Box = live && live.width >= 1 && live.height >= 1 ? live : (origin ?? fallbackOrigin())
 
     /* ── The tab becomes its row ──
-       The morph proper, as `fly` draws one (lib/morph.ts) but on the overview's
-       own progress instead of a clock, because a finger can hold it half way:
-       one ghost from the pill's box to the row's, the tab's copy gone by half
-       way and the row's whole a little later. The real tab waits unseen under
-       an animation (nothing to undo, and React's `style` is never written
-       over) and the real row takes over when the ghost stands on it. */
+       One ghost from the pill's box to the row's, on the overview's own progress
+       instead of a clock, because a finger can hold it half way. It is a ground that
+       turns from the tab's into the row's, the parts both ends share (`Shared`), and
+       under them what is left of each end, fading. The real tab waits unseen under
+       an animation (nothing to undo, and React's `style` is never written over) and
+       the real row takes over when the ghost stands on it. */
     const surface = surfaceRef.current
-    const row =
-      listRef.current?.querySelector<HTMLElement>('[aria-current="true"]')?.closest<HTMLElement>("li") ?? null
+    const rows = [...(listRef.current?.children ?? [])] as HTMLElement[]
+    const at = rows.findIndex((el) => el.querySelector('[aria-current="true"]'))
+    const row = rows[at] ?? null
     let ghost: HTMLElement | null = null
     let leaving: HTMLElement | null = null
     let arriving: HTMLElement | null = null
+    let carried: Carried[] = []
     let hold: Animation | null = null
     let fromRadius = 0
     let toRadius = 0
+    let ground = ""
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    row?.scrollIntoView({ block: "nearest" })
     if (surface && pill && live && live.width >= 1 && row && !still && typeof pill.animate === "function") {
-      row.scrollIntoView({ block: "nearest" })
       const tabCopy = snapshotOf(pill)
       const rowCopy = copyOf(row)
       if (tabCopy && rowCopy) {
-        const paneOf = (node: HTMLElement, width: number, height: number) => {
+        const paneOf = (node: HTMLElement) => {
           const box = document.createElement("div")
           box.className = "morph-pane"
-          box.style.width = `${width}px`
-          box.style.height = `${height}px`
-          box.style.transformOrigin = "0 0"
+          box.style.width = box.style.height = "100%"
           box.append(node)
           return box
         }
+        carried = (["mark", "title"] as const).flatMap((what) => carry(what, pill, row) ?? [])
+        for (const { what } of carried)
+          for (const twin of [IN_TAB[what](tabCopy), IN_ROW[what](rowCopy)])
+            (twin as HTMLElement | SVGElement | null | undefined)?.style.setProperty("visibility", "hidden")
+        /* Both stand on the ghost's ground, not on their own. */
+        tabCopy.style.backgroundColor = "transparent"
+        rowCopy.querySelector<HTMLElement>("[aria-current]")?.style.setProperty("background-color", "transparent")
+        ground = groundOf(pill)
         ghost = document.createElement("div")
         ghost.className = "morph-ghost"
         ghost.inert = true
         ghost.setAttribute("aria-hidden", "true")
-        leaving = paneOf(tabCopy, live.width, live.height)
-        arriving = paneOf(rowCopy, row.offsetWidth, row.offsetHeight)
-        ghost.append(leaving, arriving)
+        leaving = paneOf(tabCopy)
+        arriving = paneOf(rowCopy)
+        /* Under the panes: a project's tile overlaps its agent's mark. */
+        ghost.append(...carried.map((part) => part.node), leaving, arriving)
         surface.append(ghost)
         fromRadius = Math.min(radiusOf(pill), live.height / 2)
         toRadius = radiusOf(row)
@@ -175,78 +255,113 @@ export function TabOverview({
       }
     }
 
+    /* Where everything stands when the overview is open. Read once, and again as it
+       leaves that rest (the list may have been scrolled, the phone turned): nothing
+       below is measured while it moves. From layout, not from rects, because a row
+       may still be wearing the offset of the frame before. */
+    let tops: number[] = []
+    let home: Box = { top: 0, left: 0, width: 0, height: 0 }
+    let recentTop = 0
+    const measure = () => {
+      const scrolled = scrollRef.current?.scrollTop ?? 0
+      tops = rows.map((el) => el.offsetTop - scrolled)
+      recentTop = (recentRef.current?.offsetTop ?? 0) - scrolled
+      const own = row ?? rows[0]
+      home = own
+        ? { top: own.offsetTop - scrolled, left: own.offsetLeft, width: own.offsetWidth, height: own.offsetHeight }
+        : { top: headerRef.current?.offsetHeight ?? 0, left: 8, width: window.innerWidth - 16, height: 44 }
+      const tab = pill?.getBoundingClientRect()
+      if (tab && tab.width >= 1 && tab.height >= 1) o = tab
+      if (row) {
+        const base = row.getBoundingClientRect()
+        for (const part of carried) part.to = boxOf(part.inRow, base)
+      }
+    }
+    measure()
+
+    let resting = false
+    let promoted = false
     const apply = (p: number) => {
       const surface = surfaceRef.current
       if (!surface) return
+      if (resting && p < 1) measure()
+      resting = p >= 1
       const vw = window.innerWidth
       const vh = window.innerHeight
-      const q = 1 - p
-      const top = o.top * q
-      const right = (vw - o.left - o.width) * q
-      const bottom = (vh - o.top - o.height) * q
-      const left = o.left * q
-      /* The box is the tab: it keeps the pill's full rounding while it is still
-         small and squares off only as it reaches the screen's edges, so the
-         shape reads as one object stretching, not a rectangle being uncovered. */
-      const radius = lerp(o.height / 2, 0, clamp01((p - 0.6) / 0.4) ** 2)
-      surface.style.clipPath = `inset(${top}px ${right}px ${bottom}px ${left}px round ${radius}px)`
-      /* The ground arrives fast but not at once: at the very start the tab under
-         it shows through, so nothing white flashes over the strip. */
-      if (groundRef.current) groundRef.current.style.opacity = String(clamp01(p / 0.22))
-      if (scrimRef.current) scrimRef.current.style.opacity = String(p * 0.35)
-      /* The contents ride inside the box: pinned to its top edge and scaled
-         from the strip's centre, so they grow with the shape instead of being
-         revealed by it. */
-      if (contentRef.current) {
-        contentRef.current.style.transformOrigin = `${o.left + o.width / 2}px 0px`
-        contentRef.current.style.transform = `translateY(${top * 0.6}px) scale(${lerp(0.9, 1, p)})`
+      /* The rounded box is the ground's own shape, and what lies on it is cut by a
+         plain rectangle. One rounded clip over the lot was a mask the size of the
+         screen, drawn again every frame, and it cost a phone the most of anything here. */
+      const box = boxAt(o, vw, vh, p)
+      const inset = `${box.top}px ${box.right}px ${box.bottom}px ${box.left}px`
+      if (groundRef.current) {
+        groundRef.current.style.inset = inset
+        groundRef.current.style.borderRadius = `${box.radius}px`
+        /* Whole within the first few pixels: a ground still see-through as it is
+           pulled shows the page through it, brighter and darker with the finger. */
+        groundRef.current.style.opacity = String(clamp01(p / 0.06))
       }
-      const reveal = clamp01((p - 0.25) / 0.55)
-      if (headerRef.current) {
-        headerRef.current.style.opacity = String(reveal)
-        headerRef.current.style.transform = `translateY(${-10 * (1 - reveal)}px)`
+      if (windowRef.current) windowRef.current.style.clipPath = p >= 1 ? "none" : `inset(${inset})`
+      /* Set early and then held, for the same reason: a dim tied to the whole
+         travel made the page behind pulse with every wobble of the finger. */
+      if (scrimRef.current) scrimRef.current.style.opacity = String(0.2 * clamp01(p / 0.2))
+
+      const parts = [headerRef.current, recentRef.current, footerRef.current, ...rows]
+      if (promoted !== p < 1) {
+        promoted = p < 1
+        for (const el of parts) if (el) el.style.willChange = promoted ? "transform, opacity" : "auto"
       }
-      /* Each row has its own window of the progress, so the list fills top-down
-         whether a finger or the spring is moving it. */
-      const rows = listRef.current?.children
-      if (rows)
-        for (let i = 0; i < rows.length; i++) {
-          const step = Math.min(i, 10)
-          const own = clamp01((p - 0.3 - step * 0.035) / 0.45)
-          const el = rows[i] as HTMLElement
-          /* The ghost's row does not rise in: it is the tab, arriving. */
-          if (ghost && el === row) {
-            el.style.opacity = p >= 1 ? "1" : "0"
-            el.style.transform = "none"
-            continue
-          }
-          el.style.opacity = String(own)
-          el.style.transform = `translateY(${(1 - own) * (10 + step * 4)}px)`
-        }
-      const late = clamp01((p - 0.5) / 0.45)
-      if (recentRef.current) recentRef.current.style.opacity = String(late)
-      if (footerRef.current) {
-        footerRef.current.style.opacity = String(late)
-        footerRef.current.style.transform = `translateY(${20 * (1 - late)}px)`
+      const put = (el: HTMLElement | null, y: number, seen: number) => {
+        if (!el) return
+        el.style.opacity = String(seen)
+        el.style.transform = p >= 1 ? "none" : `translateY(${y}px)`
       }
-      if (ghost && row && leaving && arriving) {
-        if (p >= 1) ghost.style.visibility = "hidden"
+      const tab = tabAt(o, home, p)
+      /* The header is what the tab uncovers as it comes down. */
+      const clear = clamp01((tab.top - o.top) / Math.max(1, Math.min(home.top - o.top, 48)))
+      const reveal = Math.min(clear, clamp01((p - 0.15) / 0.5))
+      put(headerRef.current, -8 * (1 - reveal), reveal)
+      /* The rest of the list opens out of the travelling tab, whichever row is its. */
+      const middle = Math.max(0, at)
+      for (let i = 0; i < rows.length; i++) {
+        /* The ghost's row does not move: it is the tab, arriving. */
+        if (ghost && i === at) put(rows[i], 0, p >= 1 ? 1 : 0)
         else {
-          /* Read after the writes above, every frame: the row rides the
-             contents' own scale and offset, so where it is depends on `p`. */
-          const at = row.getBoundingClientRect()
-          const width = Math.max(1, lerp(o.width, at.width, p))
-          const height = Math.max(1, lerp(o.height, at.height, p))
-          ghost.style.visibility = "visible"
-          ghost.style.transform = `translate3d(${lerp(o.left, at.left, p)}px, ${lerp(o.top, at.top, p)}px, 0)`
-          ghost.style.width = `${width}px`
-          ghost.style.height = `${height}px`
-          ghost.style.borderRadius = `${Math.min(lerp(fromRadius, toRadius, p), Math.min(width, height) / 2)}px`
-          /* Lifted off the page mid-flight, flat at both ends. */
-          ghost.style.setProperty("--morph-lift", String(Math.sin(Math.PI * p)))
-          leaving.style.opacity = String(Math.max(0, 1 - p / 0.5))
-          arriving.style.opacity = String(Math.min(1, p / 0.7))
-          arriving.style.transform = `scale(${at.width / Math.max(1, row.offsetWidth)})`
+          const { y, seen } =
+            i < middle ? rowAbove(tab.top, home.top, tops[0], tops[i]) : rowBelow(tab.top, home.top, tops[i], Math.min(i - middle, 8), p)
+          put(rows[i], y, seen)
+        }
+      }
+      put(recentRef.current, rowBelow(tab.top, home.top, recentTop, 8, p).y, clamp01((p - 0.5) / 0.45))
+      /* Stands on the box's own foot, and comes down with it. */
+      put(footerRef.current, -box.bottom, clamp01((p - 0.55) / 0.35))
+      if (footerRef.current) footerRef.current.style.borderRadius = `0 0 ${box.radius}px ${box.radius}px`
+
+      if (ghost && leaving && arriving) {
+        ghost.style.visibility = p >= 1 ? "hidden" : "visible"
+        if (p >= 1) return
+        ghost.style.transform = `translate3d(${tab.left}px, ${tab.top}px, 0)`
+        ghost.style.width = `${tab.width}px`
+        ghost.style.height = `${tab.height}px`
+        ghost.style.borderRadius = `${lerp(fromRadius, toRadius, p)}px`
+        ghost.style.backgroundColor = `color-mix(in oklab, var(--sidebar-accent) ${p * 100}%, ${ground})`
+        /* Lifted off the page mid-flight, flat at both ends. */
+        ghost.style.setProperty("--morph-lift", String(Math.sin(Math.PI * p)))
+        leaving.style.opacity = String(clamp01(1 - p / 0.3))
+        arriving.style.opacity = String(clamp01((p - 0.45) / 0.4))
+        for (const { what, node, from, to, weight, size } of carried) {
+          const x = lerp(from.left, to.left, p)
+          const middle = lerp(from.top + from.height / 2, to.top + to.height / 2, p)
+          if (what === "title") {
+            node.style.width = `${lerp(from.width, to.width, p)}px`
+            node.style.fontSize = `${lerp(size[0], size[1], p)}px`
+            /* In steps: every weight is a font of its own to cut, and a new one per
+               frame was most of what a frame cost. */
+            node.style.fontWeight = String(Math.round(lerp(weight[0], weight[1], p) / 25) * 25)
+            node.style.transform = `translate(${x}px, ${middle - to.height / 2}px)`
+          } else {
+            const scale = lerp(from.width / to.width, 1, p)
+            node.style.transform = `translate(${x}px, ${middle - (to.height * scale) / 2}px) scale(${scale})`
+          }
         }
       }
     }
@@ -256,8 +371,10 @@ export function TabOverview({
       ghost?.remove()
       hold?.cancel()
     }
-    /* Re-subscribing on a list change writes the new rows' styles at once. */
-  }, [mine, origin, panels.length, recent.length, onNew, epoch])
+    /* Re-subscribing on a list change writes the new rows' styles at once. Whether
+       there is a footer, never `onNew` itself: the strip makes a new one on every
+       render, and each took the ghost down and built it again mid-flight. */
+  }, [mine, origin, panels.length, recent.length, hasFooter, epoch])
 
   /* Open and at rest: take focus so Escape and a screen reader land inside. */
   const settledOpen = mine && settled
@@ -336,10 +453,9 @@ export function TabOverview({
           "fixed inset-0 z-50 flex flex-col overflow-hidden text-sidebar-foreground outline-none",
           (closing || dragging) && "pointer-events-none"
         )}
-        style={SURFACE_STYLE}
       >
         <div ref={groundRef} aria-hidden className="absolute inset-0 bg-sidebar opacity-0" />
-        <div ref={contentRef} className="relative flex min-h-0 flex-1 flex-col will-change-transform">
+        <div ref={windowRef} className="relative flex min-h-0 flex-1 flex-col" style={UNPLACED}>
         <div
           ref={headerRef}
           className="pointer-events-auto flex shrink-0 touch-none items-center gap-2 px-3 pb-2 opacity-0"
@@ -372,7 +488,7 @@ export function TabOverview({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-4">
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-4">
           <ul ref={listRef} className="flex flex-col gap-0.5" aria-label="Open tabs">
             {panels.map((panel) => (
               <OverviewRow
@@ -417,7 +533,7 @@ export function TabOverview({
         {onNew && (
           <div
             ref={footerRef}
-            className="shrink-0 border-t border-sidebar-border px-3 pt-2 opacity-0"
+            className="shrink-0 border-t border-sidebar-border bg-sidebar px-3 pt-2 opacity-0"
             style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}
           >
             <Button
@@ -475,11 +591,14 @@ function OverviewRow({
           !active && waiting && "bg-warning/10 active:bg-warning/15"
         )}
       >
-        {descriptor ? <PanelIcon panel={descriptor} className="size-4" /> : Icon && <Icon className="text-muted-foreground" />}
+        <span className="contents" data-overview-mark={descriptor?.kind === "chat" ? "chat" : "panel"}>
+          {descriptor ? <PanelIcon panel={descriptor} className="size-4" /> : Icon && <Icon className="text-muted-foreground" />}
+        </span>
         {/* The status is the title's colour, as on a sidebar row: amber while
             it waits on you, a shimmer while a turn runs. A stopped or dirty
             tab keeps the quiet dot after it. */}
         <span
+          data-overview-title=""
           className={cn(
             "min-w-0 flex-1 truncate",
             waiting && "text-warning",

@@ -67,8 +67,12 @@ export function PanelContainer({
       })
     }
 
+    let last = -1
     const observer = new ResizeObserver(([entry]) => {
       const height = entry?.contentRect.height ?? 0
+      /* Its width is the stylesheet's to answer. */
+      if (height === last) return
+      last = height
       /* A hidden tab measures 0×0 — dockview keeps every panel mounted. Writing
          that would cap the panes of a thread nobody is looking at to nothing,
          and the observer fires again on the way back in anyway. */

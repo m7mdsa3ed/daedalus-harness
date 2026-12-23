@@ -16,6 +16,7 @@ import { useThreadConnection } from "@/lib/thread/use-thread-connection"
 import { ThreadLinksProvider } from "@/lib/workspace/thread-links"
 import { useThreadLinksFor } from "@/lib/workspace/use-thread-links"
 import { ThreadServerProvider } from "@/lib/server-context"
+import { StillLocation } from "@/lib/still-location"
 
 /* What the tab says about a thread nobody is looking at.
 
@@ -102,16 +103,28 @@ export function ChatPanel({
      inactive panel with `visibility`, and the thread dock's own `always`
      overlays escape it — every thread drew over the others, so only the last
      one mounted showed. `display: none` has no inheritance to escape. */
-  const [visible, setVisible] = React.useState(api.isVisible)
-  React.useEffect(() => {
-    setVisible(api.isVisible)
-    const sub = api.onDidVisibilityChange((event) => setVisible(event.isVisible))
-    return () => sub.dispose()
-  }, [api])
+  const visible = React.useSyncExternalStore(
+    /* The store's own way in, which no transition holds back: a tab is closed in
+       one (`dock.tsx`), and the thread it uncovers is on screen at once. */
+    React.useCallback(
+      (onChange: () => void) => {
+        const sub = api.onDidVisibilityChange(onChange)
+        return () => sub.dispose()
+      },
+      [api]
+    ),
+    () => api.isVisible,
+    () => false
+  )
+
+  /* A thread coming back catches up with what it missed, and that is a render of
+     its whole view: after the frame that shows it, never in front of it. Until
+     then it is drawn as it was left. */
+  const frozen = React.useDeferredValue(!visible)
 
   /* In front = the active tab of the active group. Several tabs can show one
      thread, so the route cannot tell them apart; dockview's own state can. */
-  const front = React.useSyncExternalStore(
+  const inFront = React.useSyncExternalStore(
     React.useCallback(
       (onChange: () => void) => {
         const subs = [api.onDidActiveChange(onChange), api.onDidActiveGroupChange(onChange)]
@@ -122,6 +135,8 @@ export function ChatPanel({
     () => api.isActive && api.isGroupActive,
     () => false
   )
+  /* Who is told is the composer and what hangs off it: after the frame, as above. */
+  const front = React.useDeferredValue(inFront)
 
   /* No row yet: the session list has not landed, so there is nothing to
      connect to and `ThreadView` cannot mount (every read below it is keyed by
@@ -146,10 +161,12 @@ export function ChatPanel({
           <ChatPanelFrontContext.Provider value={front}>
             {/* Hidden, the thread's own views hold their last snapshot
                 (`StoreFrozenContext`); the tab status above stays live. */}
-            <StoreFrozenContext.Provider value={!visible}>
+            <StoreFrozenContext.Provider value={frozen}>
               {/* Everything under a thread asks the server that holds it. */}
               <ThreadServerProvider sessionId={meta.id}>
-                <ThreadDock key={meta.id} sessionId={meta.id} actions={actions} />
+                <StillLocation sessionId={meta.id}>
+                  <ThreadDock key={meta.id} sessionId={meta.id} actions={actions} />
+                </StillLocation>
               </ThreadServerProvider>
             </StoreFrozenContext.Provider>
           </ChatPanelFrontContext.Provider>

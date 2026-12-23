@@ -257,7 +257,8 @@ export function withTurnChanges(
     const turnId = head.kind === "user" ? head.turnId : undefined
     const changes = turnId ? turnChanges[turnId] : undefined
     if (!changes || !changes.ended || changes.files.length === 0) continue
-    if (!turnCouldTouchFiles(turn)) continue
+    // A turn that began before what is loaded cannot be asked.
+    if (!head.borrowed && !turnCouldTouchFiles(turn)) continue
     after.set(tailId, changes)
   }
   return after
@@ -292,6 +293,7 @@ export function changesTimeline(
     if (item.kind === "user") {
       /* A steer joins the turn it lands in; a replayed bubble has no id. */
       current = item.turnId ? (seen.get(item.turnId) ?? { prompt: item.text, touches: false, edits: [] }) : undefined
+      if (item.borrowed && current) current.touches = true
       if (item.turnId && current) seen.set(item.turnId, current)
     } else if (current && item.kind === "tool" && couldTouchFiles(item)) {
       current.touches = true

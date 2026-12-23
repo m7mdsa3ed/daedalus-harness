@@ -108,6 +108,7 @@ import { FONT_SIZE_DEFAULT, useFontSize, useTheme } from "@/lib/theme"
 import { usePalette } from "./context"
 import { ItemList, type PaletteItem } from "./list"
 import { threadItem } from "./rows"
+import { hasEarlier, useStoreHandle } from "@/lib/store"
 import { useThreadTarget } from "./thread-config"
 import { transcriptText } from "./transcript-text"
 
@@ -153,6 +154,7 @@ export function RootPage() {
   const { toggleSidebar, setOpenMobile } = useSidebar()
   const isMobile = useIsMobile()
   const { sessionId, meta, thread, modes, options } = useThreadTarget()
+  const store = useStoreHandle()
   const query = palette.query.trim()
   // The chords these rows advertise are the reader's own (lib/keybindings), so
   // a rebinding in settings reaches the palette without a second table.
@@ -184,8 +186,20 @@ export function RootPage() {
       navigateTo(threadPath(id), { pick: true })
     })
 
-  const copyTranscript = () => {
-    const text = transcriptText(thread?.items ?? [])
+  const copyTranscript = async () => {
+    /* All of it, whatever is loaded. */
+    const held = () => (sessionId ? store.getState().threads[sessionId] : undefined)
+    if (sessionId && thread && hasEarlier(thread)) {
+      const reading = toast.loading("Loading the whole thread")
+      await palette.actions.loadEarlier(sessionId, 0)
+      toast.dismiss(reading)
+      const { part } = held() ?? thread
+      if (part?.error) {
+        toast.error("Couldn't load the whole thread", { description: part.error })
+        return
+      }
+    }
+    const text = transcriptText(held()?.items ?? [])
     if (!text) {
       toast.error("Nothing to copy yet")
       return

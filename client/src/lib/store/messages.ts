@@ -9,13 +9,14 @@ export function pushUserMessage(
   turnId?: string,
   local?: boolean,
   attachments?: TextItem["attachments"],
-  sending?: boolean
+  sending?: boolean,
+  id: string = mintItemId("user")
 ): ThreadItem[] {
   return [
     ...items,
     {
       kind: "user",
-      id: mintItemId("user"),
+      id,
       text,
       at,
       turnId,

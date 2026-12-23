@@ -16,8 +16,8 @@
    • **Only a gesture unpins, and an upward one always does.** A scroll event is
      trusted to mean "the user left" only when it lands within `INTENT_MS` of a
      wheel/touch/pointer/nav-key on the viewport. Everything else that moves
-     scrollTop — our own correction, the browser's scroll anchoring when a row
-     above resolves its height, a layout settling — is ignored. And an upward
+     scrollTop — our own corrections, for the tail and for a row above that found
+     its height (lib/scroll-anchor.ts), a layout settling — is ignored. And an upward
      gesture unpins even while the viewport is still inside `EDGE_PX` of the
      tail: a turn's content grows every frame, so the reader's first wheel tick
      at the bottom lands inside the edge, and checking the edge first re-pinned
@@ -30,8 +30,10 @@
    MutationObserver: a streamed token, an image resolving and a pane opening all
    change the same one number, and the observer that reports it is the cheap one. */
 import * as React from "react"
+import { useReducedMotion } from "motion/react"
 
 import { nextPinned } from "@/lib/follow-pin"
+import { scrollAnchor } from "@/lib/scroll-anchor"
 
 /** Distance from the end that still counts as "at the bottom". Generous on
  *  purpose: sub-pixel layout and a settling row must not read as leaving. */
@@ -39,6 +41,19 @@ const EDGE_PX = 48
 
 /** How long after a gesture a scroll event is still that gesture's. */
 const INTENT_MS = 500
+
+/** A held page is let go by then whatever became of the row. */
+const HOLD_MS = 1500
+
+/** An answer adds a line at a time, and up to this much of it is glided to. More at
+ *  once is a page arriving, not a line, and is gone to. */
+const GLIDE_PX = 160
+/** How hard the page is drawn to its end (1/s): a line is up in about 250ms, and a
+ *  fast stream runs into one even movement a few pixels behind it. */
+const GLIDE_RATE = 16
+/** After a send the page goes straight to its end: the message is in flight to the
+ *  place it will have there (lib/morph.ts). */
+const SENT_MS = 900
 
 const NAV_KEYS = new Set([
   "ArrowDown",
@@ -67,9 +82,23 @@ export interface FollowStream {
   /** Stop following without moving: for a change that grows the content above
       the reader (older history paged in), which must not drag them to the end. */
   release: () => void
+  /** Stop following and keep the page where it is while a row the reader pressed
+      opens or closes: what was pressed stays under the pointer. Until `settle`,
+      a gesture, or `HOLD_MS`. */
+  hold: () => void
+  /** The row has landed. Follow again if the end is in view: a row that was opened
+      and closed again leaves the reader where they were. */
+  settle: () => void
+  /** A smooth scroll is on its way to somewhere. Until it lands the page is the
+      browser's to keep still: a correction of ours would cut it short. */
+  glide: () => void
+  /** Somebody has just put the page where it is to be. Said at once: by the time
+      the scroll is heard of, the rows it came to may have changed their size. */
+  placed: () => void
 }
 
-export function useFollowStream(enabled: boolean): FollowStream {
+/** `live`: something is being written, and the page may glide after it. */
+export function useFollowStream(enabled: boolean, live = false): FollowStream {
   const [viewport, setViewport] = React.useState<HTMLDivElement | null>(null)
   const [content, setContent] = React.useState<HTMLDivElement | null>(null)
   const [pinned, setPinned] = React.useState(true)
@@ -79,17 +108,75 @@ export function useFollowStream(enabled: boolean): FollowStream {
   const intentAtRef = React.useRef(0)
   const lastTopRef = React.useRef(0)
   const draggingRef = React.useRef(false)
+  const holdRef = React.useRef<number | undefined>(undefined)
+  const glideRef = React.useRef<(() => void) | null>(null)
+
+  /* What keeps the page still under the reader when it is not at its end. */
+  const anchor = React.useMemo(() => (viewport && content ? scrollAnchor(viewport, content) : null), [viewport, content])
 
   const pin = React.useCallback((next: boolean) => {
     if (pinnedRef.current === next) return
     pinnedRef.current = next
+    if (!next) anchor?.take()
     setPinned(next)
-  }, [])
+  }, [anchor])
+
+  /* The page on its way to its end, a line behind. */
+  const reduced = useReducedMotion()
+  const chaseRef = React.useRef(0)
+  const liveRef = React.useRef(live)
+  liveRef.current = live && !reduced
+  const directRef = React.useRef(0)
+  const enabledRef = React.useRef(enabled)
+  enabledRef.current = enabled
 
   const stick = React.useCallback((el: HTMLElement) => {
     const target = el.scrollHeight - el.clientHeight
     if (Math.abs(el.scrollTop - target) > 1) el.scrollTop = target
   }, [])
+
+  /* A spring with no bounce, kept going from line to line: the next one arriving
+     changes where it is headed and not how fast it is moving. Its own position,
+     because `scrollTop` is rounded to the pixels of the screen. */
+  const chase = React.useCallback((el: HTMLElement) => {
+    if (chaseRef.current) return
+    const gap = el.scrollHeight - el.clientHeight - el.scrollTop
+    if (!liveRef.current || gap > GLIDE_PX || gap <= 1 || performance.now() < directRef.current) return stick(el)
+    let at = el.scrollTop
+    let speed = 0
+    let last = performance.now()
+    const step = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000))
+      last = now
+      const end = el.scrollHeight - el.clientHeight
+      const off = at - end
+      if (!pinnedRef.current || holdRef.current !== undefined || off >= -0.5 || off < -GLIDE_PX) {
+        chaseRef.current = 0
+        if (pinnedRef.current && holdRef.current === undefined) stick(el)
+        return
+      }
+      const b = speed + GLIDE_RATE * off
+      const fade = Math.exp(-GLIDE_RATE * dt)
+      at = end + (off + b * dt) * fade
+      speed = (speed - GLIDE_RATE * b * dt) * fade
+      el.scrollTop = at
+      chaseRef.current = requestAnimationFrame(step)
+    }
+    chaseRef.current = requestAnimationFrame(step)
+  }, [stick])
+  React.useEffect(() => () => cancelAnimationFrame(chaseRef.current), [])
+
+  /* While a row grows by its own hand nothing else may move the page: not the
+     pin, which a scroll landing near the end would take back, and not the anchor,
+     which may be something under the row. */
+  const letGo = React.useCallback(() => {
+    if (holdRef.current === undefined) return
+    window.clearTimeout(holdRef.current)
+    holdRef.current = undefined
+    // What was under the row has moved, and is where it belongs now.
+    anchor?.take()
+  }, [anchor])
+  React.useEffect(() => letGo, [letGo])
 
   /* Gestures and scrolls. Bound for the life of the viewport, not gated on
      `enabled`: the pin has to stay honest while following is off, or turning it
@@ -98,6 +185,7 @@ export function useFollowStream(enabled: boolean): FollowStream {
     if (!viewport) return
     const intent = () => {
       intentAtRef.current = Date.now()
+      letGo()
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (NAV_KEYS.has(event.key)) intent()
@@ -129,10 +217,19 @@ export function useFollowStream(enabled: boolean): FollowStream {
       const top = viewport.scrollTop
       const movedUp = top < lastTopRef.current - 0.5
       lastTopRef.current = top
+      if (holdRef.current !== undefined) return
+      const gesturing = Date.now() - intentAtRef.current < INTENT_MS
+      /* The page may have changed in the frame of this very scroll. */
+      if (glideRef.current) anchor?.take()
+      else if (!pinnedRef.current || !enabledRef.current) anchor?.keep(gesturing)
+      lastTopRef.current = viewport.scrollTop
       const verdict = {
-        atBottom: viewport.scrollHeight - top - viewport.clientHeight <= EDGE_PX,
+        /* On the way there is there, unless it is the reader going the other way. */
+        atBottom:
+          (chaseRef.current !== 0 && !movedUp) ||
+          viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= EDGE_PX,
         movedUp,
-        gesturing: Date.now() - intentAtRef.current < INTENT_MS,
+        gesturing,
       }
       pin(nextPinned(pinnedRef.current, verdict))
     }
@@ -152,7 +249,7 @@ export function useFollowStream(enabled: boolean): FollowStream {
       viewport.removeEventListener("keydown", onKeyDown)
       viewport.removeEventListener("scroll", onScroll)
     }
-  }, [pin, viewport])
+  }, [anchor, letGo, pin, viewport])
 
   /* Growth. One correction per frame, made *inside* the observer callback and
      not on a frame of its own.
@@ -177,16 +274,23 @@ export function useFollowStream(enabled: boolean): FollowStream {
      line — grows only that padding. Content-box observation never heard it, so
      a pinned tail was left under the composer by exactly the growth. */
   React.useEffect(() => {
-    if (!enabled || !viewport || !content) return
+    if (!viewport || !content || !anchor) return
+    /* The browser's own would answer the same change a second time. Only a smooth
+       scroll is left to it: that is on its way somewhere, and would be cut short
+       by a correction of ours (index.css). */
+    viewport.style.setProperty("overflow-anchor", "none")
     const correct = () => {
-      if (pinnedRef.current) stick(viewport)
+      if (holdRef.current !== undefined) return
+      if (pinnedRef.current && enabled) return chase(viewport)
+      if (glideRef.current || viewport.hasAttribute("data-autoscrolling")) anchor.take()
+      else anchor.keep()
     }
     const observer = new ResizeObserver(correct)
     observer.observe(content, { box: "border-box" })
     observer.observe(viewport)
     correct()
     return () => observer.disconnect()
-  }, [content, enabled, stick, viewport])
+  }, [anchor, chase, content, enabled, viewport])
 
   /* Turning the switch on is an instruction, not a preference: it means "take
      me to the end", which is the case the primitive alone cannot serve. */
@@ -196,10 +300,39 @@ export function useFollowStream(enabled: boolean): FollowStream {
 
   const follow = React.useCallback(() => {
     pin(true)
+    directRef.current = performance.now() + SENT_MS
     if (viewport) stick(viewport)
   }, [pin, stick, viewport])
 
   const release = React.useCallback(() => pin(false), [pin])
+  const hold = React.useCallback(() => {
+    pin(false)
+    window.clearTimeout(holdRef.current)
+    holdRef.current = window.setTimeout(letGo, HOLD_MS)
+  }, [letGo, pin])
+  const settle = React.useCallback(() => {
+    letGo()
+    if (viewport && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= EDGE_PX) pin(true)
+  }, [letGo, pin, viewport])
 
-  return { viewportRef: setViewport, contentRef: setContent, viewport, pinned, follow, release }
+  const glide = React.useCallback(() => {
+    if (!viewport) return
+    glideRef.current?.()
+    const landed = () => {
+      window.clearTimeout(timer)
+      viewport.removeEventListener("scrollend", landed)
+      if (glideRef.current !== landed) return
+      glideRef.current = null
+      viewport.style.setProperty("overflow-anchor", "none")
+      anchor?.take()
+    }
+    const timer = window.setTimeout(landed, HOLD_MS)
+    glideRef.current = landed
+    viewport.style.setProperty("overflow-anchor", "auto")
+    viewport.addEventListener("scrollend", landed)
+  }, [anchor, viewport])
+  React.useEffect(() => () => glideRef.current?.(), [glide])
+  const placed = React.useCallback(() => anchor?.take(), [anchor])
+
+  return { viewportRef: setViewport, contentRef: setContent, viewport, pinned, follow, release, hold, settle, glide, placed }
 }

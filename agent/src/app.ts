@@ -28,9 +28,18 @@ import {
   goalUpdate,
   parseGoalRequest,
 } from "./goal.js";
-import { closeJobs, KILL_SHELL_CAPABILITY, KILL_SHELL_METHOD, stopJob } from "./background.js";
+import {
+  BACKGROUND_COMMAND_CAPABILITY,
+  BACKGROUND_COMMAND_METHOD,
+  closeJobs,
+  KILL_SHELL_CAPABILITY,
+  KILL_SHELL_METHOD,
+  moveForegroundShells,
+  stopJob,
+  type BackgroundCommandResponse,
+} from "./background.js";
 import { Session } from "./session.js";
-import { handlePrompt, type TurnDeps } from "./turn.js";
+import { handlePrompt, summarizerRequest, type TurnDeps } from "./turn.js";
 import { Emitter } from "./updates.js";
 
 export const VERSION = "0.1.0";
@@ -51,6 +60,9 @@ export {
    `turn.ts` reads its flag — and re-exported here for the same one. */
 export { COMPACT_CAPABILITY, COMPACT_METHOD, type CompactResponse } from "./compaction.js";
 export {
+  BACKGROUND_COMMAND_CAPABILITY,
+  BACKGROUND_COMMAND_METHOD,
+  type BackgroundCommandResponse,
   KILL_SHELL_CAPABILITY,
   KILL_SHELL_METHOD,
   type KillShellResponse,
@@ -149,6 +161,18 @@ const killShellRef = (params: unknown): { sessionId: string; jobId: string } => 
     throw acp.RequestError.invalidParams("jobId is required");
   }
   return { ...ref, jobId };
+};
+
+/* `background_command`: the session, and which `bash` call — or none, for
+   every command the turn is waiting on. */
+const backgroundCommandRef = (params: unknown): { sessionId: string; toolCallId?: string } => {
+  const ref = sessionRef(params);
+  const toolCallId = (params as { toolCallId?: unknown }).toolCallId;
+  if (toolCallId === undefined) return ref;
+  if (typeof toolCallId !== "string" || toolCallId.length === 0) {
+    throw acp.RequestError.invalidParams("toolCallId must be a non-empty string");
+  }
+  return { ...ref, toolCallId };
 };
 
 export interface AppOptions {
@@ -355,6 +379,7 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
             [COMPACT_CAPABILITY]: true,
             [RETRY_NOW_CAPABILITY]: true,
             [KILL_SHELL_CAPABILITY]: true,
+            [BACKGROUND_COMMAND_CAPABILITY]: true,
             [GOAL_IN_PROMPT_CAPABILITY]: true,
             jetbrains: { air: { version: 1, capabilities: [CUSTOM_INSTRUCTIONS_CAPABILITY] } },
           },
@@ -572,6 +597,12 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
       const session = get(params.sessionId);
       return { stopped: stopJob(session, params.jobId) };
     })
+    /* A person moving a running command to the background. False when it had
+       already ended: a click that lost the race is not an error. */
+    .onRequest(BACKGROUND_COMMAND_METHOD, backgroundCommandRef, ({ params }) => {
+      const session = get(params.sessionId);
+      return { moved: moveForegroundShells(session, params.toolCallId) } satisfies BackgroundCommandResponse;
+    })
     /* AIR's goal control (`goal.ts`). It changes the goal and says so; it never
        runs the model. A pause or clear during a turn lands at its next step
        boundary and the turn ends normally; a set or resume while idle only
@@ -620,9 +651,11 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
       const signal = session.abort
         ? AbortSignal.any([session.abort.signal, requestSignal])
         : requestSignal;
-      const work = compact(session, env, deps.makeModel, emit, announce, signal).catch((err) => {
+      let compacted = true;
+      const work = compact(session, env, deps.makeModel, emit, announce, signal, () => summarizerRequest(deps, session, client, emit)).catch((err) => {
         /* The `failed` compaction_update has already said so to anyone
            listening; this end keeps the thread usable and uncompacted. */
+        compacted = false;
         process.stderr.write(`compaction failed: ${(err as Error)?.message ?? String(err)}\n`);
       });
       session.compacting = work.finally(() => {
@@ -630,7 +663,7 @@ export function buildAgentApp(options: AppOptions): acp.AgentApp {
       });
       await session.compacting;
       return {
-        compacted: true,
+        compacted,
         deferred: false,
         turnActive: session.turnActive,
       } satisfies CompactResponse;

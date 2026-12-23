@@ -516,6 +516,55 @@ export function workspaceRoutes(app: Hono): void {
     });
   });
 
+  /* Stash: the working set's parking spot. `stash` answers the new status (the
+     way stage/unstage do) so the panel repaints; the rest answer only the status
+     after the operation. `index` is the numeric `stash@{n}`, never a message, so
+     it can never be read as a ref or pathspec. Registered before `:action`, which
+     would otherwise answer `stash` as an action it does not know. */
+  app.get("/api/projects/:projectId/git/stashes", (c) =>
+    workspace(c, () => git.stashList(c.req.param("projectId"), c.req.query("repo"))),
+  );
+
+  app.post("/api/projects/:projectId/git/stash", async (c) => {
+    const projectId = c.req.param("projectId");
+    const body = (await c.req.json().catch(() => ({}))) as { message?: unknown; repo?: unknown };
+    const repo = typeof body.repo === "string" ? body.repo : undefined;
+    return workspace(c, async () => {
+      const { created } = await git.stashPush(projectId, {
+        message: typeof body.message === "string" ? body.message : undefined,
+        repo,
+      });
+      return { created, status: await git.status(projectId, repo) };
+    });
+  });
+
+  /* apply / pop / drop are one shape: a stash index and what to do with it.
+     `verb` is matched against a closed map rather than interpolated, so the
+     path segment can never name a git subcommand of its own. */
+  const STASH_VERBS = {
+    apply: git.stashApply,
+    pop: git.stashPop,
+    drop: git.stashDrop,
+  } as const;
+
+  app.post("/api/projects/:projectId/git/stash/:verb", async (c) => {
+    const projectId = c.req.param("projectId");
+    const verb = c.req.param("verb");
+    const action = Object.hasOwn(STASH_VERBS, verb)
+      ? STASH_VERBS[verb as keyof typeof STASH_VERBS]
+      : null;
+    if (!action) return c.json({ error: `unknown stash action: ${verb}` }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { index?: unknown; repo?: unknown };
+    const repo = typeof body.repo === "string" ? body.repo : undefined;
+    const index = body.index;
+    if (typeof index !== "number" || !Number.isInteger(index) || index < 0)
+      return c.json({ error: "stash index must be a non-negative integer" }, 400);
+    return workspace(c, async () => {
+      await action(projectId, index, repo);
+      return git.status(projectId, repo);
+    });
+  });
+
   app.post("/api/projects/:projectId/git/:action", async (c) => {
     const projectId = c.req.param("projectId");
     const action = c.req.param("action");
@@ -629,54 +678,6 @@ export function workspaceRoutes(app: Hono): void {
       default:
         return c.json({ error: `unknown git action: ${action}` }, 404);
     }
-  });
-
-  /* Stash: the working set's parking spot. `stash` answers the new status (the
-     way stage/unstage do) so the panel repaints; the rest answer only the status
-     after the operation. `index` is the numeric `stash@{n}`, never a message, so
-     it can never be read as a ref or pathspec. */
-  app.get("/api/projects/:projectId/git/stashes", (c) =>
-    workspace(c, () => git.stashList(c.req.param("projectId"), c.req.query("repo"))),
-  );
-
-  app.post("/api/projects/:projectId/git/stash", async (c) => {
-    const projectId = c.req.param("projectId");
-    const body = (await c.req.json().catch(() => ({}))) as { message?: unknown; repo?: unknown };
-    const repo = typeof body.repo === "string" ? body.repo : undefined;
-    return workspace(c, async () => {
-      const { created } = await git.stashPush(projectId, {
-        message: typeof body.message === "string" ? body.message : undefined,
-        repo,
-      });
-      return { created, status: await git.status(projectId, repo) };
-    });
-  });
-
-  /* apply / pop / drop are one shape: a stash index and what to do with it.
-     `verb` is matched against a closed map rather than interpolated, so the
-     path segment can never name a git subcommand of its own. */
-  const STASH_VERBS = {
-    apply: git.stashApply,
-    pop: git.stashPop,
-    drop: git.stashDrop,
-  } as const;
-
-  app.post("/api/projects/:projectId/git/stash/:verb", async (c) => {
-    const projectId = c.req.param("projectId");
-    const verb = c.req.param("verb");
-    const action = Object.hasOwn(STASH_VERBS, verb)
-      ? STASH_VERBS[verb as keyof typeof STASH_VERBS]
-      : null;
-    if (!action) return c.json({ error: `unknown stash action: ${verb}` }, 404);
-    const body = (await c.req.json().catch(() => ({}))) as { index?: unknown; repo?: unknown };
-    const repo = typeof body.repo === "string" ? body.repo : undefined;
-    const index = body.index;
-    if (typeof index !== "number" || !Number.isInteger(index) || index < 0)
-      return c.json({ error: "stash index must be a non-negative integer" }, 400);
-    return workspace(c, async () => {
-      await action(projectId, index, repo);
-      return git.status(projectId, repo);
-    });
   });
 
   /* Terminals. The list and the lifecycle are ordinary JSON routes; the bytes go

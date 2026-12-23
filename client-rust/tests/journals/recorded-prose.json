@@ -1,0 +1,45 @@
+{
+ "events": [
+  {
+   "at": 1797901623602,
+   "ev": "update",
+   "seq": 15,
+   "endAt": 1797901623782,
+   "update": {
+    "content": {
+     "text": "Thinking about the shape of the project and which files matter most here.",
+     "type": "text"
+    },
+    "messageId": "fc9a71c9-4e67-4c1a-abd5-f6eeed11542f",
+    "sessionUpdate": "agent_thought_chunk"
+   },
+   "historyReplay": false
+  },
+  {
+   "at": 1797901623804,
+   "ev": "update",
+   "seq": 117,
+   "endAt": 1797901625754,
+   "update": {
+    "content": {
+     "text": "Here is what I found in the project.\n\n## Findings\n\nThe build has **two entry points** and one shared module. The important part is `src/main.ts`, which reads the config *before* the window opens.\n\n1. The server prints its token on boot\n2. The client strips it from the address bar\n3. Nothing is written until the first message\n\n```ts\nexport function greet(name: string): string {\n  // a small example\n  return \\`Hello, ${name}\\`\n}\n```\n\n| Step | State |\n| --- | --- |\n| Build | pass |\n| Tests | pass |\n\n> Worth checking the retry path as well.\n",
+     "type": "text"
+    },
+    "messageId": "a1b71490-bcbf-4817-8cf2-acc225c1bef4",
+    "sessionUpdate": "agent_message_chunk"
+   },
+   "historyReplay": false
+  },
+  {
+   "at": 1797901625830,
+   "ev": "update",
+   "seq": 119,
+   "update": {
+    "title": "Review the landing page copy",
+    "updatedAt": "2026-12-22T01:07:05.820Z",
+    "sessionUpdate": "session_info_update"
+   },
+   "historyReplay": false
+  }
+ ]
+}
