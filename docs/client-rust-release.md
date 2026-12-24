@@ -3,12 +3,12 @@
 How `client-rust/` gets to people: the web app on your own server or on Vercel, the desktop app as a
 download, and how each of them is updated afterwards. Commands run from `client-rust/` unless they say otherwise.
 
-| | Web | Desktop |
-| --- | --- | --- |
-| Build | `trunk build --release` | `scripts/windows.sh`, or `cargo build --release` on Linux |
-| What comes out | Static files in `dist/` | One program |
-| Where it goes | Any https host, at the root of its own domain | A download page or a GitHub release |
-| How an update arrives | By itself: the open page offers **Reload** | By hand: the person downloads the new one |
+| | Web | Desktop | Android |
+| --- | --- | --- | --- |
+| Build | `trunk build --release` | `node scripts/release-windows.mjs`, or `cargo build --release` on Linux | `node scripts/release-android.mjs` |
+| What comes out | Static files in `dist/` | A Windows installer, or one program on Linux | An APK, and its web files as a zip |
+| Where it goes | Any https host, at the root of its own domain | The update address, which is also where people download it | The update address |
+| How an update arrives | By itself: the open page offers **Reload** | Windows: by itself, the app offers **Restart**. Linux: by hand | By itself: the app offers **Restart**, or **Install** when the wrapper has changed |
 
 Neither build has a server address in it. A person enters the server URL and token on the connect screen, so one
 build works for every install.
@@ -84,7 +84,7 @@ grep -c buildFailure dist/index.html    # has to print 0
 
 The `grep` is there because `trunk serve` writes to the same `dist/` and leaves its live-reload script in the page.
 If it prints anything else, stop `trunk serve` and build again. To keep both, run the dev server with
-`trunk serve --dist target/serve-dist`.
+`node scripts/serve.mjs`, which builds into `target/serve-dist`.
 
 What any host has to do:
 
@@ -252,24 +252,26 @@ so the next release also needs `vercel --cwd ~/daedalus-web promote <new address
 
 ## Desktop: Windows
 
-From WSL, once: `cargo install cargo-xwin --locked`, and have `lld`, `llvm` and Node installed.
+Once per machine, from WSL: `cargo install cargo-xwin --locked`, and have `lld`, `llvm`, `nsis` and Node installed.
+
+Two things are fixed when the program is built, so they come first:
+
+- **The update address**, `DAEDALUS_UPDATE_URL`, exported or in `client/.env`. It is the one the Electron app uses. A build
+  without it works and never updates itself.
+- **The signing key.** Its public half is `update.pub`, in the repository. The private half is
+  `~/.config/daedalus/client-rust-update.key` on the machine that releases, or wherever `DAEDALUS_UPDATE_KEY` points. **Keep
+  a copy of it.** Installed apps accept no other key, so without it everyone has to install by hand once more. In a fork,
+  make your own with `node scripts/release-windows.mjs --new-key`.
 
 ```bash
-scripts/windows.sh
-VERSION=$(cargo metadata --no-deps --format-version 1 | node -pe 'JSON.parse(require("fs").readFileSync(0)).packages[0].version')
-mkdir -p target/publish
-cp target/x86_64-pc-windows-msvc/release/daedalus-client.exe target/publish/Daedalus-$VERSION-x64.exe
-(cd target/publish && sha256sum Daedalus-$VERSION-x64.exe > Daedalus-$VERSION-x64.exe.sha256)
+node scripts/release-windows.mjs             # target/windows-release/Daedalus-Rust-Setup-<version>.exe
 ```
 
-Before you send it to anyone:
+Run that installer to try it. It needs no administrator, puts the app in `%LOCALAPPDATA%\Programs\Daedalus Rust` with a
+Start menu entry and an uninstaller, and lives beside the Electron app. The Visual C++ runtime is inside the program.
 
-- **It needs Microsoft's Visual C++ runtime.** The program loads `VCRUNTIME140.dll`, which many PCs have and a clean
-  Windows may not. Put the [x64 redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) beside the
-  download, and try the program once on a clean Windows.
-- **It is not signed.** SmartScreen warns until it is known, and a person has to choose More info, then Run anyway.
-  See [Signing](#signing).
-- **There is no installer.** People keep the file where they like and pin it themselves.
+It has no Windows signature, so SmartScreen warns the first time: More info, then Run anyway. See [Signing](#signing).
+Updates the app fetches itself do not go through SmartScreen.
 
 ### Signing
 
@@ -282,7 +284,8 @@ current prices and rules. In December 2026:
 | OV certificate | About $150-300 a year | Anyone | The same |
 | Microsoft Store, as MSIX | Free | Anyone | No warning, but it needs MSIX packaging, which we do not have |
 
-An EV certificate costs more and no longer skips the warning. Sign the file before making its `.sha256`.
+An EV certificate costs more and no longer skips the warning. Sign the installer before its hash is taken, in
+`scripts/release-windows.mjs`: the update is checked against the finished file.
 
 ## Desktop: Linux and macOS
 
@@ -298,42 +301,69 @@ tar -C target/release -czf daedalus-linux-x64.tar.gz daedalus-client
 
 ## Desktop: publish
 
-A GitHub release gives every version a permanent address. The tag has its own prefix, so it cannot be mistaken for a
-release of the harness:
-
 ```bash
-gh auth login    # once
-gh release create client-rust-v$VERSION target/publish/Daedalus-$VERSION-x64.exe* \
-  --title "Daedalus desktop $VERSION" --notes "What changed"
+node scripts/release-windows.mjs --publish
 ```
 
-Push the release commit first, or the tag lands on whatever GitHub has. If the repository is private, only people with
-access to it can download; for anyone else put the files on your web server, in a folder of their own outside
-`/var/www/daedalus-app`, which the clean-up there empties.
+This copies the installer and `client-rust-windows.json` into `client/dist/`, which the update address serves, and every
+installed app is offered it. A copy stays in `client/release/rust/`, because building the React client empties `dist/` and
+puts it back from there. If the address is another host, upload those two files to it, the `.json` last.
+
+People download the first one from `<update address>/Daedalus-Rust-Setup-<version>.exe`.
 
 ## Desktop: updates
 
-**Today they are by hand.** The app does not look for a newer version. Tell people there is one; they close the
-app, replace the file and open it again. Servers and settings are kept, because they live elsewhere:
-`%APPDATA%\daedalus-client-rust` on Windows, `~/.config/daedalus-client-rust` on Linux. Going back is the same with the
-older file.
+To ship one: raise `version` in `Cargo.toml`, build, try it, `--publish`. Only a higher version is offered. On each PC:
 
-**The only thing that forces an update** is a server that no longer accepts the app's `API` number. The app then says
-"This app needs an update" and stops there.
+1. The app looks 5 seconds after it starts and every 6 hours, or when someone presses **Check for updates** in Settings, About.
+2. It downloads the newer installer in the background and checks it against the signature and the hash.
+3. It says **Version x is ready**, with **Restart**. Nothing restarts by itself; Settings, About keeps the button.
+4. Restart closes the app, runs the installer without a window and opens the new version. If the files cannot be
+   replaced, the old version opens again.
 
-### Not built: updates by themselves
+A program that was only copied, not installed, does not update itself and says so in Settings, About. Servers and settings
+are kept through updates and an uninstall: `%APPDATA%\daedalus-client-rust` on Windows, `~/.config/daedalus-client-rust` on Linux.
 
-In the order worth building:
+**Going back.** An older version is never offered. Release the old code under a higher version, or run the older installer.
 
-1. **Say there is one.** Publish a `latest.json` with the version, address, SHA-256 and notes. The app reads it at start
-   and every few hours, and shows the notice the web app shows, with **Download**. This alone removes the need to tell people.
-2. **Install it.** Download beside the running program, check it, swap the two and start again. Windows does not let a
-   running program be overwritten but does let it be renamed. The file has to carry a signature checked against
-   a key inside the app: a hash from the same host as the download proves nothing if that host is taken over.
-3. **An installer**, for a Start menu entry, an uninstaller and the Visual C++ runtime.
+**Linux** has no installer and no updates: people replace the file.
 
-The React client's Electron app already updates itself (`docs/pwa-and-notifications.md`), but its feed is for
-Electron's own updater and cannot be used here.
+**A server that no longer accepts the app's `API` number** stops it with "This app needs an update", and that screen has
+the update button too.
+
+The React client's Electron app has an updater of its own on the same address (`docs/pwa-and-notifications.md`). The two
+do not read each other's files.
+
+## Android
+
+Once per machine: JDK 21, an SDK with platform 36, `zip`, and `pnpm install` in `client/`. The update address and the signing key
+are the Windows app's. There is one more thing to keep a copy of, `~/.android/debug.keystore`: Android installs an APK over
+the app only when both are signed with the same certificate, and the release script refuses any other.
+
+```bash
+node scripts/release-android.mjs             # target/android-release/Daedalus-Rust-<version>.apk
+node scripts/release-android.mjs --publish
+```
+
+A release is three files: the web files as a zip, the APK, and `client-rust-android.json`, which names both and is signed.
+People download the first APK from `<update address>/Daedalus-Rust-<version>.apk` and allow their browser to install it.
+
+**Updates.** The app looks 5 seconds after it is opened, every 6 hours while it is, and from Settings, About. With Android's
+Data Saver on it only looks when asked.
+
+1. When the installed wrapper can run the new web files it downloads the zip, checks it and says **Version x is ready**, with
+   **Restart**. That opens the new files in place. Someone who does not press it gets them the next time the app starts.
+2. When it cannot, it downloads the APK and offers **Install**, and Android asks. Servers and settings are kept either way.
+
+**When a new version does not start.** It is on trial until it has drawn and gone on for 5 seconds. If it reports an error,
+takes over 30 seconds or fails to get there in 3 starts, the last version that worked is back and says so. That version is not
+offered again by itself, but **Check for updates** gives it another try. Release the fix under a higher version.
+
+**The wrapper's number.** After a change to anything in `android/` outside the web files, to Capacitor or to `update.pub`, the
+release script stops until you run it with `--new-wrapper`, which raises the number in `android/wrapper.json`. Commit that file.
+Installed apps with a lower number are then given the APK.
+
+An APK installed by hand always opens on the version inside it. The first app with an updater has to be installed that way.
 
 ## When the server changes too
 
@@ -343,6 +373,6 @@ older clients:
 1. Release clients that understand both the old and the new shape, web and desktop.
 2. Update the server and raise `API` in both files.
 3. Raise the server's `MIN_CLIENT_API` only once people have the new **desktop** app. The web app gets there by itself;
-   everyone on an older desktop build is locked out until they download.
+   everyone on an older desktop build is locked out until they update.
 
 The full rules are in `docs/protocol.md` under "Versioning".

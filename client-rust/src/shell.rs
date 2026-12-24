@@ -2,9 +2,11 @@
 
 use crate::theme::px;
 use crate::{
+    assistant::{Assistant, AssistantEvent, Via},
     caption,
     connect::{self, Connect},
     dock::{Current, Dock, DockEvent},
+    i,
     palette::{Palette, PaletteEvent},
     platform,
     prefs,
@@ -12,7 +14,7 @@ use crate::{
     sidebar::Sidebar,
     store::{StoreEvent, Tone, store},
     theme::{self, colors},
-    ui,
+    ui, voice,
 };
 use gpui_kit::{
     component::{WindowExt as _, notification::Notification},
@@ -56,12 +58,19 @@ pub struct Shell {
     float: Entity<crate::float::Floating>,
     toasts: Entity<crate::toast::Toasts>,
     frames: Entity<crate::frames::Frames>,
+    lab: Entity<crate::perf::Lab>,
+    /// How the sidebar and the drawer were before a performance test moved them.
+    before: Option<(bool, bool)>,
+    /// The list is drawn once where nobody sees it, so that the first time it is wanted its icons and
+    /// letters are there already.
+    /// What is drawn unseen now: the sidebar, and after it `views::sample`.
+    warming: Option<usize>,
     /// On a narrow window the sidebar lies over the page, and only while it is wanted.
     drawer: bool,
     /// Nothing but the page.
     zen: bool,
     /// Kept once it is opened, so closing it does not end what it is doing.
-    assistant: Option<Entity<crate::assistant::Assistant>>,
+    assistant: Option<Entity<Assistant>>,
     asking: bool,
     focus: FocusHandle,
 }
@@ -86,7 +95,11 @@ impl Shell {
                 if this.dock.is_none() {
                     this.open_dock(window, cx);
                 }
+                crate::push::sync(cx);
+                this.warm_up(window, cx);
             }
+            StoreEvent::Perf { run, tests } => this.lab.update(cx, |lab, cx| lab.start(run.clone(), tests, window, cx)),
+            StoreEvent::Route(_) | StoreEvent::Catalog => {}
         })
         .detach();
         cx.observe(&shared, |_, _, cx| cx.notify()).detach();
@@ -100,6 +113,44 @@ impl Shell {
                 }
             })
             .detach();
+            let wants = |cx: &App| crate::web::motion_on(prefs::get(cx).assistant_gesture != prefs::Gesture::Off);
+            wants(cx);
+            cx.observe_global::<prefs::Held>(move |_, cx| wants(cx)).detach();
+            let mut motions = crate::web::motions();
+            cx.spawn_in(window, async move |this, cx| {
+                let mut detector = crate::gesture::Detector::default();
+                while let Some(sample) = motions.next().await {
+                    let going = this.update_in(cx, |this, window, cx| {
+                        let p = prefs::get(cx);
+                        if !detector.feels(p.assistant_gesture, p.assistant_sensitivity, sample) {
+                            return;
+                        }
+                        cx.set_global(crate::gesture::Felt);
+                        // On the page that tries it out it is only tried out.
+                        let trying = matches!(this.dock.as_ref().and_then(|d| d.read(cx).route()), Some(Route::Settings(s)) if s == "ai");
+                        if !trying && !this.asking && voice::holder().is_none() && this.dock.is_some() {
+                            this.ask(Via::Motion, window, cx);
+                        }
+                    });
+                    if going.is_err() {
+                        return;
+                    }
+                }
+            })
+            .detach();
+            let mut moves = crate::web::keyboard_moves();
+            cx.spawn_in(window, async move |_, cx| {
+                while let Some(closed) = moves.next().await {
+                    let _ = cx.update(|window, _| {
+                        // Put away by the phone, it comes back for a tap only if GPUI knows it went.
+                        if closed {
+                            window.dismiss_virtual_keyboard();
+                        }
+                        window.refresh();
+                    });
+                }
+            })
+            .detach();
         }
         cx.observe_window_appearance(window, |_, window, cx| theme::apply(Some(window), cx)).detach();
         let mut this = Self {
@@ -108,6 +159,9 @@ impl Shell {
             connect: cx.new(|cx| Connect::new(window, cx)),
             float: crate::float::init(cx),
             frames: cx.new(|_| Default::default()),
+            lab: cx.new(|_| Default::default()),
+            before: None,
+            warming: None,
             toasts: {
                 let toasts = cx.new(|_| crate::toast::Toasts::new());
                 cx.set_global(Board(toasts.clone()));
@@ -119,9 +173,11 @@ impl Shell {
             asking: false,
             focus: cx.focus_handle(),
         };
+        cx.subscribe_in(&this.lab, window, |this, _, event: &crate::perf::LabEvent, window, cx| this.tested(event, window, cx)).detach();
         if shared.read(cx).server().is_some() {
             this.open_dock(window, cx);
         }
+        crate::push::init(window, cx);
         this
     }
 
@@ -146,6 +202,71 @@ impl Shell {
         })
         .detach();
         self.dock = Some(dock);
+        cx.notify();
+    }
+
+    /// What is slow only the first time is done once the first page has settled.
+    fn warm_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        thread_local! {
+            static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        if DONE.replace(true) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            platform::sleep(2_500, cx).await;
+            for on in [Some(0), None] {
+                let _ = this.update(cx, |this, cx| {
+                    this.warming = on;
+                    cx.notify();
+                });
+                platform::sleep(100, cx).await;
+            }
+            for pattern in crate::tools::patterns() {
+                platform::sleep(30, cx).await;
+                pattern();
+            }
+            for (lang, line) in crate::transcript::COMMON_CODE {
+                platform::sleep(120, cx).await;
+                let _ = cx.update(|_, cx| crate::transcript::warm_code(lang, line, cx));
+            }
+            for n in (1..=crate::views::SAMPLES).map(Some).chain([None]) {
+                let _ = this.update(cx, |this, cx| {
+                    this.warming = n;
+                    cx.notify();
+                });
+                platform::sleep(100, cx).await;
+            }
+        })
+        .detach();
+    }
+
+    /// What a performance test asks of the window around its page.
+    fn tested(&mut self, event: &crate::perf::LabEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::perf::LabEvent;
+        let narrow = window.viewport_size().width < NARROW;
+        match event {
+            LabEvent::Started => self.before = Some((prefs::get(cx).sidebar_open, self.drawer)),
+            LabEvent::Sidebar { turned } => {
+                let Some((open, drawer)) = self.before else { return };
+                if narrow { self.drawer = drawer != *turned } else { prefs::update(cx, |p| p.sidebar_open = open != *turned) }
+            }
+            LabEvent::Palette(on) => {
+                if *on != crate::float::shows("palette") {
+                    self.toggle_palette(None, window, cx);
+                }
+            }
+            LabEvent::Ended => {
+                if let Some((open, drawer)) = self.before.take() {
+                    self.drawer = drawer;
+                    prefs::update(cx, |p| p.sidebar_open = open);
+                }
+                if crate::float::shows("palette") {
+                    crate::float::close(window, cx);
+                }
+                window.focus(&self.focus, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -207,18 +328,8 @@ impl Shell {
             FindInThread => |t, window, cx| t.find(window, cx),
         )
         .on_action(cx.listener(|this, _: &ToggleAssistant, window, cx| {
-            this.asking = !this.asking;
-            if this.asking && this.assistant.is_none() {
-                let assistant = cx.new(|cx| crate::assistant::Assistant::new(window, cx));
-                cx.subscribe_in(&assistant, window, |this, _, _: &crate::assistant::AssistantEvent, window, cx| {
-                    this.asking = false;
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                })
-                .detach();
-                this.assistant = Some(assistant);
-            }
-            cx.notify();
+            // A chord is still down when it is heard; a click or a row of the palette is not.
+            this.ask(if window.modifiers().modified() { Via::Hold } else { Via::Key }, window, cx);
         }))
         .on_action(cx.listener(|_, _: &ToggleDetails, _, cx| prefs::update(cx, |p| p.turn_details(!p.shows_details()))))
         .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| this.on_dock(window, cx, |d, window, cx| d.navigate(Route::Settings("keyboard".into()), window, cx))))
@@ -228,6 +339,27 @@ impl Shell {
             this.zen = !this.zen;
             cx.notify();
         }))
+    }
+
+    /// Open the assistant, listening where it can. Where it cannot, asking again puts it away.
+    fn ask(&mut self, via: Via, window: &mut Window, cx: &mut Context<Self>) {
+        let talks = voice::can();
+        self.asking = talks || !self.asking;
+        cx.notify();
+        if !self.asking {
+            return;
+        }
+        let assistant = self.assistant.get_or_insert_with(|| {
+            let assistant = cx.new(|cx| Assistant::new(window, cx));
+            cx.subscribe_in(&assistant, window, |this, _, _: &AssistantEvent, window, cx| {
+                this.asking = false;
+                window.focus(&this.focus, cx);
+                cx.notify();
+            })
+            .detach();
+            assistant
+        });
+        assistant.clone().update(cx, |a, cx| a.summoned(if talks { via } else { Via::Words }, window, cx));
     }
 
     fn on_thread(&self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut crate::thread::ThreadView, &mut Window, &mut Context<crate::thread::ThreadView>)) {
@@ -244,6 +376,8 @@ fn shared_is_reading(id: &str, cx: &App) -> bool {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::motion::next_frame();
+        #[cfg(target_family = "wasm")]
+        crate::web::drawn(window);
         theme::turn(window, cx);
         let c = colors(cx);
         let base = div().id("shell").key_context("Daedalus").track_focus(&self.focus).relative().size_full().bg(c.background).text_color(c.foreground).font(theme::face()).text_size(theme::fit(13.5, 14.)).line_height(px(20.)).child(crate::wheel::listen()).child(self.frames.clone());
@@ -269,14 +403,27 @@ impl Render for Shell {
         let px = gpui_kit::px;
         let width = if narrow { 296. } else { p.sidebar_width };
         let inset = p.floating && !narrow && !self.zen;
+        let testing = crate::perf::running().then(|| self.lab.clone());
         // A phone's keyboard lies over the page, and so do its notch and its bar: what is in the
         // window is drawn in what they leave of it, and moves up with the keyboard.
         let (above, under) = platform::covered(window);
-        let under = crate::motion::follow("keyboard", under, if settled { crate::motion::Feel(0.24, 1.) } else { crate::motion::AT_ONCE }, window, cx).max(0.);
-        let asked = crate::motion::follow("assistant", if self.asking { 1. } else { 0. }, crate::motion::MORPH, window, cx).max(0.);
+        let page = match testing {
+            Some(lab) => div().size_full().when(narrow, |d| d.pt(gpui_kit::px(above))).child(lab).into_any_element(),
+            None => dock.into_any_element(),
+        };
+        // Where only its last place is known, the way there is ours.
+        let guess = settled && !platform::follows_keyboard();
+        let under = crate::motion::follow("keyboard", under, if guess { crate::motion::Feel(0.24, 1.) } else { crate::motion::AT_ONCE }, window, cx).max(0.);
+        let asked = crate::motion::follow("assistant", if self.asking { 1. } else { 0. }, if self.asking { crate::motion::OPEN } else { crate::motion::SHUT }, window, cx).clamp(0., 1.);
         // Drawn from what it drew before unless something in it changed, so a movement elsewhere in
         // the window costs only itself.
         let list = |own: &Entity<Sidebar>| own.clone().cached(StyleRefinement::default().size_full());
+        let ghost = |wide: f32| div().absolute().top_0().left_0().h_full().w(gpui_kit::px(wide)).overflow_hidden().opacity(0.004);
+        let unseen = match self.warming {
+            Some(0) if narrow && shown <= 0.01 => Some(ghost(width).child(list(&self.sidebar))),
+            Some(n) if n > 0 => Some(ghost(360.).child(crate::views::sample(n - 1, window, cx))),
+            _ => None,
+        };
         // It slides out from under the page rather than being squeezed by it.
         let sidebar = div().relative().h_full().flex_shrink_0().overflow_hidden().w(px(width * shown)).when(shown > 0.01, |d| {
             d.child(div().absolute().top_0().bottom_0().left(px((shown.min(1.) - 1.) * 48.)).w(px(width)).opacity(shown.min(1.)).child(list(&self.sidebar)))
@@ -313,7 +460,8 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .pb(px(under))
-            .when(above > 0., |d| d.child(div().flex_shrink_0().w_full().h(px(above)).bg(c.chrome)))
+            // A phone's page goes on under the bar at the top (`tabs::under_bar`).
+            .when(above > 0. && !narrow, |d| d.child(div().flex_shrink_0().w_full().h(px(above)).bg(c.chrome)))
             .child(
                 div()
                     .flex()
@@ -328,19 +476,40 @@ impl Render for Shell {
                         d.child(sidebar).when(open, |d| d.child(div().id("sidebar-grip").group("grip").relative().w(px(8.)).ml(px(-8.)).h_full().cursor_col_resize().child(div().absolute().top(relative(0.5)).mt(px(-24.)).left(px(3.)).w(px(4.)).h(px(48.)).rounded_full().bg(c.tint).opacity(0.).group_hover("grip", |s| s.opacity(0.7))).on_drag(SidebarDrag, |_, _, _, cx| cx.new(|_| SidebarDrag))))
                     })
                     .bg(c.chrome)
-                    .child(div().flex_1().min_w_0().h_full().when(inset, |d| d.pl(px(8. * (1. - shown.min(1.))))).child(dock)),
+                    .child(div().flex_1().min_w_0().h_full().when(inset, |d| d.pl(px(8. * (1. - shown.min(1.))))).child(page)),
             )
             .when(narrow && shown > 0.01, |d| {
                 d.child(
-                    div().absolute().left_0().right_0().top(px(above)).bottom_0().flex().child(ui::haze(shown)).child(
+                    div().absolute().inset_0().flex().child(ui::haze(shown)).child(
                         div().id("drawer-back").absolute().inset_0().occlude().bg(c.scrim.opacity(0.35 * shown.min(1.))).on_click(cx.listener(|this, _, _, cx| {
                             this.drawer = false;
                             cx.notify();
                         })),
-                    ).child(div().absolute().left(px((shown - 1.) * width)).top_0().bottom_0().w(px(width)).occlude().bg(c.chrome).shadow(ui::shadow_float(&c)).child(list(&self.sidebar))),
+                    ).child(div().absolute().left(px((shown - 1.) * width)).top_0().bottom_0().w(px(width)).pt(px(above)).occlude().bg(c.chrome).shadow(ui::shadow_float(&c)).child(list(&self.sidebar))),
                 )
             })
-            .children(self.assistant.clone().filter(|_| asked > 0.01).inspect(|a| a.read(cx).shown.set(asked)))
+            .when(narrow && p.assistant_button && voice::can() && asked < 0.01, |d| {
+                d.child(
+                    ui::Button::new("talk")
+                        .tip("Talk to the assistant")
+                        .look(ui::Look::Primary)
+                        .content(ui::icon(i!("mic"), 24., c.primary_fg))
+                        .disabled(voice::holder().is_some())
+                        .absolute()
+                        .right(theme::px(16.))
+                        .bottom(px(under) + theme::px(88.))
+                        .size(theme::px(56.))
+                        .px_0()
+                        .rounded_full()
+                        .shadow(ui::shadow_float(&c))
+                        .on_click(cx.listener(|this, _, window, cx| this.ask(Via::Key, window, cx))),
+                )
+            })
+            .children(self.assistant.clone().filter(|_| asked > 0.01).map(|a| {
+                a.read(cx).shown.set((asked, self.asking));
+                div().absolute().left_0().right_0().top(px(above)).bottom(px(under)).child(a)
+            }))
+            .children(unseen)
             .child(self.float.clone())
             .child(self.toasts.clone())
             // Over all of it: a window can always be put away.

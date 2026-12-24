@@ -2621,6 +2621,10 @@ export class SessionManager {
     session.proc = proc;
     session.bridge = bridge; // flips the generation guard
     session.exited = false;
+    /* The idle clock is this process's, so it starts with it. A revive kept the time
+       the last reader left, already past the limit, and a sweep landing before the
+       client's socket stopped the agent the send had just asked for. */
+    if (session.peers.size === 0) session.detachedAt = Date.now();
     serverEvents.markDirty(session.id);
     /* `runsActive` is the bridge's, and this bridge starts with it false: a respawn, a revive
        or a boot adoption would otherwise read idle with an ask or run still going, and the

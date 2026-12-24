@@ -26,8 +26,10 @@ pub const GAP: f32 = 8.;
 /// Where words start inside a line.
 pub const TITLE: f32 = PAD + MARK + GAP;
 /// How tall a line's first row of words is.
-const LINE: f32 = 24.;
+pub const LINE: f32 = 24.;
 const ROUND: f32 = 9.;
+/// How much of a folded thought shows while it is a block: three of its lines.
+const PEEK: f32 = 66.;
 
 /// The disc a mark lies on and the mark itself, against the size of the words beside them.
 fn sizes() -> (f32, f32) {
@@ -81,6 +83,7 @@ pub enum Words {
 pub struct Mark {
     id: String,
     glyph: Glyph,
+    logo: Option<String>,
     tone: Hsla,
     live: bool,
 }
@@ -88,9 +91,13 @@ pub struct Mark {
 pub struct Step<'a> {
     pub id: String,
     pub glyph: Glyph,
+    /// The mark of the integration that took it, in place of the glyph.
+    pub logo: Option<String>,
     pub tone: Hsla,
     pub state: State,
     pub words: Words,
+    /// Its title is an address, set as one.
+    pub mono: bool,
     /// Its title keeps the quiet voice even when it is open.
     pub muted: bool,
     pub server: Option<String>,
@@ -113,6 +120,8 @@ pub struct Step<'a> {
     pub now: Option<String>,
     pub open: bool,
     pub below: Option<AnyElement>,
+    /// The same, when the reader wants it beside the title.
+    pub beside: Option<AnyElement>,
     /// It is read from the right, and so is all of its line. Its title decides, unless told otherwise.
     pub rtl: bool,
 }
@@ -160,9 +169,11 @@ impl<'a> Step<'a> {
             rtl: gpui_kit::reads_rtl(&title),
             id: id.into(),
             glyph,
+            logo: None,
             tone,
             state: State::Done,
             words: Words::Said(title),
+            mono: false,
             muted: false,
             server: None,
             file: None,
@@ -178,6 +189,7 @@ impl<'a> Step<'a> {
             now: None,
             open: false,
             below: None,
+            beside: None,
         }
     }
     pub fn state(mut self, running: bool, waiting: bool, failed: bool) -> Self {
@@ -255,7 +267,7 @@ fn counted(lead: &Option<String>, tallies: &[Tally], c: &Colors) -> StyledText {
     StyledText::new(text).with_highlights(runs)
 }
 
-fn dotted(parts: Vec<AnyElement>, rtl: bool, c: &Colors) -> Div {
+pub fn dotted(parts: Vec<AnyElement>, rtl: bool, c: &Colors) -> Div {
     let mut out: Vec<AnyElement> = Vec::new();
     for part in parts {
         if !out.is_empty() {
@@ -272,20 +284,28 @@ fn shows(marks: &[Mark]) -> usize {
 }
 
 /// Steps that are folded: a mark each, in the order they ran.
-fn ribbon(marks: &[Mark], rtl: bool, c: &Colors) -> Div {
+fn ribbon(marks: &[Mark], rtl: bool, c: &Colors, cx: &App) -> Div {
     let past = marks.len() - shows(marks);
     row()
         .when(rtl, |d| d.flex_row_reverse())
         .flex_shrink_0()
         .h(px(LINE))
         .gap(px(4.))
-        .children(marks[..shows(marks)].iter().map(|m| motion::shared(("mark", &m.id), "ribbon", face(m.glyph, m.tone, 1.).when(m.live, |d| d.opacity(0.6))).within(1.).aloft()))
+        .children(marks[..shows(marks)].iter().map(|m| motion::shared(("mark", &m.id), "ribbon", face(m.glyph, m.logo.as_deref(), m.tone, 1., cx).when(m.live, |d| d.opacity(0.6))).within(1.).aloft()))
         .when(past > 0, |d| d.child(div().pl(px(2.)).text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child(format!("+{past}"))))
 }
 
+/// How large a step's title is written.
+pub fn title_size() -> Pixels {
+    px(if ui::narrow() { 14. } else { 13. })
+}
+
 /// A step's glyph in its column. `grown` is its size, which can pass one on the way there.
-fn face(glyph: Glyph, ink: Hsla, grown: f32) -> Div {
+fn face(glyph: Glyph, logo: Option<&str>, ink: Hsla, grown: f32, cx: &App) -> Div {
     let grown = grown.max(0.);
+    if let Some(logo) = logo {
+        return row().flex_shrink_0().size(px(MARK)).justify_center().opacity(grown.min(1.)).child(ui::picture(logo, sizes().1, false, cx, || icon(glyph, sizes().1, ink).into_any_element()));
+    }
     row().flex_shrink_0().size(px(MARK)).justify_center().child(icon(glyph, sizes().1, ink).with_transformation(Transformation::scale(size(grown, grown))))
 }
 
@@ -326,8 +346,11 @@ impl ThreadView {
     fn file_chip(&self, id: &str, path: &str, rtl: bool, c: &Colors, cx: &App) -> Stateful<Div> {
         let shared = crate::store::store(cx);
         let store = shared.read(cx);
-        let project = store.session(&self.id).map(|s| s.project_id.clone());
-        let inside = project.as_deref().and_then(|p| store.project(p)).and_then(|p| if path.starts_with('/') { path.strip_prefix(p.cwd.trim_end_matches('/'))?.strip_prefix('/').map(str::to_string) } else { Some(path.to_string()) });
+        let session = store.session(&self.id);
+        let project = session.map(|s| s.project_id.clone());
+        // One the agent did not write out in full starts where the agent works.
+        let checkout = session.and_then(|s| s.worktree.as_ref()).map(|w| w.path.trim_end_matches('/')).filter(|p| !p.is_empty());
+        let inside = project.as_deref().and_then(|p| store.project(p)).and_then(|p| if path.starts_with('/') { path.strip_prefix(p.cwd.trim_end_matches('/'))?.strip_prefix('/').map(str::to_string) } else { Some(checkout.map_or(path.to_string(), |at| format!("{at}/{}", path.trim_start_matches("./")))) });
         let name = path.rsplit('/').next().unwrap_or(path).to_string();
         let whole = path.to_string();
         row()
@@ -427,7 +450,7 @@ impl ThreadView {
                 return d;
             }
             let swaps = folds && !ends;
-            let glyph = motion::shared(("mark", &id), "line", face(step.glyph, tone, grown)).within(1.).aloft();
+            let glyph = motion::shared(("mark", &id), "line", face(step.glyph, step.logo.as_deref(), tone, grown, cx)).within(1.).aloft();
             d.child(disc(tone, step.state, turned, grown))
                 .child(div().when(swaps, |d| d.opacity(1. - turned).when(turned < 0.02, |d| d.group_hover(group.clone(), |s| s.opacity(0.)))).child(glyph))
                 .when(swaps, |d| d.child(div().absolute().inset_0().opacity(turned).group_hover(group.clone(), |s| s.opacity(1.)).child(chevron(c.muted_fg))))
@@ -441,17 +464,19 @@ impl ThreadView {
                 div()
                     .min_w_0()
                     .when(step.now.is_some(), |d| d.flex_shrink_0().max_w(relative(0.55)))
-                    .text_size(px(if ui::narrow() { 14. } else { 13. }))
+                    .debug_selector(|| format!("title-{id}"))
+                    .text_size(title_size())
                     .line_height(px(LINE))
                     .text_color(ink)
                     .when(heads, |d| d.font_weight(FontWeight::MEDIUM))
+                    .when(step.mono, |d| d.font_family(MONO))
                     .when(!failed && !step.muted, |d| d.group_hover(group.clone(), |s| s.text_color(c.foreground)))
                     .child(title),
             )
             .children(step.server.as_deref().map(|name| server_chip(name, &c)))
             .children(step.file.as_deref().map(|path| self.file_chip(&id, path, rtl, &c, cx)))
             .children(step.now.map(|now| div().flex_1().min_w_0().when(rtl, |d| d.text_right()).truncate().text_size(px(12.)).text_color(c.muted_fg).child(now)))
-            .when(holds && !open && !step.marks.is_empty(), |d| d.child(ribbon(&step.marks, rtl, &c)));
+            .when(holds && !open && !step.marks.is_empty(), |d| d.child(ribbon(&step.marks, rtl, &c, cx)));
         let toggle = id.clone();
         let pointed = c.foreground.opacity(0.04);
         // Closed, a card is all header, so the pointer tints the whole of it.
@@ -479,6 +504,7 @@ impl ThreadView {
                 // The words come out from behind the mark.
                 .when(shown < 1., |d| { let gone = px((1. - shown) * 10.); d.relative().opacity(shown).map(|d| if rtl { d.left(gone) } else { d.right(gone) }) }),
             )
+            .children(step.beside.map(|beside| row().min_w_0().max_w(relative(0.5)).h(px(LINE)).child(beside).opacity(shown)))
             .when(!step.figures.is_empty(), |d| d.child(dotted(step.figures, rtl, &c).opacity(shown)))
             .children(step.control.map(|control| row().flex_shrink_0().h(px(LINE)).child(control).opacity(shown)))
             .when(ends, |d| d.child(row().flex_shrink_0().h(px(LINE)).child(chevron(c.muted_fg))));
@@ -493,6 +519,7 @@ impl ThreadView {
         }
         let line = div()
             .id(part("card"))
+            .debug_selector(|| format!("card-{id}"))
             .relative()
             .rounded(px(ROUND))
             .border_1()
@@ -511,11 +538,48 @@ impl ThreadView {
         if among.stays || came >= 1. { line.into_any_element() } else { motion::opening((view, &id, "came"), came, line).into_any_element() }
     }
 
+    /// The logo of the server that took a call, where the library has one. Each runtime spells a
+    /// server's name its own way, so only its letters and figures are compared.
+    pub fn logo_of(&self, item: &Item, cx: &App) -> Option<String> {
+        let tool = item.tool()?;
+        let (server, ..) = tools::mcp(tool)?;
+        if crate::mcp::is_ours(&server) {
+            return None;
+        }
+        let fold = |name: &str| name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect::<String>();
+        let own = fold(&server);
+        let all = crate::pages::fetch("/api/mcp-servers", cx)?;
+        let row = all.as_array()?.iter().find(|s| s["name"].as_str().is_some_and(|n| fold(n) == own))?;
+        row["logoUrl"].as_str().filter(|u| !u.is_empty()).map(str::to_string)
+    }
+
     /// The mark a call wears wherever it is drawn.
     pub fn mark_of(&self, item: &Item, c: &Colors) -> (Glyph, Hsla) {
         let Some(tool) = item.tool() else { return (i!("brain"), c.kind_think) };
         if tool.failed() {
             return (kind_glyph(tools::kind(tool)), c.destructive);
+        }
+        if let Some(call) = tools::harness::harness(tool) {
+            use tools::harness::Act;
+            let glyph = match call.act() {
+                Some(Act::List) => i!("list"),
+                Some(Act::Get) => i!("search"),
+                Some(Act::Create) => i!("plus"),
+                Some(Act::Update) => i!("pencil"),
+                Some(Act::Delete) => i!("trash"),
+                Some(Act::Run) => i!("play"),
+                None => i!("boxes"),
+            };
+            return (glyph, if call.act() == Some(Act::Delete) { c.destructive } else { c.kind_harness });
+        }
+        if tools::launch(tool).is_some() || tools::message(tool).is_some() {
+            return (i!("bot"), c.kind_harness);
+        }
+        if tools::plan_call(tool).is_some() {
+            return (i!("list-todo"), c.primary);
+        }
+        if tools::skill(tool).is_some() {
+            return (i!("sparkles"), c.kind_switch);
         }
         let web = tools::web(tool);
         if let Some((server, ..)) = tools::mcp(tool).filter(|_| web.is_none()) {
@@ -523,14 +587,10 @@ impl ThreadView {
         }
         match tools::bare(tool).as_str() {
             "todowrite" | "todo_write" | "write_todos" | "update_plan" => return (i!("list-todo"), c.primary),
-            "skill" => return (i!("sparkles"), c.kind_switch),
             _ => {}
         }
-        if web.is_some_and(|(query, _)| query.is_some()) {
-            return (i!("globe"), c.kind_search);
-        }
         let kind = tools::kind(tool);
-        (kind_glyph(kind), c.kind(kind))
+        (kind_glyph(kind), if tools::is_search(tool) { c.kind_search } else { c.kind(kind) })
     }
 
     /// Moves the newest of these commands that is running to the background. Only the reader does that:
@@ -565,17 +625,37 @@ impl ThreadView {
             .figure(clock(item).map(spent))
             .figure(at)
             .figure(tool.failed().then(|| div().text_color(c.destructive).child("failed")))
-            .open(p.show_tool_details || crate::views::opens(tool, view, p.expand_edits));
+            .open(p.show_tool_details || crate::views::opens(view, p.expand_edits));
         step.file = heading.file;
+        step.logo = self.logo_of(item, cx);
+        if let Some(call) = tools::harness::harness(tool) {
+            step.below = crate::panes::served::names(tool, self.side.unwrap_or(step.rtl), &c);
+            if let Some(said) = tools::harness::summary(&call, tool).filter(|_| !tool.failed()) {
+                step.figures.insert(0, div().child(said).into_any_element());
+            }
+        }
+        step.mono = tools::web(tool).is_some_and(|(query, url)| query.is_none() && url.is_some());
         step.control = self.background_key(std::slice::from_ref(item), cx);
+        if p.show_sources && step.below.is_none() {
+            let rtl = self.side.unwrap_or(step.rtl);
+            let sites = crate::panes::web::sites(&item.id, tool, rtl, window, cx);
+            *(if p.sources_beside { &mut step.beside } else { &mut step.below }) = sites;
+        }
         step.bare = view.fills() && !p.show_raw && children.is_empty();
         let body = item.clone();
         let step = step.detail(has_detail, move |this, window, cx| {
-            let main = crate::views::detail(&body, view, window, cx);
+            let mut around = crate::views::Around::of(&body, view, &this.id, &this.live.read(cx).data.items);
+            // What it was asked, what it did, what it said: the order it happened in.
+            let brief = body.tool().filter(|_| view == crate::views::View::Launch && !children.is_empty()).and_then(|tool| crate::panes::handed::brief(&body.id, tool, window, cx));
+            around.asked = brief.is_some();
+            let main = crate::views::detail(&body, view, &around, window, cx);
             if children.is_empty() {
                 return main;
             }
             let rows: Vec<AnyElement> = children.iter().map(|item| this.item(item, window, cx)).collect();
+            if view == crate::views::View::Launch {
+                return col().gap(px(8.)).children(brief).child(col().children(rows)).child(main).into_any_element();
+            }
             col().gap(px(8.)).child(main).children(rows).into_any_element()
         });
         self.step(step, window, cx)
@@ -614,10 +694,10 @@ impl ThreadView {
         let tallies = groups::tally(&own, &calls);
         let lead = head.as_ref().and_then(Item::tool).map(|t| tools::heading(t).title).or_else(|| tallies.is_empty().then(|| ui::plural(g.parts.len(), "step")));
         let tone = tallies.first().map_or(c.primary, |t| c.kind(&t.kind));
-        let marks: Vec<Mark> = marks.iter().map(|i| { let (glyph, tone) = self.mark_of(i, &c); Mark { id: i.id.clone(), glyph, tone, live: going(i) } }).collect();
+        let marks: Vec<Mark> = marks.iter().map(|i| { let (glyph, tone) = self.mark_of(i, &c); Mark { id: i.id.clone(), glyph, logo: self.logo_of(i, cx), tone, live: going(i) } }).collect();
         let now = calls.iter().rev().find(|i| going(i)).and_then(Item::tool).map(|t| tools::heading(t).title);
         let held = self.held(&g.id, live, window);
-        let by_itself = calls.iter().filter_map(Item::tool).any(|t| crate::views::opens(t, crate::views::of(t), p.expand_edits));
+        let by_itself = calls.iter().filter_map(Item::tool).any(|t| crate::views::opens(crate::views::of(t), p.expand_edits));
         let default = g.sort != Sort::Work && ((p.open_running_group && held) || by_itself);
 
         let mut figures: Vec<AnyElement> = Vec::new();
@@ -759,17 +839,28 @@ impl ThreadView {
         if !p.thought_step && !self.inside {
             let open = self.is_open(&item.id, p.show_thinking && live);
             let toggle = item.id.clone();
-            // Reasoning read as prose stands on the prose's own column, with no mark of its own.
-            let side = self.side.unwrap_or_else(|| reads_rtl(item));
-            return col()
+            let turned = self.unfolding(&item.id, p.show_thinking && live, false, TURN, window, cx);
+            let came = if self.arrivals.is_new(&item.id) { motion::arrive(SharedString::from(format!("{}-came", item.id)), 0., 1., COME, window, cx) } else { 1. };
+            if turned > 0. && turned < 1. {
+                // It also folds by itself, when the thought is over.
+                self.moves(&item.id, cx);
+            }
+            // How tall all of it was when it was last laid out, which is whole even while it is folded.
+            let whole = window.use_keyed_state(SharedString::from(format!("{}-whole", item.id)), cx, |_, _| std::rc::Rc::new(std::cell::Cell::new(Pixels::ZERO))).read(cx).clone();
+            let folded = px(PEEK);
+            let shown = folded + (whole.get() - folded).max(Pixels::ZERO) * turned;
+            let measure = canvas(move |bounds, _, _| whole.set(bounds.size.height), |_, _, _, _| {}).absolute().inset_0();
+            // It is read as prose, so it has no mark and is as wide as the answer and the cards around it.
+            let rtl = self.side.unwrap_or_else(|| reads_rtl(item));
+            let block = div()
                 .id(SharedString::from(format!("{}-block", item.id)))
                 .w_full()
-                .gap(px(4.))
+                .py(px(4.))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle, !open, cx)))
-                .child(div().w_full().when(side, |d| d.text_right()).text_size(px(13.)).line_height(px(LINE)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child(title))
-                .child(div().w_full().when(!open, |d| d.max_h(px(66.)).overflow_hidden()).child(reading(cx)))
-                .into_any_element();
+                .child(div().w_full().truncate().when(rtl, |d| d.text_right()).text_size(px(if ui::narrow() { 14. } else { 13. })).line_height(px(LINE)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child(title))
+                .child(div().debug_selector(|| format!("reading-{id}")).w_full().when(turned < 1., |d| d.max_h(shown).overflow_hidden()).child(div().relative().w_full().child(measure).child(reading(cx))));
+            return if came >= 1. { block.into_any_element() } else { motion::opening((cx.entity_id(), &item.id, "came"), came, block).into_any_element() };
         }
         let lines = match p.thought_peek { 1 => 1., 3 => 3., _ => 0. };
         let open = self.is_open(&item.id, p.show_thinking && live);
@@ -929,6 +1020,127 @@ mod tests {
         let (left, right) = (at("mark-en"), at("mark-ar"));
         assert!(right - left > 200., "{left} {right}");
         assert_eq!([at("mark-run-first"), at("mark-first"), at("mark-second")], [right; 3]);
+    }
+
+    /// What the turn is doing now is a line under its steps, on their columns.
+    #[gpui_kit::test]
+    fn the_status_line_stands_on_the_columns_of_the_steps(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| ThreadView::new("status".into(), window, cx));
+        view.update(cx, |view, cx| {
+            view.live.update(cx, |live, cx| {
+                say(&mut live.data, call("one", "execute", "Run it"));
+                live.data.turn_active = true;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let mut at = |name: &'static str| cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} is not drawn"));
+        assert_eq!(at("status-mark").center().x, at("mark-one").center().x);
+        assert_eq!(at("status-title").left(), at("title-one").left());
+    }
+
+    /// A thought that is not a step is as wide as their cards, and it opens by degrees.
+    #[gpui_kit::test]
+    fn a_thought_as_a_block_stands_with_the_steps_and_unfolds(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(prefs::Prefs { thought_step: false, ..Default::default() }, cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| ThreadView::new("block".into(), window, cx));
+        let id = view.update(cx, |view, cx| {
+            view.live.update(cx, |live, cx| {
+                say(&mut live.data, call("one", "search", "Check the server"));
+                say(&mut live.data, serde_json::json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "A line of its own.\n\n".repeat(12)}}));
+                say(&mut live.data, call("two", "execute", "Run it"));
+                cx.notify();
+                live.data.items[1].id.clone()
+            })
+        });
+        cx.run_until_parked();
+        let reading: &'static str = format!("reading-{id}").leak();
+        let card = cx.debug_bounds("card-one").expect("the step is not drawn");
+        let words = cx.debug_bounds(reading).expect("the thought is not drawn");
+        assert_eq!((words.left(), words.right()), (card.left(), card.right()));
+        let tall = |cx: &mut gpui_kit::VisualTestContext| cx.debug_bounds(reading).expect("its words are not drawn").size.height;
+        let folded = tall(cx);
+        assert_eq!(folded, px(PEEK));
+        for open in [true, false] {
+            let from = tall(cx);
+            view.update(cx, |view, cx| view.toggle(&id, open, cx));
+            let mut seen = Vec::new();
+            for _ in 0..80 {
+                std::thread::sleep(std::time::Duration::from_millis(16));
+                view.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                seen.push(tall(cx));
+            }
+            let to = *seen.last().unwrap();
+            assert!(if open { to > folded * 2. } else { to == folded }, "{to:?}");
+            assert!(seen.iter().filter(|h| **h > from.min(to) && **h < from.max(to)).count() > 3, "{seen:?}");
+        }
+    }
+
+    /// A search shows the sites that answered, once each, and all of what it found when it is opened.
+    #[gpui_kit::test]
+    fn a_web_step_wears_the_sites_it_used(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| ThreadView::new("web".into(), window, cx));
+        // No site is a real one, so nothing is asked of the network but what cannot answer.
+        let hits: Vec<_> = (0..9).map(|n| serde_json::json!({"title": format!("Page {n}"), "url": format!("https://s{}.invalid/{n}", n % 8), "description": "Words of the page. ".repeat(60)})).collect();
+        let web = |id: &str, name: &str, input: serde_json::Value, output: serde_json::Value| serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": name, "kind": "other", "status": "completed", "rawInput": input, "rawOutput": output});
+        view.update(cx, |view, cx| {
+            view.live.update(cx, |live, cx| {
+                say(&mut live.data, web("find", "mcp__web-search__web_search", serde_json::json!({"query": "gpui"}), serde_json::json!({"results": hits})));
+                say(&mut live.data, web("page", "webfetch", serde_json::json!({"url": "https://s1.invalid/x"}), serde_json::json!("# A page")));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sites-page").is_some() && cx.debug_bounds("site-page-0").is_some());
+        assert!(cx.debug_bounds("site-find-5").is_some() && cx.debug_bounds("site-find-6").is_none());
+        let line = cx.debug_bounds("sites-find").expect("the sites are not drawn");
+        assert_eq!(line.left(), cx.debug_bounds("title-find").unwrap().left());
+        let more = cx.debug_bounds("more-sites-find").expect("the others are not counted").center();
+        cx.simulate_click(more, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("site-find-7").is_some() && cx.debug_bounds("more-sites-find").is_none());
+
+        view.update(cx, |view, cx| {
+            view.toggle("find", true, cx);
+            view.toggle("page", true, cx);
+        });
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(16));
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        let snippet = cx.debug_bounds("snippet-find-hit-0").expect("what it found is not drawn");
+        assert_eq!(snippet.size.height, px(48.));
+        cx.simulate_click(snippet.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("snippet-find-hit-0").unwrap().size.height > px(48.));
+
+        cx.update(|_, cx| prefs::pretend(prefs::Prefs { sources_beside: true, ..Default::default() }, cx));
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("sites-find").unwrap().center().y, cx.debug_bounds("title-find").unwrap().center().y);
+        cx.update(|_, cx| prefs::pretend(prefs::Prefs { show_sources: false, ..Default::default() }, cx));
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sites-find").is_none());
     }
 
     #[test]

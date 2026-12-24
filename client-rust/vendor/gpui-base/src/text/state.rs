@@ -46,6 +46,10 @@ const MAX_COALESCED_UPDATES_PER_PARSE: usize = 64;
 // Preserve exact first-layout height for small documents while bounding the
 // amount of source parsed synchronously on the UI thread.
 const MAX_SYNC_FULL_REPLACE_BYTES: usize = 4 * 1024;
+// A new view has nothing to show meanwhile, and a list that measures it off
+// screen keeps the height of its first layout, so its text is parsed at once
+// up to a much larger size.
+const MAX_SYNC_FIRST_PARSE_BYTES: usize = 64 * 1024;
 // Repaint a streamed fade at about 30 fps, not at the display refresh rate.
 const STREAM_FADE_TICK: Duration = Duration::from_millis(33);
 
@@ -210,16 +214,31 @@ pub struct TextViewState {
 impl TextViewState {
     /// Create a Markdown TextViewState.
     pub fn markdown(text: &str, cx: &mut Context<Self>) -> Self {
-        Self::new(TextViewFormat::Markdown, text, cx)
+        Self::new(TextViewFormat::Markdown, text, Arc::default(), cx)
+    }
+
+    /// [`Self::markdown`] with the extensions its first parse needs, so that
+    /// setting them afterwards does not parse the text again.
+    pub(super) fn markdown_with_extensions(
+        text: &str,
+        markdown_extensions: Arc<MarkdownExtensions>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new(TextViewFormat::Markdown, text, markdown_extensions, cx)
     }
 
     /// Create a HTML TextViewState.
     pub fn html(text: &str, cx: &mut Context<Self>) -> Self {
-        Self::new(TextViewFormat::Html, text, cx)
+        Self::new(TextViewFormat::Html, text, Arc::default(), cx)
     }
 
     /// Create a new TextViewState.
-    fn new(format: TextViewFormat, text: &str, cx: &mut Context<Self>) -> Self {
+    fn new(
+        format: TextViewFormat,
+        text: &str,
+        markdown_extensions: Arc<MarkdownExtensions>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         let selection_adapter = TextViewSelectionAdapter::new(cx.entity().downgrade(), cx);
 
@@ -288,7 +307,7 @@ impl TextViewState {
             link_hover_watch: None,
             task_toggle_handler: None,
             image_source: None,
-            markdown_extensions: Arc::default(),
+            markdown_extensions,
             is_selecting: false,
             preserve_inline_selection: false,
             auto_scroll: AutoScroll::default(),
@@ -313,7 +332,7 @@ impl TextViewState {
             _parse_task,
             _receive_task,
         };
-        this.increment_update(&text, false, cx);
+        this.increment_update(&text, false, MAX_SYNC_FIRST_PARSE_BYTES, cx);
         this
     }
 
@@ -419,7 +438,7 @@ impl TextViewState {
         self.text.clear();
         self.text.push_str(text);
         self.parsed_error = None;
-        self.increment_update(text, false, cx);
+        self.increment_update(text, false, MAX_SYNC_FULL_REPLACE_BYTES, cx);
     }
 
     /// [`Self::set_text`] for the text a `TextView` element hands over every
@@ -444,7 +463,7 @@ impl TextViewState {
         }
         self.stream_fade.note_extend(self.text.len());
         self.text.push_str(new_text);
-        self.increment_update(new_text, true, cx);
+        self.increment_update(new_text, true, 0, cx);
     }
 
     /// Set the motion policy; see [`TextViewMotion`].
@@ -473,7 +492,9 @@ impl TextViewState {
         self.markdown_extensions = markdown_extensions;
         if parser_configuration_changed && self.format == TextViewFormat::Markdown {
             let text = self.text.clone();
-            self.increment_update(&text, false, cx);
+            // Usually the first layout of a view that was given its text before
+            // its extensions.
+            self.increment_update(&text, false, MAX_SYNC_FIRST_PARSE_BYTES, cx);
         }
     }
 
@@ -592,7 +613,14 @@ impl TextViewState {
         self.invalidate_measured_heights();
     }
 
-    fn increment_update(&mut self, text: &str, append: bool, cx: &mut Context<Self>) {
+    /// `sync_limit` is the most bytes of a full replacement parsed at once.
+    fn increment_update(
+        &mut self,
+        text: &str,
+        append: bool,
+        sync_limit: usize,
+        cx: &mut Context<Self>,
+    ) {
         self.revision += 1;
         if !append {
             self.full_update_revision = self.revision;
@@ -602,7 +630,7 @@ impl TextViewState {
             self.selection_adapter.clear_copy_projections(cx);
             self.parsed_content.document.clear_selection();
         }
-        let parse_synchronously = !append && text.len() <= MAX_SYNC_FULL_REPLACE_BYTES;
+        let parse_synchronously = !append && text.len() <= sync_limit;
         let update_options = UpdateOptions {
             revision: self.revision,
             append,
@@ -2173,10 +2201,10 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(crate::init);
-        let markdown = "# x\n\n".repeat(MAX_SYNC_FULL_REPLACE_BYTES / 5 + 1);
-        let html = format!("<p>{}</p>", "x".repeat(MAX_SYNC_FULL_REPLACE_BYTES + 1));
-        assert!(markdown.len() > MAX_SYNC_FULL_REPLACE_BYTES);
-        assert!(html.len() > MAX_SYNC_FULL_REPLACE_BYTES);
+        let markdown = "# x\n\n".repeat(MAX_SYNC_FIRST_PARSE_BYTES / 5 + 1);
+        let html = format!("<p>{}</p>", "x".repeat(MAX_SYNC_FIRST_PARSE_BYTES + 1));
+        assert!(markdown.len() > MAX_SYNC_FIRST_PARSE_BYTES);
+        assert!(html.len() > MAX_SYNC_FIRST_PARSE_BYTES);
 
         let (markdown_state, html_state) = cx.update(|cx| {
             (
@@ -2208,6 +2236,26 @@ mod tests {
             assert_eq!(state.source().as_str(), html.as_str());
             assert!(!state.parsed_content.document.blocks.is_empty());
         });
+    }
+
+    /// A list keeps the height of a row's first layout, so a new view has its
+    /// text by then, and still has it once its extensions are set.
+    #[gpui::test]
+    fn a_new_view_has_a_long_text_at_its_first_layout(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let long = "# x\n\n".repeat(MAX_SYNC_FULL_REPLACE_BYTES / 5 + 1);
+        assert!(long.len() > MAX_SYNC_FULL_REPLACE_BYTES);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&long, cx)));
+        let shown = |state: &TextViewState, _: &App| {
+            assert!(!state.is_parsing());
+            assert_eq!(state.source().as_str(), long.as_str());
+        };
+        state.read_with(cx, shown);
+        state.update(cx, |state, cx| {
+            let extensions = MarkdownExtensions::default().parser_revision(1);
+            state.set_markdown_extensions(Arc::new(extensions), cx);
+        });
+        state.read_with(cx, shown);
     }
 
     /// `is_parsing` is set only while a large replacement's background parse
@@ -3584,7 +3632,7 @@ mod tests {
             cx.update(crate::init);
             let markdown = format!(
                 "{}\n\n**tail**",
-                "word ".repeat(MAX_SYNC_FULL_REPLACE_BYTES / 4)
+                "word ".repeat(MAX_SYNC_FIRST_PARSE_BYTES / 4)
             );
             let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&markdown, cx)));
             let tail = find(&markdown, "**tail**");

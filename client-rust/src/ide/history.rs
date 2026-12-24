@@ -3,20 +3,22 @@
 //! where the next one is put together.
 
 use super::{
+    download,
     lanes::{self, Row},
     parts::{self, counts, mark_tone, tag, toolbar, trouble},
-    scm::{CommitFile, Scm},
+    scm::{CommitFile, Log, Place, Scm, ScmEvent, step_in},
+    working::{Twig, twigs},
 };
 use crate::{
     float::{Contextual as _, Item},
     i,
     pages::{failed, fetch},
     theme::{Colors, MONO, colors, px},
-    ui::{Dim, col, key, row, time},
+    ui::{Dim, col, icon, key, row, time},
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use serde_json::Value;
-use std::rc::Rc;
+use std::{collections::BTreeSet, rc::Rc};
 
 const ROW: f32 = 24.;
 const PAGE: usize = 50;
@@ -91,23 +93,67 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
+/// A line of a commit's files.
+enum Line {
+    Dir { path: String, name: String, depth: usize, count: usize, shut: bool },
+    File { depth: usize, file: CommitFile, added: Option<i64>, removed: Option<i64>, binary: bool },
+}
+
+/// The lines of a commit's files as they were last laid out, and from what.
+pub struct Laid {
+    from: Rc<Value>,
+    folded: BTreeSet<String>,
+    tree: bool,
+    lines: Rc<Vec<Line>>,
+}
+
+fn lay_out(files: &[Value], folded: &BTreeSet<String>, tree: bool) -> Vec<Line> {
+    let line = |f: &Value, depth: usize| Line::File { depth, file: CommitFile::read(f), added: f["insertions"].as_i64(), removed: f["deletions"].as_i64(), binary: f["insertions"].is_null() };
+    if !tree {
+        return files.iter().map(|f| line(f, 0)).collect();
+    }
+    twigs(files.iter().map(|f| text(f, "path")), &|path| folded.contains(path))
+        .into_iter()
+        .map(|twig| match twig {
+            Twig::Folder { path, name, depth, files, shut } => Line::Dir { path, name, depth, count: files.len(), shut },
+            Twig::File { at, depth } => line(&files[at], depth),
+        })
+        .collect()
+}
+
 impl Scm {
     /// Every page that has been asked for, as one list, and whether there may be more.
     pub(super) fn log(&self, cx: &App) -> (Rc<Vec<Value>>, bool, bool) {
-        let mut out = Vec::new();
+        let (mut pages, mut more, mut loading) = (Vec::new(), true, false);
         for page in 0..self.log_pages {
             let route = self.route(&format!("log?limit={PAGE}&skip={}&all=1", page * PAGE), cx);
-            let Some(found) = fetch(&route, cx) else { return (Rc::new(out), false, failed(&route, cx).is_none()) };
-            let commits = found.as_array().map_or(&[][..], Vec::as_slice);
-            out.extend_from_slice(commits);
-            if commits.len() < PAGE {
-                return (Rc::new(out), false, false);
+            let Some(found) = fetch(&route, cx) else {
+                (more, loading) = (false, failed(&route, cx).is_none());
+                break;
+            };
+            let last = found.as_array().map_or(0, Vec::len) < PAGE;
+            pages.push(found);
+            if last {
+                more = false;
+                break;
             }
         }
-        (Rc::new(out), true, false)
+        let mut held = self.log_held.borrow_mut();
+        // It holds the pages, so the same places in memory are the same answers.
+        if held.pages.len() != pages.len() || !held.pages.iter().zip(&pages).all(|(a, b)| Rc::ptr_eq(a, b)) {
+            let commits: Vec<Value> = pages.iter().filter_map(|p| p.as_array()).flatten().cloned().collect();
+            *held = Log { rows: Rc::new(lanes::layout(commits.iter())), commits: Rc::new(commits), pages };
+        }
+        (held.commits.clone(), more, loading)
     }
 
     pub(super) fn choose(&mut self, hash: Option<String>, cx: &mut Context<Self>) {
+        if hash.is_some() {
+            cx.emit(ScmEvent::Commit);
+        }
+        if self.selected != hash {
+            self.commit_folded.clear();
+        }
         self.selected = hash;
         self.commit_file = None;
         cx.notify();
@@ -115,7 +161,7 @@ impl Scm {
 
     pub(super) fn history_pane(&mut self, changes: usize, branch: Option<String>, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
         let (commits, more, loading) = self.log(cx);
-        let rows = Rc::new(lanes::layout(commits.iter()));
+        let rows = self.log_held.borrow().rows.clone();
         let lanes_wide = lanes::width(&rows) + 4.;
         let room = self.history_room.width();
         let (roomy, wide) = (room >= 640., room >= 768.);
@@ -226,9 +272,10 @@ impl Scm {
         let Some(commit) = log.iter().find(|x| text(x, "hash") == hash).cloned().or_else(|| detail.as_ref().map(|d| (**d).clone())) else {
             return parts::rows_coming("commit-coming", 4, 8., c).into_any_element();
         };
-        let files: Vec<Value> = detail.as_ref().and_then(|d| d["files"].as_array().cloned()).unwrap_or_default();
-        // A pane always has a file open.
-        if let Some(first) = files.first()
+        let files = detail.as_ref().and_then(|d| d["files"].as_array()).map_or(&[][..], Vec::as_slice);
+        // A pane always has a file open; a tab is only ever asked for.
+        if !self.desk
+            && let Some(first) = files.first()
             && !files.iter().any(|f| self.commit_file.as_ref().is_some_and(|o| o.path == text(f, "path")))
         {
             self.commit_file = Some(CommitFile::read(first));
@@ -244,43 +291,29 @@ impl Scm {
         let sum = |key: &str| detail.as_ref().and_then(|d| d[key].as_i64()).or(commit[key].as_i64());
         let count = if detail.is_some() { files.len() } else { commit["filesChanged"].as_u64().unwrap_or(0) as usize };
         let take = hash.to_string();
+        let parent = commit["parents"][0].as_str().unwrap_or_default().to_string();
         let said = format!("Copied {}", text(&commit, "short"));
         let list: AnyElement = if let Some(error) = failed(&route, cx) {
             div().p(px(8.)).child(trouble("copy-commit-error", error, c)).into_any_element()
-        } else if detail.is_none() {
-            parts::rows_coming("files-coming", count.clamp(1, 6), 8., c).into_any_element()
+        } else if let Some(detail) = &detail {
+            let tree = self.as_tree(cx);
+            let lines = match self.commit_laid.as_ref().filter(|l| Rc::ptr_eq(&l.from, detail) && l.tree == tree && l.folded == self.commit_folded) {
+                Some(laid) => laid.lines.clone(),
+                None => {
+                    let lines = Rc::new(lay_out(files, &self.commit_folded, tree));
+                    self.commit_laid = Some(Laid { from: detail.clone(), folded: self.commit_folded.clone(), tree, lines: lines.clone() });
+                    lines
+                }
+            };
+            let (hash, high) = (hash.to_string(), if crate::ui::narrow() { 40. } else { 28. });
+            uniform_list("commit-files", lines.len(), cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let c = colors(cx);
+                range.filter_map(|n| Some((n, lines.get(n)?))).map(|(n, line)| div().w_full().h(px(high)).px(px(4.)).child(this.commit_line(n, line, tree, &hash, &parent, &c, cx))).collect::<Vec<_>>()
+            }))
+            .size_full()
+            .into_any_element()
         } else {
-            col()
-                .px(px(4.))
-                .pb(px(8.))
-                .children(files.iter().enumerate().map(|(n, f)| {
-                    let file = CommitFile::read(f);
-                    let on = self.commit_file.as_ref().is_some_and(|o| o.path == file.path);
-                    let gone = file.status == "D";
-                    let (pick, path) = (file.clone(), super::working_path(&self.repo, &file.path));
-                    row()
-                        .id(("commit-file", n))
-                        .h(px(if crate::ui::narrow() { 40. } else { 28. }))
-                        .px(px(8.))
-                        .gap(px(8.))
-                        .rounded(px(8.))
-                        .cursor_pointer()
-                        .text_size(px(14.))
-                        .map(|d| if on { d.bg(c.lift) } else { d.hover(|s| s.bg(c.hover)) })
-                        .child(div().flex_shrink_0().w(px(12.)).text_center().font_family(MONO).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(mark_tone(&file.status, c)).child(file.status.clone()))
-                        .child(div().flex_shrink_0().max_w(relative(0.7)).truncate().when(gone, |d| d.line_through().opacity(0.7)).child(super::nav::name(&file.path).to_string()))
-                        .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c.muted_fg).child(super::nav::folder(&file.path).to_string()))
-                        .map(|d| if f["insertions"].is_null() { d.child(div().flex_shrink_0().text_size(px(12.)).text_color(c.muted_fg).child("binary")) } else { d.children(counts(f["insertions"].as_i64(), f["deletions"].as_i64(), c)) })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.commit_file = Some(pick.clone());
-                            cx.notify();
-                        }))
-                        .context(move |menu, _, _| {
-                            let path = path.clone();
-                            menu.width(180.).item(Item::new("Copy path").glyph(i!("copy")).on_click(move |_, _, cx| parts::copy(path.clone(), "Copied the path", cx)))
-                        })
-                }))
-                .into_any_element()
+            parts::rows_coming("files-coming", count.clamp(1, 6), 8., c).into_any_element()
         };
         col()
             .size_full()
@@ -289,8 +322,8 @@ impl Scm {
             .child(
                 div()
                     .id("commit-detail")
-                    .flex_1()
-                    .min_h_0()
+                    .flex_shrink_0()
+                    .max_h(relative(0.5))
                     .w_full()
                     .overflow_y_scroll()
                     .child(
@@ -314,21 +347,74 @@ impl Scm {
                                     .child(fact(if parents.len() > 1 { "Parents" } else { "Parent" }, div().font_family(MONO).child(if parents.is_empty() { "root commit".to_string() } else { parents.join(" ") }).into_any_element())),
                             ),
                     )
-                    .child(
-                        row()
-                            .gap(px(8.))
-                            .px(px(12.))
-                            .pt(px(8.))
-                            .pb(px(4.))
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(c.muted_fg)
-                            .child(format!("{} changed", crate::ui::plural(count, "file")))
-                            .children(counts(sum("insertions"), sum("deletions"), c))
-                            .when(parents.len() > 1, |d| d.child(div().flex_1()).child("vs first parent")),
-                    )
-                    .child(list),
             )
+            .child(
+                row()
+                    .flex_shrink_0()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .pt(px(8.))
+                    .pb(px(4.))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c.muted_fg)
+                    .child(format!("{} changed", crate::ui::plural(count, "file")))
+                    .children(counts(sum("insertions"), sum("deletions"), c))
+                    .when(parents.len() > 1, |d| d.child(div().flex_1()).child("vs first parent")),
+            )
+            .child(div().flex_1().min_h_0().w_full().child(list))
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_line(&self, n: usize, line: &Line, tree: bool, hash: &str, parent: &str, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+        let base = row().id(("commit-file", n)).h_full().w_full().px(px(8.)).gap(px(8.)).rounded(px(8.)).cursor_pointer().text_size(px(14.));
+        let (file, depth, added, removed, binary) = match line {
+            Line::Dir { path, name, depth, count, shut } => {
+                let turned = path.clone();
+                return base
+                    .role(Role::TreeItem)
+                    .aria_label(name.clone())
+                    .aria_expanded(!*shut)
+                    .gap(px(6.))
+                    .hover(|s| s.bg(c.hover))
+                    .child(step_in(*depth))
+                    .child(icon(if *shut { i!("chevron-right") } else { i!("chevron-down") }, 14., c.muted_fg))
+                    .child(icon(if *shut { i!("folder") } else { i!("folder-open") }, 14., c.tint))
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .child(div().flex_shrink_0().font_family(MONO).text_size(px(12.)).text_color(c.muted_fg).child(count.to_string()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.commit_folded.remove(&turned) {
+                            this.commit_folded.insert(turned.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element();
+            }
+            Line::File { depth, file, added, removed, binary } => (file, *depth, *added, *removed, *binary),
+        };
+        let on = self.commit_file.as_ref().is_some_and(|o| o.path == file.path);
+        let gone = file.status == "D";
+        let (pick, path) = (file.clone(), self.spoken(&file.path));
+        let place = Place::Commit { repo: self.repo.clone(), hash: hash.to_string(), parent: parent.to_string(), file: file.clone() };
+        let (project, taken) = (self.project.clone(), place.clone());
+        base.map(|d| if on { d.bg(c.lift) } else { d.hover(|s| s.bg(c.hover)) })
+            .when(tree, |d| d.child(step_in(depth)))
+            .child(div().flex_shrink_0().w(px(12.)).text_center().font_family(MONO).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(mark_tone(&file.status, c)).child(file.status.clone()))
+            .child(div().flex_shrink_0().max_w(relative(0.7)).truncate().when(gone, |d| d.line_through().opacity(0.7)).child(super::nav::name(&file.path).to_string()))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c.muted_fg).when(!tree, |d| d.child(super::nav::folder(&file.path).to_string())))
+            .map(|d| if binary { d.child(div().flex_shrink_0().text_size(px(12.)).text_color(c.muted_fg).child("binary")) } else { d.children(counts(added, removed, c)) })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.commit_file = Some(pick.clone());
+                cx.emit(ScmEvent::Open(place.clone()));
+                cx.notify();
+            }))
+            .context(move |menu, _, cx| {
+                let (path, project, taken) = (path.clone(), project.clone(), taken.clone());
+                menu.width(200.)
+                    .item(Item::new("Copy path").glyph(i!("copy")).on_click(move |_, _, cx| parts::copy(path.clone(), "Copied the path", cx)))
+                    .when(!gone && download::offered(cx), |m| m.item(download::item("Download this version", project, taken.path(), taken.rev(), false)))
+            })
             .into_any_element()
     }
 }

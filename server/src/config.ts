@@ -17,6 +17,10 @@ export interface FcmConfig {
   webConfig: Record<string, string>;
   /** Public VAPID key for web push tokens. */
   vapidKey: string;
+  /** The same project's Android app (`com.daedalus.rust`), for the installed one.
+      `appId` is `mobilesdk_app_id` in its google-services.json and `apiKey` is
+      `current_key`, needed only where the web key is restricted to websites. */
+  android?: { appId: string; apiKey?: string };
 }
 
 /**

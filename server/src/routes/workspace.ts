@@ -24,7 +24,6 @@ import {
   createEntry,
   deleteEntry,
   listDir,
-  projectRoot,
   readFile as readWorkspaceFile,
   readFileBytes,
   readOutsideBytes,
@@ -32,10 +31,12 @@ import {
   renameEntry,
   searchContents,
   searchEntries,
+  startingFolder,
   statFile,
   statOutsideFile,
   writeFile as writeWorkspaceFile,
 } from "../workspace-fs.js";
+import { download } from "../workspace-download.js";
 import { stopWatching, watchProject, type WatchBatch } from "../workspace-watch.js";
 import * as git from "../git.js";
 import { createTerminal, killProjectTerminals, killTerminal, listTerminals } from "../terminals.js";
@@ -212,6 +213,7 @@ export function workspaceRoutes(app: Hono): void {
     workspace(c, async () => {
       const limit = Number(c.req.query("limit"));
       return await searchEntries(c.req.param("projectId"), c.req.query("q"), {
+        under: c.req.query("under"),
         limit: Number.isFinite(limit) && limit > 0 ? limit : undefined,
       });
     }),
@@ -225,6 +227,7 @@ export function workspaceRoutes(app: Hono): void {
     workspace(c, async () => {
       const limit = Number(c.req.query("limit"));
       return await searchContents(c.req.param("projectId"), c.req.query("q"), {
+        under: c.req.query("under"),
         limit: Number.isFinite(limit) && limit > 0 ? limit : undefined,
       });
     }),
@@ -250,6 +253,24 @@ export function workspaceRoutes(app: Hono): void {
         "Cache-Control": "no-store",
         // Belt and braces next to the type allowlist above.
         "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        "X-Content-Type-Options": "nosniff",
+      });
+    } catch (err) {
+      if (err instanceof WorkspaceError) return c.json({ error: err.message }, err.status);
+      throw err;
+    }
+  });
+
+  /* The file itself, to keep: any kind and far past what the viewer reads. A
+     folder is answered as a zip, and `?rev=` is the file as that commit had it. */
+  app.get("/api/projects/:projectId/file-download", async (c) => {
+    try {
+      const file = await download(c.req.param("projectId"), c.req.query("path") ?? "", c.req.query("rev") || undefined);
+      return c.body(file.body as ReadableStream, 200, {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(file.size),
+        "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+        "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
       });
     } catch (err) {
@@ -723,8 +744,9 @@ export function workspaceRoutes(app: Hono): void {
     /* Validate before streaming, not inside it: once `stream()` has taken the
        response there is no status left to send, so an unknown project would have
        been a 200 that immediately ends rather than the 404 it is. */
+    const under = c.req.query("under");
     try {
-      await projectRoot(projectId);
+      await startingFolder(projectId, under);
     } catch (err) {
       if (err instanceof WorkspaceError) return c.json({ error: err.message }, err.status);
       throw err;
@@ -738,7 +760,7 @@ export function workspaceRoutes(app: Hono): void {
       const off = await watchProject(projectId, (batch) => {
         queue.push(batch);
         wake.fn?.();
-      });
+      }, undefined, under);
       s.onAbort(() => {
         off();
         wake.fn?.();

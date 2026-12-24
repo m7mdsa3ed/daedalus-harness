@@ -2,7 +2,8 @@
 
 use crate::prefs::{self, ThemeChoice};
 use gpui_kit::{
-    App, Global, Hsla, Pixels, Rgba, Window, WindowAppearance,
+    AnyElement, App, Bounds, Element, ElementId, Global, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, Rgba, Window, WindowAppearance,
+    base::TextViewDefaults,
     component::{Theme, ThemeMode},
 };
 use serde_json::Value;
@@ -46,8 +47,9 @@ pub fn chat_width() -> Pixels {
 pub fn composer_width() -> Pixels {
     px(WIDE.load(Ordering::Relaxed) as f32 - 32.)
 }
+/// The row along the top. A phone's holds keys for a finger, which float over the page.
 pub fn header_h() -> Pixels {
-    fit(38., 40.)
+    if crate::ui::narrow() { px(48.) } else { fit(38., 40.) }
 }
 
 #[derive(Clone, Copy)]
@@ -464,7 +466,16 @@ pub fn apply(window: Option<&mut Window>, cx: &mut App) {
         None => cx.set_global(Palette(c)),
     }
     #[cfg(target_family = "wasm")]
-    crate::web::ground(if crate::ui::narrow() { c.background } else { c.chrome });
+    {
+        crate::web::ground(if crate::ui::narrow() { c.background } else { c.chrome });
+        crate::web::keep_look(&worn(&id, false, &saved), &worn(&id, true, &saved));
+    }
+    // The dark side first, to be kept; then the one that is on.
+    let night = if dark { c } else { worn(&id, true, &saved) };
+    Theme::change(ThemeMode::Dark, None, cx);
+    dress(&night, cx);
+    let kept = Night { colors: night, kit: Theme::global(cx).clone(), base: gpui_kit::base::Theme::global(cx), text: cx.global::<TextViewDefaults>().clone() };
+    cx.set_global(kept);
     let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
     Theme::change(mode, window, cx);
     dress(&before.unwrap_or(c), cx);
@@ -524,8 +535,73 @@ fn dress(c: &Colors, cx: &mut App) {
         code.style.editor_gutter_background = Some(c.background);
         code.style.syntax = syntax(&c);
     });
+    tint_prose(&c);
+}
+
+fn tint_prose(c: &Colors) {
     use gpui_kit::base::text::{ProseTints, set_prose_tints};
     set_prose_tints(Some(ProseTints { ink: c.foreground, heading: c.prose_heading, strong: c.prose_strong, marker: c.prose_strong }));
+}
+
+/// The dark side of the theme that is on, for what is dark over a light page too.
+struct Night {
+    colors: Colors,
+    kit: Theme,
+    base: gpui_kit::base::Theme,
+    text: TextViewDefaults,
+}
+impl Global for Night {}
+
+/// Put the dark side on in place of the page's colours, or take it off again: every call is answered
+/// by a second one before anything else is drawn. Colours are looked up all over, by Kit's controls
+/// as well, so they are exchanged where they are looked up.
+pub fn exchange(cx: &mut App) {
+    if !cx.has_global::<Night>() {
+        return;
+    }
+    let mut night = cx.remove_global::<Night>();
+    std::mem::swap(&mut night.colors, &mut cx.global_mut::<Palette>().0);
+    std::mem::swap(&mut night.kit, cx.global_mut::<Theme>());
+    std::mem::swap(&mut night.base, cx.global_mut::<gpui_kit::base::Theme>());
+    std::mem::swap(&mut night.text, cx.global_mut::<TextViewDefaults>());
+    cx.set_global(night);
+    tint_prose(&colors(cx));
+}
+
+/// Something drawn in the dark side of the theme. What it is made of asks for its colours while it
+/// is laid out and painted, so they are exchanged for each of those.
+pub struct Dark(AnyElement);
+
+pub fn dark(child: impl IntoElement) -> Dark {
+    Dark(child.into_any_element())
+}
+
+impl Element for Dark {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        exchange(cx);
+        let id = self.0.request_layout(window, cx);
+        exchange(cx);
+        (id, ())
+    }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        exchange(cx);
+        self.0.prepaint(window, cx);
+        exchange(cx);
+    }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        exchange(cx);
+        self.0.paint(window, cx);
+        exchange(cx);
+    }
 }
 
 /// Code in the web client's colours (`--code-*` in client/src/index.css), under the names the
@@ -606,6 +682,23 @@ mod tests {
         let starts: Vec<usize> = cut.wrap_boundaries().iter().map(|b| cut.runs()[b.run_ix].glyphs[b.glyph_ix].index).collect();
         assert!(starts.len() >= 2 && starts.is_sorted(), "{starts:?}");
         assert!(starts.iter().all(|at| text[..*at].ends_with(' ')), "{starts:?}");
+    }
+
+    #[gpui_kit::test]
+    fn the_dark_side_is_put_on_and_taken_off(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let light = prefs::Prefs { theme: ThemeChoice::Light, ..Default::default() };
+            crate::prefs::pretend(light, cx);
+            apply(None, cx);
+            let page = (colors(cx).foreground, Theme::global(cx).foreground);
+            exchange(cx);
+            assert!(colors(cx).dark && Theme::global(cx).is_dark());
+            assert_eq!(Theme::global(cx).foreground, colors(cx).foreground);
+            exchange(cx);
+            assert!(!colors(cx).dark && !Theme::global(cx).is_dark());
+            assert_eq!((colors(cx).foreground, Theme::global(cx).foreground), page);
+        });
     }
 
     /// Against what Chrome paints for the same declarations.

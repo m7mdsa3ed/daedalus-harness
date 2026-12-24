@@ -18,6 +18,7 @@ import * as React from "react"
 import { BracesIcon, ChevronDownIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 
 /** Markers the server writes into a prompt that carries a caller's payload.
     Kept in step with `fire-payload.ts` by `signal-payload.check.mjs`. */
@@ -95,20 +96,22 @@ export function FirePayload({ payload, className }: { payload: string; className
         ) : null}
       </figcaption>
       <div className="grid gap-1 border-t border-dashed border-inherit px-3 py-2">
-        {rows && !open ? (
-          <dl className="grid min-w-0 gap-1.5">
-            {rows.map((row) => (
-              <div key={row.key} className="grid min-w-0 gap-0.5 @panel-sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)] @panel-sm:gap-2">
-                <dt className="truncate font-mono text-[11.5px] text-muted-foreground">{row.key}</dt>
-                <dd className="min-w-0 break-words whitespace-pre-wrap text-[13px] leading-relaxed">{row.value}</dd>
-              </div>
-            ))}
-          </dl>
-        ) : (
-          <pre className="max-h-72 min-w-0 overflow-auto font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words">
-            {payload}
-          </pre>
-        )}
+        <Fold open swap={open}>
+          {rows && !open ? (
+            <dl className="grid min-w-0 gap-1.5">
+              {rows.map((row) => (
+                <div key={row.key} className="grid min-w-0 gap-0.5 @panel-sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)] @panel-sm:gap-2">
+                  <dt className="truncate font-mono text-[11.5px] text-muted-foreground">{row.key}</dt>
+                  <dd className="min-w-0 break-words whitespace-pre-wrap text-[13px] leading-relaxed">{row.value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <pre className="max-h-72 min-w-0 overflow-auto font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words">
+              {payload}
+            </pre>
+          )}
+        </Fold>
       </div>
     </figure>
   )

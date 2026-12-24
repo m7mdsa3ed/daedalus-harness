@@ -7,7 +7,7 @@
 
 use super::{
     parts::{Tone, message, nothing, toolbar, trouble, why},
-    state::{Draft, Drafts, Moved, Watch, drafts, watch},
+    state::{Draft, Drafts, Moved, Typed, Watch, drafts, watch_of},
 };
 use crate::{
     net::encode,
@@ -32,6 +32,10 @@ enum Load {
 }
 
 pub struct FileEditor {
+    /// What is said and offered over the text is somebody else's to draw.
+    pub bare: bool,
+    /// The caret goes in once there is a text for it.
+    caret: bool,
     project: String,
     path: String,
     load: Load,
@@ -58,8 +62,8 @@ fn unreadable(file: &Value) -> Option<&'static str> {
 }
 
 impl FileEditor {
-    pub fn new(project: String, path: String, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (drafts, watch) = (drafts(cx), watch(&project, cx));
+    pub fn new(project: String, root: &str, path: String, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (drafts, watch) = (drafts(cx), watch_of(&project, root, &path, cx));
         cx.observe(&drafts, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&watch, window, |this, _, moved: &Moved, window, cx| {
             if moved.touches(&this.path) && matches!(this.load, Load::Ready) {
@@ -67,9 +71,11 @@ impl FileEditor {
             }
         })
         .detach();
-        let mut this = Self { project, path, load: Load::Reading, editor: None, line, saving: false, conflict: false, moved: false, gone: false, error: None, drafts, asking: None, _watch: watch };
-        if this.held(cx).is_some() {
+        let mut this = Self { bare: false, caret: false, project, path, load: Load::Reading, editor: None, line, saving: false, conflict: false, moved: false, gone: false, error: None, drafts, asking: None, _watch: watch };
+        // Only an edit is worth more than the disk, which may have moved on while nobody had this open.
+        if this.drafts.read(cx).dirty(&this.project, &this.path) {
             this.ready(window, cx);
+            this.ask(window, cx);
         } else {
             this.reload(window, cx);
         }
@@ -82,8 +88,10 @@ impl FileEditor {
 
     fn keep(&self, draft: Draft, cx: &mut Context<Self>) {
         self.drafts.update(cx, |d, cx| {
-            d.put(&self.project, &self.path, draft);
-            cx.notify();
+            if d.put(&self.project, &self.path, draft) {
+                cx.notify();
+            }
+            cx.emit(Typed { project: self.project.clone(), path: self.path.clone() });
         });
     }
 
@@ -105,18 +113,44 @@ impl FileEditor {
                 if !matches!(event, InputEvent::Change) {
                     return;
                 }
-                let text = editor.read(cx).value().to_string();
-                if let Some(held) = this.held(cx).filter(|h| h.text != text) {
-                    this.keep(Draft { text, ..held }, cx);
-                }
+                let text = editor.read(cx).value();
+                this.drafts.update(cx, |d, cx| {
+                    let Some(turned) = d.write(&this.project, &this.path, text) else { return };
+                    if turned {
+                        cx.notify();
+                    }
+                    cx.emit(Typed { project: this.project.clone(), path: this.path.clone() });
+                });
             })
             .detach();
+            cx.observe(&editor, |_, _, cx| cx.notify()).detach();
             self.editor = Some(editor);
+        }
+        if std::mem::take(&mut self.caret) {
+            self.focus(window, cx);
         }
         if let Some(line) = self.line.take() {
             self.go(line, window, cx);
         }
         cx.notify();
+    }
+
+    /// Put the caret in the text, now or when it is there.
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.editor {
+            Some(editor) => editor.update(cx, |e, cx| e.focus(window, cx)),
+            None => self.caret = true,
+        }
+    }
+
+    /// The line and the column the caret is on, counted from one.
+    pub fn caret(&self, cx: &App) -> Option<(u32, u32)> {
+        let at = self.editor.as_ref()?.read(cx).cursor_position();
+        Some((at.line + 1, at.character + 1))
+    }
+
+    pub fn saving(&self) -> bool {
+        self.saving
     }
 
     /// Land on a line, counted from one.
@@ -144,7 +178,7 @@ impl FileEditor {
                     Ok(file) => match unreadable(&file) {
                         Some(reason) => this.load = Load::Cannot(reason),
                         None => {
-                            let text = file["content"].as_str().unwrap_or_default().to_string();
+                            let text = SharedString::from(file["content"].as_str().unwrap_or_default().to_string());
                             this.keep(Draft { base: text.clone(), text, version: file["version"].as_str().unwrap_or_default().into() }, cx);
                             (this.conflict, this.moved, this.gone) = (false, false, false);
                             this.ready(window, cx);
@@ -186,7 +220,7 @@ impl FileEditor {
         let Some(held) = self.held(cx).filter(|h| !self.saving && (force || h.dirty())) else { return };
         (self.saving, self.error) = (true, None);
         let route = self.route("file");
-        let body = json!({"content": held.text, "expectedVersion": held.version, "force": force});
+        let body = json!({"content": held.text.to_string(), "expectedVersion": held.version, "force": force});
         let call = store(cx).update(cx, |s, cx| s.call("PUT", &route, Some(body), cx));
         cx.spawn(async move |this, cx| {
             let result = call.await;
@@ -211,7 +245,7 @@ impl FileEditor {
         cx.notify();
     }
 
-    fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(held) = self.held(cx) else { return };
         self.keep(Draft { text: held.base.clone(), ..held }, cx);
         self.ready(window, cx);
@@ -228,7 +262,7 @@ impl Render for FileEditor {
             Load::Failed(words) => return page.child(div().p(px(10.)).child(trouble("copy-failed", words.clone(), &c))),
             Load::Ready => {}
         }
-        let dirty = self.held(cx).is_some_and(|h| h.dirty());
+        let dirty = self.drafts.read(cx).dirty(&self.project, &self.path);
         let says = if self.gone { "Deleted or renamed on disk" } else if dirty { "Unsaved changes" } else { "Saved - Ctrl/Cmd+S to save" };
         let act = |id: &'static str, label: &'static str, f: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>| button(id, label).look(Look::Outline).dim(Dim::Xs).on_click(cx.listener(move |this, _, window, cx| f(this, window, cx))).into_any_element();
         let notice = |d: Div, body: Div| d.child(div().p(px(6.)).child(body));
@@ -244,13 +278,13 @@ impl Render for FileEditor {
                 this.save(false, cx);
             }
         }))
-        .child(
+        .when(!self.bare, |d| d.child(
             toolbar(&c)
                 .text_size(px(12.))
                 .child(div().flex_1().min_w_0().truncate().text_color(c.muted_fg).child(says))
                 .child(button("revert", "Revert").look(Look::Ghost).dim(Dim::Xs).tip("Put back the text as it was last saved").disabled(!dirty || self.saving).on_click(cx.listener(|this, _, window, cx| this.revert(window, cx))))
                 .child(button("save", "Save").look(Look::Primary).dim(Dim::Xs).busy(self.saving).disabled(!dirty).on_click(cx.listener(|this, _, _, cx| this.save(false, cx)))),
-        )
+        ))
         .when(self.conflict, |d| {
             notice(d, message(Tone::Warn, Some("The file changed on disk"), "Someone wrote this file since it was opened. Reload takes what is on disk and drops your edits; Overwrite saves yours over it.", vec![act("reload", "Reload", Self::reload, cx), act("overwrite", "Overwrite", |t, _, cx| t.save(true, cx), cx)], &c))
         })

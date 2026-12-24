@@ -30,6 +30,7 @@ import { CadenceEditor, SchedulePolicyEditor } from "./schedule-editors"
 import { useWorkflow } from "./hooks"
 import type { FieldSpec, WorkflowNode } from "./workflows-api"
 import { fieldClass } from "./styles"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui-compat"
 import { cn } from "@/lib/utils"
 
 export { JsonEditor }
@@ -251,12 +252,12 @@ function PlainField({ field, node, nodes, onChange, readOnly }: { field: FieldSp
     control = (
       <div className="grid gap-2">
         <Form value={value} onChange={onChange} readOnly={readOnly} />
-        <details className="group">
-          <summary className="cursor-pointer list-none text-[11px] text-[var(--wf-ink-3)] hover:text-[var(--wf-ink-2)]">Source: <span className="wf-mono">{typeof value === "string" ? value : "inline value"}</span> · change</summary>
-          <div className="mt-1.5">
+        <Collapsible>
+          <CollapsibleTrigger className="w-full text-start text-[11px] text-[var(--wf-ink-3)] hover:text-[var(--wf-ink-2)]">Source: <span className="wf-mono">{typeof value === "string" ? value : "inline value"}</span> · change</CollapsibleTrigger>
+          <CollapsibleContent className="pt-1.5">
             <ExpressionInput id={id} value={value} onChange={onChange} complete={exprComplete} placeholder={field.placeholder ?? "settings.value"} readOnly={readOnly} />
-          </div>
-        </details>
+          </CollapsibleContent>
+        </Collapsible>
       </div>
     )
   } else if (field.kind === "boolean") {

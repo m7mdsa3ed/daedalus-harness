@@ -27,7 +27,9 @@ import { StepIcon } from "./mawared/StepIcon"
 import { Prose } from "@/components/prose"
 import { KindGlyph } from "@/components/notifications/items"
 import type { AppNotification } from "@/lib/notifications-inbox"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import { RUN_STATUS, signalPath, signalsPath, untilLabel } from "./status"
 
 function waitSentence(wait: NonNullable<ReturnType<typeof useSignalRun>["data"]>["run"]["wait"], now: number): string {
@@ -348,11 +350,13 @@ function StepCard({
               <ChevronRightIcon className={cn("size-3 transition-transform", showProse && "rotate-90")} />
               How it got there
             </button>
-            {showProse && (
+            <Fold open={!!(showProse)}>
+              {showProse && (
               <div className="mt-1.5 min-w-0 rounded-xl border bg-muted/40 px-4 py-3">
                 <Prose text={prose} className="[overflow-wrap:anywhere]" />
               </div>
-            )}
+              )}
+            </Fold>
           </div>
         ) : (
           <div className="mt-2 min-w-0 rounded-xl border bg-card px-4 py-3 shadow-xs">
@@ -388,11 +392,13 @@ function StepCard({
               <ChevronRightIcon className={cn("size-3 shrink-0 transition-transform", showOutput && "rotate-90")} />
               <span className="truncate">{showOutput ? "Output" : brief(v.output)}</span>
             </button>
-            {showOutput && (
+            <Fold open={!!(showOutput)}>
+              {showOutput && (
               <div className={`mt-1.5 min-w-0 p-3 text-xs ${INSET}`}>
                 <TraceValue value={v.output} />
               </div>
-            )}
+              )}
+            </Fold>
           </div>
         )}
       </div>
@@ -438,11 +444,13 @@ function TimelineRow({ event: e, nodeName }: { event: TimelineEvent; nodeName?: 
           {!open && brief(e.data)}
         </span>
       </button>
-      {open && detail && (
+      <Fold open={!!(open && detail)}>
+        {open && detail && (
         <div className={`mt-1.5 ml-5 min-w-0 p-3 ${INSET}`}>
           <TraceValue value={e.data} />
         </div>
-      )}
+        )}
+      </Fold>
     </div>
   )
 }
@@ -686,17 +694,19 @@ export function SignalRunPage({ signalId, runId }: { signalId: string; runId: st
 
       {/* The raw log, for a reader who wants every event; the steps above are
           what most reads need, so it starts folded. */}
-      <details className="group mt-6">
-        <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-          <ChevronRightIcon className="size-4 transition-transform group-open:rotate-90" />
+      <Collapsible className="mt-6">
+        <CollapsibleTrigger className="group flex w-full items-center gap-1.5 text-start text-sm font-medium text-muted-foreground hover:text-foreground">
+          <ChevronRightIcon className="size-4 transition-transform group-data-[panel-open]:rotate-90" />
           Event log <span className="font-normal tabular-nums">· {timeline.length}</span>
-        </summary>
-        <div className="mt-2 divide-y divide-border/60 rounded-xl border px-3">
-          {[...timeline].reverse().map((e) => (
-            <TimelineRow key={e.id} event={e} nodeName={nodeOf(e.nodeId)?.name ?? undefined} />
-          ))}
-        </div>
-      </details>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="pt-2">
+          <div className="divide-y divide-border/60 rounded-xl border px-3">
+            {[...timeline].reverse().map((e) => (
+              <TimelineRow key={e.id} event={e} nodeName={nodeOf(e.nodeId)?.name ?? undefined} />
+            ))}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
       <div className="mt-6">
         <Button variant="ghost" size="sm" onClick={() => void navigate(signalsPath("runs"))}>
           All runs

@@ -803,7 +803,7 @@ mod tests {
     #[test]
     fn a_pause_is_split_between_what_filled_it() {
         let tool = |id: &str, from: i64, to: i64, waited: i64| {
-            let mut item = Item::new(id, Kind::Tool(Box::new(crate::fold::Tool { name: Some("bash".into()), title: "Run it".into(), status: "completed".into(), waited_ms: waited, ..Default::default() })));
+            let mut item = Item::new(id, Kind::Tool(crate::fold::Held::new(crate::fold::Tool { name: Some("bash".into()), title: "Run it".into(), status: "completed".into(), waited_ms: waited, ..Default::default() })));
             (item.at, item.ended_at) = (Some(from), Some(to));
             item
         };

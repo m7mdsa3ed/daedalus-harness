@@ -210,7 +210,7 @@ impl ThreadView {
         let lead = view.size.height * 0.6;
         let arrive = |this: &mut Option<(String, i64)>, id: &str| *this = Some((id.to_string(), platform::now_ms()));
         self.list.set_follow_mode(FollowMode::Normal);
-        let goal = view.top() + px(56.);
+        let goal = view.top() + px(56.) + self.cover;
         match self.list.bounds_for_item(row).map(|b| b.top() - goal) {
             Some(off) if off.abs() <= lead * 2. => {
                 let step = if motion::calm() { off } else { off * (1. - (-clock.tick().max(0.008) / 0.09).exp()) };

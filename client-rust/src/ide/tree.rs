@@ -3,9 +3,10 @@
 //! files that are open is the panel's to decide.
 
 use super::{
-    nav::{above, bad_name, folder, join, name, within},
+    download,
+    nav::{above, bad_name, folder, inside, join, name, within},
     parts::{self, confirm, note, nothing, toolbar},
-    state::{Drafts, Watch, drafts, look, set_look, watch},
+    state::{Drafts, Watch, drafts, follow_look, hear, look, set_look, watch_in},
 };
 use crate::{
     float::{Contextual as _, Item},
@@ -23,11 +24,13 @@ use gpui_kit::{
     *,
 };
 use serde_json::json;
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, rc::Rc, time::Duration};
 
 pub enum TreeEvent {
     /// A file, and the line to land on when a search found one.
     Open(String, Option<usize>),
+    /// It was pressed twice, or made here: it is to stay open.
+    Keep(String),
     /// A file or a folder.
     Renamed(String, String),
     Gone(String),
@@ -53,8 +56,36 @@ enum Line {
     Note { depth: usize, words: &'static str },
 }
 
+/// Which part of it is drawn. A workbench has the search on a page of its own.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Shape {
+    Whole,
+    Explorer,
+    Search,
+}
+
+/// Everything the lines are made from.
+#[derive(PartialEq)]
+struct Basis {
+    open: BTreeSet<String>,
+    /// Where a name is being typed, and whether it is the name of what is there.
+    naming: Option<(String, bool)>,
+    hidden: bool,
+    ignored: bool,
+    heard: usize,
+}
+
 pub struct Tree {
+    shape: Shape,
+    /// How often a folder was said to be another.
+    heard: usize,
+    /// The lines as they were last laid out, and from what.
+    laid: Option<(Basis, Rc<Vec<Line>>)>,
+    /// What git says of the files that changed, where somebody keeps it told.
+    pub marks: Rc<BTreeMap<String, &'static str>>,
     project: String,
+    /// The folder it is a tree of: a thread's checkout, or nothing for the project.
+    root: String,
     pub selected: Option<String>,
     open: BTreeSet<String>,
     query: Entity<InputState>,
@@ -80,8 +111,15 @@ fn indent(depth: usize) -> f32 {
 }
 
 impl Tree {
-    pub fn new(project: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&store(cx), |_, _, cx| cx.notify()).detach();
+    pub fn new(project: String, root: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        hear(format!("/api/projects/{project}/"), cx, |this, path, cx| {
+            let own = |what: &str| path.is_none_or(|p| p.split('/').nth(4).is_some_and(|part| part.starts_with(what)));
+            this.heard += own("tree") as usize;
+            if own("tree") || own("files") {
+                cx.notify();
+            }
+        });
+        follow_look(cx);
         let drafts = drafts(cx);
         cx.observe(&drafts, |_, _, cx| cx.notify()).detach();
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Find a file"));
@@ -95,9 +133,14 @@ impl Tree {
             }
         })
         .detach();
-        let watch = watch(&project, cx);
+        let watch = watch_in(&project, &root, cx);
         Self {
+            shape: Shape::Whole,
+            marks: Rc::default(),
+            heard: 0,
+            laid: None,
             project,
+            root,
             selected: None,
             open: BTreeSet::new(),
             query,
@@ -113,6 +156,20 @@ impl Tree {
             drafts,
             _watch: watch,
         }
+    }
+
+    /// Only this part of it.
+    pub fn only(&mut self, shape: Shape, window: &mut Window, cx: &mut Context<Self>) {
+        (self.shape, self.in_files) = (shape, shape == Shape::Search);
+        if shape == Shape::Search {
+            self.query.update(cx, |q, cx| q.set_placeholder("Search in files", window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The caret in the search box.
+    pub fn ask(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.query.update(cx, |q, cx| q.focus(window, cx));
     }
 
     fn settle(&mut self, cx: &mut Context<Self>) {
@@ -146,6 +203,20 @@ impl Tree {
     fn listing(&self, dir: &str, cx: &mut App) -> String {
         let look = look(cx);
         self.route(&format!("tree?path={}{}{}", encode(dir), if look.hidden { "&hidden=1" } else { "" }, if look.ignored { "&ignored=1" } else { "" }))
+    }
+
+    /// The lines, laid out again only when something they are made from is another.
+    fn laid(&mut self, cx: &mut App) -> Rc<Vec<Line>> {
+        let look = look(cx);
+        let from = Basis { open: self.open.clone(), naming: self.naming.as_ref().map(|n| (n.at.clone(), n.rename)), hidden: look.hidden, ignored: look.ignored, heard: self.heard };
+        if let Some((_, lines)) = self.laid.as_ref().filter(|(held, _)| *held == from) {
+            return lines.clone();
+        }
+        let mut lines = Vec::new();
+        self.lines(&self.root, 0, &mut lines, cx);
+        let lines = Rc::new(lines);
+        self.laid = Some((from, lines.clone()));
+        lines
     }
 
     /// The open folders laid out as one run of lines.
@@ -255,7 +326,10 @@ impl Tree {
                         cx.emit(TreeEvent::Renamed(naming.at.clone(), to));
                     }
                     Ok(_) if naming.folder => {}
-                    Ok(_) => cx.emit(TreeEvent::Open(to, None)),
+                    Ok(_) => {
+                        cx.emit(TreeEvent::Open(to.clone(), None));
+                        cx.emit(TreeEvent::Keep(to));
+                    }
                 }
                 this.refresh(cx);
             });
@@ -302,8 +376,7 @@ impl Tree {
         if self.naming.is_some() || m.control || m.alt || m.platform || !self.needle.is_empty() {
             return;
         }
-        let mut lines = Vec::new();
-        self.lines("", 0, &mut lines, cx);
+        let lines = self.laid(cx);
         let rows: Vec<(usize, &str, bool, usize)> = lines.iter().enumerate().filter_map(|(n, l)| if let Line::Entry { path, folder, depth, .. } = l { Some((n, path.as_str(), *folder, *depth)) } else { None }).collect();
         let at = self.cursor.as_ref().and_then(|c| rows.iter().position(|r| r.1 == c));
         let here = at.map(|n| rows[n]);
@@ -385,10 +458,12 @@ impl Tree {
             Line::Entry { path, name, folder, depth } => {
                 let (open, on) = (*folder && self.open.contains(path), self.selected.as_ref() == Some(path));
                 let dirty = unsaved.iter().any(|p| if *folder { within(p, path) } else { p == path });
+                let mark = if *folder { self.marks.range(format!("{path}/")..).next().filter(|(p, _)| within(p, path)).map(|_| "") } else { self.marks.get(path).copied() };
+                let tone = mark.map(|m| if m.is_empty() { c.warning } else { parts::mark_tone(m, c) });
                 let turned = crate::motion::follow(SharedString::from(format!("chev-{path}")), if open { 0.25 } else { 0. }, crate::motion::QUICK, window, cx);
                 let this = cx.entity().downgrade();
-                let (at, is_folder, tip) = (path.clone(), *folder, path.clone());
-                let click = path.clone();
+                let (at, is_folder, tip) = (path.clone(), *folder, inside(path, &self.root).to_string());
+                let (click, project) = (path.clone(), self.project.clone());
                 base(*depth)
                     .id(SharedString::from(format!("entry-{path}")))
                     .role(Role::TreeItem)
@@ -402,15 +477,16 @@ impl Tree {
                     .when(focused && self.cursor.as_ref() == Some(path), |d| d.shadow(vec![BoxShadow { inset: true, ..BoxShadow::new(px(0.), px(0.), c.tint.opacity(0.5)).spread_radius(px(2.)) }]))
                     .child(row().justify_center().flex_shrink_0().size(px(20.)).when(*folder, |d| d.child(icon(i!("chevron-right"), 14., c.muted_fg).with_transformation(Transformation::rotate(percentage(turned))))))
                     .child(Self::mark(*folder, open, c))
-                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .child(div().flex_1().min_w_0().truncate().when_some(tone, |d, t| d.text_color(t)).child(name.clone()))
+                    .children(mark.filter(|m| !m.is_empty()).map(|m| div().flex_shrink_0().font_family(MONO).text_size(px(11.)).text_color(parts::mark_tone(m, c)).child(if m == "?" { "U" } else if m == "U" { "!" } else { m })))
                     .when(dirty, |d| d.child(div().id("dirty").flex_shrink_0().size(px(6.)).rounded_full().bg(c.warning).tooltip(crate::ui::tip_of("Unsaved edits"))))
                     .when(!dirty && name.len() > 26, |d| d.tooltip(crate::ui::tip_of(tip)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                         window.focus(&this.focus, cx);
                         this.cursor = Some(click.clone());
-                        if is_folder { this.turn(&click, cx) } else { cx.emit(TreeEvent::Open(click.clone(), None)) }
+                        if is_folder { this.turn(&click, cx) } else if e.click_count() == 2 { cx.emit(TreeEvent::Keep(click.clone())) } else { cx.emit(TreeEvent::Open(click.clone(), None)) }
                     }))
-                    .context(move |menu, _, _| {
+                    .context(move |menu, _, cx| {
                         // In the folder that was pointed at, or beside the file that was.
                         let dir = if is_folder { at.clone() } else { self::folder(&at).to_string() };
                         let act = |label: &'static str, glyph, f: fn(&mut Self, String, bool, &mut Window, &mut Context<Self>), path: String, folder: bool| {
@@ -422,6 +498,7 @@ impl Tree {
                         menu.width(200.)
                             .item(act("New file", i!("file-plus"), |t, at, _, w, cx| t.name_it(at, false, false, w, cx), dir.clone(), false))
                             .item(act("New folder", i!("folder-plus"), |t, at, _, w, cx| t.name_it(at, true, false, w, cx), dir, false))
+                            .when(download::offered(cx), |m| m.separator().item(download::item(if is_folder { "Download as a zip" } else { "Download" }, project.clone(), at.clone(), None, is_folder)))
                             .separator()
                             .item(act("Rename", i!("pencil"), |t, at, folder, w, cx| t.name_it(at, folder, true, w, cx), at.clone(), is_folder))
                             .item(act("Delete", i!("trash"), Self::remove, at.clone(), is_folder).danger())
@@ -437,7 +514,12 @@ impl Tree {
         if self.in_files && self.needle.chars().count() < 2 {
             return body.child(note("Type at least two characters.", 4., c)).into_any_element();
         }
-        let route = self.route(&format!("files/{}={}&limit={}", if self.in_files { "grep?q" } else { "search?q" }, encode(&self.needle), if self.in_files { 100 } else { 60 }));
+        // A server that cannot search one folder would answer for another copy of these files.
+        if !self.root.is_empty() && !store(cx).read(cx).has("folderScope") {
+            return body.child(note("This server is too old to search a thread's own checkout.", 4., c)).into_any_element();
+        }
+        let under = if self.root.is_empty() { String::new() } else { format!("&under={}", encode(&self.root)) };
+        let route = self.route(&format!("files/{}={}&limit={}{under}", if self.in_files { "grep?q" } else { "search?q" }, encode(&self.needle), if self.in_files { 100 } else { 60 }));
         let Some(answer) = fetch(&route, cx) else {
             return body.child(if failed(&route, cx).is_some() { note("The project could not be searched.", 4., c) } else { parts::rows_coming("finding", 3, 4., c) }).into_any_element();
         };
@@ -452,7 +534,7 @@ impl Tree {
             .enumerate()
             .map(|(n, hit)| {
                 let path = hit["path"].as_str().unwrap_or_default().to_string();
-                let (short, dir) = (name(&path).to_string(), folder(&path).to_string());
+                let (short, dir) = (name(&path).to_string(), folder(inside(&path, &self.root)).to_string());
                 if self.in_files {
                     let at = hit["line"].as_u64().unwrap_or(1) as usize;
                     let text = hit["text"].as_str().unwrap_or_default().trim().to_string();
@@ -502,14 +584,20 @@ impl Render for Tree {
         let c = colors(cx);
         let look = look(cx);
         let typed = !self.query.read(cx).value().is_empty();
-        let dir = self.selected.as_deref().map(folder).unwrap_or_default().to_string();
+        let dir = self.selected.as_deref().map_or(self.root.as_str(), folder).to_string();
         let start = |id: &'static str, glyph, label: &'static str, folder: bool, cx: &mut Context<Self>| {
             let dir = dir.clone();
             key(id, glyph, label).dim(Dim::Xs).on_click(cx.listener(move |this, _, window, cx| this.name_it(dir.clone(), folder, false, window, cx)))
         };
+        let title = match self.shape {
+            Shape::Whole => "Files",
+            Shape::Explorer => "Explorer",
+            Shape::Search => "Search",
+        };
         let head = toolbar(&c)
             .px(px(4.))
-            .child(div().flex_1().min_w_0().truncate().px(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child("Files"))
+            .child(div().flex_1().min_w_0().truncate().px(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child(title));
+        let head = if self.shape == Shape::Search { head } else { head
             .child(start("new-file", i!("file-plus"), "New file", false, cx))
             .child(start("new-folder", i!("folder-plus"), "New folder", true, cx))
             .child(key("dotfiles", if look.hidden { i!("eye") } else { i!("eye-off") }, if look.hidden { "Hide dotfiles" } else { "Show dotfiles" }).dim(Dim::Xs).on_click(|_, _, cx| set_look(cx, |l| l.hidden = !l.hidden)))
@@ -518,7 +606,7 @@ impl Render for Tree {
                     .dim(Dim::Xs)
                     .when(look.ignored, |b| b.tint(c.tint))
                     .on_click(|_, _, cx| set_look(cx, |l| l.ignored = !l.ignored)),
-            );
+            ) };
         let box_ = row()
             .h(px(30.))
             .px(px(8.))
@@ -528,7 +616,7 @@ impl Render for Tree {
             .child(icon(i!("search"), 14., c.muted_fg))
             .child(div().flex_1().min_w_0().text_size(px(12.)).child(Input::new(&self.query).appearance(false)))
             .when(typed, |d| d.child(key("clear", i!("x"), "Clear").dim(Dim::Xs).size(px(20.)).on_click(cx.listener(|this, _, window, cx| this.clear(window, cx)))))
-            .child(
+            .when(self.shape == Shape::Whole, |d| d.child(
                 key("in-files", i!("text-search"), if self.in_files { "Searching the text of files - switch to names" } else { "Searching names - switch to the text of files" })
                     .dim(Dim::Xs)
                     .size(px(22.))
@@ -539,10 +627,11 @@ impl Render for Tree {
                         this.query.update(cx, |q, cx| q.set_placeholder(hint, window, cx));
                         cx.notify();
                     })),
-            );
-        let body = if self.needle.is_empty() {
-            let mut lines = Vec::new();
-            self.lines("", 0, &mut lines, cx);
+            ));
+        let body = if self.shape == Shape::Search && self.needle.is_empty() {
+            note("Finds a word in the text of every file here.", 12., &c).into_any_element()
+        } else if self.needle.is_empty() {
+            let lines = self.laid(cx);
             if let Some(path) = &self.reveal
                 && let Some(at) = lines.iter().position(|l| matches!(l, Line::Entry { path: p, .. } if p == path))
             {
@@ -573,12 +662,12 @@ impl Render for Tree {
         } else {
             div().id("found").size_full().overflow_y_scroll().child(self.found(&c, cx)).into_any_element()
         };
-        col().size_full().min_h_0().bg(c.card).child(head).child(div().w_full().p(px(4.)).border_b_1().border_color(c.border).child(box_).on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+        col().size_full().min_h_0().bg(c.card).child(head).when(self.shape != Shape::Explorer, |d| d.child(div().w_full().p(px(4.)).border_b_1().border_color(c.border).child(box_).on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
             if e.keystroke.key == "escape" && !this.query.read(cx).value().is_empty() {
                 cx.stop_propagation();
                 this.clear(window, cx);
             }
-        }))).child(
+        })))).child(
             div()
                 .id("tree-body")
                 .flex_1()

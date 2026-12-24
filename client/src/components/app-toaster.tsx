@@ -115,32 +115,37 @@ function ToastIcon({ type }: { type: string | undefined }) {
 /* One shape for every toast: a header (icon + title, close at the end), the
    description under it aligned with the title, and an action row at the foot —
    drawn only when the toast carries an action, so a plain "Copied" stays one
-   line and never grows an empty footer. */
+   line and never grows an empty footer. An `inline` toast keeps its action on
+   the header's line instead, and has no foot. */
 function ToastList({ top }: { top: boolean }) {
   const { toasts } = useToastManager()
 
-  return toasts.map((toastItem) => (
-    <Toast
-      key={toastItem.id}
-      toast={toastItem}
-      className={cn(TOAST_TIGHT, top && TOAST_TOP)}
-      swipeDirection={top ? SWIPE_TOP : undefined}
-    >
-      <ToastContent className="flex-col items-stretch gap-1 p-3">
-        <div className="flex items-start gap-2">
-          <ToastIcon type={toastItem.type} />
-          <ToastTitle className="min-w-0 flex-1 leading-5" />
-          <ToastClose className="-my-1 -me-1" />
-        </div>
-        {toastItem.description ? <ToastDescription className="ps-6" /> : null}
-        {toastItem.actionProps ? (
-          <div className="mt-1.5 flex justify-end gap-2">
-            <ToastAction />
+  return toasts.map((toastItem) => {
+    const inline = toastItem.data?.inline === true
+    return (
+      <Toast
+        key={toastItem.id}
+        toast={toastItem}
+        className={cn(TOAST_TIGHT, top && TOAST_TOP)}
+        swipeDirection={top ? SWIPE_TOP : undefined}
+      >
+        <ToastContent className={cn("flex-col items-stretch gap-1 p-3", inline && "justify-center py-2")}>
+          <div className={cn("flex items-start gap-2", inline && "items-center")}>
+            <ToastIcon type={toastItem.type} />
+            <ToastTitle className="min-w-0 flex-1 leading-5" />
+            {inline && toastItem.actionProps ? <ToastAction /> : null}
+            <ToastClose className="-my-1 -me-1" />
           </div>
-        ) : null}
-      </ToastContent>
-    </Toast>
-  ))
+          {toastItem.description ? <ToastDescription className="ps-6" /> : null}
+          {toastItem.actionProps && !inline ? (
+            <div className="mt-1.5 flex justify-end gap-2">
+              <ToastAction />
+            </div>
+          ) : null}
+        </ToastContent>
+      </Toast>
+    )
+  })
 }
 
 export function AppToaster({

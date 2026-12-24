@@ -9,6 +9,7 @@ import { ChevronRightIcon, FolderIcon, FolderOpenIcon, LibraryIcon } from "lucid
 
 import type { FolderNode } from "@/lib/files"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 
 /** What makes a node a drop target — the explorer's, passed through. */
 export type DropProps = (folderId: string | null) => React.HTMLAttributes<HTMLElement> & { "data-drop"?: boolean }
@@ -100,7 +101,11 @@ export function FolderTree({
             {folder.name}
           </span>
         </div>
-        {isOpen && kids.map((kid) => node(kid, depth + 1, off))}
+        <Fold open={isOpen && kids.length > 0}>
+          <div role="group" className="flex flex-col gap-px">
+            {isOpen && kids.map((kid) => node(kid, depth + 1, off))}
+          </div>
+        </Fold>
       </React.Fragment>
     )
   }

@@ -54,6 +54,25 @@ pub fn listen<V: 'static>(cx: &mut Context<V>) {
     cx.observe_global::<Sayings>(|_, cx| cx.notify()).detach();
 }
 
+/// How much of the top of a page lies under the strip over it. The page draws there, and starts what
+/// it has to say below it.
+#[derive(Default)]
+struct Covers(HashMap<EntityId, Pixels>);
+impl Global for Covers {}
+
+pub fn cover(id: EntityId, cx: &App) -> Pixels {
+    cx.try_global::<Covers>().and_then(|c| c.0.get(&id)).copied().unwrap_or_default()
+}
+
+/// Said by what draws the strip, ahead of drawing the page.
+pub fn set_cover(id: EntityId, by: Pixels, cx: &mut App) {
+    if cover(id, cx) != by {
+        cx.default_global::<Covers>().0.insert(id, by);
+        // A page that is drawn from what it drew before has to be asked again.
+        cx.defer(move |cx| cx.notify(id));
+    }
+}
+
 /// The dot for a panel that waits or has failed. One that is working lights its name instead.
 pub fn dot(status: &Option<(Tone, SharedString)>, c: &Colors) -> Option<Div> {
     let tone = match status.as_ref()?.0 {
@@ -106,16 +125,50 @@ pub fn frame(ground: Hsla, apart: f32, c: &Colors) -> Option<Div> {
     (apart > 0.01).then(|| div().absolute().inset(px(-AIR)).rounded(px(round + AIR)).border(px(AIR)).border_color(ground).child(div().absolute().inset_0().rounded(px(round)).border_1().border_color(c.foreground.opacity(0.07 * apart))))
 }
 
+/// The same for a card whose shadow is to be seen: only its four corners are laid over. It goes beside
+/// the card rather than in it, since a card cuts what it holds at the inside of its own line. It is as
+/// dark as `ui::shadow_card` leaves the ground there, which is more under the card than over it.
+pub fn corners(ground: Hsla, line: Hsla, round: f32) -> impl Iterator<Item = Div> {
+    [(false, false), (true, false), (false, true), (true, true)].into_iter().map(move |(right, below)| {
+        let ring = |out: f32| {
+            div()
+                .absolute()
+                .size(px((round + out) * 2.))
+                .rounded(px(round + out))
+                .map(|d| if right { d.right(px(-out)) } else { d.left(px(-out)) })
+                .map(|d| if below { d.bottom(px(-out)) } else { d.top(px(-out)) })
+        };
+        div()
+            .absolute()
+            .size(px(round))
+            .overflow_hidden()
+            .map(|d| if right { d.right_0() } else { d.left_0() })
+            .map(|d| if below { d.bottom_0() } else { d.top_0() })
+            .child(ring(AIR).border(px(AIR)).border_color(ground.blend(black().opacity(if below { 0.018 } else { 0.01 }))))
+            .child(ring(0.).border_1().border_color(line))
+    })
+}
+
+/// What is between two panels that meet at a line: the line, and room for a pointer to take hold of it.
+pub const SEAM: f32 = 6.;
+
 /// The air between two cards is what they are moved by. A short bar shows in it where the pointer is.
-pub fn grip(id: ElementId, across: bool, air: f32, c: &Colors) -> Stateful<Div> {
+/// `line` is how much of a line is drawn down the middle, for panels that are not cards.
+pub fn grip(id: ElementId, across: bool, air: f32, line: f32, c: &Colors) -> Stateful<Div> {
     let bar = div().rounded_full().bg(c.foreground.opacity(0.28)).map(|d| if across { d.w(px(4.)).h(px(40.)) } else { d.h(px(4.)).w(px(40.)) });
     div()
         .id(id)
         .group("edge")
+        .relative()
         .flex()
         .flex_shrink_0()
         .items_center()
         .justify_center()
         .map(|d| if across { d.h_full().w(px(air)).cursor_col_resize() } else { d.w_full().h(px(air)).cursor_row_resize() })
+        .when(line > 0.01, |d| {
+            let rule = div().absolute().bg(c.border).opacity(line);
+            let middle = px((air - 1.) / 2.);
+            d.child(if across { rule.top_0().bottom_0().left(middle).w(px(1.)) } else { rule.left_0().right_0().top(middle).h(px(1.)) })
+        })
         .child(bar.opacity(0.).group_hover("edge", |s| s.opacity(1.)))
 }

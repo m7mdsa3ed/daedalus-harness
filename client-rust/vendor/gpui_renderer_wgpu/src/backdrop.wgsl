@@ -1,5 +1,6 @@
 // What stands behind a box, blurred: not at all along its top edge, and more and more below it,
-// slowly at first so nobody can say where it begins.
+// slowly at first so nobody can say where it begins. With a negative fade it is the bottom edge that
+// is sharp.
 
 struct Params {
     region: vec4<f32>,
@@ -36,8 +37,13 @@ fn fs_shrink(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return sum / 4.0;
 }
 
+// How far this pixel of the region is from its sharp edge, against the length of the fade.
+fn away(y: f32) -> f32 {
+    return select(y, params.region.w - y, params.fade < 0.0) / abs(params.fade);
+}
+
 fn down(y: f32) -> f32 {
-    let t = clamp(y / params.small.y * params.region.w / params.fade, 0.0, 1.0);
+    let t = clamp(away(y / params.small.y * params.region.w), 0.0, 1.0);
     return t * (0.5 + 0.5 * t);
 }
 
@@ -70,7 +76,7 @@ fn fs_down(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 fn fs_lay(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let part = (at.xy - params.region.xy) / params.region.zw;
     let texel = clamp(part * params.small, vec2<f32>(0.5), params.small - vec2<f32>(0.5));
-    let seen = smoothstep(0.0, 0.18, (at.y - params.region.y) / params.fade);
+    let seen = smoothstep(0.0, 0.18, away(at.y - params.region.y));
     return textureSampleLevel(source, linear, texel / params.extent, 0.0) * seen;
 }
 

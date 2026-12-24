@@ -522,7 +522,7 @@ function SendingGroup() {
         title="Steer grace window"
         subtitle={
           graceLive
-            ? "How long a steer waits as an editable queue row — edit it, remove it or press Escape to take it back — before it reaches the agent."
+            ? "How long a steer waits as an editable queue row — edit it, remove it or press Escape twice to stop the turn and take it back — before it reaches the agent."
             : "This server always waits 5 seconds; update it to choose."
         }
       >

@@ -46,7 +46,7 @@ import {
   readdir as readdirAsync,
   stat as statAsync,
 } from "node:fs/promises";
-import { dirname, join, normalize, relative, resolve, sep } from "node:path";
+import { dirname, join, normalize, posix, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 
 import { getProject } from "./projects.js";
@@ -235,6 +235,25 @@ export function containedPath(root: string, relative: string | undefined | null)
 export function relativePath(root: string, absolute: string): string {
   const rel = relative(root, absolute);
   return rel === "" ? "" : rel.split(sep).join("/");
+}
+
+/**
+ * Where a search or a watch starts: the project, or a folder in it. An isolated
+ * thread works in its own checkout under `.daedalus/`, which a walk of the
+ * project skips as hidden, so a panel beside that thread names it.
+ *
+ * `prefix` goes in front of every path found there (`""` at the top), because
+ * a path on these routes is always the project's.
+ */
+export async function startingFolder(
+  projectId: string,
+  under: string | undefined,
+): Promise<{ root: string; prefix: string }> {
+  const root = await projectRoot(projectId);
+  const dir = resolveInProject(root, under);
+  if (dir === root) return { root, prefix: "" };
+  if (!(await statOfAsync(dir)).isDirectory()) throw fail(400, "not a directory");
+  return { root: realpathSync(dir), prefix: `${relativePath(root, dir)}/` };
 }
 
 const isHidden = (name: string) => name.startsWith(".");
@@ -456,9 +475,9 @@ const MATCH_TEXT_MAX = 200;
 export async function searchContents(
   projectId: string,
   rawQuery: string | undefined,
-  options: { limit?: number } = {},
+  options: { limit?: number; under?: string } = {},
 ): Promise<WorkspaceContentSearch> {
-  const root = await projectRoot(projectId);
+  const { root, prefix } = await startingFolder(projectId, options.under);
   const term = (rawQuery ?? "").trim().toLowerCase();
   const limit = Math.min(Math.max(options.limit ?? CONTENT_DEFAULT_LIMIT, 1), CONTENT_MAX_LIMIT);
   if (!term) return { matches: [], truncated: false };
@@ -523,7 +542,7 @@ export async function searchContents(
           break;
         }
         matches.push({
-          path: relative(root, absolute).split(sep).join("/"),
+          path: `${prefix}${relative(root, absolute).split(sep).join("/")}`,
           line: index + 1,
           text: text.trimEnd().slice(0, MATCH_TEXT_MAX),
         });
@@ -667,9 +686,9 @@ function parseSearchScope(root: string, query: string): SearchScope {
 export async function searchEntries(
   projectId: string,
   rawQuery: string | undefined,
-  options: { limit?: number } = {},
+  options: { limit?: number; under?: string } = {},
 ): Promise<WorkspaceSearch> {
-  const root = await projectRoot(projectId);
+  const { root, prefix: start } = await startingFolder(projectId, options.under);
   const query = (rawQuery ?? "").trim();
   const limit = Math.min(Math.max(options.limit ?? SEARCH_DEFAULT_LIMIT, 1), SEARCH_MAX_LIMIT);
   const scope = parseSearchScope(root, query);
@@ -795,7 +814,11 @@ export async function searchEntries(
       a.entry.path.localeCompare(b.entry.path),
   );
   return {
-    entries: scored.slice(0, limit).map((s) => s.entry),
+    entries: scored
+      .slice(0, limit)
+      .map(({ entry }) =>
+        start !== "" && scope.relative ? { ...entry, path: posix.join(start, entry.path) } : entry,
+      ),
     truncated: truncated || scored.length > limit,
   };
 }

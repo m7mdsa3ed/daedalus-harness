@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/data-table"
 import type { ColumnDef } from "@/lib/table"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import { Empty } from "@/components/empty"
 import { ErrorNote } from "@/components/error-note"
 import { captureError, inlineFromQuery, reportError, type InlineError } from "@/lib/errors"
@@ -245,11 +246,13 @@ export function KnowledgePage() {
                 className={cn("mt-2 size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")}
               />
             </div>
-            {open && (
-              <div className="mt-3 border-t pt-3">
-                <EntryDetail entry={entry} withMeta={false} />
-              </div>
-            )}
+            <Fold open={open}>
+              {open && (
+                <div className="mt-3 border-t pt-3">
+                  <EntryDetail entry={entry} withMeta={false} />
+                </div>
+              )}
+            </Fold>
           </div>
         )
       },

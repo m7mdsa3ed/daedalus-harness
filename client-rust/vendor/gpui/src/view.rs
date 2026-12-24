@@ -1,13 +1,14 @@
 use crate::{
     AnyElement, AnyEntity, AnyWeakEntity, App, AvailableSpace, Bounds, ContentMask, Context,
     Element, ElementId, Entity, EntityId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, PaintIndex, Pixels, PrepaintStateIndex, Render, RenderOnce, Size, Style,
+    LayoutId, PaintIndex, Pixels, PrepaintStateIndex, Render, RenderOnce, SideFade, Size, Style,
     StyleRefinement, TextStyle, WeakEntity,
 };
 use crate::{Empty, Window};
 use anyhow::Result;
 use gpui_util::collections::FxHashSet;
 use refineable::Refineable;
+use smallvec::SmallVec;
 use std::mem;
 use std::{
     any::{TypeId, type_name},
@@ -258,6 +259,16 @@ impl<T: Render> Entity<T> {
     pub fn cached(self, style: StyleRefinement) -> ViewElement<Entity<T>> {
         ViewElement::with_type_name(self, type_name::<T>()).cached(style)
     }
+
+    /// Not in upstream: [`Self::cached`], and it stays as it was drawn when a cached view it is in is
+    /// drawn again. The view has to notify for everything it shows, what it is told by the one it
+    /// is in included.
+    #[track_caller]
+    pub fn kept(self, style: StyleRefinement) -> ViewElement<Entity<T>> {
+        let mut element = self.cached(style);
+        element.kept = true;
+        element
+    }
 }
 
 /// The element type for [`View`] implementations. Wraps a `View` and hooks it
@@ -267,6 +278,7 @@ pub struct ViewElement<V: View> {
     view: Option<V>,
     entity_id: Option<EntityId>,
     cached_style: Option<StyleRefinement>,
+    kept: bool,
     #[cfg(feature = "profiler")]
     view_type_name: &'static str,
     #[cfg(debug_assertions)]
@@ -289,6 +301,7 @@ impl<V: View> ViewElement<V> {
         ViewElement {
             entity_id,
             cached_style: None,
+            kept: false,
             #[cfg(feature = "profiler")]
             view_type_name,
             view: Some(view),
@@ -313,6 +326,8 @@ impl<V: View> ViewElement<V> {
 }
 
 struct ViewElementState {
+    /// Not in upstream: the draw the ranges below were last true in.
+    drawn: u64,
     prepaint_range: Range<PrepaintStateIndex>,
     paint_range: Range<PaintIndex>,
     cache_key: ViewElementCacheKey,
@@ -326,6 +341,7 @@ struct ViewElementCacheKey {
     content_mask: ContentMask<Pixels>,
     text_style: TextStyle,
     opacity: f32,
+    side_fades: SmallVec<[SideFade; 2]>,
 }
 
 #[cfg(not(gpui_hot_reload))]
@@ -413,6 +429,7 @@ impl<V: View> Element for ViewElement<V> {
                 entity_id,
                 global_id,
                 bounds,
+                self.kept,
                 element,
                 window,
                 cx,
@@ -520,6 +537,7 @@ fn prepaint_view(
     entity_id: EntityId,
     global_id: Option<&GlobalElementId>,
     bounds: Bounds<Pixels>,
+    kept: bool,
     element: &mut Option<AnyElement>,
     window: &mut Window,
     cx: &mut App,
@@ -538,6 +556,7 @@ fn prepaint_view(
                 let content_mask = window.content_mask();
                 let text_style = window.text_style();
                 let opacity = window.element_opacity();
+                let side_fades = window.next_frame.scene.side_fades.clone();
 
                 // Opacity is compared by bits so that a NaN opacity still matches itself
                 // and the view keeps using its cache.
@@ -546,9 +565,14 @@ fn prepaint_view(
                     && element_state.cache_key.content_mask == content_mask
                     && element_state.cache_key.text_style == text_style
                     && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
+                    && element_state.cache_key.side_fades == side_fades
                     && !window.dirty_views.contains(&entity_id)
                     && !window.refreshing
+                    // While the view it is in was drawn from cache, nobody moved its ranges along.
+                    && (!window.rerendering
+                        || kept && element_state.drawn + 1 == window.draws)
                 {
+                    element_state.drawn = window.draws;
                     let prepaint_start = window.prepaint_index();
                     window.reuse_prepaint(element_state.prepaint_range.clone());
                     cx.entities
@@ -559,7 +583,7 @@ fn prepaint_view(
                     return (None, element_state);
                 }
 
-                let refreshing = mem::replace(&mut window.refreshing, true);
+                let rerendering = mem::replace(&mut window.rerendering, true);
                 let prepaint_start = window.prepaint_index();
                 let (element, accessed_entities) = cx.detect_accessed_entities(|cx| {
                     let mut element = render(window, cx);
@@ -569,11 +593,12 @@ fn prepaint_view(
                 });
 
                 let prepaint_end = window.prepaint_index();
-                window.refreshing = refreshing;
+                window.rerendering = rerendering;
 
                 (
                     Some(element),
                     ViewElementState {
+                        drawn: window.draws,
                         accessed_entities,
                         prepaint_range: prepaint_start..prepaint_end,
                         paint_range: PaintIndex::default()..PaintIndex::default(),
@@ -582,6 +607,7 @@ fn prepaint_view(
                             content_mask,
                             text_style,
                             opacity,
+                            side_fades,
                         },
                     },
                 )
@@ -629,11 +655,11 @@ fn paint_view(
                     // actually painted, and output replayed under a different opacity is
                     // redrawn on the next frame.
                     if let Some(element) = element {
-                        let refreshing = mem::replace(&mut window.refreshing, true);
+                        let rerendering = mem::replace(&mut window.rerendering, true);
                         let ((), accessed_entities) =
                             cx.detect_accessed_entities(|cx| element.paint(window, cx));
                         element_state.accessed_entities.extend(accessed_entities);
-                        window.refreshing = refreshing;
+                        window.rerendering = rerendering;
                         element_state.cache_key.opacity = opacity;
                     } else {
                         window.reuse_paint(element_state.paint_range.clone());

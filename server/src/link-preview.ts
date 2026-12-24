@@ -18,12 +18,15 @@ const TIMEOUT_MS = 4000;
    person pasted. Never buffer the whole body; the head is where title and
    image live and it is at the front. */
 const MAX_BYTES = 64 * 1024;
+const MAX_DESCRIPTION = 400;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const CACHE_MAX = 200;
 
 export interface LinkPreview {
   url: string;
   title?: string;
+  /** What the page says it is about, for the chip's hover card. */
+  description?: string;
   /** The page's image, inlined as a `data:` URL. */
   image?: string;
 }
@@ -45,6 +48,13 @@ function pageTitle(html: string): string | undefined {
   const raw = metaContent(html, "og:title") ?? /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1];
   const clean = raw ? stripTags(raw) : "";
   return clean || undefined;
+}
+
+/** The page's own summary of itself, cut to what a card has room for. */
+function pageDescription(html: string): string | undefined {
+  const raw = metaContent(html, "og:description") ?? metaContent(html, "description");
+  const clean = raw ? stripTags(raw) : "";
+  return clean.length > MAX_DESCRIPTION ? `${clean.slice(0, MAX_DESCRIPTION).trimEnd()}…` : clean || undefined;
 }
 
 /** The URL to a page's icon, resolved against the page so a relative path is
@@ -92,9 +102,10 @@ async function fetchPreview(url: string): Promise<LinkPreview> {
   if (!response.ok || (type && !type.includes("html"))) return { url };
   const html = await readCapped(response);
   const title = pageTitle(html);
+  const description = pageDescription(html);
   const imageUrl = pageImage(html, response.url || url);
   const image = imageUrl ? await fetchImage(imageUrl) : null;
-  return { url, ...(title ? { title } : {}), ...(image ? { image } : {}) };
+  return { url, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(image ? { image } : {}) };
 }
 
 /**

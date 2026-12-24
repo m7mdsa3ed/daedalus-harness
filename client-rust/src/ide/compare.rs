@@ -4,7 +4,7 @@
 use super::{
     parts::{Room, toolbar, trouble, why},
     patch::{Change, change_patch, changes, put_back, whole},
-    state::{Moved, Watch, watch},
+    state::{Moved, Watch, watch_of},
 };
 use crate::{
     i,
@@ -79,8 +79,8 @@ pub struct Compare {
 const SPLIT: f32 = 900.;
 
 impl Compare {
-    pub fn new(project: String, pair: Pair, cx: &mut Context<Self>) -> Self {
-        let watch = watch(&project, cx);
+    pub fn new(project: String, root: &str, pair: Pair, cx: &mut Context<Self>) -> Self {
+        let watch = watch_of(&project, root, &pair.path, cx);
         cx.subscribe(&watch, |this, _, moved: &Moved, cx| {
             // A revision does not move because somebody saved.
             if (this.pair.left == Side::Disk || this.pair.right == Side::Disk) && moved.touches(&this.pair.path) {

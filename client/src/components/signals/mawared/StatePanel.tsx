@@ -2,6 +2,7 @@ import * as React from "react"
 import { ChevronRightIcon, SearchIcon } from "lucide-react"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import type { StateKey, StateUsage, StateUse } from "./structure"
 import { fieldClass } from "./styles"
 
@@ -74,12 +75,14 @@ export function StatePanel({
                 </span>
                 <span className="w-14 shrink-0 text-right text-[10.5px] text-[var(--wf-ink-3)]">{k.reads.length ? `${k.reads.length} read${k.reads.length === 1 ? "" : "s"}` : "not read"}</span>
               </button>
-              {on ? (
-                <div className="grid gap-2.5 bg-[var(--wf-panel-2)]/30 py-2.5 pr-3 pl-9">
-                  <Uses title="Written by" uses={k.writes} empty="No step here writes it." onPick={onPick} />
-                  <Uses title="Read by" uses={k.reads} empty="No step here reads it." onPick={onPick} />
-                </div>
-              ) : null}
+              <Fold open={on}>
+                {on ? (
+                  <div className="grid gap-2.5 bg-[var(--wf-panel-2)]/30 py-2.5 pr-3 pl-9">
+                    <Uses title="Written by" uses={k.writes} empty="No step here writes it." onPick={onPick} />
+                    <Uses title="Read by" uses={k.reads} empty="No step here reads it." onPick={onPick} />
+                  </div>
+                ) : null}
+              </Fold>
             </li>
           )
         })}

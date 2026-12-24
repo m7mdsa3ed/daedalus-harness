@@ -1036,7 +1036,7 @@ export function ThreadView({
   const composerApiRef = React.useRef<ComposerHandle>(null)
   const inFront = useIsFrontPanel()
   const routed = inFront && currentThreadId(location.pathname, location.search) === sessionId
-  useThreadKeys({
+  const stopArmed = useThreadKeys({
     sessionId,
     thread,
     actions,
@@ -1745,6 +1745,7 @@ export function ThreadView({
           meta={meta}
           delivery={delivery}
           changes={latestChanges}
+          stopArmed={stopArmed}
           autoFocus={landing ? true : undefined}
           beforeSend={beforeSend ?? undefined}
           onSend={options.autoScroll ? follow.follow : undefined}

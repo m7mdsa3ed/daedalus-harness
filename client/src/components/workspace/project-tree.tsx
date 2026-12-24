@@ -60,6 +60,7 @@ import { projectTreeFamilyKey } from "@/lib/queries/keys"
 import { useProjectTree, type TreeFlags } from "@/lib/queries/workspace-tree"
 import { useServer } from "@/lib/server-context"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import { toast } from "@/lib/toast"
 import { useDirtyPaths } from "@/lib/workspace/edit-drafts"
 import {
@@ -575,18 +576,20 @@ function Level({
       {entries.map((entry) => (
         <React.Fragment key={entry.path}>
           {row(entry, depth)}
-          {entry.type === "dir" && open.has(entry.path) && (
-            <Level
-              projectId={projectId}
-              path={entry.path}
-              depth={depth + 1}
-              flags={flags}
-              open={open}
-              row={row}
-              creating={creating}
-              nameInput={nameInput}
-            />
-          )}
+          <Fold open={open.has(entry.path)}>
+            {entry.type === "dir" && open.has(entry.path) && (
+              <Level
+                projectId={projectId}
+                path={entry.path}
+                depth={depth + 1}
+                flags={flags}
+                open={open}
+                row={row}
+                creating={creating}
+                nameInput={nameInput}
+              />
+            )}
+          </Fold>
         </React.Fragment>
       ))}
       {listing.data?.truncated && <Note depth={depth}>This folder holds more than is listed.</Note>}

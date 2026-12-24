@@ -1,0 +1,5 @@
+rootProject.name = 'daedalus-rust'
+include ':app'
+// The React client's own copy, so both Android apps are on one version of it.
+include ':capacitor-android'
+project(':capacitor-android').projectDir = new File(settingsDir, '../../client/node_modules/@capacitor/android/capacitor')

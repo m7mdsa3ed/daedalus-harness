@@ -108,8 +108,8 @@ export function HunkDiff({
   const staged = source === "staged"
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto">
-      <PanelToolbar className="sticky top-0 z-20 gap-2 bg-background px-3">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <PanelToolbar className="gap-2 px-3">
         <span className="min-w-0 flex-1 truncate font-mono text-xs" title={from ? `${from} -> ${path}` : path}>{path}</span>
         {onOpenFull && (
           <Button variant="ghost" size="xs" onClick={onOpenFull} title="Open the whole file as a side-by-side diff">
@@ -117,6 +117,9 @@ export function HunkDiff({
           </Button>
         )}
       </PanelToolbar>
+      {/* Up and down is the pane's; sideways is each hunk's own, so its header
+          and its verbs stay put beside a long line. */}
+      <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
       {error ? (
         <Notice tone="error" className="m-3" copy={error}>{error}</Notice>
       ) : !file ? (
@@ -136,13 +139,13 @@ export function HunkDiff({
           let oldNo = hunk.oldStart
           let newNo = hunk.newStart
           return (
-            <section key={hunk.header} className="border-b">
-              <div className="sticky top-8 z-10 flex min-h-7 items-center gap-2 border-y bg-muted px-3 text-xs text-muted-foreground">
+            <section key={hunk.header} className="border-b last:border-b-0">
+              <div className="sticky top-0 z-10 flex min-h-8 items-center gap-2 border-b bg-background px-3 text-xs text-muted-foreground">
                 <span className="min-w-0 flex-1 truncate font-mono">{hunk.header}</span>
                 {onApply && (
                   <>
                     {!staged && !untracked && (
-                      <Button variant="destructive" size="xs" disabled={!editable} onClick={() => void act(h, "discard")}>
+                      <Button variant="ghost" size="xs" className="hover:bg-destructive/10 hover:text-destructive" disabled={!editable} onClick={() => void act(h, "discard")}>
                         Discard {what}
                       </Button>
                     )}
@@ -152,7 +155,8 @@ export function HunkDiff({
                   </>
                 )}
               </div>
-              <div className="font-mono text-xs leading-5">
+              <div className="overflow-x-auto">
+              <div className="w-max min-w-full py-1 font-mono text-xs leading-5">
                 {hunk.lines.map((line, i) => {
                   const o = line.kind === "+" ? "" : oldNo
                   const n = line.kind === "-" ? "" : newNo
@@ -172,8 +176,8 @@ export function HunkDiff({
                         pickable && "cursor-pointer hover:bg-muted"
                       )}
                     >
-                      <span className="w-9 shrink-0 select-none bg-muted/50 pr-1 text-right text-muted-foreground">{o}</span>
-                      <span className="w-9 shrink-0 select-none border-r bg-muted/50 pr-1 text-right text-muted-foreground">{n}</span>
+                      <span className="w-9 shrink-0 select-none pr-1 text-right text-muted-foreground">{o}</span>
+                      <span className="w-9 shrink-0 select-none border-r pr-1 text-right text-muted-foreground">{n}</span>
                       <span className={cn("w-4 shrink-0 select-none text-center", line.kind === "+" && "text-success", line.kind === "-" && "text-destructive")}>
                         {on ? "✓" : line.kind === " " ? "" : line.kind}
                       </span>
@@ -182,10 +186,12 @@ export function HunkDiff({
                   )
                 })}
               </div>
+              </div>
             </section>
           )
         })
       )}
+      </div>
     </div>
   )
 }

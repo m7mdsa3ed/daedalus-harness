@@ -58,6 +58,7 @@ import { groupSourcesBySite, sourceLabel, type SourceSite, type TurnSources } fr
 import { stripPromptSuggestions } from "@/lib/suggestions"
 import { dominantTextDir } from "@/lib/text-direction"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import type { ConfigNoticeChange } from "@daedalus/protocol"
 import { autonomyLine } from "@/lib/autonomy-text"
 import type { AutonomyItem, CompactionItem, PlanItem, ShellItem, ThreadItem } from "@/lib/store"
@@ -408,11 +409,17 @@ export const TaskNotificationCard = React.memo(function TaskNotificationCard({
         </div>
       ))}
       {task.result && (
-        <Disclosure open={open} onToggle={() => setOpen((value) => !value)}>
-          {open ? "Hide result" : "Show result"}
-        </Disclosure>
+        <div>
+          <Disclosure open={open} onToggle={() => setOpen((value) => !value)}>
+            {open ? "Hide result" : "Show result"}
+          </Disclosure>
+          <Fold open={open}>
+            <div className="pt-1.5">
+              <SmartBlock text={task.result} />
+            </div>
+          </Fold>
+        </div>
       )}
-      {open && task.result && <SmartBlock text={task.result} />}
       {/* The per-agent journal is still on disk, and the panel on the
           launch row above is already tailing it — so this says where the
           detail lives rather than repeating it here. */}
@@ -477,11 +484,11 @@ export const STATUS_BODY = "min-w-0 space-y-1 ps-(--step-indent) pt-0.5 text-sm 
      change) is prose, said as it was sent.
 
    It is a line about the thread rather than a break in it, so it is not the
-   interrupt rule — and it is not a card either. It was one (a border, a fill,
-   a shadow, the new value in bold), and a bookkeeping line then outweighed the
-   answer under it. Now it is a bare muted line in the meta scale: the only
-   foreground on it is the value the thread moved to, and a reason riding that
-   value (`Refactorer — 67% match …`, the classifier's) is a footnote after it. */
+   interrupt rule, and not a card either: it is a step (`StepRow`), like the
+   compaction and autonomy rows. The glyph, the title and the time stand in the
+   columns of the calls around it. The only ink on it at rest is the value the
+   thread moved to, and a reason riding that value (`Refactorer — 67% match …`,
+   the classifier's) is the caption under it. */
 
 /** Past this many names on one side, the row counts them instead of listing —
     `MCP +9` says the same thing as nine chips and does not wrap to a page. */
@@ -497,7 +504,7 @@ const DeltaName = React.memo(function DeltaName({
   return (
     <span
       className={cn(
-        "inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-px font-medium",
+        "inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-px text-xs font-medium",
         added ? "bg-success/12 text-success" : "bg-destructive/10 text-destructive line-through decoration-destructive/40"
       )}
       title={`${added ? "Added" : "Removed"}: ${name}`}
@@ -523,11 +530,14 @@ function deltaNames(names: string[], added: boolean) {
 }
 
 export const ConfigChangeRow = React.memo(function ConfigChangeRow({
+  id,
   change,
   text,
   at,
   showTimestamp,
 }: {
+  /** The item it is drawn for, so the row keeps its place when regrouped. */
+  id?: string
   /** The delta, when the server sent one. Absent on old journals. */
   change?: ConfigNoticeChange
   /** The row as the server wrote it — the fallback, and the source of the
@@ -556,42 +566,47 @@ export const ConfigChangeRow = React.memo(function ConfigChangeRow({
   const why = pair && cut > 0 ? pair[1].slice(cut + 3) : undefined
 
   return (
-    <div className="flex justify-center py-1.5">
-      <div className="flex min-w-0 max-w-full items-start gap-2 px-2 text-xs text-muted-foreground">
-        <SettingsIcon aria-hidden className="mt-0.5 size-3 shrink-0 opacity-70" />
-        {/* Two lines: what moved, then — quiet, on its own line — why it moved.
-            A classifier's reason is a sentence, and sharing a row with the value
-            it explains turned one setting into an unbroken run of text. */}
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-            {label && <span className="shrink-0 font-medium">{label}</span>}
-            {isSet ? (
-              <>
-                {deltaNames(added, true)}
-                {deltaNames(removed, false)}
-                {added.length === 0 && removed.length === 0 && (
-                  <span className="text-muted-foreground">unchanged</span>
-                )}
-              </>
-            ) : pair ? (
-              <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                <span className="sr-only">changed from</span>
-                <span className="min-w-0 truncate line-through decoration-border">{pair[0]}</span>
-                <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-border" />
-                <span className="sr-only">to</span>
-                <span className="min-w-0 truncate font-medium text-foreground/85" title={value}>
-                  {value}
-                </span>
-              </span>
-            ) : (
-              <span className="min-w-0 text-pretty wrap-anywhere">{body ?? change?.to ?? text}</span>
-            )}
-          </div>
-          {why && <span className="min-w-0 text-pretty wrap-anywhere opacity-80">{why}</span>}
-        </div>
-        {showTimestamp && <Timestamp at={at} className="ml-auto shrink-0" />}
-      </div>
-    </div>
+    <StepRow
+      icon={SettingsIcon}
+      status={null}
+      mono={false}
+      dir={dominantTextDir(text)}
+      persistKey={id}
+      /* Wraps where other titles truncate: the row has nothing to open, so what
+         a narrow panel cut off could not be read anywhere. */
+      target={
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 whitespace-normal">
+          {label && <span className="shrink-0">{label}</span>}
+          {isSet ? (
+            <>
+              {deltaNames(added, true)}
+              {deltaNames(removed, false)}
+              {added.length === 0 && removed.length === 0 && <span>unchanged</span>}
+            </>
+          ) : pair ? (
+            <>
+              <span className="sr-only">changed from</span>
+              <span className="min-w-0 wrap-anywhere text-muted-foreground/75">{pair[0]}</span>
+              <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground/75 rtl:-scale-x-100" />
+              <span className="sr-only">to</span>
+              <span className="min-w-0 wrap-anywhere font-medium text-foreground">{value}</span>
+            </>
+          ) : (
+            <span className="min-w-0 text-pretty wrap-anywhere">{body ?? change?.to ?? text}</span>
+          )}
+        </span>
+      }
+      /* A step's caption, in its type and on its line (`-mt-2` takes back the
+         line's own foot), but wrapping for the same reason the title does. */
+      below={
+        why && (
+          <p dir={dominantTextDir(why)} className="-mt-2 text-xs leading-5 text-pretty wrap-anywhere text-muted-foreground/75">
+            {why}
+          </p>
+        )
+      }
+      metric={[showTimestamp && at !== undefined ? <Timestamp at={at} compact /> : null]}
+    />
   )
 })
 ConfigChangeRow.displayName = "ConfigChangeRow"
@@ -708,11 +723,13 @@ export const ErrorRow = React.memo(function ErrorRow({
               {missing.install}
             </code>
           )}
-          {open && item.detail && (
-            <pre className="max-h-56 overflow-auto rounded-lg bg-muted px-3 py-2 font-mono text-xs whitespace-pre-wrap text-foreground">
-              {item.detail}
-            </pre>
-          )}
+          <Fold open={open && !!item.detail}>
+            {open && item.detail && (
+              <pre className="max-h-56 overflow-auto rounded-lg bg-muted px-3 py-2 font-mono text-xs whitespace-pre-wrap text-foreground">
+                {item.detail}
+              </pre>
+            )}
+          </Fold>
           {/* One row for everything the line offers, the fold leading it —
               the status line's order, so the two read alike. */}
           <div className={STATUS_ACTIONS}>
@@ -995,15 +1012,17 @@ export const ShellRun = React.memo(function ShellRun({
           parts={[failed > 0 ? <span className="text-destructive">{failed} failed</span> : null]}
         />
       </button>
-      {open && (
-        /* The commands are a group, standing in from the header like any
-           other group's rows. */
-        <div className="steps">
-          {items.map((item) => (
-            <ShellStep key={item.id} item={item} showTimestamp={showTimestamps} />
-          ))}
-        </div>
-      )}
+      <Fold open={open}>
+        {open && (
+          /* The commands are a group, standing in from the header like any
+             other group's rows. */
+          <div className="steps">
+            {items.map((item) => (
+              <ShellStep key={item.id} item={item} showTimestamp={showTimestamps} />
+            ))}
+          </div>
+        )}
+      </Fold>
     </div>
   )
 })
@@ -1067,13 +1086,15 @@ export const SourcesStrip = React.memo(function SourcesStrip({ turn }: { turn: T
           className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform duration-200", open && "rotate-90")}
         />
       </button>
-      {open && (
-        <ul className="divide-y border-t">
-          {sites.map((site) => (
-            <SourceSiteGroup key={site.host} site={site} />
-          ))}
-        </ul>
-      )}
+      <Fold open={open}>
+        {open && (
+          <ul className="divide-y border-t">
+            {sites.map((site) => (
+              <SourceSiteGroup key={site.host} site={site} />
+            ))}
+          </ul>
+        )}
+      </Fold>
     </div>
   )
 })

@@ -81,6 +81,7 @@ import {
 } from "@/lib/thread-defaults"
 import { shortAge } from "@/lib/time"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 
 /** A directory's worth of conversations, and the project that owns it. */
 interface CwdGroup {
@@ -796,7 +797,7 @@ function Group({
     pin: [focus],
   })
   return (
-    <section className="flex flex-col gap-1">
+    <section className="flex flex-col">
       <header className="flex items-center gap-2 px-1">
         {/* The name is the disclosure: a long list of directories is read by
             folding the ones you are not looking for. */}
@@ -845,41 +846,43 @@ function Group({
           </Button>
         )}
       </header>
-      {!collapsed && (
-        <>
-          {group.project && (
-            <p className="truncate px-1 font-mono text-xs text-muted-foreground">
-              {group.cwd}
-            </p>
-          )}
-          <ul
-            ref={ul}
-            className="flex flex-col"
-            onFocus={onFocus}
-          >
-            {w.rows.map(({ index, before }) => {
-              const session = group.sessions[index]
-              return (
-              <Row
-                key={session.acpSessionId}
-                index={index}
-                before={before}
-                measure={w.measure}
-                setSize={w.windowed ? group.sessions.length : undefined}
-                session={session}
-                state={stateOf(session)}
-                disabled={!group.project}
-                checked={picked.has(session.acpSessionId)}
-                onToggle={() => onToggle(session.acpSessionId)}
-                onRestore={onRestore}
-                onOpen={onOpen}
-              />
-              )
-            })}
-            {w.after > 0 && <li aria-hidden style={{ height: w.after }} />}
-          </ul>
-        </>
-      )}
+      <Fold open={!collapsed}>
+        {!collapsed && (
+          <>
+            {group.project && (
+              <p className="mt-1 truncate px-1 font-mono text-xs text-muted-foreground">
+                {group.cwd}
+              </p>
+            )}
+            <ul
+              ref={ul}
+              className="mt-1 flex flex-col"
+              onFocus={onFocus}
+            >
+              {w.rows.map(({ index, before }) => {
+                const session = group.sessions[index]
+                return (
+                <Row
+                  key={session.acpSessionId}
+                  index={index}
+                  before={before}
+                  measure={w.measure}
+                  setSize={w.windowed ? group.sessions.length : undefined}
+                  session={session}
+                  state={stateOf(session)}
+                  disabled={!group.project}
+                  checked={picked.has(session.acpSessionId)}
+                  onToggle={() => onToggle(session.acpSessionId)}
+                  onRestore={onRestore}
+                  onOpen={onOpen}
+                />
+                )
+              })}
+              {w.after > 0 && <li aria-hidden style={{ height: w.after }} />}
+            </ul>
+          </>
+        )}
+      </Fold>
     </section>
   )
 }

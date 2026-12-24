@@ -49,7 +49,8 @@ impl Route {
             ["signals"] if query.is_empty() => Self::Signals(None),
             // Which list, or which run, is on show there: part of the place.
             ["signals", rest @ ..] => Self::Signals(Some(if query.is_empty() { rest.join("/") } else { format!("{}?{query}", rest.join("/")) })),
-            ["notifications"] => Self::Inbox,
+            // The second is what the server's own notifications say.
+            ["notifications"] | ["inbox"] => Self::Inbox,
             ["graph"] => Self::Graph,
             ["reports", key] => Self::Report(own(key)),
             ["files", id] => Self::Files(own(id), None),
@@ -165,6 +166,7 @@ mod tests {
         assert_eq!(Route::parse("/settings").path(), "/settings/general");
         assert_eq!(Route::parse("/signals/s?x=1#y").path(), "/signals/s?x=1");
         assert_eq!(Route::parse("/graph?x=1#y").path(), "/graph");
+        assert_eq!(Route::parse("/inbox"), Route::Inbox);
         assert!(matches!(Route::parse("/nope/x"), Route::Missing(_)));
     }
 }

@@ -5,3 +5,9 @@ dist = "dist"
 [serve]
 addresses = ["0.0.0.0"]
 port = 4003
+
+# Only scripts/serve.mjs gives this anything to do.
+[[hooks]]
+stage = "post_build"
+command = "node"
+command_arguments = ["scripts/serve/page.mjs"]

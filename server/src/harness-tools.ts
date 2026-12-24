@@ -1219,6 +1219,32 @@ export const HARNESS_TOOLS: HarnessTool[] = [
 
   /* ── Readouts ──────────────────────────────────────────────────────────── */
   {
+    name: "perf_devices",
+    title: "List devices that can be performance-tested",
+    description: "Connected devices whose owner turned on Performance testing, with their build (a debug build's times are not the app's), and the tests that can be run on them.",
+    method: "GET",
+    path: "/api/perf/devices",
+    readOnly: true,
+  },
+  {
+    name: "perf_run",
+    title: "Run a performance test on a device",
+    description: "Play tests on a device's screen, on sample data: {deviceId, tests?: (scroll|stream|panels|switch|type)[]}, all of them when tests is left out. Answers at once with the run's id; read it with perf_result.",
+    method: "POST",
+    path: "/api/perf/runs",
+    data: true,
+  },
+  {
+    name: "perf_result",
+    title: "Read a performance test",
+    description: "A run and, once it ended, its report: per phase the screen's frames, how many were missed, and p50/p95/p99/max for the interval, draw and present times in ms, with the worst frames.",
+    method: "GET",
+    path: "/api/perf/runs/:id",
+    params: { id: z.string().min(1).describe("The run's id.") },
+    query: { wait: z.string().optional().describe("Seconds to wait for it to end, up to 60.") },
+    readOnly: true,
+  },
+  {
     name: "quota_get",
     title: "Subscription quota",
     description: "What is left of each plan an agent is spending.",

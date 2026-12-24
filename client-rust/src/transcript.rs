@@ -15,6 +15,7 @@ use crate::{
     ui::{self, Glyph, Look, button, chip, col, icon, key, row, time},
 };
 use gpui_kit::{
+    base::text::{CodeBlock, TextViewDefaults},
     component::text::{TextView, TextViewStyle},
     prelude::FluentBuilder as _,
     *,
@@ -59,6 +60,18 @@ fn owner<'a>(item: &'a Item, scripts: &std::collections::HashSet<&str>) -> Optio
 
 fn scripts(thread: &Thread) -> std::collections::HashSet<&str> {
     thread.items.iter().filter(|i| i.tool().is_some_and(tools::is_script)).map(|i| i.id.as_str()).collect()
+}
+
+/// Which items are drawn under which.
+pub fn kids(thread: &Thread, items: &[Item]) -> HashMap<String, Vec<usize>> {
+    let scripts = scripts(thread);
+    let mut out: HashMap<String, Vec<usize>> = HashMap::new();
+    for (n, item) in items.iter().enumerate() {
+        if let Some(owner) = owner(item, &scripts) {
+            out.entry(owner.into()).or_default().push(n);
+        }
+    }
+    out
 }
 
 /// Whether a changed setting gets a line of its own. The reader's choice, not the thread's.
@@ -174,13 +187,49 @@ pub fn kind_glyph(kind: &str) -> Glyph {
     }
 }
 
+/// A line or two of what is most often in a conversation. The first code of a language is slow, because
+/// each pattern of it is made when it is first asked for.
+pub const COMMON_CODE: &[(&str, &str)] = &[
+    ("bash", "cd /tmp && FOO=bar ls -la \"$HOME\" | grep -E 'a|b' > out.txt 2>&1 # list\n"),
+    ("bash", "for f in *.rs; do if [ -f \"$f\" ]; then echo ${f%.rs}; fi; done\n"),
+    ("rust", "pub fn sum(items: &[u32]) -> Option<u32> { let mut n = 0; // add\n"),
+    ("rust", "    for i in items.iter() { n += i * 2; } Some(n) }\n#[derive(Debug)]\nstruct A<'a> { b: &'a str }\n"),
+    ("ts", "import { a } from \"b\"\nexport const f = async (x: string): Promise<number> => {\n"),
+    ("ts", "  if (x === `a${1}`) return await g({ y: 2, z: [true, null] }) // why\n}\n"),
+    ("json", "{ \"a\": [1, true, null], \"b\": \"c\" }\n"),
+    ("diff", "--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-old\n+new\n"),
+    ("python", "def f(a, b=1):\n    return [x for x in a if x != \"b\"]  # why\n"),
+];
+
+pub fn warm_code(lang: &'static str, line: &'static str, cx: &App) {
+    if let Some(highlight) = cx.try_global::<TextViewDefaults>().and_then(|d| d.code_block_highlighter()) {
+        highlight(&CodeBlock::from_code(line, Some(lang)));
+    }
+}
+
 /// Prose, with the size and rhythm of the web client's.
 pub fn prose(id: impl Into<ElementId>, text: impl Into<SharedString>, live: bool, cx: &App) -> TextView {
     dressed(TextView::markdown(id, text), live, cx)
 }
 
+/// What somebody wrote, with its chips.
+pub fn written(id: impl Into<ElementId>, text: &str, thread: &str, cx: &App) -> TextView {
+    let said = crate::chips::said(text);
+    prose(id, said.source.clone(), false, cx).markdown_extensions(crate::chips::all(crate::chips::Scope { thread: thread.into(), sent: said.sent.clone(), untold: false }))
+}
+
+/// Prose in a small panel, where a heading is hardly larger than the words under it.
+pub fn brief(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &App) -> TextView {
+    clothed(TextView::markdown(id, text), false, [15., 14., 13., 13.], cx).text_size(px(13.)).line_height(px(19.))
+}
+
 /// Prose in the transcript's clothes.
 pub fn dressed(view: TextView, live: bool, cx: &App) -> TextView {
+    clothed(view, live, [21., 18., 16., 15.], cx)
+}
+
+/// `heads` is how large a heading of each level is, the last one for all below it.
+fn clothed(view: TextView, live: bool, heads: [f32; 4], cx: &App) -> TextView {
     let c = colors(cx);
     let mut code = StyleRefinement::default().rounded(px(12.)).bg(c.well).p(px(14.)).text_size(px(12.5)).font_family(MONO);
     // Long lines run on and the block scrolls to them, but only when it is pushed sideways.
@@ -194,13 +243,14 @@ pub fn dressed(view: TextView, live: bool, cx: &App) -> TextView {
     inline.background_color = Some(c.prose_code.opacity(0.1));
     let style = TextViewStyle::default()
         .paragraph_gap(rems(0.85))
-        .heading_font_size(|level, _| px(match level { 1 => 21., 2 => 18., 3 => 16., _ => 15. }))
+        .heading_font_size(move |level, _| px(heads[(level as usize).clamp(1, 4) - 1]))
         .code_block(code)
         .table(table)
         .inline_code(inline);
     view.style(style)
         .selectable(true)
         .stream_fade(live)
+        .markdown_extensions(crate::chips::links(live))
         .text_size(px(15.))
         .line_height(px(24.4))
         .code_block_actions(|block, _, _| {
@@ -215,17 +265,20 @@ fn sent_image(file: &crate::wire::AttachmentRef, alone: bool, c: &Colors, cx: &A
     let group = SharedString::from(format!("sent-{}", file.id));
     let name = SharedString::from(file.name.clone());
     let base = div().id(group.clone()).group(group).relative().rounded(px(12.)).overflow_hidden().bg(c.muted).tooltip(ui::tip_of(name.clone()));
-    let Some(Some(image)) = ui::kept_image(&file.id, cx) else { return base.child(ui::attached(&file.id, 96., cx)).into_any_element() };
+    let Some(Some(image)) = ui::kept_image(&file.id, ui::INLINE, cx) else { return base.child(ui::attached(&file.id, 96., cx)).into_any_element() };
     let shown = if alone { img(image.clone()).max_h(px(288.)).max_w_full().object_fit(ObjectFit::Contain) } else { img(image.clone()).size(px(112.)).object_fit(ObjectFit::Cover) };
+    let id = file.id.clone();
     base.cursor_pointer()
         .child(shown)
         .on_click(move |_, window, cx| {
-            let (image, name) = (image.clone(), name.clone());
+            let (image, name, id) = (image.clone(), name.clone(), id.clone());
             let room = window.viewport_size();
             let wide = (f32::from(room.width) / crate::theme::scale() * 0.86).min(1_200.);
             let high = f32::from(room.height) / crate::theme::scale() * 0.74;
             crate::float::dialog(wide, None, move |_, cx| {
                 let c = colors(cx);
+                // What is in the conversation stands in until the whole of it is here.
+                let image = ui::kept_image(&id, ui::WHOLE, cx).flatten().unwrap_or_else(|| image.clone());
                 col()
                     .gap(px(10.))
                     .p(px(12.))
@@ -284,21 +337,24 @@ impl ThreadView {
     fn user(&self, item: &Item, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let c = colors(cx);
         let Kind::Text { text, sending, attachments, turn_id, .. } = &item.kind else { return Empty.into_any_element() };
-        let long = text.lines().count() > 14 || text.len() > 1600;
+        // As it reads: a paste is one chip, however long, and what was added for the agent is not words.
+        let said = crate::chips::said(text);
+        let long = said.sent.text.lines().count() > 14 || said.sent.text.len() > 1600;
         let open = self.is_open(&item.id, false);
         let marks = self.marks(cx);
         let ground = mix(c.background, if c.dark { 84. } else { 90. }, c.tint);
         let (images, files): (Vec<_>, Vec<_>) = attachments.iter().partition(|a| a.mime_type.starts_with("image/"));
         let face = {
-            let (words, key) = (text.clone(), SharedString::from(format!("{}-flying", item.id)));
-            crate::motion::Face::new(18., ground, move |_, cx| div().px(px(14.)).py(px(10.)).child(prose(key.clone(), words.clone(), false, cx)).into_any_element())
+            let (words, thread, key) = (text.clone(), self.id.clone(), SharedString::from(format!("{}-flying", item.id)));
+            crate::motion::Face::new(18., ground, move |_, cx| div().px(px(14.)).py(px(10.)).child(written(key.clone(), &words, &thread, cx)).into_any_element())
         };
         let (id, toggle) = (item.id.clone(), item.id.clone());
-        let copy = text.clone();
+        // What was typed, without what was added to it for the agent.
+        let copy = crate::chips::sent::expand(&said.sent.text, &said.sent.parked).trim().to_string();
         let rewind = turn_id.clone().filter(|_| self.live.read(cx).data.can_rewind && !self.live.read(cx).data.turn_active);
         let edited = text.clone();
         let menu = {
-            let (this, text, turn, thread) = (cx.entity().downgrade(), text.clone(), rewind.clone(), self.id.clone());
+            let (this, text, turn, thread) = (cx.entity().downgrade(), copy.clone(), rewind.clone(), self.id.clone());
             let branch = turn_id.clone().filter(|_| !self.live.read(cx).data.turn_active);
             move |menu: Menu, _: &mut Window, _: &mut App| {
                 let menu = menu.item(crate::float::copies("Copy text", text.clone()));
@@ -344,7 +400,7 @@ impl ThreadView {
                         row().flex_wrap().gap(px(6.)).pb(px(6.)).children(files.iter().map(|a| chip(a.name.clone(), &c).bg(c.background).child(div().text_color(c.muted_fg).child(ui::bytes(a.size)))))
                     }))
                     .child(
-                        div().when(long && !open, |d| d.max_h(px(288.)).overflow_hidden()).child(crate::asides::marked(format!("{id}-prose"), text.clone(), false, &marks, cx)),
+                        div().when(long && !open, |d| d.max_h(px(288.)).overflow_hidden()).child(crate::asides::marked(format!("{id}-prose"), said.source.clone(), false, &marks, Some(crate::chips::Scope { thread: self.id.clone(), sent: said.sent.clone(), untold: false }), cx)),
                     )
                     .when(long, |d| {
                         d.child(
@@ -411,9 +467,8 @@ impl ThreadView {
     }
 
     pub fn children_of(&self, id: &str, cx: &App) -> Vec<Item> {
-        let data = &self.live.read(cx).data;
-        let scripts = scripts(data);
-        data.items.iter().take(self.shown).filter(|i| owner(i, &scripts) == Some(id)).cloned().collect()
+        let items = &self.live.read(cx).data.items;
+        self.kids.get(id).into_iter().flatten().filter_map(|n| items.get(*n).cloned()).collect()
     }
 
     pub fn item(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -451,16 +506,20 @@ impl ThreadView {
                 let kids = self.children_of(&id, cx);
                 let (session, can_cancel) = (s.session_id.clone(), s.can_cancel && running);
                 let prompt = s.prompt.clone();
-                let asked = s.ask.as_ref().and_then(|a| a["agent"].as_str().map(str::to_string));
+                let asked = s.ask.as_ref().map(|a| ["agent", "profile"].iter().filter_map(|k| a[*k].as_str()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")).filter(|t| !t.is_empty());
+                let newest = kids.last().cloned().filter(|_| running);
+                let place = s.cwd.as_deref().map(|at| format!("in {}", tools::short_path(at, 32)));
+                let who = [s.model.clone(), place].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+                let default = prefs::get(cx).show_tool_details;
                 let thread = self.id.clone();
                 let mut step = Step::new(id.clone(), if s.workflow.is_some() { i!("workflow") } else { i!("bot") }, c.kind_harness, s.title())
                     .state(running, false, s.state == "failed")
                     .server(s.workflow.as_ref().and_then(|w| w["name"].as_str().map(str::to_string)).or(asked))
-                    .caption(ui::narrow().then(|| tools::first_line(&s.task)))
+                    .caption(if ui::narrow() { Some(tools::first_line(&s.task)) } else { Some(who) })
                     .figure(spent.map(crate::steps::spent))
                     .figure(s.usage.as_ref().map(|u| format!("{} tok", ui::tokens(u.total_tokens))))
                     .figure(ended)
-                    .open(running)
+                    .open(default)
                     .detail(true, move |this, window, cx| {
                         let steps: Vec<AnyElement> = kids.iter().map(|item| this.item(item, window, cx)).collect();
                         let known = crate::store::store(cx).read(cx).session(&session).is_some();
@@ -489,6 +548,14 @@ impl ThreadView {
                 if !ui::narrow() {
                     step.now = Some(tools::first_line(&s.task)).filter(|t| !t.trim().is_empty());
                 }
+                // Folded and at work, it shows the step it is on.
+                if let Some(newest) = newest.filter(|_| !self.is_open(&item.id, default)) {
+                    let (among, was) = (std::mem::take(&mut self.among), std::mem::replace(&mut self.inside, true));
+                    let under = self.item(&newest, window, cx);
+                    self.inside = was;
+                    self.among = among;
+                    step.peek = Some(div().w_full().pb(px(4.)).child(under).into_any_element());
+                }
                 self.step(step, window, cx)
             }
             Kind::Plan { entries, markdown, .. } => {
@@ -503,7 +570,7 @@ impl ThreadView {
                     .open(true)
                     .detail(true, move |_, _, cx| match markdown {
                         Some(text) => prose(SharedString::from(key), text, false, cx).into_any_element(),
-                        None => todo_list(&entries, &c).into_any_element(),
+                        None => crate::todos::given(&entries, &c).into_any_element(),
                     });
                 self.step(step, window, cx)
             }
@@ -597,7 +664,10 @@ impl ThreadView {
                 let failed = !running && exit_code.is_some_and(|code| code != 0);
                 let (output, line, running, code) = (tools::strip_ansi(output), command.clone(), *running, *exit_code);
                 let pane = id.clone();
-                let mut step = Step::new(id, i!("square-terminal"), c.kind_execute, command.clone())
+                let title = tools::describe(command);
+                let typed = title.is_some().then(|| tools::first_line(command)).filter(|_| prefs::get(cx).show_tool_command);
+                let mut step = Step::new(id, i!("square-terminal"), c.kind_execute, title.unwrap_or_else(|| command.clone()))
+                    .caption(typed)
                     .state(running, false, failed)
                     .server(Some("You ran".into()))
                     .figure(timed_out.then_some("timed out"))
@@ -680,7 +750,7 @@ impl ThreadView {
         self.among = Default::default();
         let at = |this: &Self, n: usize, cx: &App| this.live.read(cx).data.items.get(n).cloned();
         // The first thing said starts clear of the key that opens the panels.
-        let gap = if index == 0 { 46. } else { 0. };
+        let gap = if index == 0 { px(46.) + self.cover } else { Pixels::ZERO };
         let content = match key.row.clone() {
             Row::Item(n) => match at(self, n, cx) {
                 Some(item) => self.item(&item, window, cx),
@@ -728,7 +798,7 @@ impl ThreadView {
             Some(at) if crate::platform::now_ms() - at < 700 => ui::enter(SharedString::from(format!("new-{}", key.id)), 420, div().relative().w_full().child(content)).into_any_element(),
             _ => content,
         };
-        column(div().pt(px(gap)).pb(px(foot)).child(content)).into_any_element()
+        column(div().pt(gap).pb(px(foot)).child(content)).into_any_element()
     }
 }
 
@@ -739,23 +809,6 @@ fn is_step(row: &Row, items: &[Item]) -> bool {
         Row::Group(_) | Row::Flow(_) => true,
         _ => false,
     }
-}
-
-pub fn todo_list(entries: &[serde_json::Value], c: &Colors) -> Div {
-    let rtl = steps::list_reads_rtl(entries);
-    col().gap(px(6.)).children(entries.iter().map(|e| {
-        let (glyph, tone, done) = match e["status"].as_str() {
-            Some("completed") => (i!("circle-check"), c.success, true),
-            Some("in_progress") => (i!("circle-dot"), c.tint, false),
-            _ => (i!("circle"), c.muted_fg, false),
-        };
-        row()
-            .when(rtl, |d| d.flex_row_reverse())
-            .items_start()
-            .gap(px(8.))
-            .child(div().pt(px(3.)).child(icon(glyph, 14., tone)))
-            .child(div().flex_1().when(rtl, |d| d.text_right()).when(done, |d| d.text_color(c.muted_fg).line_through()).child(e["content"].as_str().or(e["text"].as_str()).unwrap_or("").to_string()))
-    }))
 }
 
 fn footer(turn: &str, live: &LiveThread, c: &Colors) -> Div {

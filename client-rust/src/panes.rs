@@ -13,8 +13,18 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
+use regex::{Regex, RegexBuilder};
 use similar::{ChangeTag, TextDiff};
 use std::ops::Range;
+
+pub mod brought;
+pub mod browser;
+pub mod handed;
+pub mod json;
+pub mod media;
+pub mod questions;
+pub mod served;
+pub mod web;
 
 const LINE: f32 = 20.;
 /// Past this a pane scrolls inside itself, so the steps after it stay in reach.
@@ -29,7 +39,11 @@ fn name(id: &str, part: &str) -> SharedString {
 
 /// Source in its language's colours, on nothing of its own.
 pub fn highlighted(id: impl Into<ElementId>, code: &str, language: &str, wraps: bool) -> TextView {
-    let mut bare = StyleRefinement::default().p_0().border_0().rounded(px(0.)).bg(transparent_black()).font_family(MONO).text_size(px(12.)).line_height(px(LINE)).flex();
+    let mut bare = StyleRefinement::default().p_0().border_0().rounded(px(0.)).bg(transparent_black()).font_family(MONO).text_size(px(12.)).line_height(px(LINE));
+    // In a flex row a line is never narrower than its words: what an unbroken one needs, and what keeps the rest from breaking.
+    if !wraps {
+        bare = bare.flex();
+    }
     bare.text.white_space = Some(if wraps { WhiteSpace::Normal } else { WhiteSpace::Nowrap });
     let ticks = code.split(|ch| ch != '`').map(str::len).max().unwrap_or(0).max(2) + 1;
     let fence = "`".repeat(ticks);
@@ -41,6 +55,11 @@ pub fn code_pane(id: impl Into<ElementId>, text: impl Into<SharedString>, c: &Co
     div().w_full().rounded(px(9.)).bg(c.muted).overflow_hidden().child(
         ui::scroller(id, div().px(px(12.)).py(px(8.)).font_family(MONO).text_size(px(12.)).line_height(px(LINE)).when(!ui::wraps(), |d| d.whitespace_nowrap()).child(StyledText::new(text.into()))).tall(TALL).wraps(ui::wraps()),
     )
+}
+
+/// What went wrong, in the words it was said in.
+pub fn failure(id: impl Into<ElementId>, text: String, c: &Colors) -> impl IntoElement {
+    div().w_full().rounded(px(9.)).bg(c.destructive.opacity(0.1)).text_color(c.destructive).overflow_hidden().child(ui::scroller(id, div().px(px(12.)).py(px(8.)).font_family(MONO).text_size(px(12.)).line_height(px(LINE)).child(text)).tall(TALL).wraps(true))
 }
 
 /// Whether the reader has asked for all of something long, kept with the row that shows it.
@@ -195,7 +214,9 @@ pub fn shell(id: &str, command: &str, output: String, failed: bool, running: boo
         .rounded_b(px(9.))
         .bg(if failed { c.destructive.opacity(0.1) } else { c.muted })
         .child(
-            div().flex().items_start().gap(px(8.)).px(px(12.)).py(px(8.)).font_family(MONO).text_size(px(12.)).line_height(px(LINE)).child(div().flex_shrink_0().text_color(c.muted_fg).child("$")).child(div().flex_1().min_w_0().child(highlighted(name(id, "command"), command, "bash", true))),
+            div().flex().items_start().gap(px(8.)).pl(px(12.)).py(px(8.)).font_family(MONO).text_size(px(12.)).line_height(px(LINE)).child(div().flex_shrink_0().text_color(c.muted_fg).child("$")).child(
+                div().flex_1().min_w_0().child(ui::scroller(name(id, "across"), div().pr(px(12.)).child(highlighted(name(id, "command"), command, "bash", ui::wraps()))).wraps(ui::wraps())),
+            ),
         )
         .when(!blank, |d| d.child(printed(id, output, failed, &c, window, cx)))
         .when(blank && running, |d| {
@@ -238,21 +259,42 @@ pub fn read(id: &str, text: String, first: usize, language: &str, window: &mut W
 
 /// `path:line:match`, the shape a search answers in.
 fn hit(line: &str) -> Option<(&str, &str, &str)> {
-    let (path, rest) = line.split_once(':')?;
-    let (n, text) = rest.split_once(':')?;
-    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some((path, n, text))
+    static HIT: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"^(.*?):([0-9]+):(.*)$").expect("a pattern"));
+    let (_, [path, n, text]) = HIT.captures(line)?.extract();
+    Some((path, n, text))
 }
 
-pub fn matches(id: &str, tool: &tools::ToolRef, output: &str, cx: &mut App) -> AnyElement {
+/// The pattern the agent searched for. One that does not read as a pattern marks nothing.
+fn pattern_of(pattern: &str) -> Option<Regex> {
+    RegexBuilder::new(pattern).case_insensitive(true).build().ok().filter(|_| !pattern.is_empty())
+}
+
+/// Where a line has what was searched for.
+fn found_in(pattern: Option<&Regex>, text: &str) -> Vec<Range<usize>> {
+    pattern.into_iter().flat_map(|p| p.find_iter(text)).map(|m| m.range()).filter(|r| !r.is_empty()).collect()
+}
+
+/// A short word about a call, in an outline.
+fn tag(text: impl Into<SharedString>, c: &Colors) -> Div {
+    div().px(px(6.)).rounded_full().border_1().border_color(c.border).font_family(MONO).text_size(px(12.)).line_height(px(18.)).text_color(c.foreground).child(text.into())
+}
+
+pub fn matches(id: &str, tool: &tools::ToolRef, output: &str, window: &mut Window, cx: &mut App) -> AnyElement {
     let c = colors(cx);
     let pick = |keys: &[&str]| keys.iter().find_map(|k| tool.raw_input[*k].as_str()).filter(|s| !s.is_empty()).map(str::to_string);
     let (pattern, scope) = (pick(&["pattern", "query"]), pick(&["path", "glob"]));
     let lines: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
-    let needle = pattern.clone().unwrap_or_default().to_lowercase();
+    // Kept with the row: a pattern costs more to compile than a line does to draw.
+    let asked = pattern.clone().unwrap_or_default();
+    let held = window.use_keyed_state(name(id, "pattern"), cx, |_, _| (String::new(), None::<Regex>));
+    if held.read(cx).0 != asked {
+        let fresh = pattern_of(&asked);
+        held.update(cx, |held, _| *held = (asked, fresh));
+    }
+    let needle = held.read(cx).1.clone();
     let marked = |text: &str| {
-        let low = text.to_lowercase();
-        let found: Vec<_> = if needle.is_empty() || low.len() != text.len() { Vec::new() } else { low.match_indices(&needle).map(|(at, m)| (at..at + m.len(), HighlightStyle { background_color: Some(c.accent), ..Default::default() })).collect() };
-        StyledText::new(text.to_string()).with_highlights(found)
+        let mark = HighlightStyle { background_color: Some(c.accent), ..Default::default() };
+        StyledText::new(text.to_string()).with_highlights(found_in(needle.as_ref(), text).into_iter().map(|at| (at, mark)))
     };
     let shown = lines.iter().take(200).enumerate().map(|(n, line)| {
         let base = div().flex().gap(px(8.)).px(px(12.)).py(px(4.)).when(n > 0, |d| d.border_t_1().border_color(c.border));
@@ -267,12 +309,12 @@ pub fn matches(id: &str, tool: &tools::ToolRef, output: &str, cx: &mut App) -> A
         .gap(px(8.))
         .child(
             row().flex_wrap().gap_x(px(8.)).gap_y(px(4.)).text_size(px(14.)).children(pattern.map(|p| mono(p, c.foreground))).children(scope.map(|s| mono(format!("in {}", tools::short_path(&s, 44)), c.muted_fg))).child(div().text_color(c.muted_fg).child(if lines.len() == 1 { "1 match".into() } else { format!("{} matches", lines.len()) })).children(
-                tools::flags(tool).into_iter().map(|flag| div().px(px(6.)).rounded_full().bg(c.lift).font_family(MONO).text_size(px(12.)).line_height(px(18.)).child(flag)),
+                tools::flags(tool).into_iter().map(|flag| tag(flag, &c)),
             ),
         )
         .when(!lines.is_empty(), |d| {
             let more = lines.len().saturating_sub(200);
-            d.child(div().w_full().rounded(px(9.)).bg(c.muted).overflow_hidden().child(ui::scroller(name(id, "hits"), col().w_full().font_family(MONO).text_size(px(12.)).line_height(px(17.)).children(shown).when(more > 0, |d| d.child(div().px(px(12.)).py(px(4.)).text_color(c.muted_fg).child(format!("\u{2026}and {more} more"))))).tall(SHORT).wraps(true)))
+            d.child(div().w_full().rounded(px(9.)).bg(c.muted).overflow_hidden().child(ui::scroller(name(id, "hits"), col().w_full().font_family(MONO).text_size(px(12.)).line_height(px(17.)).children(shown).when(more > 0, |d| d.child(div().px(px(12.)).py(px(4.)).font_family(FONT).text_color(c.muted_fg).child(format!("\u{2026}and {more} more"))))).tall(SHORT).wraps(true)))
         })
         .into_any_element()
 }
@@ -427,7 +469,25 @@ mod tests {
         assert_eq!(numbered("     5\tlet a;\n     6\tlet b;", 1), ("let a;\nlet b;".into(), 5));
         assert_eq!(numbered("plain", 3), ("plain".into(), 3));
         assert_eq!(hit("src/a.rs:12:let a: u8;"), Some(("src/a.rs", "12", "let a: u8;")));
+        assert_eq!(hit(r"C:\src\a.rs:12:let a: u8;"), Some((r"C:\src\a.rs", "12", "let a: u8;")));
         assert_eq!(hit("note: this"), None);
+    }
+
+    #[test]
+    fn a_match_is_marked_by_the_pattern_that_found_it() {
+        let marks = |pattern: &str, text: &str| found_in(pattern_of(pattern).as_ref(), text);
+        assert_eq!(marks("web_?(search|fetch)", "WebSearch, web_fetch"), [0..9, 11..20]);
+        assert_eq!(marks("x*", "axb"), [1..2]);
+        assert_eq!(marks("(", "f("), []);
+        assert_eq!(marks("", "f("), []);
+    }
+
+    #[test]
+    fn a_long_search_counts_only_its_matches() {
+        let line = "src/a.rs:12:let a: u8;\n";
+        let tool = tools::ToolRef { raw_output: serde_json::json!(line.repeat(1_000)), ..Default::default() };
+        assert_eq!(tools::found(&tool).lines().count(), 1_000);
+        assert!(tools::output(&tool).lines().count() < 1_000);
     }
 
     #[test]

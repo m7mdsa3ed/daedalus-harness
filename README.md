@@ -104,9 +104,15 @@ Optional. Add to `server/data/config.json`:
 "fcm": {
   "serviceAccountPath": "/path/service-account.json",
   "webConfig": { "apiKey": "…", "projectId": "…", "messagingSenderId": "…", "appId": "…" },
-  "vapidKey": "…"
+  "vapidKey": "…",
+  "android": { "appId": "1:…:android:…", "apiKey": "…" }
 }
 ```
+
+`android` is only for the installed Android app of `client-rust`. In the Firebase console add an Android app to the
+same project with the package name `com.daedalus.rust`, and copy `mobilesdk_app_id` and `current_key` from its
+`google-services.json` as `appId` and `apiKey`. The file itself is not needed, and the APK is not rebuilt. Restart the
+server after the change.
 
 The client fetches this at runtime and registers a service worker; pushes fire for permission
 requests and finished turns while no client is attached. Notification clicks deep-link

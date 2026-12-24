@@ -74,6 +74,13 @@ impl Everything {
     pub fn tasks_came(&self) -> bool {
         self.tasks_from.is_some()
     }
+    /// Every task by the key it is mentioned with.
+    pub fn named(&self) -> impl Iterator<Item = (String, &BoardRow, &Task, Option<&Status>)> {
+        self.tasks.iter().filter_map(|t| {
+            let board = self.boards.iter().find(|b| b.id == t.board_id)?;
+            Some((t.key(&board.key), board, t, self.statuses.iter().find(|s| s.id == t.status_id)))
+        })
+    }
     pub fn board_of(&self, task: &str) -> Option<String> {
         self.tasks.iter().find(|t| t.id == task).map(|t| t.board_id.clone())
     }

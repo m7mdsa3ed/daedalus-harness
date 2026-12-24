@@ -28,6 +28,12 @@ pub enum StoreEvent {
     /// Something a person who is not looking at the thread should hear.
     Announce { session: String, title: String, detail: String },
     Connected,
+    /// What is held of this route is another answer now, or is to be asked for again.
+    Route(String),
+    /// The projects, profiles, agents and what the server can do were read again.
+    Catalog,
+    /// The server asks this device to play these performance tests.
+    Perf { run: String, tests: Vec<String> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,7 +125,18 @@ impl Global for Shared {}
 pub fn init(cx: &mut App) -> Entity<Store> {
     let store = cx.new(Store::new);
     cx.set_global(Shared(store.clone()));
-    store.update(cx, |store, cx| store.connect(cx));
+    store.update(cx, |store, cx| {
+        store.connect(cx);
+        // The server learns which devices may be tested as they connect.
+        let mut tested = crate::prefs::get(cx).perf_tests;
+        cx.observe_global::<crate::prefs::Held>(move |this, cx| {
+            let now = crate::prefs::get(cx).perf_tests;
+            if std::mem::replace(&mut tested, now) != now && this.events.is_some() {
+                this.follow_events(cx);
+            }
+        })
+        .detach();
+    });
     store
 }
 
@@ -208,6 +225,9 @@ impl Store {
         let active = self.server().is_some_and(|s| s.id == id);
         let gone = id.to_string();
         cx.spawn(async move |_, _| crate::cache::forget(&gone, None).await).detach();
+        if let Some(server) = self.servers.iter().find(|s| s.id == id).cloned() {
+            crate::push::forget(server, cx);
+        }
         self.servers.retain(|s| s.id != id);
         if active {
             self.active_id = self.servers.first().map(|s| s.id.clone());
@@ -319,6 +339,7 @@ impl Store {
                     this.agents = read_list(&rows);
                 }
                 this.remint_drafts(cx);
+                cx.emit(StoreEvent::Catalog);
                 cx.notify();
             });
         })
@@ -646,7 +667,7 @@ impl Store {
             return thread.update(cx, |thread, cx| thread.send(text, attachments, steer, crate::prefs::get(cx).steer_undo_ms, cx));
         };
         let Some(server) = self.server().cloned() else { return Task::ready(Err(ApiError::local("Not connected to a server."))) };
-        let title = Session::title_from(&text);
+        let title = Session::title_from(&crate::chips::sent::typed(&text));
         let ids: Vec<&String> = attachments.iter().map(|a| &a.id).collect();
         let some = |v: &String| (!v.is_empty()).then(|| v.clone());
         let body = json!({
@@ -935,6 +956,7 @@ impl Store {
                             }
                             Err(error) => query.error = Some(error.to_string()),
                         }
+                        cx.emit(StoreEvent::Route(key));
                         cx.notify();
                     });
                 });
@@ -980,6 +1002,7 @@ impl Store {
     pub fn foresee(&mut self, path: &str, edit: impl FnOnce(&mut Value), cx: &mut Context<Self>) {
         if let Some(value) = self.queries.get_mut(path).and_then(|q| q.value.as_mut()) {
             edit(Rc::make_mut(value));
+            cx.emit(StoreEvent::Route(path.into()));
             cx.notify();
         }
     }
@@ -991,6 +1014,7 @@ impl Store {
             if prefixes.iter().any(|p| path.starts_with(p)) {
                 query.stale = true;
                 query.error = None;
+                cx.emit(StoreEvent::Route(path.clone()));
             }
         }
         cx.notify();
@@ -1047,7 +1071,9 @@ impl Store {
     // ---- /events ----
 
     fn follow_events(&mut self, cx: &mut Context<Self>) {
-        let Some(url) = self.server().map(|s| s.socket_url("/events", &[])) else { return };
+        let says = crate::perf::introduction(cx);
+        let says: Vec<(&str, &str)> = says.iter().map(|(key, value)| (*key, value.as_str())).collect();
+        let Some(url) = self.server().map(|s| s.socket_url("/events", &says)) else { return };
         self.events = Some(cx.spawn(async move |this, cx| {
             let mut attempt = 0u32;
             let mut opened_before = false;
@@ -1093,6 +1119,14 @@ impl Store {
         self.refresh_sessions(cx);
         for thread in self.threads.values().cloned().collect::<Vec<_>>() {
             thread.update(cx, |thread, cx| thread.server_is_back(cx));
+        }
+    }
+
+    /// The Android app was put away, or is back. Its connections stay open and say nothing of it.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub fn out_of_sight(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        for thread in self.threads.values() {
+            thread.read(cx).out_of_sight(hidden);
         }
     }
 
@@ -1144,6 +1178,9 @@ impl Store {
                         _ => {}
                     }
                 }
+            }
+            "perf_run" if crate::prefs::get(cx).perf_tests => {
+                return cx.emit(StoreEvent::Perf { run: event["runId"].as_str().unwrap_or_default().into(), tests: read_list(&event["tests"]) });
             }
             _ => return,
         }

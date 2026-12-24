@@ -96,6 +96,8 @@ two done columns or leaving done never changes the tag.
   **Close/Reopen**.
 - Sidebar: the tag narrows every reading (`sidebarTag`, device-local, in the
   view menu's Tag submenu); **Closed** is a Show position and a group.
+  `client-rust` can also split the list by tag (Group, Tag): a thread stands once,
+  under the first stored tag put on it (`pages::home_tag`), and the rest are Untagged.
 - Settings › Thread tags mirrors Model roles, with an icon picker over the
   known keys.
 

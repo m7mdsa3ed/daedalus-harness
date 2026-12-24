@@ -1,6 +1,7 @@
 //! What `git status` said, as the rows the panel draws: what goes into the commit and what does not.
 //! A file that was staged and edited again is a row in each group, because each opens its own half.
 
+use super::nav::join;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,6 +67,60 @@ pub fn groups(status: &Value) -> Vec<(Group, Vec<File>)> {
     // Lower case first, as a person sorts names.
     out.iter_mut().for_each(|(_, files)| files.sort_by_cached_key(|f| (f.path.to_lowercase(), f.path.clone())));
     out.into_iter().filter(|(_, files)| !files.is_empty()).collect()
+}
+
+/// A line of files that stand in their folders.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Twig {
+    /// Folders that hold nothing but one more are one line, named with all of them. `files` are the
+    /// places of everything under it.
+    Folder { path: String, name: String, depth: usize, files: Vec<usize>, shut: bool },
+    /// The place of a file in what was given.
+    File { at: usize, depth: usize },
+}
+
+#[derive(Default)]
+struct Branch<'a> {
+    /// By the name in lower case first, as a person sorts them.
+    folders: BTreeMap<(String, &'a str), Branch<'a>>,
+    files: Vec<usize>,
+}
+
+impl Branch<'_> {
+    fn all(&self, out: &mut Vec<usize>) {
+        self.folders.values().for_each(|f| f.all(out));
+        out.extend(&self.files);
+    }
+
+    fn lay(&self, above: &str, depth: usize, shut: &dyn Fn(&str) -> bool, out: &mut Vec<Twig>) {
+        for ((_, name), mut branch) in &self.folders {
+            let mut name = name.to_string();
+            while let (true, 1, Some(((_, next), only))) = (branch.files.is_empty(), branch.folders.len(), branch.folders.first_key_value()) {
+                name = join(&name, next);
+                branch = only;
+            }
+            let (path, mut files) = (join(above, &name), Vec::new());
+            branch.all(&mut files);
+            let closed = shut(&path);
+            out.push(Twig::Folder { path: path.clone(), name, depth, files, shut: closed });
+            if !closed {
+                branch.lay(&path, depth + 1, shut, out);
+            }
+        }
+        out.extend(self.files.iter().map(|at| Twig::File { at: *at, depth }));
+    }
+}
+
+/// These paths in their folders, folders first. What is in a folder that is `shut` is left out.
+pub fn twigs<'a>(paths: impl IntoIterator<Item = &'a str>, shut: &dyn Fn(&str) -> bool) -> Vec<Twig> {
+    let mut root = Branch::default();
+    for (at, path) in paths.into_iter().enumerate() {
+        let dirs = path.trim_end_matches('/').rsplit_once('/').map_or("", |(dirs, _)| dirs);
+        dirs.split('/').filter(|d| !d.is_empty()).fold(&mut root, |branch, dir| branch.folders.entry((dir.to_lowercase(), dir)).or_default()).files.push(at);
+    }
+    let mut out = Vec::new();
+    root.lay("", 0, shut, &mut out);
+    out
 }
 
 /// How many paths there are, each counted once however many rows it has.
@@ -155,6 +210,23 @@ mod tests {
         let c = counts(&status());
         assert_eq!((c.total, c.staged, c.unstaged), (4, 2, 3));
         assert_eq!((c.to_stage.join(" "), c.to_unstage.join(" ")), ("a.txt b.rs".into(), "Gone.rs b.rs".into()));
+    }
+
+    fn drawn(paths: &[&str], shut: &[&str]) -> Vec<String> {
+        let line = |t: Twig| match t {
+            Twig::Folder { name, depth, files, shut, path } => format!("{}{}{name} {} {path}", "  ".repeat(depth), if shut { '>' } else { 'v' }, files.len()),
+            Twig::File { at, depth } => format!("{}{}", "  ".repeat(depth), paths[at]),
+        };
+        twigs(paths.iter().copied(), &|p| shut.contains(&p)).into_iter().map(line).collect()
+    }
+
+    #[test]
+    fn changes_stand_in_their_folders_and_a_lone_folder_joins_the_one_over_it() {
+        let paths = ["a.txt", "src/ide/deep/x.rs", "src/ide/deep/y.rs", "web/app/z.ts", "web/b.ts"];
+        assert_eq!(drawn(&paths, &[]), ["vsrc/ide/deep 2 src/ide/deep", "  src/ide/deep/x.rs", "  src/ide/deep/y.rs", "vweb 2 web", "  vapp 1 web/app", "    web/app/z.ts", "  web/b.ts", "a.txt"]);
+        assert_eq!(drawn(&paths, &["src/ide/deep", "web"]), [">src/ide/deep 2 src/ide/deep", ">web 2 web", "a.txt"]);
+        assert_eq!(drawn(&["B/x", "a/x", "a-b/x"], &[]).iter().filter(|l| l.starts_with('v')).cloned().collect::<Vec<_>>(), ["va 1 a", "va-b 1 a-b", "vB 1 B"]);
+        assert!(drawn(&[], &[]).is_empty());
     }
 
     #[test]

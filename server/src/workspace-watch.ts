@@ -18,7 +18,7 @@
 import { existsSync, lstatSync, readdirSync, watch, type FSWatcher } from "node:fs";
 import { join } from "node:path";
 
-import { DEFAULT_IGNORES, projectRoot } from "./workspace-fs.js";
+import { DEFAULT_IGNORES, startingFolder } from "./workspace-fs.js";
 
 /** How long events are collected before a batch goes out. */
 const BATCH_MS = 120;
@@ -55,7 +55,8 @@ type Listener = (batch: WatchBatch) => void;
  * commit and turn snapshot fans new files into and which nothing reads.
  * `.daedalus` is skipped too: it holds whole checkouts (isolated threads'
  * worktrees), each a second copy of the tree, and their commits land as ref
- * writes in the main `.git`, which is watched. */
+ * writes in the main `.git`, which is watched. A panel that reads one of those
+ * checkouts asks for it by name (`under`), and that is a watch of its own. */
 const UNWATCHED = new Set([...DEFAULT_IGNORES.filter((name) => name !== ".git"), ".daedalus"]);
 
 const isGitDir = (relDir: string) => relDir === ".git" || relDir.endsWith("/.git");
@@ -149,6 +150,7 @@ function watchTree(
 }
 
 interface ProjectWatch {
+  projectId: string;
   watcher: TreeWatcher;
   listeners: Set<Listener>;
   /** Told when the watch is torn down under them — see `watchProject`. */
@@ -158,11 +160,13 @@ interface ProjectWatch {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
+/** By project and starting folder: a thread's checkout is a watch of its own. */
 const watches = new Map<string, ProjectWatch>();
 
-function flush(projectId: string): void {
-  const watch = watches.get(projectId);
+function flush(key: string): void {
+  const watch = watches.get(key);
   if (!watch) return;
+  const { projectId } = watch;
   watch.timer = null;
   const overflow = watch.overflow;
   const events = overflow
@@ -200,22 +204,28 @@ function flush(projectId: string): void {
  * with the request. A long-lived subscriber does, because otherwise its handle
  * is silently a no-op forever and whatever it was watching for simply stops
  * happening, with nothing anywhere saying so.
+ *
+ * `under` is a folder to watch instead of the whole project. The paths are the
+ * project's all the same.
  */
 export async function watchProject(
   projectId: string,
   listener: Listener,
   onClose?: () => void,
+  under?: string,
 ): Promise<() => void> {
-  let entry = watches.get(projectId);
+  const { root, prefix } = await startingFolder(projectId, under);
+  const key = `${projectId}\0${prefix}`;
+  let entry = watches.get(key);
   if (!entry) {
-    const root = await projectRoot(projectId);
     const created: ProjectWatch = {
+      projectId,
       watcher: watchTree(
         root,
         (kind, path) => {
           if (created.pending.size >= MAX_BATCH_PATHS) created.overflow = true;
-          else created.pending.set(path, kind);
-          created.timer ??= setTimeout(() => flush(projectId), BATCH_MS);
+          else created.pending.set(`${prefix}${path}`, kind);
+          created.timer ??= setTimeout(() => flush(key), BATCH_MS);
         },
         (err) => {
           console.error(`[workspace] watcher for project ${projectId} failed`, err);
@@ -223,8 +233,8 @@ export async function watchProject(
              would keep trusting a tree nothing is updating. Tell everyone to
              resync, then tear it down so the next subscribe starts a fresh one. */
           created.overflow = true;
-          flush(projectId);
-          closeWatch(projectId);
+          flush(key);
+          closeWatch(key);
         },
       ),
       listeners: new Set(),
@@ -233,25 +243,25 @@ export async function watchProject(
       overflow: false,
       timer: null,
     };
-    watches.set(projectId, created);
+    watches.set(key, created);
     entry = created;
   }
 
   entry.listeners.add(listener);
   if (onClose) entry.closers.add(onClose);
   return () => {
-    const current = watches.get(projectId);
+    const current = watches.get(key);
     if (!current) return;
     current.listeners.delete(listener);
     if (onClose) current.closers.delete(onClose);
-    if (current.listeners.size === 0) closeWatch(projectId);
+    if (current.listeners.size === 0) closeWatch(key);
   };
 }
 
-function closeWatch(projectId: string): void {
-  const entry = watches.get(projectId);
+function closeWatch(key: string): void {
+  const entry = watches.get(key);
   if (!entry) return;
-  watches.delete(projectId);
+  watches.delete(key);
   if (entry.timer) clearTimeout(entry.timer);
   entry.listeners.clear();
   try {
@@ -274,11 +284,11 @@ function closeWatch(projectId: string): void {
 
 /** Drop every watcher — project deleted, or the process is shutting down. */
 export function stopWatching(projectId?: string): void {
-  if (projectId) return closeWatch(projectId);
-  for (const id of [...watches.keys()]) closeWatch(id);
+  for (const [key, entry] of [...watches])
+    if (!projectId || entry.projectId === projectId) closeWatch(key);
 }
 
 /** Watched project ids. For tests and for the shutdown path. */
 export function watchedProjects(): string[] {
-  return [...watches.keys()];
+  return [...new Set([...watches.values()].map((entry) => entry.projectId))];
 }

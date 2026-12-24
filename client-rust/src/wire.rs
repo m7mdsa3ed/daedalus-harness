@@ -117,7 +117,23 @@ row!(Goal {
     token_budget: Option<i64>, tokens_used: Option<i64>, time_used_seconds: Option<i64>,
 });
 row!(BackgroundShell { id: String, command: String, description: Option<String>, started_at: i64, tail: Option<String>, tool_call_id: Option<String> });
-row!(WireError { code: i64, message: String });
+row!(WireError { code: i64, message: String, data: Value });
+
+impl WireError {
+    /// All that was said of it. A long message arrives cut, with the whole of it in the details.
+    pub fn whole(&self) -> String {
+        let details = self.data["details"].as_str().unwrap_or_default().trim();
+        let message = self.message.trim();
+        if details.is_empty() {
+            message.into()
+        } else if details.starts_with(message.trim_end_matches('\u{2026}')) {
+            details.into()
+        } else {
+            format!("{message}\n{details}")
+        }
+    }
+}
+
 row!(Retry { attempt: i64, of: Option<i64>, delay_ms: Option<i64>, error: Option<WireError> });
 row!(TurnTick { turn_id: String, seq: i64, text: String, reply: String });
 

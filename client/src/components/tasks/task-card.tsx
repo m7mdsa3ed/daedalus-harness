@@ -4,6 +4,7 @@ import { CSS } from "@dnd-kit/utilities"
 import { ChevronDown, CornerDownRight, ListChecks, ListTree } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import { dominantTextDir } from "@/lib/text-direction"
 import { useFocusedRow, useWindowedRows } from "@/lib/windowed-rows"
 import { Button } from "@/components/ui/button"
@@ -372,7 +373,7 @@ export function GroupSection({
 }) {
   const [open, setOpen] = React.useState(defaultOpen)
   return (
-    <section className="grid gap-2">
+    <section className="grid">
       <header className="sticky top-0 z-10 flex min-h-9 flex-wrap items-center gap-2 bg-background/95 px-1 backdrop-blur">
         <Button
           type="button"
@@ -394,9 +395,11 @@ export function GroupSection({
         {meta}
         {action && <span className="ms-auto flex items-center gap-1">{action}</span>}
       </header>
-      {open && (
-        <div className={ROWS_CARD}>{children}</div>
-      )}
+      <Fold open={open}>
+        <div className="pt-2">
+          <div className={ROWS_CARD}>{children}</div>
+        </div>
+      </Fold>
     </section>
   )
 }

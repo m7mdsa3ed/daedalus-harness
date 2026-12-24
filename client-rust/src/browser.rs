@@ -726,7 +726,7 @@ fn decode(bytes: Vec<u8>, cx: &App) -> Task<Option<Arc<RenderImage>>> {
     cx.background_executor().spawn(async move { drawable(image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?.into_rgba8()) })
 }
 
-fn drawable(mut pixels: image::RgbaImage) -> Option<Arc<RenderImage>> {
+pub fn drawable(mut pixels: image::RgbaImage) -> Option<Arc<RenderImage>> {
     pixels.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
 }

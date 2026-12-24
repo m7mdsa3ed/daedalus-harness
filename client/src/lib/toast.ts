@@ -36,6 +36,9 @@ export interface ToastOptions {
   /** ms, or `Infinity` for a toast that only closes when told to. */
   duration?: number
   action?: ToastAction
+  /** Put the action on the title's own line, for a short title with no
+      description: a passing note that should cover as little as it can. */
+  inline?: boolean
   /** Announce urgently (assertive live region). Errors default to this. */
   priority?: "low" | "high"
   onClose?: () => void
@@ -53,7 +56,7 @@ function optionsOf(
   type: ToastType | undefined,
   options: ToastOptions = {}
 ): Parameters<typeof manager.add>[0] {
-  const { description, id, duration, action, priority, onClose } = options
+  const { description, id, duration, action, inline, priority, onClose } = options
   return {
     id,
     title,
@@ -65,6 +68,7 @@ function optionsOf(
     actionProps: action
       ? { children: action.label, onClick: action.onClick }
       : undefined,
+    data: inline ? { inline } : undefined,
   }
 }
 

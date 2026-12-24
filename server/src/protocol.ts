@@ -1100,6 +1100,8 @@ export type ThreadCommand =
       PWA — and the server cannot infer it, because the browser answers the
       WebSocket ping from its network stack whether or not the page is running,
       so `peers.size` says "someone is watching" for a page that is not.
+      The Android app (client-rust) says it as soon as it is hidden: a WebView
+      has no notification of its own to raise, so there is nothing to be told twice.
       Answerless like the two `answer_*` commands: nothing waits on it, and a
       server that predates it ignores an unknown `cmd` exactly as it always
       has. */
@@ -1715,6 +1717,9 @@ export type InvalidateHint =
       board, like `signals`. */
   | { key: "tasks" };
 
+/** A performance test the app knows how to play (`perf-tests.ts`). */
+export type PerfTest = "scroll" | "stream" | "panels" | "switch" | "type";
+
 export type ServerEvent =
   /** The first frame on every connection: one status per listed (not
       trashed) thread. A reconnect is just another `hello` — nothing resumes
@@ -1727,6 +1732,10 @@ export type ServerEvent =
   | { ev: "thread_gone"; id: string }
   /** Query families to refetch, merged and deduplicated per tick. */
   | { ev: "invalidate"; hints: InvalidateHint[] }
+  /** Play these performance tests and post the report to
+      `/api/perf/runs/:runId/report`. Sent only to the one device that was asked,
+      which opted in with `?perf=1` on this socket (`perf-tests.ts`). */
+  | { ev: "perf_run"; runId: string; tests: PerfTest[] }
   /** The answer to the client's `ping` text frame — its liveness check, the
       one thing a client sends on this socket. */
   | { ev: "pong" };

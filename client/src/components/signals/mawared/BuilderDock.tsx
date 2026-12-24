@@ -15,7 +15,7 @@ import * as React from "react"
 import { DockviewReact, themeAbyss, themeLight, type DockviewApi, type IDockviewPanelHeaderProps, type IDockviewPanelProps } from "dockview-react"
 import { XIcon, type LucideIcon } from "lucide-react"
 
-import "@/components/workspace/card-dock.css"
+import "@/components/workspace/pane-dock.css"
 import { PanelContainer } from "@/components/workspace/panel-container"
 import { TabControl } from "@/components/workspace/tab-control"
 import { useIsMobile } from "@/hooks/use-device"
@@ -45,8 +45,6 @@ function syncStrips(api: DockviewApi) {
   for (const group of api.groups) {
     const bare = group.panels.length === 1 && group.panels[0].id === "canvas"
     if (group.header.hidden !== bare) group.header.hidden = bare
-    /* The canvas's group is the ground the panels are cut from (only `scm-dock`'s card look reads it). */
-    group.element.toggleAttribute("data-ground", group.panels.some((p) => p.id === "canvas"))
   }
 }
 
@@ -54,7 +52,7 @@ function CanvasPanel() {
   const ctx = React.useContext(DockCtx)
   /* The canvas is the dock's ground: the panel every other one opens over. */
   return (
-    <div data-dock-ground className="relative flex h-full min-h-0 flex-col">
+    <div className="relative flex h-full min-h-0 flex-col">
       {ctx?.canvas}
     </div>
   )

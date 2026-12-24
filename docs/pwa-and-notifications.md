@@ -197,7 +197,9 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   can see the gap, so the page states it on the way into it: the answerless
   `background` command sets `Peer.background`, and the turn-end gate reads
   `watchers(session)` (peers not in the background) where it read `peers.size`.
-  **Only that gate.** The fan-out, the idle sweep, the quota refresh and
+  A permission and a question are gated the same way (`BridgeHost.watcherCount`): they
+  counted sockets once, so a phone in a pocket was never told that an agent was blocked.
+  **Only those gates.** The fan-out, the idle sweep, the quota refresh and
   `attached`/`peerCount` all still count sockets, because a frozen peer is still
   sent everything — the browser hands it over when the page thaws — and a phone
   in a pocket must not have its thread retired under it. It is `freeze`/`resume`
@@ -216,3 +218,23 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   from the installed PWA independently of the site permission, and aggressive
   battery optimisation drops FCM delivery outright — both look identical to a
   bug from inside the app.
+
+## The Android app of client-rust
+
+- **A WebView has no notifications and no push, so the wrapper has them.** The page
+  (`client-rust/src/push.rs`) reads `android` from `GET /api/push/config`, has the
+  wrapper (`Notices.java`) get a token for that Firebase project, and registers it on
+  `/api/push/register` like a browser's. There is no `google-services.json` in the APK: each
+  project is a named `FirebaseApp` made at runtime, so one APK serves every harness. Without
+  `fcm.android` in `data/config.json` nothing is registered, and Settings, Notifications says so.
+- **The message is the one a browser gets**, data only, and `Messages.java` draws it with no page
+  running. `android.priority: "high"` in `server/src/push.ts` is what brings it to a sleeping
+  phone. There is no collapse key, because FCM keeps only four per device; the notification's own
+  tag replaces the last one of its kind on its thread.
+- **The kinds the reader turned off are dropped on the phone**, from a copy of the settings the
+  wrapper keeps. Turning notifications off, or forgetting a server, also takes the token off it.
+- **The page says `background` as soon as it is hidden**, not only when frozen as the PWA does:
+  it cannot raise a notification itself, so there is no second one to avoid.
+- **A tap carries a path, and the page asks for it** (`DaedalusPhone.opened`), so it is not lost
+  while the app is still starting. A message does not name its server: with several, they are asked
+  which one has the thread.

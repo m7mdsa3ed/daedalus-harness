@@ -1,6 +1,7 @@
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
     ops::Range,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -2673,6 +2674,45 @@ pub struct CodeBlock {
     pub span: Option<Span>,
 }
 
+/// Not in upstream: the highlights of the last blocks, whichever view showed them. A list drops the
+/// view of a row that is scrolled away, and highlighted its code again each time it came back.
+fn recent_highlights(
+    highlighter: &Arc<CodeBlockHighlighterFn>,
+    lang: Option<SharedString>,
+    code: SharedString,
+    highlight: impl FnOnce() -> Vec<(Range<usize>, HighlightStyle)>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    const KEPT: usize = 64;
+    type Recent = VecDeque<(Option<SharedString>, SharedString, CachedCodeBlockHighlights)>;
+    thread_local! {
+        static RECENT: RefCell<Recent> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    let known = RECENT.with_borrow(|recent| {
+        recent
+            .iter()
+            .find(|(l, c, held)| {
+                Arc::ptr_eq(&held.highlighter, highlighter) && *l == lang && *c == code
+            })
+            .map(|(_, _, held)| held.styles.clone())
+    });
+    if let Some(styles) = known {
+        return styles;
+    }
+    let styles = highlight();
+    RECENT.with_borrow_mut(|recent| {
+        if recent.len() == KEPT {
+            recent.pop_front();
+        }
+        let held = CachedCodeBlockHighlights {
+            highlighter: highlighter.clone(),
+            styles: styles.clone(),
+        };
+        recent.push_back((lang, code, held));
+    });
+    styles
+}
+
 struct CachedCodeBlockHighlights {
     highlighter: Arc<CodeBlockHighlighterFn>,
     styles: Vec<(Range<usize>, HighlightStyle)>,
@@ -2801,11 +2841,13 @@ impl CodeBlock {
             return cache.styles.clone();
         }
 
-        let code_len = self.code().len();
-        let styles = highlighter(self)
-            .into_iter()
-            .filter(|(range, _)| range.start <= range.end && range.end <= code_len)
-            .collect::<Vec<_>>();
+        let code = self.code();
+        let styles = recent_highlights(highlighter, self.lang(), code.clone(), || {
+            highlighter(self)
+                .into_iter()
+                .filter(|(range, _)| range.start <= range.end && range.end <= code.len())
+                .collect()
+        });
         if let Ok(mut cache) = self.highlight_cache.lock() {
             *cache = Some(CachedCodeBlockHighlights {
                 highlighter: highlighter.clone(),
@@ -2986,7 +3028,7 @@ impl CodeBlock {
                 .min_w_0()
                 .relative()
                 .child(if scroll_x {
-                    block.overflow_x_hidden()
+                    block.overflow_x_hidden().fade_sides()
                 } else {
                     block
                 })
@@ -6446,6 +6488,24 @@ mod tests {
                 .highlighter,
             &replacement
         ));
+    }
+
+    #[test]
+    fn a_block_that_comes_back_in_another_view_is_not_highlighted_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let highlighter: Arc<CodeBlockHighlighterFn> = Arc::new(move |_| {
+            counted.fetch_add(1, Ordering::Relaxed);
+            Vec::new()
+        });
+        let show = |code: &'static str, lang| {
+            CodeBlock::from_code(code, Some(lang)).highlighted_styles(&highlighter);
+            calls.load(Ordering::Relaxed)
+        };
+        assert_eq!((show("let a", "rust"), show("let a", "rust")), (1, 1));
+        assert_eq!((show("let a", "js"), show("let b", "rust")), (2, 3));
     }
 
     #[test]

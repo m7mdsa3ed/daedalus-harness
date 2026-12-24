@@ -62,6 +62,7 @@ import {
   type PathStep,
 } from "@/lib/files"
 import { csvHtml, officeHtml } from "@/lib/office-preview"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
 
 /** Text past this is not read for a preview — a log file can be the whole limit. */
@@ -694,16 +695,16 @@ export function PreviewPanel({
       )}
 
       {!fullscreen && (
-        <details className="group/facts shrink-0 border-t" open={!wide}>
-          <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 text-sm text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-            <ChevronRightIcon className="size-3.5 transition-transform group-open/facts:rotate-90" />
+        <Collapsible key={wide ? "wide" : "narrow"} className="shrink-0 border-t" defaultOpen={!wide}>
+          <CollapsibleTrigger className="group/facts flex w-full items-center gap-1.5 px-3 py-2 text-start text-sm text-muted-foreground hover:text-foreground">
+            <ChevronRightIcon className="size-3.5 transition-transform group-data-[panel-open]/facts:rotate-90" />
             {kindLabel(file)} · {formatBytes(file.size)}
-          </summary>
-          <div className="flex flex-col gap-3 px-3 pb-3">
+          </CollapsibleTrigger>
+          <CollapsibleContent className="flex flex-col gap-3 px-3 pb-3">
             <FileFacts file={file} location={location} />
             {actions}
-          </div>
-        </details>
+          </CollapsibleContent>
+        </Collapsible>
       )}
     </section>
   )

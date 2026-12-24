@@ -15,6 +15,7 @@ mod browser_input;
 mod cache;
 mod caption;
 mod changes;
+mod chips;
 mod compat;
 mod composer;
 mod config;
@@ -29,6 +30,7 @@ mod frames;
 mod folder;
 mod graph;
 mod ide;
+mod gesture;
 mod groups;
 mod inbox;
 mod keys;
@@ -44,9 +46,11 @@ mod pages;
 mod palette;
 mod panel;
 mod panes;
+mod perf;
 mod platform;
 mod prefs;
 mod project;
+mod push;
 mod rail;
 mod records;
 mod route;
@@ -73,7 +77,10 @@ mod tools;
 mod trace;
 mod transcript;
 mod ui;
+mod update;
+mod usage;
 mod views;
+mod voice;
 #[cfg(target_family = "wasm")]
 mod web;
 mod wheel;
@@ -81,9 +88,17 @@ mod wire;
 
 use gpui_kit::*;
 
+#[cfg(target_family = "wasm")]
+unsafe extern "C" {
+    fn __wasm_call_ctors();
+}
+
 fn main() {
     #[cfg(target_family = "wasm")]
     {
+        // Called by nobody, the linker puts it at the start of everything the page can call, and all
+        // that registers itself at launch did so again many times a frame.
+        unsafe { __wasm_call_ctors() };
         gpui_kit::platform::web_init();
         // It logs at debug, and the shader compiler alone says thousands of lines at launch.
         log::set_max_level(log::LevelFilter::Warn);
@@ -105,6 +120,7 @@ fn main() {
         prefs::init(cx);
         theme::apply(None, cx);
         store::init(cx);
+        update::init(cx);
         let (calm, wraps) = (prefs::get(cx).calm_motion, prefs::get(cx).wrap_code);
         motion::set_calm(calm);
         ui::set_wraps(wraps);

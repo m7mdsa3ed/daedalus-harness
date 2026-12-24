@@ -401,6 +401,10 @@ feature `serverEvents` in `server/src/compat.ts`). Design and history: `docs/pla
 - **With nobody subscribed it costs nothing and remembers nothing.** Every mark returns early
   at zero subscribers, and the last subscriber leaving clears the readings — a stale one kept
   across the gap would suppress a real change for the next `hello`'s holder.
+- **`perf_run` is the one frame sent to a single device** (`server/src/perf-tests.ts`, feature
+  `perfTests`). A device that connects with `?perf=1&device=` may be asked to play fixed tests on
+  sample data. It is only named the tests, never told what to do, and it answers over HTTP
+  (`POST /api/perf/runs/:id/report`) when they end, so nothing is sent while frames are measured.
 - **The client** (`client/src/lib/server-events.ts`, one socket per connected server, opened
   only where that server's `/api/meta` names `serverEvents`) writes a `state.liveStatus[serverId][id]` slice —
   deliberately not a patch of `state.sessions`, so a slow `refreshSessions` reply cannot lay an

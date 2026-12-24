@@ -333,7 +333,7 @@ async function liveBridge(answers: Record<string, (params: any) => unknown> = {}
   const host = {
     threadId: "t-goal",
     emit: (event: ThreadEvent) => void events.push(event),
-    peerCount: () => 0,
+    watcherCount: () => 0,
     markTurnStderr: () => {},
     enrichError: (error) => error,
     onPermissionRequest: () => {},

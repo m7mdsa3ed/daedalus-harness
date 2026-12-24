@@ -1439,6 +1439,12 @@ float4 backdrop_vertex(uint n: SV_VertexID): SV_Position {
     return float4(float(n & 1u) * 4.0 - 1.0, float(n >> 1u) * 4.0 - 1.0, 0.5, 1.0);
 }
 
+// How far this pixel of the region is from its sharp edge, against the length of the fade. That edge
+// is the bottom one when the fade is negative.
+float backdrop_away(float y) {
+    return (backdrop_fade < 0.0 ? backdrop_region.w - y : y) / abs(backdrop_fade);
+}
+
 float4 backdrop_fragment(float4 at: SV_Position): SV_Target {
     if (backdrop_step == 0u) {
         float2 pixel = backdrop_region.xy + at.xy / backdrop_small * backdrop_region.zw;
@@ -1454,10 +1460,10 @@ float4 backdrop_fragment(float4 at: SV_Position): SV_Target {
     if (backdrop_step == 3u) {
         float2 part = (at.xy - backdrop_region.xy) / backdrop_region.zw;
         float2 texel = clamp(part * backdrop_small, 0.5, backdrop_small - 0.5);
-        float seen = smoothstep(0.0, 0.18, (at.y - backdrop_region.y) / backdrop_fade);
+        float seen = smoothstep(0.0, 0.18, backdrop_away(at.y - backdrop_region.y));
         return t_sprite.SampleLevel(s_sprite, texel / backdrop_extent, 0.0) * seen;
     }
-    float below = saturate(at.y / backdrop_small.y * backdrop_region.w / backdrop_fade);
+    float below = saturate(backdrop_away(at.y / backdrop_small.y * backdrop_region.w));
     below *= 0.5 + 0.5 * below;
     float2 along = backdrop_step == 1u ? float2(1.0, 0.0) : float2(0.0, 1.0);
     float2 stride = along * max(backdrop_sigma * below, 0.001) * 0.3125;

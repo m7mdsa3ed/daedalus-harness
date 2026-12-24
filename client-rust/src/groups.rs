@@ -131,12 +131,21 @@ fn class(row: &Row, items: &[Item]) -> Class {
     }
 }
 
+/// Which of the web's two acts a call is. One whose words have not come yet is neither.
+fn web_act(web: &(Option<String>, Option<String>)) -> Option<&'static str> {
+    match web {
+        (Some(_), _) => Some("websearch"),
+        (None, Some(_)) => Some("webfetch"),
+        _ => None,
+    }
+}
+
 /// What a call is another one of: its kind, and for an integration which one. A tool nobody has
 /// taught the views about only matches its own name.
 fn like(item: &Item) -> String {
     let Some(tool) = item.tool() else { return String::new() };
-    if let Some((query, _)) = tools::web(tool) {
-        return if query.is_some() { "websearch".into() } else { "webfetch".into() };
+    if let Some(web) = tools::web(tool) {
+        return web_act(&web).unwrap_or(tools::kind(tool)).into();
     }
     if let Some((server, ..)) = tools::mcp(tool) {
         return format!("mcp:{}", server.to_lowercase());
@@ -440,7 +449,7 @@ pub fn tally(calls: &[usize], items: &[Item]) -> Vec<Tally> {
         let Some(tool) = item.tool() else { continue };
         let web = tools::web(tool);
         let key = match (&web, tools::mcp(tool)) {
-            (Some((query, _)), _) => if query.is_some() { "websearch".into() } else { "webfetch".into() },
+            (Some(web), _) => web_act(web).unwrap_or(tools::kind(tool)).to_string(),
             (None, Some((server, ..))) => format!("mcp:{}", server.to_lowercase()),
             _ => tools::kind(tool).to_string(),
         };

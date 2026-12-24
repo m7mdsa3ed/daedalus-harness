@@ -24,11 +24,12 @@ if [[ ! -e "$shaders/done" ]]; then
   touch "$shaders/done"
 fi
 
+# The C runtime goes into the program, because a clean Windows does not have it.
 # Only the libraries are Microsoft's: nothing here compiles C, and `gcc` is enough to preprocess the manifest.
 sdk="${XWIN_CACHE_DIR:-$HOME/.cache/cargo-xwin}/xwin"
 [[ -e "$sdk/DONE" ]] || cargo xwin cache xwin
 export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link
-export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-Lnative=$sdk/crt/lib/x86_64 -Lnative=$sdk/sdk/lib/um/x86_64 -Lnative=$sdk/sdk/lib/ucrt/x86_64"
+export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-Ctarget-feature=+crt-static -Lnative=$sdk/crt/lib/x86_64 -Lnative=$sdk/sdk/lib/um/x86_64 -Lnative=$sdk/sdk/lib/ucrt/x86_64"
 export CC_x86_64_pc_windows_msvc=gcc
 GPUI_SHADERS_DIR="$shaders" cargo build --target $target "${flags[@]}"
 echo "target/$target/$profile/daedalus-client.exe"

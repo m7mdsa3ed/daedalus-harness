@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { Fold } from "@/components/ui/fold";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Empty, EmptyContent, EmptyDescription, EmptyMedia } from "@/components/ui/empty";
@@ -621,6 +622,8 @@ const DesktopRow = React.memo(function DesktopRow<TData extends RowData>({
               "data-[state=selected]:bg-primary/5 data-[state=selected]:hover:bg-primary/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring/70",
               interactive && "cursor-pointer",
               under && "border-b-0",
+              /* The last row is followed by its own shut detail row. */
+              hasExpandableRows && "nth-last-2:border-b-0",
               rowClassName?.(row.original, index),
             )}
           >
@@ -716,33 +719,34 @@ const DesktopRow = React.memo(function DesktopRow<TData extends RowData>({
               </TableCell>
             </TableRow>
           )}
-          {/* Only built when open — previously `render` ran for every collapsed
-              row on every render. */}
-          {exp && hasExpandableRows && (
-            <TableRow
-              className={cn(
-                "border-b-0",
-                list
-                  ? "border-t border-dashed bg-muted/20 hover:bg-muted/20 animate-in fade-in-0 duration-200 motion-reduce:animate-none"
-                  : "bg-muted/50 hover:bg-muted/50",
-              )}
-            >
+          {/* The row stands while it is shut, with no height, for the fold to
+              close in. What it holds is only built when open — previously
+              `render` ran for every collapsed row on every render. */}
+          {hasExpandableRows && (
+            <TableRow aria-hidden={!exp || undefined} className="border-b-0 bg-transparent hover:bg-transparent">
               {/* A detail panel is prose and grids, not a cell value: it wraps
                   to the table's width instead of inheriting the cells' nowrap.
                   A list indents it under the row's name, past the mark. */}
               <TableCell
                 colSpan={expandColSpan}
-                className={cn(
-                  "max-w-0 whitespace-normal",
-                  list && "py-3 pe-4",
-                  list && mark && !hasSelection && "ps-[3.75rem]",
-                )}
+                className="max-w-0 p-0 whitespace-normal"
               >
-                {expandLoading?.(row.original) ? (
-                  <ExpandedRowSkeleton />
-                ) : (
-                  renderExpandedRow!(row.original)
-                )}
+                <Fold open={exp}>
+                  {exp && (
+                    <div
+                      className={cn(
+                        list ? "border-t border-dashed bg-muted/20 px-3 py-3 pe-4" : "bg-muted/50 p-3",
+                        list && mark && !hasSelection && "ps-[3.75rem]",
+                      )}
+                    >
+                      {expandLoading?.(row.original) ? (
+                        <ExpandedRowSkeleton />
+                      ) : (
+                        renderExpandedRow!(row.original)
+                      )}
+                    </div>
+                  )}
+                </Fold>
               </TableCell>
             </TableRow>
           )}
@@ -1026,13 +1030,17 @@ const MobileCard = React.memo(function MobileCard<TData extends RowData>({
             </div>
           );
         }
-        if (!expands || !exp || !renderExpandedRow) return swipeable;
+        if (!expands) return swipeable;
         return (
           <div key={row.id}>
             {swipeable}
-            <div className={cn("min-w-0 bg-muted/50 px-4 py-3", !flat && "mt-1 rounded-2xl")}>
-              {expandLoading?.(row.original) ? <ExpandedRowSkeleton /> : renderExpandedRow!(row.original)}
-            </div>
+            <Fold open={exp && !!renderExpandedRow}>
+              {exp && renderExpandedRow && (
+                <div className={cn("min-w-0 bg-muted/50 px-4 py-3", !flat && "mt-1 rounded-2xl")}>
+                  {expandLoading?.(row.original) ? <ExpandedRowSkeleton /> : renderExpandedRow(row.original)}
+                </div>
+              )}
+            </Fold>
           </div>
         );
       }}

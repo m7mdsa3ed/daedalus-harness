@@ -887,6 +887,13 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   `ui/panel.tsx`): the ground is the shape that moves, the rows only fade. Reduced motion skips it.
 - **A fold is a run that can be turned round** (`lib/fold-run.ts`, `ui/fold.tsx`): height on the
   spring, from wherever it is. The row pressed stays under the pointer (`FollowStream.hold`).
+  **It is the only way content is folded**: `ui/collapsible.tsx` and `ui/accordion.tsx` are Base UI's
+  root and trigger over `Fold`, and a hand-rolled disclosure wraps its `{open && ...}` in one. No
+  native `<details>`, no Base UI Panel, no height transition of its own. The gap over the content is
+  padding inside the fold, never the parent's `gap`, or it is left behind until the fold lands. The
+  chevron turns on the same clock (`[aria-expanded] svg.transition-transform`, index.css). A
+  sidebar family keeps its item while shut so it can close; past `WINDOW_AT` rows it is dropped
+  and the family changes in one frame.
 - **Opening and closing answer in the frame of the click** (`AfterOpen` in `dock-surface.tsx`):
   the tab and its empty page first, what is in it in a render behind that; a close takes the tab
   out at once and lets React take the thread down in a transition.
@@ -2017,7 +2024,9 @@ landed. Every rule here is gated on `useIsMobile()` (the device), never a panel'
   the textarea where the caret is what they are about. `ThreadView.useThreadKeys` owns the
   whole Escape chain in one place — skip the elicitation, else reject the permission (only
   if the agent offered a reject), else stop the turn — rather than letting each card bind
-  it and race. Digits/Enter answer a permission only when `isTypingTarget`/
+  it and race. **Stopping takes a second press within 2 s**: the first arms it and the
+  composer's Stop key reads "Esc again to stop" (`stopArmed`), a held key is not a second
+  press, and a turn boundary or a new ask disarms it. Clicking Stop asks nothing. Digits/Enter answer a permission only when `isTypingTarget`/
   `isInteractiveTarget` say nothing else owns the key. Prompt history (↑/↓) reads the
   transcript's own user turns: no second store, nothing to persist, and nothing that can
   disagree with what is on screen.
@@ -2213,8 +2222,9 @@ tray), `preload.cjs` (`window.desktop`, typed in `lib/theme.tsx`). The renderer'
   replaces — same headline, same detail, same Copy — instead of the `String(err)` a promise
   toast otherwise degrades to. It marks the rejection reported and passes it on, so a caller
   can still reset its busy state without the global net saying it twice. The layout rules
-  are in the component: the action button sits *inline* beside a bare title and *under* a
-  description (next to wrapping text it would squeeze the copy into a gutter), and
+  are in the component: the action button sits *under* the text (next to wrapping text it would
+  squeeze the copy into a gutter) unless a short bare title asks for `inline: true`, which
+  puts it on the title's line (the "Already open in a tab" note), and
   descriptions wrap on `[overflow-wrap:anywhere]` with `whitespace-pre-wrap` and a
   five-line clamp, because what they carry is paths, commands and server errors — one long
   unspaced token used to push the card wide rather than break.
@@ -2718,8 +2728,12 @@ double-click on a divider evens out the views it separates — in the main dock 
   A commit: message + files at the left, its hunks (read-only) at the right. The log omits
   `refs/stash` (`--branches --remotes --tags HEAD`, not `--all`), whose synthetic commits would
   read as history. **Nothing loads whole**: branches, remotes and tags are pages of `GET …/git/refs?kind&offset&limit&q` (`git.refsPage`, newest first, the checked-out branch pinned; a collapsed group asks for nothing) and the commit table pages the log with `skip` - both through an IntersectionObserver sentinel at the foot, so a repository with thousands of refs costs one page. The repository picker is a `ui/Select`, and `GitRepo.worktree` (git dir ≠ common dir, `git.isLinkedWorktree`) draws a WORKTREE badge beside the name. The commit box is Sublime Merge's: a summary line (72-char counter), a description and a full-width Commit button, over the one `message` string. Below `@panel-lg` Locations is an overlay the table's toggle opens. The
-  Locations rows carry a right-click (long-press) menu - check out, merge into HEAD, rebase HEAD onto (a conflicting rebase is *aborted* server-side: the panel has no continue/abort, a conflicting merge is left for the conflict group), rename, delete; stash rows apply/pop/drop; tags delete (`git.refOp`). **The four panes are a dockview of their own** (`scm/scm-dock.tsx`, the thread dock's recipe one level in: `.dock-nested`, a closed world, `--dock-header-overlap` zeroed because a custom property inherits): Locations, History, Files and Diff are panels the reader can hide (the tab's close or the Panels menu), drag into each other's strip, split and resize; the arrangement is device-local (`lib/workspace/scm-dock.ts`). **The default is diff-first**: the Diff is a full-height pane filling everything right of a ~300px column, Files on top of that column and History under it, because the changes are what the panel is opened for. **Locations is dockview's left edge group, not a grid pane**: a 220px column (160-420) that collapses to a 40px rail and reopens at the width it had, its strip turned on its side with the tab as the toggle (dockview folds it on click; Enter/Space are ours, since dockview spends them on `setActive`, and the tab carries `aria-expanded`). Width and fold are in the saved layout. It is `autoReveal`, so hiding Locations takes the rail with it, and the narrow stack moves it into the one group like any pane. `.dock-nested` is on the wrapper as well as the grid because an edge group is built in a shell *around* the grid element, outside the class; and a grid pane is never added with no position, because dockview's default is the active group, which can be the Locations column. The store key is versioned (`daedalus.scm.dock.v3`) so a layout cut around an older default does not survive the change. `GitWorkspace` builds each pane as a node and hands them down through a context, because every pane reads the one selection. A panel narrower than `@panel-sm` stacks them as one group's tabs and never saves that layout. Opening Source Control from the thread dock gives it 70% of the dock's width (`place` in `thread-dock.tsx`). The Monaco side-by-side diff is still one click away ("Full diff"). `HistorySection` and
-  `CommitGraph` (the old sidebar history) are no longer drawn.
+  Locations rows carry a right-click (long-press) menu - check out, merge into HEAD, rebase HEAD onto (a conflicting rebase is *aborted* server-side: the panel has no continue/abort, a conflicting merge is left for the conflict group), rename, delete; stash rows apply/pop/drop; tags delete (`git.refOp`). **The four panes are a dockview of their own** (`scm/scm-dock.tsx`, the thread dock's recipe one level in: `.dock-nested`, a closed world, `--dock-header-overlap` zeroed because a custom property inherits): Locations, History, Files and Diff are flush panes with the thread dock's underlined titles (`.dock-nested.thread-dock`; the floating-card dock, `card-dock.css`, is gone) that the reader can hide (the tab's close, or the panes menu in the toolbar), drag into each other's strip, split and resize; the arrangement is device-local (`lib/workspace/scm-dock.ts`). **The default is diff-first**: the Diff is a full-height pane filling everything right of a ~300px column, Files on top of that column and History under it, because the changes are what the panel is opened for. **Locations is dockview's left edge group, not a grid pane**: a 220px column (160-420) that collapses to a 40px rail and reopens at the width it had, its strip turned on its side with the tab as the toggle (dockview folds it on click; Enter/Space are ours, since dockview spends them on `setActive`, and the tab carries `aria-expanded`). Width and fold are in the saved layout. It is `autoReveal`, so hiding Locations takes the rail with it, and the narrow stack moves it into the one group like any pane. `.dock-nested` is on the wrapper as well as the grid because an edge group is built in a shell *around* the grid element, outside the class; and a grid pane is never added with no position, because dockview's default is the active group, which can be the Locations column. The store key is versioned (`daedalus.scm.dock.v3`) so a layout cut around an older default does not survive the change. `GitWorkspace` builds each pane as a node and hands them down through a context, because every pane reads the one selection. A panel narrower than `@panel-sm` stacks them as one group's tabs and never saves that layout. Opening Source Control from the thread dock gives it 70% of the dock's width (`place` in `thread-dock.tsx`). The Monaco side-by-side diff is still one click away ("Full diff"). `HistorySection` and
+  `CommitGraph` (the old sidebar history) are no longer drawn. **Every list in it is one list**
+  (`scm/shared.tsx`): `SectionHead` is a group's heading (the Details panel's fold line), `rowClass`
+  and `ROWS` a row and its list (the file tree's), `ChangedFile` a file in the working set and in a
+  commit alike; a new list there uses them. A hunk scrolls sideways on its own, so its header and
+  verbs stay in view.
 - **The working set is grouped rows, not a tree** (`thread-view/source-control.tsx`): each row
   is the file's name, its folder dimmed beside it, and its `+/−` lines (`git diff --numstat`,
   read with the status), under a group header that carries the group's own lines and bulk

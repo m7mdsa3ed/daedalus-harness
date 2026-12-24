@@ -237,7 +237,8 @@ export function Group({
     column rather than ever wrapping. Given a real minimum the wrap happens on
     its own, per row and per viewport: a switch or a pair of icon buttons still
     sits inline, a wide cluster drops to a second line and stays right-aligned.
-    `@panel-sm:flex-nowrap` keeps every row on one line once there is room for one. */
+    The minimum grows with the panel, so four words of a `Segmented` never leave
+    a paragraph beside them a column of single words. */
 export function Row({
   icon: Icon,
   handle,
@@ -255,8 +256,8 @@ export function Row({
   children?: React.ReactNode
 }) {
   return (
-    <div className="group/row flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-3 py-3 @panel-sm:flex-nowrap">
-      <div className="flex min-w-0 flex-1 items-start gap-3">
+    <div className="group/row flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-3 py-3">
+      <div className="flex min-w-0 flex-1 basis-52 items-start gap-3 @panel-sm:basis-72">
         {handle}
         {Icon && (
           <div className="mt-0.5 shrink-0">
@@ -275,7 +276,7 @@ export function Row({
           all end on one line is scannable, and a Switch on the left of a wide
           empty row reads as a bullet. */}
       {children && (
-        <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">{children}</div>
+        <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">{children}</div>
       )}
     </div>
   )

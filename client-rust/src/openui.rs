@@ -32,14 +32,14 @@ pub fn answer(id: &str, text: &str, live: bool, say: Option<Say>, marks: &crate:
     // What it offers next stands under the turn, not in the answer.
     let parts: Vec<Part> = split(text).into_iter().filter(|p| !matches!(p, Part::Suggest { .. })).collect();
     if let [Part::Prose(only)] = parts.as_slice() {
-        return crate::asides::marked(format!("{id}-prose"), only.clone(), live, marks, cx);
+        return crate::asides::marked(format!("{id}-prose"), only.clone(), live, marks, None, cx);
     }
     let last = parts.len().saturating_sub(1);
     col()
         .w_full()
         .gap(px(12.))
         .children(parts.into_iter().enumerate().map(|(n, part)| match part {
-            Part::Prose(text) => crate::asides::marked(format!("{id}-prose-{n}"), text, live && n == last, marks, cx),
+            Part::Prose(text) => crate::asides::marked(format!("{id}-prose-{n}"), text, live && n == last, marks, None, cx),
             Part::View { code, open } => program(&format!("{id}-view-{n}"), &code, live && open, say.clone(), window, cx),
             Part::Suggest { .. } => Empty.into_any_element(),
         }))
@@ -181,6 +181,34 @@ fn rich(id: String, value: &str, size: f32, color: Hsla, c: &Colors, cx: &App) -
         parts.push(run(format!("{id}-{n}"), rest.trim()).into_any_element());
     }
     row().flex_wrap().gap_x(px(5.)).gap_y(px(2.)).children(parts).into_any_element()
+}
+
+/// How many characters of a cell are drawn, its emphasis and code marks aside.
+fn shown(value: &str) -> usize {
+    value.trim().chars().filter(|ch| !matches!(ch, '*' | '`')).count()
+}
+
+/// Each column's least width and its share of what is left over. A short column is as wide as its
+/// longest cell, so a figure never breaks; a longer one keeps room for its longest word.
+fn column_widths(columns: &[String], rows: &[Value], chips: bool) -> Vec<(f32, f32)> {
+    const SHORT: usize = 12;
+    let held: Vec<(usize, usize)> = (0..columns.len())
+        .map(|n| {
+            let cells: Vec<String> = rows.iter().map(|r| words(&r[n])).chain([columns[n].clone()]).collect();
+            let longest = cells.iter().map(|s| shown(s)).max().unwrap_or(0);
+            let word = cells.iter().flat_map(|s| s.split_whitespace()).map(shown).max().unwrap_or(0);
+            (longest, word)
+        })
+        .collect();
+    let all_short = held.iter().all(|(longest, _)| *longest <= SHORT);
+    let pad = if chips { 44. } else { 28. };
+    held.into_iter()
+        .map(|(longest, word)| {
+            let short = longest <= SHORT;
+            let least = if short { longest.max(3) } else { word.clamp(8, 16) };
+            (least as f32 * 8. + pad, if short && !all_short { 0. } else { longest.clamp(6, 42) as f32 })
+        })
+        .collect()
 }
 
 /// The names of the fields anywhere under a component.
@@ -623,13 +651,53 @@ impl View {
         let columns: Vec<String> = list(v, "columns").iter().map(words).collect();
         let rows = list(v, "rows");
         let chips = v["tones"] == true || v["verdicts"] == true;
-        let figure = |n: usize| !rows.is_empty() && rows.iter().all(|r| words(&r[n]).trim_start_matches(['+', '-', '$']).starts_with(|c: char| c.is_ascii_digit()) && words(&r[n]).len() < 16);
+        let figure = |n: usize| !rows.is_empty() && rows.iter().all(|r| words(&r[n]).trim_start_matches(['+', '-', '~', '$']).starts_with(|c: char| c.is_ascii_digit()) && words(&r[n]).len() < 16);
         let right: Vec<bool> = (0..columns.len()).map(|n| n > 0 && figure(n)).collect();
-        // A column is as wide as what it holds, within reason.
-        let share: Vec<f32> = (0..columns.len()).map(|n| rows.iter().map(|r| words(&r[n]).chars().count()).chain([columns[n].chars().count()]).max().unwrap_or(4).clamp(6, 42) as f32).collect();
-        let whole: f32 = share.iter().sum::<f32>().max(1.);
-        let cell = |n: usize| div().w(relative(share[n] / whole)).min_w_0().px(px(12.)).py(px(8.)).when(right[n], |d| d.text_right());
+        let app: &App = cx;
+        let draw = |r: usize, n: usize, value: &str| {
+            let word = value.split_whitespace().next().unwrap_or("").trim_end_matches([',', ':', '.']).to_string();
+            let state = state_tone(&word).filter(|_| chips && n > 0 || v["tones"] == true);
+            match state {
+                Some(t) => {
+                    let rest = value[word.len()..].trim_start_matches([',', ':', '.', ' ']).to_string();
+                    row().flex_wrap().gap(px(6.)).child(chip(&word, t, c)).when(!rest.is_empty(), |d| d.child(rich(format!("{path}-{r}-{n}"), &rest, 13.5, c.foreground, c, app))).into_any_element()
+                }
+                None => rich(format!("{path}-{r}-{n}"), value, 13.5, c.foreground, c, app),
+            }
+        };
         let last = rows.len().saturating_sub(1);
+        // Three columns do not fit a phone: each row is a block there, its name over its named facts.
+        if ui::narrow() && columns.len() > 2 {
+            let blocks: Vec<AnyElement> = rows
+                .iter()
+                .enumerate()
+                .map(|(r, entry)| {
+                    let name = words(&entry[0]).trim().to_string();
+                    let facts: Vec<AnyElement> = (1..columns.len())
+                        .filter_map(|n| {
+                            let value = words(&entry[n]).trim().to_string();
+                            if value.is_empty() {
+                                return None;
+                            }
+                            let label = div().text_size(px(12.5)).line_height(px(21.)).text_color(c.muted_fg).child(columns[n].clone());
+                            // A word ends its label's line; a sentence goes under it.
+                            let long = shown(&columns[n]) + shown(&value) > 36;
+                            Some(if long { col().w_full().child(label).child(draw(r, n, &value)) } else { row().w_full().items_start().justify_between().gap(px(12.)).child(label.flex_shrink_0()).child(draw(r, n, &value)) }.into_any_element())
+                        })
+                        .collect();
+                    col()
+                        .w_full()
+                        .when(r < last, |d| d.border_b_1().border_color(c.border))
+                        .child(div().w_full().px(px(12.)).py(px(8.)).bg(c.muted.opacity(0.6)).when(r == 0, |d| d.rounded_t(px(12.))).font_weight(FontWeight::MEDIUM).child(draw(r, 0, if name.is_empty() { "\u{2013}" } else { &name })))
+                        .when(!facts.is_empty(), |d| d.child(col().w_full().px(px(12.)).py(px(9.)).gap(px(6.)).children(facts)))
+                        .into_any_element()
+                })
+                .collect();
+            return col().w_full().rounded(px(12.)).bg(c.well).overflow_hidden().children(blocks).into_any_element();
+        }
+        let widths = column_widths(&columns, rows, chips);
+        let least: f32 = widths.iter().map(|w| w.0).sum();
+        let cell = |n: usize| div().flex_basis(px(widths[n].0)).flex_grow(widths[n].1).flex_shrink_0().min_w_0().px(px(12.)).py(px(8.)).when(right[n], |d| d.text_right());
         let body: Vec<AnyElement> = rows
             .iter()
             .enumerate()
@@ -638,28 +706,24 @@ impl View {
                     .flex()
                     .w_full()
                     .when(r < last, |d| d.border_b_1().border_color(c.border))
-                    .children((0..columns.len()).map(|n| {
-                        let value = words(&entry[n]);
-                        let word = value.split_whitespace().next().unwrap_or("").trim_end_matches([',', ':', '.']).to_string();
-                        let state = state_tone(&word).filter(|_| chips && n > 0 || chips && v["tones"] == true);
-                        cell(n).child(match state {
-                            Some(t) => {
-                                let rest = value[word.len()..].trim_start_matches([',', ':', '.', ' ']).to_string();
-                                row().flex_wrap().gap(px(6.)).child(chip(&word, t, c)).when(!rest.is_empty(), |d| d.child(rich(format!("{path}-{r}-{n}"), &rest, 13.5, c.foreground, c, cx))).into_any_element()
-                            }
-                            None => rich(format!("{path}-{r}-{n}"), &value, 13.5, c.foreground, c, cx),
-                        })
-                    }))
+                    .children((0..columns.len()).map(|n| cell(n).child(draw(r, n, &words(&entry[n])))))
                     .into_any_element()
             })
             .collect();
-        col()
+        div()
+            .id(SharedString::from(format!("{path}-across")))
             .w_full()
             .rounded(px(12.))
             .bg(c.well)
-            .overflow_hidden()
-            .when(v["header"] != false, |d| d.child(div().flex().w_full().bg(c.muted.opacity(0.6)).border_b_1().border_color(c.border).text_size(px(12.5)).text_color(c.muted_fg).font_weight(FontWeight::MEDIUM).children(columns.iter().enumerate().map(|(n, name)| cell(n).child(name.clone())))))
-            .children(body)
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .child(
+                col()
+                    .w_full()
+                    .min_w(px(least))
+                    .when(v["header"] != false, |d| d.child(div().flex().w_full().rounded_t(px(12.)).bg(c.muted.opacity(0.6)).border_b_1().border_color(c.border).text_size(px(12.5)).text_color(c.muted_fg).font_weight(FontWeight::MEDIUM).children(columns.iter().enumerate().map(|(n, name)| cell(n).child(name.clone())))))
+                    .children(body),
+            )
             .into_any_element()
     }
 
@@ -1253,6 +1317,17 @@ mod tests {
         assert_eq!(ticks(0., 4.), [0., 1., 2., 3., 4.]);
         let t = ticks(-30., 70.);
         assert!(t.contains(&0.) && t[0] <= -30. && t[t.len() - 1] >= 70.);
+    }
+
+    #[test]
+    fn a_short_column_keeps_its_words_whole() {
+        let columns = ["What", "Size", "Type"].map(String::from);
+        let rows = [json!(["Harness Rust targets not used by trunk serve", "1.9 GB", "Rebuildable"]), json!(["7 old Codex desktop runtimes", "**2.9 GB**", "Check which is current"])];
+        let widths = column_widths(&columns, &rows, false);
+        assert_eq!(widths[1], (6. * 8. + 28., 0.));
+        assert!(widths[0].1 > widths[2].1 && widths[2].1 > 0.);
+        // With nothing long to take the room, the short ones share it.
+        assert!(column_widths(&columns[1..2], &[json!(["1 GB"])], false)[0].1 > 0.);
     }
 
     #[test]

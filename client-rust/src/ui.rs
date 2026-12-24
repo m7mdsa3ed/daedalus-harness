@@ -134,6 +134,7 @@ impl RenderOnce for Scroller {
                     .w_full()
                     .overflow_hidden()
                     .track_scroll(&handle)
+                    .when(!self.wraps, |d| d.fade_sides())
                     .when_some(self.tall, |d, most| d.max_h(px(most)))
                     .child(div().when(self.wraps, |d| d.w_full().min_w_0()).when(!self.wraps, |d| d.flex_none().min_w_full()).child(self.child)),
             )
@@ -233,39 +234,24 @@ pub fn arrive<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, way: 
 }
 
 pub fn spinner(size: f32, color: Hsla) -> impl IntoElement {
-    motion::round(850, move |t| icon(i!("loader-circle"), size, color).with_transformation(Transformation::rotate(percentage(t))))
+    icon(i!("loader-circle"), size, color).when(!motion::calm(), |i| i.with_timed_transformation(TimedTransformation::rotation(Duration::from_millis(850), Transformation::default()).with_max_fps(60.)))
 }
 
 /// Words that are being worked on: a light that passes through them. It is read off the clock, so
 /// every label on the page is lit from the same moment however long ago each was drawn.
 pub fn shimmer(id: impl Into<ElementId>, text: impl Into<SharedString>, color: Hsla) -> impl IntoElement {
-    let text: SharedString = text.into();
-    let letters = text.chars().count().max(1) as f32;
-    let starts: Vec<(usize, usize)> = text.char_indices().map(|(n, ch)| (n, n + ch.len_utf8())).collect();
-    div().id(id).truncate().text_color(color).child(motion::round(1_800, move |t| {
-        if motion::calm() {
-            return text.into_any_element();
-        }
-        // Wide enough either side that the words rest, dim, between two passes.
-        let head = t * (letters + 20.) - 10.;
-        let runs = starts.iter().enumerate().map(|(n, (from, to))| {
-            let near = 1. - ((n as f32 - head).abs() / 8.).min(1.);
-            let near = near * near * (3. - 2. * near);
-            // A colour would be laid over the text's own, and one over itself is no change.
-            (*from..*to, HighlightStyle { fade_out: Some(0.62 * (1. - near)), ..Default::default() })
-        });
-        StyledText::new(text.clone()).with_highlights(runs).into_any_element()
-    }))
+    div().id(id).truncate().text_color(color).child(motion::lit(StyledText::new(text)))
 }
 
 /// A dot that is alive: a ring leaves it, over and over.
 pub fn beat(id: impl Into<ElementId>, size: f32, color: Hsla) -> impl IntoElement {
-    div().id(id).relative().flex_shrink_0().size(px(size)).child(div().absolute().inset_0().rounded_full().bg(color)).child(
-        motion::round(1_700, move |t| {
-            let t = ease_out(t);
-            div().absolute().rounded_full().bg(color).inset(px(-t * size * 0.8)).opacity((1. - t) * 0.5)
-        }),
-    )
+    div()
+        .id(id)
+        .relative()
+        .flex_shrink_0()
+        .size(px(size))
+        .child(div().absolute().inset_0().rounded_full().bg(color))
+        .when(!motion::calm(), |d| d.child(motion::pulse(size, size, size * 2.6, 0.5, 1_700, color)))
 }
 
 /// What says a round mark is at work: a still ring about it, and a soft light that leaves it and
@@ -277,18 +263,19 @@ pub fn at_work(size: f32, grown: f32, color: Hsla) -> Div {
         .absolute()
         .inset_0()
         .when(!motion::calm(), |d| {
-            d.child(motion::round(2_200, move |t| {
-                let t = ease_out(t);
-                div().absolute().inset(px(inset - t * size * 0.26)).rounded_full().bg(color).opacity((1. - t) * 0.32)
-            }))
+            d.child(motion::pulse(size, size * grown, size * (grown + 0.52), 0.32, 2_200, color))
         })
         .child(div().absolute().inset(px(inset)).rounded_full().border(px(1.5)).border_color(color.opacity(0.6)))
 }
 
-/// What is behind it, out of focus: sharp at its top and more and more blurred down to `fade`. Said
+/// What is behind it, out of focus: sharp at its top and more and more blurred down to `fade`, or
+/// sharp at its bottom and more and more blurred up to it where `fade` is below nothing. Said
 /// in the one way GPUI has a word for, which our renderer reads (`vendor/gpui_renderer_wgpu`).
 pub fn frost(radius: f32, fade: f32) -> impl IntoElement + Styled {
-    canvas(|_, _, _| {}, move |bounds, _, window, _| {
+    canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+        if !crate::prefs::get(cx).blur {
+            return;
+        }
         window.paint_inset_shadows(bounds, Corners::default(), &[BoxShadow::new(px(0.), px(fade), black()).blur_radius(px(-radius)).inset()]);
     })
 }
@@ -617,10 +604,12 @@ pub struct Segmented {
     on: usize,
     choose: Choose,
     fill: bool,
+    /// The setting it belongs to. It then takes the keyboard, and all the room its line has left.
+    name: Option<SharedString>,
 }
 
 pub fn segmented(id: impl Into<ElementId>, labels: impl IntoIterator<Item = impl Into<SharedString>>, on: usize, choose: impl Fn(usize, &mut Window, &mut App) + 'static) -> Segmented {
-    Segmented { id: id.into(), labels: labels.into_iter().map(Into::into).collect(), on, choose: std::rc::Rc::new(choose), fill: false }
+    Segmented { id: id.into(), labels: labels.into_iter().map(Into::into).collect(), on, choose: std::rc::Rc::new(choose), fill: false, name: None }
 }
 
 impl Segmented {
@@ -635,14 +624,33 @@ impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = colors(cx);
         let glider = window.use_keyed_state((self.id.clone(), "thumb"), cx, |_, _| Glider::default()).read(cx).clone();
-        let thumb = Ground::new(if c.dark { mix(c.popover, 86., c.foreground) } else { gpui_kit::white() }, 13.).shadow(shadow_edge());
         let fill = self.fill;
+        let set = self.name.is_some();
+        // On a phone a setting's choices are for a finger.
+        let tall = if set && narrow() { px(34.) } else { theme::fit(24., 26.) };
+        let thumb = Ground::new(if c.dark { mix(c.popover, 86., c.foreground) } else { gpui_kit::white() }, if set && narrow() { 17. } else { 13. }).shadow(shadow_edge());
+        let focus = set.then(|| window.use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone());
+        let (on, last, by_key) = (self.on, self.labels.len().saturating_sub(1), self.choose.clone());
         row()
             .id(self.id)
             .role(Role::RadioGroup)
             .relative()
             .flex_shrink_0()
-            .when(fill, |d| d.w_full())
+            .when(fill || set, |d| d.w_full())
+            .when_some(self.name, |d, name| d.aria_label(name))
+            .when_some(focus, |d, focus| {
+                d.track_focus(&focus.tab_stop(true)).focus_visible(move |s| s.shadow(ring(&c))).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()).on_key_down(move |event, window, cx| {
+                    let to = match event.keystroke.key.as_str() {
+                        "left" | "up" => on.min(last + 1).checked_sub(1).unwrap_or(last),
+                        "right" | "down" => if on >= last { 0 } else { on + 1 },
+                        "home" => 0,
+                        "end" => last,
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    by_key(to, window, cx)
+                })
+            })
             .p(px(3.))
             .rounded_full()
             .bg(c.lift)
@@ -658,8 +666,9 @@ impl RenderOnce for Segmented {
                     .relative()
                     .justify_center()
                     .when(fill, |d| d.flex_1())
-                    .h(theme::fit(24., 26.))
-                    .px(px(if fill { 4. } else { 10. }))
+                    .when(set, |d| d.flex_grow_1().min_w_0())
+                    .h(tall)
+                    .px(px(if fill { 4. } else if set && narrow() { 6. } else { 10. }))
                     .cursor_pointer()
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
@@ -696,12 +705,13 @@ pub struct Switch {
     id: ElementId,
     on: bool,
     disabled: bool,
+    name: Option<SharedString>,
     turn: Option<Turn>,
 }
 
 impl Switch {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), on: false, disabled: false, turn: None }
+        Self { id: id.into(), on: false, disabled: false, name: None, turn: None }
     }
     pub fn checked(mut self, on: bool) -> Self {
         self.on = on;
@@ -721,7 +731,7 @@ impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let on = self.on;
         let focus = window.use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
-        let ring = colors(cx).tint.opacity(0.3);
+        let ring = ring(&colors(cx));
         let face = knob((self.id.clone(), "knob"), on, window, cx);
         let turn = self.turn.filter(|_| !self.disabled);
         let (by_key, by_hand) = (turn.clone(), turn);
@@ -729,9 +739,10 @@ impl RenderOnce for Switch {
             .id(self.id)
             .role(Role::Switch)
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .when_some(self.name, |d, name| d.aria_label(name))
             .rounded_full()
             .when(self.disabled, |d| d.opacity(0.45))
-            .when(!self.disabled, |d| d.cursor_pointer().track_focus(&focus.tab_stop(true)).focus_visible(move |s| s.shadow(vec![BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(3.))])))
+            .when(!self.disabled, |d| d.cursor_pointer().track_focus(&focus.tab_stop(true)).focus_visible(move |s| s.shadow(ring)))
             .child(face)
             .when_some(by_key, |d, turn| {
                 d.on_key_down(move |event, window, cx| {
@@ -844,31 +855,54 @@ pub fn image_of(kind: &str, bytes: Vec<u8>) -> Option<std::sync::Arc<Image>> {
     Some(std::sync::Arc::new(Image::from_bytes(format, bytes)))
 }
 
-/// A file the harness keeps, as a picture: nothing while it is fetched, then the picture or the
-/// word that it cannot be had.
-pub fn kept_image(id: &str, cx: &App) -> Option<Option<std::sync::Arc<Image>>> {
-    thread_local! {
-        static KEPT: std::cell::RefCell<std::collections::HashMap<String, Option<Option<std::sync::Arc<Image>>>>> = Default::default();
+/// A picture as something to draw, no longer than `most` on its longer side. In a page the browser
+/// decodes it, away from the thread that draws.
+async fn drawn(kind: &str, bytes: Vec<u8>, most: u32) -> Option<ImageSource> {
+    #[cfg(target_family = "wasm")]
+    {
+        // One that moves or has no size of its own is left to GPUI.
+        let still = bytes.starts_with(&[0x89, b'P', b'N', b'G']) || bytes.starts_with(&[0xff, 0xd8, 0xff]) || (bytes.starts_with(b"RIFF") && !bytes.windows(4).take(64).any(|w| w == b"ANIM"));
+        if still && let Some((width, height, pixels)) = crate::web::decode_within(&bytes, most).await {
+            return image::RgbaImage::from_raw(width, height, pixels).and_then(crate::browser::drawable).map(ImageSource::Render);
+        }
     }
-    if let Some(held) = KEPT.with_borrow(|h| h.get(id).cloned()) {
+    let _ = most;
+    image_of(kind, bytes).map(ImageSource::Image)
+}
+
+/// A file the harness keeps, as a picture: nothing while it is fetched, then the picture or the
+/// word that it cannot be had. `most` is how many of the screen's pixels it is ever drawn over.
+pub fn kept_image(id: &str, most: u32, cx: &App) -> Option<Option<ImageSource>> {
+    type Kept = std::collections::HashMap<(String, u32), Option<Option<ImageSource>>>;
+    thread_local! {
+        static KEPT: std::cell::RefCell<Kept> = Default::default();
+    }
+    let key = (id.to_string(), most);
+    if let Some(held) = KEPT.with_borrow(|h| h.get(&key).cloned()) {
         return held;
     }
     let server = crate::store::store(cx).read(cx).server().cloned()?;
-    KEPT.with_borrow_mut(|h| h.insert(id.into(), None));
-    let id = id.to_string();
+    KEPT.with_borrow_mut(|h| h.insert(key.clone(), None));
     cx.spawn(async move |cx| {
-        let image = crate::net::attachment(&server, &id).await.and_then(|(kind, bytes)| image_of(&kind, bytes));
-        KEPT.with_borrow_mut(|h| h.insert(id, Some(image)));
+        let image = match crate::net::attachment(&server, &key.0).await {
+            Some((kind, bytes)) => drawn(&kind, bytes, most).await,
+            None => None,
+        };
+        KEPT.with_borrow_mut(|h| h.insert(key, Some(image)));
         cx.update(|cx| cx.refresh_windows());
     })
     .detach();
     None
 }
 
+/// A picture in the conversation, and one that is looked at by itself.
+pub const INLINE: u32 = 1_024;
+pub const WHOLE: u32 = 2_600;
+
 /// The same, filling a square.
 pub fn attached(id: &str, size: f32, cx: &App) -> AnyElement {
     let c = colors(cx);
-    match kept_image(id, cx) {
+    match kept_image(id, INLINE, cx) {
         Some(Some(image)) => img(image).size(px(size)).object_fit(ObjectFit::Cover).into_any_element(),
         other => div().size(px(size)).flex().items_center().justify_center().bg(c.muted).child(icon(if other.is_some() { i!("image-off") } else { i!("image") }, 16., c.muted_fg)).into_any_element(),
     }
@@ -1111,6 +1145,11 @@ pub fn shadow_edge() -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.09)).blur_radius(px(2.))]
 }
 
+/// What is round a control the keyboard is on.
+pub fn ring(c: &Colors) -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.), px(0.), c.tint.opacity(0.3)).spread_radius(px(3.))]
+}
+
 pub fn divider(c: &Colors) -> Div {
     div().h(px(1.)).w_full().flex_shrink_0().bg(c.border)
 }
@@ -1124,7 +1163,37 @@ pub fn page(id: impl Into<ElementId>, glyph: Glyph, title: impl Into<SharedStrin
 
 /// The same column, for a page that draws its own head.
 pub fn leaf(id: impl Into<ElementId>, body: impl IntoElement) -> impl IntoElement {
-    div().id(id).size_full().overflow_y_scroll().child(div().mx_auto().w_full().max_w(px(1000.)).px(px(if narrow() { 16. } else { 32. })).pt(px(if narrow() { 16. } else { 28. })).pb(px(64.)).child(body))
+    Leaf { id: id.into(), body: body.into_any_element() }
+}
+
+/// The air over a page goes away with it, so what passes its top edge fades into its ground there
+/// and is not cut flat under the tabs.
+#[derive(IntoElement)]
+struct Leaf {
+    id: ElementId,
+    body: AnyElement,
+}
+
+impl RenderOnce for Leaf {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handle = window.use_keyed_state((self.id.clone(), "at"), cx, |_, _| ScrollHandle::new()).read(cx).clone();
+        let (ground, at) = (colors(cx).background, handle.clone());
+        let cover = crate::panel::cover(window.current_view(), cx);
+        // Read as it is painted: where the page is has been settled by then.
+        let fade = canvas(|_, _, _| {}, move |bounds, _, window, _| {
+            let deep = (-at.offset().y).clamp(Pixels::ZERO, px(20.));
+            // Under a strip of tabs it goes out of focus instead.
+            if deep > Pixels::ZERO && cover == Pixels::ZERO {
+                let edge = Bounds::new(bounds.origin, size(bounds.size.width, deep));
+                window.paint_quad(fill(edge, linear_gradient(180., linear_color_stop(ground, 0.), linear_color_stop(ground.opacity(0.), 1.))));
+            }
+        });
+        div().relative().size_full().child(column(self.id, cover, self.body).track_scroll(&handle)).child(fade.absolute().inset_0())
+    }
+}
+
+fn column(id: ElementId, cover: Pixels, body: AnyElement) -> Stateful<Div> {
+    div().id(id).size_full().overflow_y_scroll().child(div().mx_auto().w_full().max_w(px(1000.)).px(px(if narrow() { 16. } else { 32. })).pt(px(if narrow() { 16. } else { 28. }) + cover).pb(px(64.)).child(body))
 }
 
 /// What a page opens with: its mark on a tile, its name, a line about it, and what can be done there.
@@ -1256,20 +1325,45 @@ pub fn state(text: impl Into<SharedString>, tone: Hsla) -> Div {
     row().flex_shrink_0().gap(px(6.)).h(px(22.)).px(px(9.)).rounded_full().bg(tone.opacity(0.1)).text_color(tone).text_size(px(12.)).font_weight(FontWeight::MEDIUM).child(div().size(px(6.)).rounded_full().bg(tone)).child(text.into())
 }
 
-pub fn section(title: impl Into<SharedString>, c: &Colors) -> Div {
-    hinted(title, "", c)
-}
-
-/// The same, with a line under its name that is about the whole of it.
-pub fn hinted(title: impl Into<SharedString>, hint: impl Into<SharedString>, c: &Colors) -> Div {
-    let hint: SharedString = hint.into();
+pub fn section(title: impl Into<SharedString>, _: &Colors) -> Div {
     col().gap(px(12.)).child(
         col()
             .px(px(4.))
             .gap(px(3.))
-            .child(div().text_size(px(16.)).line_height(px(22.)).font_weight(FontWeight::MEDIUM).child(title.into()))
-            .when(!hint.is_empty(), |d| d.child(div().max_w(px(600.)).text_size(px(14.)).line_height(px(20.)).text_color(c.muted_fg).child(hint))),
+            .child(div().text_size(px(16.)).line_height(px(22.)).font_weight(FontWeight::MEDIUM).child(title.into())),
     )
+}
+
+/// One part of a settings page: what it is about, beside its card where the page has room for both
+/// and over it where it has not. The page's own width decides, not the window's.
+pub fn block(title: impl Into<SharedString>, hint: impl Into<SharedString>, c: &Colors, body: impl IntoElement) -> Div {
+    block_with(title, hint, None, c, body)
+}
+
+/// The same, with something to do about the whole of it under its words.
+pub fn block_with(title: impl Into<SharedString>, hint: impl Into<SharedString>, action: Option<AnyElement>, c: &Colors, body: impl IntoElement) -> Div {
+    let hint: SharedString = hint.into();
+    div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .w_full()
+        .gap_x(px(32.))
+        .gap_y(px(12.))
+        .child(
+            col()
+                .flex_grow(1.)
+                .flex_shrink_1()
+                .flex_basis(px(200.))
+                .min_w_0()
+                .px(px(4.))
+                .pt(px(2.))
+                .gap(px(4.))
+                .child(div().text_size(px(15.)).line_height(px(21.)).font_weight(FontWeight::SEMIBOLD).child(title.into()))
+                .when(!hint.is_empty(), |d| d.child(div().max_w(px(520.)).text_size(px(13.)).line_height(px(19.)).text_color(c.muted_fg).child(hint)))
+                .children(action.map(|a| row().pt(px(8.)).child(a))),
+        )
+        .child(div().flex_grow(1_000.).flex_shrink_1().flex_basis(px(520.)).min_w_0().child(body))
 }
 
 /// The one frame a page has: a ground of its own and the faintest edge.
@@ -1284,24 +1378,76 @@ pub fn rows(c: &Colors, children: Vec<AnyElement>) -> Div {
     card(c).children(children.into_iter().enumerate().map(move |(n, child)| div().w_full().when(n < last, |d| d.border_b_1().border_color(rule)).child(child)))
 }
 
-/// One setting: what it is, what it does, and its control.
-pub fn setting(title: impl Into<SharedString>, detail: impl Into<SharedString>, c: &Colors, control: impl IntoElement) -> Div {
-    let detail: SharedString = detail.into();
-    row()
+/// What stands at the end of a setting.
+pub trait Control: IntoElement + Sized {
+    /// How wide the words must be left for it to stand beside them. With less it goes under them.
+    fn beside(&self) -> f32 {
+        200.
+    }
+    /// What pressing anywhere on the row does.
+    fn press(&self) -> Option<(ElementId, bool, Turn)> {
+        None
+    }
+    fn named(self, _: SharedString) -> AnyElement {
+        self.into_any_element()
+    }
+}
+
+impl Control for AnyElement {}
+impl Control for Button {}
+impl Control for Div {}
+impl Control for Empty {}
+
+impl Control for Switch {
+    fn press(&self) -> Option<(ElementId, bool, Turn)> {
+        self.turn.clone().filter(|_| !self.disabled).map(|turn| (self.id.clone(), self.on, turn))
+    }
+    fn named(mut self, title: SharedString) -> AnyElement {
+        self.name = Some(title);
+        self.into_any_element()
+    }
+}
+
+impl Control for Segmented {
+    fn beside(&self) -> f32 {
+        300.
+    }
+    fn named(mut self, title: SharedString) -> AnyElement {
+        self.name = Some(title);
+        self.into_any_element()
+    }
+}
+
+/// One setting: what it is, what it does, and its control, which goes under the words before it
+/// squeezes them.
+pub fn setting(title: impl Into<SharedString>, detail: impl Into<SharedString>, c: &Colors, control: impl Control) -> AnyElement {
+    let (title, detail): (SharedString, SharedString) = (title.into(), detail.into());
+    let (beside, press, over) = (control.beside(), control.press(), c.hover);
+    let line = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
         .w_full()
-        .min_h(px(48.))
         .px(px(if narrow() { 12. } else { 16. }))
-        .gap(px(16.))
-        .py(theme::fit(10., 12.))
+        .py(theme::fit(10., 14.))
+        .gap_x(px(16.))
+        .gap_y(px(10.))
         .child(
             col()
-                .flex_1()
+                .flex_grow(1_000.)
+                .flex_shrink_1()
+                .flex_basis(px(beside))
                 .min_w_0()
-                .gap(px(1.))
-                .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(title.into()))
-                .when(!detail.is_empty(), |d| d.child(div().text_size(px(14.)).line_height(px(20.)).text_color(c.muted_fg).child(detail))),
+                .gap(px(2.))
+                .child(div().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(title.clone()))
+                .when(!detail.is_empty(), |d| d.child(div().max_w(px(560.)).text_size(px(13.)).line_height(px(19.)).text_color(c.muted_fg).child(detail))),
         )
-        .child(div().flex_shrink_0().child(control))
+        // Beside the words they take what is left over; on a line of its own it has all of it.
+        .child(div().flex().justify_end().flex_grow(1.).flex_shrink_1().min_w_0().child(control.named(title)));
+    match press {
+        Some((id, on, turn)) => line.id((id, "row")).cursor_pointer().hover(move |s| s.bg(over)).on_click(move |_, window, cx| turn(&!on, window, cx)).into_any_element(),
+        None => line.into_any_element(),
+    }
 }
 
 pub fn empty(glyph: Glyph, title: impl Into<SharedString>, detail: impl Into<SharedString>, c: &Colors) -> Div {
@@ -1361,7 +1507,8 @@ pub fn tokens(n: i64) -> String {
         0..1_000 => n.to_string(),
         1_000..100_000 => format!("{:.1}k", n as f64 / 1000.),
         100_000..1_000_000 => format!("{}k", n / 1000),
-        _ => format!("{:.1}M", n as f64 / 1e6),
+        1_000_000..1_000_000_000 => format!("{:.1}M", n as f64 / 1e6),
+        _ => format!("{:.2}B", n as f64 / 1e9),
     }
 }
 
@@ -1421,6 +1568,79 @@ pub mod time {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    struct Page(f32);
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let c = colors(cx);
+            let words = "A sidebar row, the palette or a link opens a new tab, unless a tab already shows that thread, and then it comes forward.";
+            let control = |name: &'static str, w: f32| div().w(px(w)).h(px(20.)).flex_shrink_0().debug_selector(move || name.into());
+            let choice = segmented("choice", ["Ask", "This tab", "New tab", "Always replace"], 0, |_, _, _| {});
+            col()
+                .w(px(self.0))
+                .child(div().debug_selector(|| "small-row".into()).child(setting("Small", words, &c, control("small", 32.))))
+                .child(div().debug_selector(|| "large-row".into()).child(setting("Large", words, &c, control("large", 290.))))
+                .child(div().debug_selector(|| "choice-row".into()).child(setting("Choice", words, &c, choice)))
+        }
+    }
+
+    /// A control is beside its words while they keep a readable width, and under them after that.
+    #[gpui_kit::test]
+    fn a_control_goes_under_its_words_before_it_squeezes_them(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::prefs::pretend(Default::default(), cx);
+            theme::apply(None, cx);
+        });
+        for (width, under) in [(300., true), (430., true), (700., false)] {
+            let (_, cx) = cx.add_window_view(|_, _| Page(width));
+            cx.run_until_parked();
+            let mut at = |name| cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} is drawn"));
+            let (row, small) = (at("small-row"), at("small"));
+            assert!((row.center().y - small.center().y).abs() < px(1.), "a switch stays beside its words at {width}");
+            let (row, large) = (at("large-row"), at("large"));
+            assert_eq!(large.top() > row.center().y, under, "a wide control at {width}");
+            assert!(large.right() <= row.right(), "inside the card at {width}");
+        }
+    }
+
+    #[derive(Default)]
+    struct Asked {
+        turned: Vec<bool>,
+        chosen: Vec<usize>,
+    }
+    impl Render for Asked {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let c = colors(cx);
+            let (turn, choose) = (cx.entity(), cx.entity());
+            let switch = Switch::new("switch").on_click(move |on, _, cx| turn.update(cx, |t, _| t.turned.push(*on)));
+            let choice = segmented("choice", ["One", "Two", "Three"], 0, move |n, _, cx| choose.update(cx, |t, _| t.chosen.push(n)));
+            col().w(px(500.)).child(div().debug_selector(|| "row".into()).child(setting("Switch", "Words", &c, switch))).child(setting("Choice", "Words", &c, choice))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_setting_answers_a_press_once_and_its_choices_answer_the_arrows(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::prefs::pretend(Default::default(), cx);
+            theme::apply(None, cx);
+        });
+        let (page, cx) = cx.add_window_view(|_, _| Asked::default());
+        cx.run_until_parked();
+        let row = cx.debug_bounds("row").expect("the row is drawn");
+        cx.simulate_click(point(row.left() + px(30.), row.center().y), Modifiers::default());
+        cx.simulate_click(point(row.right() - px(30.), row.center().y), Modifiers::default());
+        page.read_with(cx, |page, _| assert_eq!(page.turned, [true, true], "once for the words, once for the switch"));
+        // The switch, then the choices.
+        cx.update(|window, cx| {
+            window.blur(cx);
+            window.focus_next(cx);
+            window.focus_next(cx);
+        });
+        cx.simulate_keystrokes("right left end");
+        page.read_with(cx, |page, _| assert_eq!(page.chosen, [1, 2, 2]));
+    }
 
     #[test]
     fn figures_read_as_the_web_client_writes_them() {

@@ -10,6 +10,7 @@ import { useLayoutOptions } from "@/lib/layout-options"
 import { activityAt, type SessionMeta } from "@/lib/settings"
 import { periodLabel } from "@/lib/time"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import { NEST } from "./scale"
 import { useSidebarEnv } from "./env"
 import { ThreadRow, type ThreadRowHandlers } from "./thread-row"
@@ -29,7 +30,10 @@ interface RowSlot {
 type ListItem =
   | { kind: "heading"; key: string; label: string }
   | { kind: "row"; key: string; session: SessionMeta; subs?: SessionMeta[] }
-  | { kind: "subs"; key: string; parent: SessionMeta; subs: SessionMeta[] }
+  | { kind: "subs"; key: string; parent: SessionMeta; subs: SessionMeta[]; open: boolean }
+
+/** The most items a list lays out whole; past it, it is windowed. */
+const WINDOW_AT = 100
 
 /** A thread over its sub threads, foldable by the chevron on its row; the fold
     is remembered on this device beside the project folders'. Open by default.
@@ -127,13 +131,15 @@ function RunGroup({
           className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform duration-200", open && "rotate-90")}
         />
       </SidebarMenuButton>
-      {open && (
-        <ul className={NEST} data-nest data-sidebar="menu">
-          {run.steps.map((step) => (
-            <React.Fragment key={step.id}>{row(step)}</React.Fragment>
-          ))}
-        </ul>
-      )}
+      <Fold open={open}>
+        {open && (
+          <ul className={NEST} data-nest data-sidebar="menu">
+            {run.steps.map((step) => (
+              <React.Fragment key={step.id}>{row(step)}</React.Fragment>
+            ))}
+          </ul>
+        )}
+      </Fold>
     </SidebarMenuItem>
   )
 }
@@ -277,7 +283,9 @@ export const ThreadList = React.memo(function ThreadList({
 
   /* The list as flat items — period headings, rows, and each open family's sub
      threads as one item after its parent — so a windowed slice still knows
-     which heading a row is under and what its neighbours are. */
+     which heading a row is under and what its neighbours are. A shut family
+     keeps its item, for the fold to close in; a windowed list drops it, since
+     an item there is a height and a gap of its own. */
   const folded = useFolded()
   /* "Active" keeps what is doing something or needs you — and the thread in
      front of you, so the one you opened never vanishes from under the caret. */
@@ -311,11 +319,11 @@ export const ThreadList = React.memo(function ThreadList({
          trash: a deleted parent took its children with it. */
       const subs = !trash ? visibleSubs(children.get(session.id)) : undefined
       out.push({ kind: "row", key: session.id, session, subs })
-      if (subs && !folded.includes(`thread:${session.id}`)) {
-        out.push({ kind: "subs", key: `s:${session.id}`, parent: session, subs })
+      if (subs) {
+        out.push({ kind: "subs", key: `s:${session.id}`, parent: session, subs, open: !folded.includes(`thread:${session.id}`) })
       }
     }
-    return out
+    return out.length > WINDOW_AT ? out.filter((item) => item.kind !== "subs" || item.open) : out
   }, [visible, headings, byCreated, children, folded, trash, visibleSubs])
 
   /* Focus is pinned (with its focusable neighbours, the first and the last
@@ -329,7 +337,7 @@ export const ThreadList = React.memo(function ThreadList({
   }
   const w = useWindowedRows({
     count: items.length,
-    threshold: 100,
+    threshold: WINDOW_AT,
     list: listRef,
     /* The nearest scroll box, not the sidebar's content: project sections cap
        their bodies (`SECTION_BODY`) and scroll them themselves, so a windowed
@@ -400,16 +408,33 @@ export const ThreadList = React.memo(function ThreadList({
           return (
             /* The indent is the item's, never the menu's: the menu is `w-full`, so
                a margin on it pushed the rows (and their ⋯) past the parent's edge. */
-            <li key={key} {...place} data-slot="sidebar-menu-item" data-sidebar="menu-item" data-nest className={NEST}>
-              <SidebarMenu>
-                {subEntries(item.subs).map((entry) =>
-                  entry.kind === "run" ? (
-                    <RunGroup key={`run:${entry.id}`} run={entry} row={row} />
-                  ) : (
-                    <React.Fragment key={entry.session.id}>{row(entry.session)}</React.Fragment>
-                  )
+            <li
+              key={key}
+              {...place}
+              data-slot="sidebar-menu-item"
+              data-sidebar="menu-item"
+              aria-hidden={!item.open || undefined}
+              /* The list's gap above it is drawn inside the fold, so a shut
+                 family takes no room at all. */
+              className={cn(!w.windowed && "-mt-1")}
+            >
+              <Fold open={item.open}>
+                {item.open && (
+                  <div className={cn(!w.windowed && "pt-1")}>
+                    <div data-nest className={NEST}>
+                      <SidebarMenu>
+                        {subEntries(item.subs).map((entry) =>
+                          entry.kind === "run" ? (
+                            <RunGroup key={`run:${entry.id}`} run={entry} row={row} />
+                          ) : (
+                            <React.Fragment key={entry.session.id}>{row(entry.session)}</React.Fragment>
+                          )
+                        )}
+                      </SidebarMenu>
+                    </div>
+                  </div>
                 )}
-              </SidebarMenu>
+              </Fold>
             </li>
           )
         }

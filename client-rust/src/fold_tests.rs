@@ -86,6 +86,18 @@ fn absolute_events_clear_what_they_leave_out() {
 }
 
 #[test]
+fn a_held_turn_keeps_the_whole_of_its_error() {
+    let held = |error: serde_json::Value| {
+        let mut thread = Thread::default();
+        thread.event(&json!({"ev": "paused", "paused": true, "reason": "error", "error": error}), 0, false);
+        thread.paused_error.unwrap().whole()
+    };
+    assert_eq!(held(json!({"code": 1, "message": "too big: exp\u{2026}", "data": {"details": "too big: expected 5\nat x"}})), "too big: expected 5\nat x");
+    assert_eq!(held(json!({"code": 1, "message": "no", "data": {"details": "a body"}})), "no\na body");
+    assert_eq!(held(json!({"code": 1, "message": "no"})), "no");
+}
+
+#[test]
 fn an_answered_permission_stops_its_clock() {
     let mut thread = Thread::default();
     let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "x", "status": "pending"});

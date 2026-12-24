@@ -48,9 +48,79 @@ struct Layer {
     has_native_view: bool,
 }
 
+/// The sides of a box that scrolls sideways, where what is painted in it thins out
+/// while there is more of it past the edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SideFade {
+    /// The box's edges, in whole device pixels.
+    pub(crate) left: f32,
+    pub(crate) right: f32,
+    /// How wide one strip of the fade is, in whole device pixels.
+    pub(crate) step: f32,
+    /// How much is gone at each edge, from none to all of it.
+    pub(crate) before: f32,
+    pub(crate) after: f32,
+}
+
+impl SideFade {
+    /// A fade is this many strips, each fainter than the one before it.
+    pub(crate) const STRIPS: usize = 8;
+
+    /// The part nothing is taken from.
+    fn clear(&self) -> Range<f32> {
+        let wide = self.step * Self::STRIPS as f32;
+        let from = if self.before > 0. {
+            self.left + wide
+        } else {
+            f32::NEG_INFINITY
+        };
+        let to = if self.after > 0. {
+            self.right - wide
+        } else {
+            f32::INFINITY
+        };
+        from..to
+    }
+
+    /// Every part from left to right, and the opacity in it.
+    fn parts(&self) -> SmallVec<[(Range<f32>, f32); 17]> {
+        let clear = self.clear();
+        let opacity = |gone: f32, strip: usize| {
+            1. - gone * (1. - (strip as f32 + 0.5) / Self::STRIPS as f32)
+        };
+        let mut parts = SmallVec::new();
+        if self.before > 0. {
+            for strip in 0..Self::STRIPS {
+                let from = if strip == 0 {
+                    f32::NEG_INFINITY
+                } else {
+                    self.left + self.step * strip as f32
+                };
+                let to = self.left + self.step * (strip + 1) as f32;
+                parts.push((from..to, opacity(self.before, strip)));
+            }
+        }
+        parts.push((clear, 1.));
+        if self.after > 0. {
+            for strip in (0..Self::STRIPS).rev() {
+                let from = self.right - self.step * (strip + 1) as f32;
+                let to = if strip == 0 {
+                    f32::INFINITY
+                } else {
+                    self.right - self.step * strip as f32
+                };
+                parts.push((from..to, opacity(self.after, strip)));
+            }
+        }
+        parts
+    }
+}
+
 #[derive(Default)]
 #[expect(missing_docs)]
 pub struct Scene {
+    /// The fades of the boxes being painted, outermost first.
+    pub(crate) side_fades: SmallVec<[SideFade; 2]>,
     pub(crate) paint_operations: Vec<PaintOperation>,
     primitive_bounds: BoundsTree,
     layer_stack: Vec<usize>,
@@ -65,6 +135,8 @@ pub struct Scene {
     pub surfaces: Vec<PaintSurface>,
     pub native_views: Vec<PaintNativeView>,
     animations: Vec<SpriteAnimation>,
+    /// Not in upstream: what is painted again before a present, see [`Moving`].
+    moving: Vec<Moving>,
 }
 
 #[expect(missing_docs)]
@@ -84,6 +156,7 @@ impl Scene {
         self.surfaces.clear();
         self.native_views.clear();
         self.animations.clear();
+        self.moving.clear();
     }
 
     /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
@@ -103,15 +176,18 @@ impl Scene {
     /// How long the window may wait between presents of this scene while only
     /// its animations need a frame: `None` when nothing in it animates, and
     /// zero when an animation wants every frame.
-    pub(crate) fn animation_frame_interval(&self) -> Option<Duration> {
+    pub(crate) fn animation_frame_interval(&self, elapsed: Duration) -> Option<Duration> {
         self.animations
             .iter()
-            .map(|animation| {
-                animation
+            .filter(|animation| !animation.roll.is_some_and(|roll| roll.over(elapsed)))
+            .map(|animation| match &animation.light {
+                Some((light, _)) => light.interval,
+                None => animation
                     .transformation
                     .min_frame_interval()
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
             })
+            .chain(self.moving.iter().map(|moving| moving.every))
             .min()
     }
 
@@ -122,10 +198,98 @@ impl Scene {
             let Some(sprite) = self.monochrome_sprites.get_mut(animation.sprite_index) else {
                 continue;
             };
+            if let Some((light, place)) = &animation.light {
+                sprite.color = animation.base_color.opacity(light.at(*place, elapsed));
+                continue;
+            }
+            if let Some(roll) = &animation.roll {
+                let (up, seen) = roll.at(elapsed);
+                sprite.transformation = TransformationMatrix::unit()
+                    .translate(Point::new(ScaledPixels(0.), up.scale(animation.scale_factor)));
+                sprite.color = animation.base_color.opacity(seen);
+                continue;
+            }
             let pose = animation.transformation.at(elapsed);
             sprite.transformation = pose.into_matrix(animation.center, animation.scale_factor);
             sprite.color = animation.base_color.opacity(pose.alpha_factor());
         }
+    }
+
+    /// Gives what moves its one place in the drawing order, over what was painted before it and
+    /// under what comes after.
+    pub(crate) fn insert_moving(&mut self, mut moving: Moving) {
+        if moving.bounds.is_empty() {
+            return;
+        }
+        moving.order = self.primitive_bounds.insert(
+            moving.bounds,
+            PrimitiveKind::Path,
+            PrimitiveKind::Shadow,
+        );
+        self.paint_operations
+            .push(PaintOperation::Moving(self.moving.len()));
+        self.moving.push(moving);
+    }
+
+    /// Takes out what is to be painted again, or nothing while none of it is due. All of it has to
+    /// come back through [`Self::place_moving`].
+    pub(crate) fn lift_moving(&mut self, elapsed: Duration) -> Option<Vec<Moving>> {
+        if !self.moving.iter().any(|moving| moving.due(elapsed)) {
+            return None;
+        }
+        let lifted = std::mem::take(&mut self.moving);
+        // The last one in is the first one out, so every range is still true when it is used.
+        for moving in lifted.iter().rev() {
+            let [shadows, quads, paths] = moving.placed.clone();
+            self.shadows.drain(shadows);
+            self.quads.drain(quads);
+            self.paths.drain(paths);
+        }
+        Some(lifted)
+    }
+
+    pub(crate) fn place_moving(&mut self, lifted: Vec<Moving>) {
+        for mut moving in lifted {
+            let order = moving.order;
+            let (mut shadows, mut quads, mut paths) = (Vec::new(), Vec::new(), Vec::new());
+            for primitive in &moving.now {
+                match primitive {
+                    Primitive::Shadow(shadow) => shadows.push(Shadow { order, ..*shadow }),
+                    Primitive::Quad(quad) => quads.push(Quad { order, ..*quad }),
+                    Primitive::Path(path) => {
+                        let mut path = path.clone();
+                        path.order = order;
+                        paths.push(path);
+                    }
+                    _ => debug_assert!(false, "only shadows, quads and paths can move"),
+                }
+            }
+            let place = |start: usize, count: usize| start..start + count;
+            let start = self.shadows.partition_point(|shadow| shadow.order <= order);
+            moving.placed[0] = place(start, shadows.len());
+            self.shadows.splice(start..start, shadows);
+            let start = self.quads.partition_point(|quad| quad.order <= order);
+            moving.placed[1] = place(start, quads.len());
+            self.quads.splice(start..start, quads);
+            let start = self.paths.partition_point(|path| path.order <= order);
+            moving.placed[2] = place(start, paths.len());
+            self.paths.splice(start..start, paths);
+            self.moving.push(moving);
+        }
+    }
+
+    /// What was painted into a layer that was opened and never closed.
+    pub(crate) fn drain_painted(&mut self) -> Vec<Primitive> {
+        let painted = self
+            .paint_operations
+            .drain(..)
+            .filter_map(|operation| match operation {
+                PaintOperation::Primitive(primitive) => Some(primitive),
+                _ => None,
+            })
+            .collect();
+        self.clear();
+        painted
     }
 
     pub fn len(&self) -> usize {
@@ -218,7 +382,30 @@ impl Scene {
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
-        self.try_insert_primitive(primitive.into());
+        self.insert_faded(primitive.into(), 0);
+    }
+
+    /// Inserts a primitive in as many parts as the fades from `depth` inwards cut it into.
+    fn insert_faded(&mut self, primitive: Primitive, depth: usize) {
+        let Some(fade) = self.side_fades.get(depth).copied() else {
+            self.try_insert_primitive(primitive);
+            return;
+        };
+        let bounds = primitive.clipped_bounds();
+        if bounds.is_empty() {
+            return;
+        }
+        let (left, right) = (bounds.left().0, bounds.right().0);
+        let clear = fade.clear();
+        if (left >= clear.start && right <= clear.end) || !primitive.can_fade() {
+            self.insert_faded(primitive, depth + 1);
+            return;
+        }
+        for (part, opacity) in fade.parts() {
+            if left < part.end && right > part.start {
+                self.insert_faded(primitive.faded_part(part, opacity), depth + 1);
+            }
+        }
     }
 
     /// Returns whether the primitive was kept, rather than clipped away.
@@ -294,11 +481,15 @@ impl Scene {
                     {
                         self.insert_animated_sprite(*sprite, *animation);
                     } else {
-                        self.insert_primitive(primitive.clone());
+                        // It was faded when it was first painted.
+                        self.try_insert_primitive(primitive.clone());
                     }
                 }
                 PaintOperation::StartLayer => self.push_layer(),
                 PaintOperation::EndLayer => self.pop_layer(),
+                PaintOperation::Moving(index) => {
+                    self.insert_moving(prev_scene.moving[*index].clone())
+                }
             }
         }
     }
@@ -323,6 +514,8 @@ impl Scene {
         self.native_views
             .sort_by_key(|native_view| native_view.order);
         self.keep_first_painted_native_views();
+        let moving = std::mem::take(&mut self.moving);
+        self.place_moving(moving);
 
         // Sorting moved the sprites, so animations learn where theirs ended up.
         if !self.animations.is_empty() {
@@ -486,6 +679,32 @@ pub(crate) enum PaintOperation {
     Primitive(Primitive),
     StartLayer,
     EndLayer,
+    Moving(usize),
+}
+
+/// Not in upstream: shapes that never stand still and are only looked at. The window paints them
+/// again on their own and swaps them into the finished scene, for
+/// [`crate::Window::paint_moving`].
+#[derive(Clone)]
+pub(crate) struct Moving {
+    pub(crate) paint: Rc<dyn Fn(&mut crate::Window)>,
+    pub(crate) every: Duration,
+    /// When it was last painted.
+    pub(crate) at: Duration,
+    pub(crate) mask: ContentMask<Pixels>,
+    pub(crate) opacity: f32,
+    pub(crate) bounds: Bounds<ScaledPixels>,
+    pub(crate) now: Vec<Primitive>,
+    pub(crate) order: DrawOrder,
+    /// Where its shadows, quads and paths are in the scene.
+    pub(crate) placed: [Range<usize>; 3],
+}
+
+impl Moving {
+    /// A frame comes when the screen wants one, which may be a little early.
+    pub(crate) fn due(&self, elapsed: Duration) -> bool {
+        elapsed.saturating_sub(self.at) + Duration::from_millis(2) >= self.every
+    }
 }
 
 #[derive(Clone)]
@@ -544,6 +763,67 @@ impl Primitive {
         self.transformation()
             .transform_bounds(*self.bounds())
             .intersect(&self.content_mask().bounds)
+    }
+
+    /// Whether it has a colour to thin out. A shadow with a blur below nothing is a
+    /// request to the renderer's `backdrop`, and has none.
+    fn can_fade(&self) -> bool {
+        match self {
+            Primitive::Shadow(shadow) => shadow.blur_radius.0 >= 0.,
+            Primitive::Surface(_) | Primitive::NativeView(_) => false,
+            _ => true,
+        }
+    }
+
+    /// What of it is between two places across the window, at `opacity`.
+    fn faded_part(&self, across: Range<f32>, opacity: f32) -> Primitive {
+        let mask = self.content_mask().bounds;
+        let content_mask = ContentMask {
+            bounds: Bounds::from_corners(
+                Point {
+                    x: ScaledPixels(mask.left().0.max(across.start)),
+                    y: mask.top(),
+                },
+                Point {
+                    x: ScaledPixels(mask.right().0.min(across.end)),
+                    y: mask.bottom(),
+                },
+            ),
+        };
+        let mut part = self.clone();
+        match &mut part {
+            Primitive::Shadow(shadow) => {
+                shadow.content_mask = content_mask;
+                shadow.color = shadow.color.opacity(opacity);
+            }
+            Primitive::Quad(quad) => {
+                quad.content_mask = content_mask;
+                quad.background = quad.background.opacity(opacity);
+                quad.border_color = quad.border_color.opacity(opacity);
+            }
+            Primitive::Path(path) => {
+                path.paint.content_mask = content_mask;
+                path.paint.color = path.paint.color.opacity(opacity);
+            }
+            Primitive::Underline(underline) => {
+                underline.content_mask = content_mask;
+                underline.color = underline.color.opacity(opacity);
+            }
+            Primitive::MonochromeSprite(sprite) => {
+                sprite.content_mask = content_mask;
+                sprite.color = sprite.color.opacity(opacity);
+            }
+            Primitive::SubpixelSprite(sprite) => {
+                sprite.content_mask = content_mask;
+                sprite.color = sprite.color.opacity(opacity);
+            }
+            Primitive::PolychromeSprite(sprite) => {
+                sprite.content_mask = content_mask;
+                sprite.opacity *= opacity;
+            }
+            Primitive::Surface(_) | Primitive::NativeView(_) => {}
+        }
+        part
     }
 
     pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
@@ -1101,9 +1381,101 @@ pub(crate) struct SpriteAnimation {
     scale_factor: f32,
     base_color: Hsla,
     sprite_index: usize,
+    /// Not in upstream: the light this is a letter in, and how far into it.
+    light: Option<(GlyphLight, Pixels)>,
+    /// Not in upstream: the one move this letter makes.
+    roll: Option<GlyphRoll>,
+}
+
+/// Not in upstream: what the window does with the letters painted in [`crate::Window::with_glyph_motion`].
+#[derive(Copy, Clone, Debug)]
+pub enum GlyphMotion {
+    /// A light passes through them.
+    Light(GlyphLight),
+    /// They come or go, once.
+    Roll(GlyphRoll),
+}
+
+/// Not in upstream: letters that slide into their place or out of it, and stay there.
+#[derive(Copy, Clone, Debug)]
+pub struct GlyphRoll {
+    /// When it starts, on [`crate::Window::animation_clock`].
+    pub since: Duration,
+    /// How long it takes.
+    pub lasting: Duration,
+    /// How far below their place they are at the start and at the end.
+    pub below: (Pixels, Pixels),
+    /// How much of them is seen at the start and at the end.
+    pub seen: (f32, f32),
+}
+
+impl GlyphRoll {
+    fn over(&self, elapsed: Duration) -> bool {
+        elapsed >= self.since + self.lasting
+    }
+
+    fn at(&self, elapsed: Duration) -> (Pixels, f32) {
+        let passed = elapsed.saturating_sub(self.since).as_secs_f32();
+        let left = 1. - (passed / self.lasting.as_secs_f32().max(0.001)).min(1.);
+        let t = 1. - left * left * left;
+        let between = |(from, to): (f32, f32)| from + (to - from) * t;
+        (
+            Pixels(between((self.below.0.0, self.below.1.0))),
+            between(self.seen),
+        )
+    }
+}
+
+/// Not in upstream: a light that passes through words over and over, for
+/// [`GlyphMotion::Light`].
+#[derive(Copy, Clone, Debug)]
+pub struct GlyphLight {
+    /// Where the words start.
+    pub left: Pixels,
+    /// How wide they are.
+    pub width: Pixels,
+    /// How far from its middle the light is seen.
+    pub reach: Pixels,
+    /// How long it takes from one pass to the next.
+    pub period: Duration,
+    /// How much is seen of a letter that is not lit.
+    pub dim: f32,
+    /// The least time between two frames that are only drawn for it.
+    pub interval: Duration,
+}
+
+impl GlyphLight {
+    fn at(&self, place: Pixels, elapsed: Duration) -> f32 {
+        let period = self.period.as_nanos().max(1);
+        let t = (elapsed.as_nanos() % period) as f32 / period as f32;
+        // It starts and ends out of reach, so the words rest between two passes.
+        let head = t * (self.width + self.reach * 2.5) - self.reach * 1.25;
+        let near = 1. - ((place - head).abs() / self.reach.max(Pixels(1.))).min(1.);
+        self.dim + (1. - self.dim) * near * near * (3. - 2. * near)
+    }
 }
 
 impl SpriteAnimation {
+    pub(crate) fn lit(light: GlyphLight, place: Pixels) -> Self {
+        let mut this = Self::new(
+            crate::Transformation::default().into(),
+            Point::default(),
+            1.,
+        );
+        this.light = Some((light, place));
+        this
+    }
+
+    pub(crate) fn rolled(roll: GlyphRoll, scale_factor: f32) -> Self {
+        let mut this = Self::new(
+            crate::Transformation::default().into(),
+            Point::default(),
+            scale_factor,
+        );
+        this.roll = Some(roll);
+        this
+    }
+
     pub(crate) fn new(
         transformation: TimedTransformation,
         center: Point<Pixels>,
@@ -1115,6 +1487,8 @@ impl SpriteAnimation {
             scale_factor,
             base_color: Hsla::default(),
             sprite_index: usize::MAX,
+            light: None,
+            roll: None,
         }
     }
 }

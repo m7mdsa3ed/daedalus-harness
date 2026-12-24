@@ -5,13 +5,14 @@
 use super::{
     commit::Words,
     compare::{Compare, Pair, Side},
+    download,
     hunks::{Hunks, Shown},
     locations::{Groups, Kind},
     nav::{folder, join, name},
     panes::{ALL, Layout, Node, Pane, RAIL, Zone},
     parts::{self, Room, confirm, counts, mark_tone, message, nothing, rows_coming, tag, tick, toolbar, trouble},
-    state::{Watch, watch},
-    working::{self, Counts, File, Group},
+    state::{Watch, follow_look, hear, look, set_look, watch, watch_in},
+    working::{self, Counts, File, Group, Twig},
 };
 use crate::{
     float::{Contextual as _, From, Item, Menu, type_in},
@@ -28,13 +29,14 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::{BTreeMap, BTreeSet, HashMap}, rc::Rc, time::Duration};
 
 pub type Ticks = BTreeSet<(Kind, String)>;
 
 /// A file a commit changed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CommitFile {
     pub path: String,
     pub from: Option<String>,
@@ -48,17 +50,155 @@ impl CommitFile {
     }
 }
 
+/// One file's change, by where it is to be found. Paths are the repository's own.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    /// Not committed yet. It stays on its file when that is staged or taken back.
+    Working { repo: String, path: String, staged: bool },
+    Commit { repo: String, hash: String, parent: String, file: CommitFile },
+}
+
+impl Place {
+    pub fn repo(&self) -> &str {
+        match self {
+            Place::Working { repo, .. } | Place::Commit { repo, .. } => repo,
+        }
+    }
+    /// As the project's own routes want it.
+    pub fn path(&self) -> String {
+        match self {
+            Place::Working { repo, path, .. } => join(repo, path),
+            Place::Commit { repo, file, .. } => join(repo, &file.path),
+        }
+    }
+    /// The commit it is of.
+    pub fn rev(&self) -> Option<String> {
+        if let Place::Commit { hash, .. } = self { Some(hash.clone()) } else { None }
+    }
+    /// The same change, wherever git holds it now.
+    pub fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Place::Working { repo: a, path: b, .. }, Place::Working { repo: c, path: d, .. }) => a == c && b == d,
+            _ => self == other,
+        }
+    }
+}
+
+/// What was picked, for a panel that shows it somewhere else.
+pub enum ScmEvent {
+    Open(Place),
+    /// The whole file, side by side.
+    Whole(Place),
+    /// A commit, whose files are to be seen.
+    Commit,
+}
+impl EventEmitter<ScmEvent> for Scm {}
+
+/// A folder of changes, with everything under it.
+struct Dir {
+    group: Group,
+    path: String,
+    name: String,
+    depth: usize,
+    shut: bool,
+    files: Vec<File>,
+}
+
 /// A line of the files pane. All of them are the same height.
-#[derive(Clone)]
 enum Line {
     Group(Group, Rc<Vec<File>>),
+    Dir(Rc<Dir>),
+    /// How deep it stands. In a list all of them stand at the edge, and say their folder.
     File(Group, usize, File),
+}
+
+type Changed = Vec<(Group, Vec<File>)>;
+
+/// What `git status` said, read once for each answer however many frames are drawn from it.
+struct Git {
+    from: Rc<Value>,
+    groups: Rc<Changed>,
+    counts: Rc<Counts>,
+    /// Every changed file by the project's path to it, with git's letter for what happened to it.
+    marks: Rc<BTreeMap<String, &'static str>>,
+}
+
+impl Git {
+    fn read(repo: &str, from: Rc<Value>) -> Self {
+        let groups = working::groups(&from);
+        let mut marks = BTreeMap::new();
+        // What is on disk is said over what is staged, and a conflict over both.
+        for (group, files) in groups.iter().rev() {
+            for file in files {
+                let path = join(repo, &file.path);
+                if *group == Group::Merge {
+                    marks.insert(path, "U");
+                } else {
+                    marks.entry(path).or_insert(file.mark);
+                }
+            }
+        }
+        Self { counts: Rc::new(working::counts(&from)), groups: Rc::new(groups), marks: Rc::new(marks), from }
+    }
+}
+
+/// The lines of the files pane as they were last laid out, and from what.
+struct Laid {
+    from: Rc<Changed>,
+    shut: BTreeSet<Group>,
+    folded: BTreeSet<(Group, String)>,
+    tree: bool,
+    lines: Rc<Vec<Line>>,
+}
+
+fn lay_out(groups: &Changed, shut: &BTreeSet<Group>, folded: &BTreeSet<(Group, String)>, tree: bool) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for (group, files) in groups {
+        lines.push(Line::Group(*group, Rc::new(files.clone())));
+        if shut.contains(group) {
+            continue;
+        }
+        if !tree {
+            lines.extend(files.iter().map(|f| Line::File(*group, 0, f.clone())));
+            continue;
+        }
+        let closed = |path: &str| folded.contains(&(*group, path.to_string()));
+        lines.extend(working::twigs(files.iter().map(|f| f.path.as_str()), &closed).into_iter().map(|twig| match twig {
+            Twig::Folder { path, name, depth, files: under, shut } => Line::Dir(Rc::new(Dir { group: *group, path, name, depth, shut, files: under.into_iter().map(|n| files[n].clone()).collect() })),
+            Twig::File { at, depth } => Line::File(*group, depth, files[at].clone()),
+        }));
+    }
+    lines
+}
+
+/// How far in a line stands. Past a point the names need the room more.
+pub(super) fn step_in(depth: usize) -> Div {
+    div().flex_shrink_0().w(px(depth.min(10) as f32 * 12.))
+}
+
+fn paths(files: &[File]) -> Vec<String> {
+    files.iter().map(|f| f.path.clone()).collect()
+}
+
+fn tracked(files: &[File]) -> Vec<String> {
+    files.iter().filter(|f| !f.untracked).map(|f| f.path.clone()).collect()
+}
+
+/// The commit log as one list, with what it was put together from.
+#[derive(Default)]
+pub(super) struct Log {
+    pub(super) pages: Vec<Rc<Value>>,
+    pub(super) commits: Rc<Vec<Value>>,
+    pub(super) rows: Rc<Vec<super::lanes::Row>>,
 }
 
 pub struct Scm {
     pub(super) project: String,
     /// The thread's own checkout, when it has one: there is nothing to choose then.
     pinned: Option<String>,
+    /// Its parts are drawn by a workbench, which has a place of its own for a diff.
+    pub(super) desk: bool,
     pub(super) repo: String,
     pub(super) branch: Option<String>,
     window: AnyWindowHandle,
@@ -81,10 +221,20 @@ pub struct Scm {
     pub(super) commit_file: Option<CommitFile>,
     open: Option<(String, bool)>,
     picks: BTreeSet<(Group, String)>,
-    anchor: Option<(Group, usize)>,
+    anchor: Option<(Group, String)>,
     shut: BTreeSet<Group>,
+    /// The folders that are closed, in each group and in the commit that is open.
+    folded: BTreeSet<(Group, String)>,
+    pub(super) commit_folded: BTreeSet<String>,
+    git: RefCell<HashMap<String, Rc<Git>>>,
+    laid: Option<Laid>,
+    pub(super) log_held: RefCell<Log>,
+    pub(super) commit_laid: Option<super::history::Laid>,
+    saving: Option<Task<()>>,
     pub(super) words: Words,
     pub(super) hunks: Hunks,
+    /// The diffs of the other tabs, each where it was left.
+    shelf: HashMap<String, Hunks>,
     pub(super) diff_room: Room,
     full: Option<Entity<Compare>>,
 
@@ -104,7 +254,7 @@ pub struct Scm {
     picking: bool,
     naming: Option<Task<()>>,
     naming_error: Option<String>,
-    _watch: Entity<Watch>,
+    _watch: Vec<Entity<Watch>>,
 }
 
 const LAYOUT: &str = "daedalus.ide.panes";
@@ -156,14 +306,14 @@ fn number(v: &Value, key: &str) -> i64 {
 
 impl Scm {
     pub fn new(project: String, pinned: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&store(cx), |this, _, cx| {
+        follow_look(cx);
+        hear(format!("/api/projects/{project}/git/"), cx, |this: &mut Self, _, cx| {
             // The branch menu is drawn by somebody else, and waits for the same answer.
             if this.picking {
                 cx.refresh_windows();
             }
             cx.notify();
-        })
-        .detach();
+        });
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter branches and tags"));
         cx.subscribe(&filter_input, |this: &mut Self, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -186,9 +336,12 @@ impl Scm {
             }
         })
         .detach();
+        // What is committed is told of in the project's own .git, so a checkout is followed in both.
+        let watches = [Some(watch(&project, cx)), pinned.as_deref().map(|root| watch_in(&project, root, cx))].into_iter().flatten().collect();
         Self {
             repo: pinned.clone().unwrap_or_default(),
             pinned,
+            desk: false,
             branch: None,
             window: window.window_handle(),
             layout: load_json(LAYOUT).unwrap_or_default(),
@@ -207,8 +360,16 @@ impl Scm {
             picks: BTreeSet::new(),
             anchor: None,
             shut: BTreeSet::new(),
+            folded: BTreeSet::new(),
+            commit_folded: BTreeSet::new(),
+            git: RefCell::default(),
+            laid: None,
+            log_held: RefCell::default(),
+            commit_laid: None,
+            saving: None,
             words: Words::new(window, cx),
             hunks: Hunks::default(),
+            shelf: HashMap::new(),
             diff_room: Room::default(),
             full: None,
             log_pages: 1,
@@ -224,15 +385,24 @@ impl Scm {
             picking: false,
             naming: None,
             naming_error: None,
-            _watch: watch(&project, cx),
+            _watch: watches,
             project,
         }
+    }
+
+    /// The same, for a workbench to draw in parts.
+    pub fn for_desk(project: String, pinned: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self { desk: true, narrow: true, ..Self::new(project, pinned, window, cx) }
     }
 
     // ---- what it reads ----
 
     pub(super) fn route(&self, what: &str, _: &App) -> String {
-        let repo = if self.repo.is_empty() { String::new() } else { format!("{}repo={}", if what.contains('?') { '&' } else { '?' }, encode(&self.repo)) };
+        self.route_in(&self.repo, what)
+    }
+
+    fn route_in(&self, repo: &str, what: &str) -> String {
+        let repo = if repo.is_empty() { String::new() } else { format!("{}repo={}", if what.contains('?') { '&' } else { '?' }, encode(repo)) };
         format!("/api/projects/{}/git/{what}{repo}", self.project)
     }
 
@@ -253,8 +423,33 @@ impl Scm {
         fetch(&self.route("status", cx), cx)
     }
 
-    pub(super) fn counts(&self, cx: &App) -> Counts {
-        self.status(cx).map(|s| working::counts(&s)).unwrap_or_default()
+    fn git_in(&self, repo: &str, cx: &App) -> Option<Rc<Git>> {
+        let status = fetch(&self.route_in(repo, "status"), cx)?;
+        let mut held = self.git.borrow_mut();
+        // It is held here too, so the same place in memory is the same answer.
+        if let Some(git) = held.get(repo).filter(|g| Rc::ptr_eq(&g.from, &status)) {
+            return Some(git.clone());
+        }
+        let git = Rc::new(Git::read(repo, status));
+        held.insert(repo.into(), git.clone());
+        Some(git)
+    }
+
+    fn git(&self, cx: &App) -> Option<Rc<Git>> {
+        self.git_in(&self.repo, cx)
+    }
+
+    fn changed(&self, cx: &App) -> Rc<Changed> {
+        self.git(cx).map(|g| g.groups.clone()).unwrap_or_default()
+    }
+
+    pub(super) fn counts(&self, cx: &App) -> Rc<Counts> {
+        self.git(cx).map(|g| g.counts.clone()).unwrap_or_default()
+    }
+
+    /// Whether changes stand in their folders here.
+    pub(super) fn as_tree(&self, cx: &mut App) -> bool {
+        look(cx).change_tree.unwrap_or(self.desk)
     }
 
     // ---- what it writes ----
@@ -282,18 +477,22 @@ impl Scm {
         self.write_then(action, body, cx, |_, _, _, _| {});
     }
 
-    /// `done` is told what git said, or nothing when it refused.
+    /// `done` is told what git said, or nothing when it refused. A body that names a repository is
+    /// about that one, and any other about the one on show.
     pub(super) fn write_then(&mut self, action: &'static str, mut body: Value, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, Option<&Value>, &mut Window, &mut Context<Self>) + 'static) {
         if self.busy {
             return;
         }
         (self.busy, self.error, self.notice) = (true, None, None);
         self.doing = Some((if action == "commit-plan" { "commit" } else { action }, false));
-        if !self.repo.is_empty() {
-            body["repo"] = json!(self.repo);
+        let repo = body["repo"].as_str().map_or_else(|| self.repo.clone(), String::from);
+        if repo.is_empty() {
+            body.as_object_mut().map(|b| b.remove("repo"));
+        } else {
+            body["repo"] = json!(repo);
         }
         let base = format!("/api/projects/{}/git", self.project);
-        let status = self.route("status", cx);
+        let status = self.route_in(&repo, "status");
         let call = store(cx).update(cx, |s, cx| s.call("POST", &format!("{base}/{action}"), Some(body), cx));
         let window = self.window;
         cx.spawn(async move |this, cx| {
@@ -401,18 +600,25 @@ impl Scm {
     }
 
     /// The whole file against its other side, in place of the panes.
-    pub(super) fn full_diff(&mut self, cx: &mut Context<Self>) {
-        let pair = if let (Some(hash), Some(file)) = (&self.selected, &self.commit_file) {
-            let (log, ..) = self.log(cx);
-            let parent = log.iter().find(|x| x["hash"] == **hash).and_then(|x| x["parents"][0].as_str()).unwrap_or_default().to_string();
+    pub(super) fn full_diff(&mut self, place: Place, cx: &mut Context<Self>) {
+        if self.desk {
+            return cx.emit(ScmEvent::Whole(place));
+        }
+        self.full = self.whole(&place, cx);
+        cx.notify();
+    }
+
+    /// The whole file against its other side. Nothing when the change is no longer there.
+    pub(super) fn whole(&self, place: &Place, cx: &mut Context<Self>) -> Option<Entity<Compare>> {
+        let pair = if let Place::Commit { repo, hash, parent, file } = place {
             Pair {
-                path: join(&self.repo, &file.path),
-                left: Side::Rev(if file.status == "A" { String::new() } else { parent }),
+                path: join(repo, &file.path),
+                left: Side::Rev(if file.status == "A" { String::new() } else { parent.clone() }),
                 right: Side::Rev(if file.status == "D" { String::new() } else { hash.clone() }),
                 repo: None,
             }
         } else {
-            let Some((group, file)) = self.active(&self.status(cx).map(|s| working::groups(&s)).unwrap_or_default()) else { return };
+            let (group, file) = self.held(place, cx)?;
             let (left, right) = if file.untracked || group == Group::Merge || (group == Group::Changes && file.mark == "A") {
                 (Side::Head, Side::Disk)
             } else if group == Group::Staged {
@@ -420,11 +626,19 @@ impl Scm {
             } else {
                 (Side::Index, Side::Disk)
             };
-            Pair { path: join(&self.repo, &file.path), left, right, repo: Some(self.repo.clone()) }
+            Pair { path: place.path(), left, right, repo: Some(place.repo().to_string()) }
         };
-        let project = self.project.clone();
-        self.full = Some(cx.new(|cx| Compare::new(project, pair, cx)));
-        cx.notify();
+        let (project, root) = (self.project.clone(), self.pinned.clone().unwrap_or_default());
+        Some(cx.new(|cx| Compare::new(project, &root, pair, cx)))
+    }
+
+    /// A change that is not committed, as the repository has it now: as it was asked for, else in its
+    /// other state.
+    fn held(&self, place: &Place, cx: &App) -> Option<(Group, File)> {
+        let Place::Working { repo, path, staged } = place else { return None };
+        let groups = self.git_in(repo, cx)?.groups.clone();
+        let flat = || groups.iter().flat_map(|(g, files)| files.iter().map(move |f| (*g, f))).filter(|(_, f)| f.path == *path);
+        flat().find(|(g, _)| *staged == (*g == Group::Staged)).or_else(|| flat().next()).map(|(g, f)| (g, f.clone()))
     }
 
     // ---- the files pane ----
@@ -437,23 +651,41 @@ impl Scm {
         flat()
             .find(|(g, f)| open.is_some_and(|(p, staged)| *p == f.path && *staged == (*g == Group::Staged)))
             .or_else(|| flat().find(|(_, f)| open.is_some_and(|(p, _)| *p == f.path)))
-            .or_else(|| flat().next())
+            // Beside tabs, a row is lit only for the one in front.
+            .or_else(|| flat().next().filter(|_| !self.desk))
             .map(|(g, f)| (g, f.clone()))
     }
 
-    fn pick(&mut self, group: Group, index: usize, files: &[File], range: bool, cx: &mut Context<Self>) {
-        let from = self.anchor.filter(|(g, _)| range && *g == group).map_or(index, |(_, n)| n);
-        let on = files.get(index).is_some_and(|f| !self.picks.contains(&(group, f.path.clone())));
-        for file in files.iter().take(from.max(index) + 1).skip(from.min(index)) {
-            let at = (group, file.path.clone());
-            if on { self.picks.insert(at) } else { self.picks.remove(&at) };
+    /// The rows between the last one and this go with it, as they stand on the page.
+    fn pick(&mut self, group: Group, path: &str, range: bool, cx: &mut Context<Self>) {
+        let order: Vec<&String> = self.laid.iter().flat_map(|l| l.lines.iter()).filter_map(|l| if let Line::File(g, _, f) = l { (*g == group).then_some(&f.path) } else { None }).collect();
+        let Some(at) = order.iter().position(|p| *p == path) else { return };
+        let from = self.anchor.as_ref().filter(|(g, _)| range && *g == group).and_then(|(_, last)| order.iter().position(|p| *p == last)).unwrap_or(at);
+        let on = !self.picks.contains(&(group, path.to_string()));
+        let run: Vec<(Group, String)> = order[from.min(at)..=from.max(at)].iter().map(|p| (group, p.to_string())).collect();
+        for one in run {
+            if on { self.picks.insert(one) } else { self.picks.remove(&one) };
         }
-        self.anchor = Some((group, index));
+        self.anchor = Some((group, path.into()));
+        cx.notify();
+    }
+
+    /// Whether these are ticked: all of them, none, or some.
+    fn ticked(&self, group: Group, files: &[File]) -> Option<bool> {
+        let on = if self.picks.is_empty() { 0 } else { files.iter().filter(|f| self.picks.contains(&(group, f.path.clone()))).count() };
+        if on == 0 { Some(false) } else if on == files.len() { Some(true) } else { None }
+    }
+
+    fn tick_all(&mut self, group: Group, files: &[File], cx: &mut Context<Self>) {
+        let off = self.ticked(group, files) == Some(true);
+        for path in paths(files) {
+            if off { self.picks.remove(&(group, path)) } else { self.picks.insert((group, path)) };
+        }
         cx.notify();
     }
 
     fn bulk(&mut self, verb: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let groups = self.status(cx).map(|s| working::groups(&s)).unwrap_or_default();
+        let groups = self.changed(cx);
         let paths: Vec<String> = groups
             .iter()
             .flat_map(|(g, files)| files.iter().map(move |f| (*g, f)))
@@ -481,13 +713,10 @@ impl Scm {
     }
 
     fn group_line(&self, group: Group, files: &Rc<Vec<File>>, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
-        let on = files.iter().filter(|f| self.picks.contains(&(group, f.path.clone()))).count();
         let shut = self.shut.contains(&group);
-        let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
-        let tracked: Vec<String> = files.iter().filter(|f| !f.untracked).map(|f| f.path.clone()).collect();
         let (added, removed) = working::lines(files);
-        let all = files.clone();
-        let state = if on == 0 { Some(false) } else if on == files.len() { Some(true) } else { None };
+        let (all, moved, dropped) = (files.clone(), files.clone(), files.clone());
+        let state = self.ticked(group, files);
         row()
             .id(group.title())
             .h_full()
@@ -502,21 +731,18 @@ impl Scm {
             .text_color(c.muted_fg)
             .child(tick("tick-group", state, format!("Select all in {}", group.title()), c).on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                for f in all.iter() {
-                    let at = (group, f.path.clone());
-                    if state == Some(true) { this.picks.remove(&at) } else { this.picks.insert(at) };
-                }
-                cx.notify();
+                this.tick_all(group, &all, cx);
             })))
             .child(icon(if shut { i!("chevron-right") } else { i!("chevron-down") }, 15., c.muted_fg))
             .child(div().min_w_0().truncate().child(group.title()))
             .child(div().flex_shrink_0().font_family(MONO).child(format!("({})", files.len())))
             .children(counts(Some(added), Some(removed), c))
             .child(div().flex_1())
-            .when(group == Group::Changes && !tracked.is_empty(), |d| {
+            .when(group == Group::Changes && files.iter().any(|f| !f.untracked), |d| {
                 d.child(Self::word("discard-all", "Discard All").disabled(self.busy).on_click(cx.listener(move |this, _, window, cx| {
-                    let what = format!("all {} files", tracked.len());
-                    this.discard(tracked.clone(), what, window, cx)
+                    let gone = tracked(&dropped);
+                    let what = format!("all {} files", gone.len());
+                    this.discard(gone, what, window, cx)
                 })))
             })
             .child(
@@ -526,7 +752,7 @@ impl Scm {
                     Group::Changes => "Stage All",
                 })
                 .disabled(self.busy)
-                .on_click(cx.listener(move |this, _, _, cx| this.write(if group == Group::Staged { "unstage" } else { "stage" }, json!({"paths": paths}), cx))),
+                .on_click(cx.listener(move |this, _, _, cx| this.write(if group == Group::Staged { "unstage" } else { "stage" }, json!({"paths": paths(&moved)}), cx))),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.shut.remove(&group) {
@@ -537,12 +763,97 @@ impl Scm {
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn file_line(&self, group: Group, n: usize, file: &File, files: Rc<Vec<File>>, active: bool, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+    fn fold(&mut self, dir: &Dir, cx: &mut Context<Self>) {
+        let at = (dir.group, dir.path.clone());
+        if !self.folded.remove(&at) {
+            self.folded.insert(at);
+        }
+        cx.notify();
+    }
+
+    fn discard_under(&mut self, dir: &Dir, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = tracked(&dir.files);
+        let what = format!("{} in {}", ui::plural(gone.len(), "file"), dir.path);
+        self.discard(gone, what, window, cx);
+    }
+
+    /// A folder of changes. What is done to it is done to everything under it.
+    fn dir_line(&self, dir: &Rc<Dir>, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+        let (group, state) = (dir.group, self.ticked(dir.group, &dir.files));
+        let shy = if state != Some(false) || !self.picks.is_empty() { 1. } else { resting() };
+        let (verb, words, glyph) = match group {
+            Group::Staged => ("unstage", "Unstage this folder", i!("minus")),
+            Group::Merge => ("stage", "Mark this folder resolved", i!("plus")),
+            Group::Changes => ("stage", "Stage this folder", i!("plus")),
+        };
+        let can_discard = group == Group::Changes && dir.files.iter().any(|f| !f.untracked);
+        let (all, turned, moved, dropped, own) = (dir.clone(), dir.clone(), dir.clone(), dir.clone(), dir.clone());
+        let (this, busy, spoken) = (cx.entity().downgrade(), self.busy, self.spoken(&dir.path));
+        row()
+            .id(SharedString::from(format!("{}-dir-{}", group.title(), dir.path)))
+            .role(Role::TreeItem)
+            .aria_label(dir.name.clone())
+            .aria_expanded(!dir.shut)
+            .group("scm-file")
+            .h_full()
+            .w_full()
+            .gap(px(6.))
+            .pl(px(10.))
+            .pr(px(4.))
+            .cursor_pointer()
+            .hover(|s| s.bg(c.hover))
+            .child(div().opacity(shy).group_hover("scm-file", |s| s.opacity(1.)).child(tick("tick", state, format!("Select everything in {}", dir.path), c).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.tick_all(all.group, &all.files, cx);
+            }))))
+            .child(step_in(dir.depth))
+            .child(icon(if dir.shut { i!("chevron-right") } else { i!("chevron-down") }, 14., c.muted_fg))
+            .child(icon(if dir.shut { i!("folder") } else { i!("folder-open") }, 14., c.tint))
+            .child(div().min_w_0().truncate().text_size(px(13.5)).child(dir.name.clone()))
+            .child(div().flex_1())
+            .child(div().flex_shrink_0().font_family(MONO).text_size(px(12.)).text_color(c.muted_fg).child(dir.files.len().to_string()))
+            .child(
+                row()
+                    .flex_shrink_0()
+                    .opacity(resting())
+                    .group_hover("scm-file", |s| s.opacity(1.))
+                    .when(can_discard, |d| {
+                        d.child(key("discard", i!("undo-2"), "Discard the changes in this folder").dim(Dim::Xs).size(px(22.)).disabled(busy).on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.discard_under(&dropped, window, cx)
+                        })))
+                    })
+                    .child(key("move", glyph, words).dim(Dim::Xs).size(px(22.)).disabled(busy).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.write(verb, json!({"paths": paths(&moved.files)}), cx)
+                    }))),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.fold(&turned, cx)))
+            .context(move |menu, _, _| {
+                let (stage, discard, dir, gone, path) = (this.clone(), this.clone(), own.clone(), own.clone(), spoken.clone());
+                let menu = menu
+                    .width(230.)
+                    .item(Item::new(words).glyph(glyph).disabled(busy).on_click(move |_, _, cx| {
+                        let _ = stage.update(cx, |this, cx| this.write(verb, json!({"paths": paths(&dir.files)}), cx));
+                    }))
+                    .item(Item::new("Copy path").glyph(i!("copy")).on_click(move |_, _, cx| parts::copy(path.clone(), "Copied the path", cx)));
+                if !can_discard {
+                    return menu;
+                }
+                menu.separator().item(Item::new("Discard\u{2026}").glyph(i!("undo-2")).danger().disabled(busy).on_click(move |_, window, cx| {
+                    let _ = discard.update(cx, |this, cx| this.discard_under(&gone, window, cx));
+                }))
+            })
+            .into_any_element()
+    }
+
+    /// `depth` is given where it stands in its folders.
+    fn file_line(&self, group: Group, depth: Option<usize>, file: &File, active: bool, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
         let on = self.picks.contains(&(group, file.path.clone()));
         let shy = if on || !self.picks.is_empty() { 1. } else { resting() };
         let (tone, gone, short) = (mark_tone(file.mark, c), file.mark == "D", name(&file.path).to_string());
-        let beside = file.from.as_ref().cloned().unwrap_or_else(|| folder(&file.path).to_string());
+        let beside = file.from.clone().unwrap_or_else(|| if depth.is_some() { String::new() } else { folder(&file.path).to_string() });
+        let ticked = file.path.clone();
         let staged = group == Group::Staged;
         let move_verb = if staged { "unstage" } else { "stage" };
         let move_words = match group {
@@ -554,7 +865,8 @@ impl Scm {
         let (open, stage, drop) = (file.path.clone(), file.path.clone(), file.path.clone());
         let what = short.clone();
         let (this, own, busy) = (cx.entity().downgrade(), file.path.clone(), self.busy);
-        let project_path = join(&self.repo, &file.path);
+        let project_path = self.spoken(&file.path);
+        let (project, on_disk) = (self.project.clone(), join(&self.repo, &file.path));
         row()
             .id(SharedString::from(format!("{}-{}", group.title(), file.path)))
             .group("scm-file")
@@ -572,8 +884,9 @@ impl Scm {
             .hover(|s| s.bg(c.hover))
             .child(div().opacity(shy).group_hover("scm-file", |s| s.opacity(1.)).child(tick("tick", Some(on), format!("Select {short}"), c).on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                this.pick(group, n, &files, e.modifiers().shift, cx)
+                this.pick(group, &ticked, e.modifiers().shift, cx)
             }))))
+            .children(depth.map(step_in))
             .child(row().flex_shrink_0().justify_center().size(px(16.)).rounded(px(5.)).bg(tone.opacity(0.1)).font_family(MONO).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(tone).child(file.mark))
             .child(div().flex_shrink_0().max_w(relative(0.7)).truncate().text_size(px(14.)).when(gone, |d| d.line_through().opacity(0.7)).child(short.clone()))
             .child(row().flex_1().min_w_0().gap(px(4.)).text_size(px(12.)).text_color(c.muted_fg).when(file.from.is_some(), |d| d.child(icon(i!("arrow-left"), 12., c.muted_fg))).child(div().min_w_0().truncate().child(beside)))
@@ -588,9 +901,10 @@ impl Scm {
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open = Some((open.clone(), staged));
+                cx.emit(ScmEvent::Open(Place::Working { repo: this.repo.clone(), path: open.clone(), staged }));
                 cx.notify();
             }))
-            .context(move |menu, _, _| {
+            .context(move |menu, _, cx| {
                 let act = |label: &'static str, glyph: Glyph, f: fn(&mut Self, String, bool, &mut Window, &mut Context<Self>)| {
                     let (this, own) = (this.clone(), own.clone());
                     Item::new(label).glyph(glyph).disabled(busy).on_click(move |_, window, cx| {
@@ -601,10 +915,11 @@ impl Scm {
                 let menu = menu
                     .width(220.)
                     .item(act("Full diff", i!("external-link"), |t, p, staged, _, cx| {
-                        t.open = Some((p, staged));
-                        t.full_diff(cx)
+                        t.open = Some((p.clone(), staged));
+                        t.full_diff(Place::Working { repo: t.repo.clone(), path: p, staged }, cx)
                     }))
                     .item(Item::new("Copy path").glyph(i!("copy")).on_click(move |_, _, cx| parts::copy(path.clone(), "Copied the path", cx)))
+                    .when(!gone && download::offered(cx), |m| m.item(download::item("Download", project.clone(), on_disk.clone(), None, false)))
                     .separator()
                     .item(act(match group {
                         Group::Staged => "Unstage",
@@ -623,23 +938,28 @@ impl Scm {
             .into_any_element()
     }
 
-    fn files_pane(&mut self, status: &Value, groups: &[(Group, Vec<File>)], c: &Colors, cx: &mut Context<Self>) -> AnyElement {
-        let mut lines = Vec::new();
-        for (group, files) in groups {
-            let files = Rc::new(files.clone());
-            lines.push(Line::Group(*group, files.clone()));
-            if !self.shut.contains(group) {
-                lines.extend(files.iter().enumerate().map(|(n, f)| Line::File(*group, n, f.clone())));
-            }
+    fn laid(&mut self, tree: bool, cx: &App) -> Rc<Vec<Line>> {
+        let groups = self.changed(cx);
+        if let Some(laid) = self.laid.as_ref().filter(|l| Rc::ptr_eq(&l.from, &groups) && l.tree == tree && l.shut == self.shut && l.folded == self.folded) {
+            return laid.lines.clone();
         }
-        let held: std::collections::HashMap<Group, Rc<Vec<File>>> = lines.iter().filter_map(|l| if let Line::Group(g, f) = l { Some((*g, f.clone())) } else { None }).collect();
-        let live: BTreeSet<(Group, String)> = groups.iter().flat_map(|(g, files)| files.iter().map(|f| (*g, f.path.clone()))).collect();
-        // A tick on a row that moved or went is not acted on.
-        self.picks.retain(|p| live.contains(p));
+        let lines = Rc::new(lay_out(&groups, &self.shut, &self.folded, tree));
+        self.laid = Some(Laid { from: groups, shut: self.shut.clone(), folded: self.folded.clone(), tree, lines: lines.clone() });
+        lines
+    }
+
+    fn files_pane(&mut self, status: &Value, groups: &[(Group, Vec<File>)], c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+        let tree = self.as_tree(cx);
+        let lines = self.laid(tree, cx);
+        if !self.picks.is_empty() {
+            // A tick on a row that moved or went is not acted on.
+            let live: BTreeSet<(Group, &str)> = groups.iter().flat_map(|(g, files)| files.iter().map(|f| (*g, f.path.as_str()))).collect();
+            self.picks.retain(|(g, p)| live.contains(&(*g, p.as_str())));
+        }
         let picked = |test: &dyn Fn(Group, &str) -> bool| self.picks.iter().any(|(g, p)| test(*g, p));
-        let untracked: BTreeSet<&str> = groups.iter().flat_map(|(_, f)| f).filter(|f| f.untracked).map(|f| f.path.as_str()).collect();
+        let untracked = |path: &str| groups.iter().flat_map(|(_, f)| f).any(|f| f.untracked && f.path == path);
         let (some_stage, some_unstage) = (picked(&|g, _| g != Group::Staged), picked(&|g, _| g == Group::Staged));
-        let (some_discard, all_merge) = (picked(&|g, p| g == Group::Changes && !untracked.contains(p)), !picked(&|g, _| g != Group::Merge));
+        let (some_discard, all_merge) = (picked(&|g, p| g == Group::Changes && !untracked(p)), !picked(&|g, _| g != Group::Merge));
         let count = self.picks.len();
         let active = self.active(groups);
         let high = if ui::narrow() { 44. } else { 24. };
@@ -654,9 +974,10 @@ impl Scm {
                     .map(|line| {
                         div().w_full().h(px(high)).child(match line {
                             Line::Group(group, files) => this.group_line(*group, files, &c, cx),
-                            Line::File(group, n, file) => {
+                            Line::Dir(dir) => this.dir_line(dir, &c, cx),
+                            Line::File(group, depth, file) => {
                                 let on = active.as_ref().is_some_and(|(g, f)| g == group && f.path == file.path);
-                                this.file_line(*group, *n, file, held.get(group).cloned().unwrap_or_default(), on, &c, cx)
+                                this.file_line(*group, tree.then_some(*depth), file, on, &c, cx)
                             }
                         })
                     })
@@ -665,7 +986,7 @@ impl Scm {
             .size_full()
             .into_any_element()
         };
-        let counts = working::counts(status);
+        let counts = self.counts(cx);
         let remote = status["unborn"] != true;
         col()
             .size_full()
@@ -699,22 +1020,152 @@ impl Scm {
 
     /// Which diff goes with what is chosen.
     fn shown(&self, groups: &[(Group, Vec<File>)], cx: &App) -> Option<Shown> {
-        let at = |path: &str, from: &Option<String>, rest: String| self.route(&format!("diff?path={}{}{rest}", encode(path), from.as_ref().map_or(String::new(), |f| format!("&from={}", encode(f)))), cx);
-        if let Some(hash) = &self.selected {
-            let file = self.commit_file.as_ref()?;
-            return Some(Shown { route: at(&file.path, &file.from, format!("&rev={hash}")), path: file.path.clone(), from: file.from.clone(), acts: false, staged: false, untracked: false });
+        let place = if let Some(hash) = &self.selected {
+            let (log, ..) = self.log(cx);
+            let parent = log.iter().find(|x| x["hash"] == **hash).and_then(|x| x["parents"][0].as_str()).unwrap_or_default().to_string();
+            Place::Commit { repo: self.repo.clone(), hash: hash.clone(), parent, file: self.commit_file.clone()? }
+        } else {
+            let (group, file) = self.active(groups)?;
+            Place::Working { repo: self.repo.clone(), path: file.path, staged: group == Group::Staged }
+        };
+        self.shown_at(place, cx)
+    }
+
+    fn shown_at(&self, place: Place, cx: &App) -> Option<Shown> {
+        let at = |path: &str, from: &Option<String>, rest: String| self.route_in(place.repo(), &format!("diff?path={}{}{rest}", encode(path), from.as_ref().map_or(String::new(), |f| format!("&from={}", encode(f)))));
+        if let Place::Commit { hash, file, .. } = &place {
+            return Some(Shown { route: at(&file.path, &file.from, format!("&rev={hash}")), path: file.path.clone(), from: file.from.clone(), acts: false, staged: false, untracked: false, place });
         }
-        let (group, file) = self.active(groups)?;
+        let (group, file) = self.held(&place, cx)?;
         let staged = group == Group::Staged;
         let rest = format!("&comparison={}{}", if staged { "staged" } else { "worktree" }, if file.untracked { "&untracked=1" } else { "" });
-        Some(Shown { route: at(&file.path, &file.from, rest), path: file.path, from: file.from, acts: group != Group::Merge, staged, untracked: file.untracked })
+        Some(Shown { route: at(&file.path, &file.from, rest), path: file.path, from: file.from, acts: group != Group::Merge, staged, untracked: file.untracked, place })
+    }
+
+    // ---- for a workbench ----
+
+    /// A path as whoever works in this checkout would say it.
+    pub(super) fn spoken(&self, path: &str) -> String {
+        let whole = join(&self.repo, path);
+        if self.desk { super::nav::inside(&whole, self.pinned.as_deref().unwrap_or_default()).to_string() } else { whole }
+    }
+
+    /// The branch, how far it is from its remote, and that in words. Nothing where there is no repository.
+    pub(super) fn head_line(&self, cx: &App) -> Option<(String, i64, i64, String, bool)> {
+        let status = self.status(cx).filter(|s| s["repository"] == true)?;
+        let unborn = status["unborn"] == true;
+        let branch = self.branch.clone().unwrap_or_else(|| if unborn { "no commits yet" } else { "detached" }.into());
+        Some((branch, number(&status, "ahead"), number(&status, "behind"), working::standing(&status), unborn))
+    }
+
+    pub(super) fn marks(&self, cx: &App) -> Rc<BTreeMap<String, &'static str>> {
+        self.git(cx).map(|g| g.marks.clone()).unwrap_or_default()
+    }
+
+    /// Settle on a repository, which the parts cannot be drawn without. False until there is one.
+    pub(super) fn ready(&mut self, cx: &App) -> bool {
+        if let Some(pinned) = &self.pinned {
+            self.repo.clone_from(pinned);
+        } else {
+            let Some(repos) = fetch(&format!("/api/projects/{}/git/repos", self.project), cx) else { return false };
+            let repos = repos.as_array().map_or(&[][..], Vec::as_slice);
+            let Some(first) = repos.first() else { return false };
+            if !repos.iter().any(|r| r["path"] == *self.repo) {
+                self.repo = first["path"].as_str().unwrap_or_default().into();
+            }
+        }
+        self.branch = self.status(cx).and_then(|s| s["branch"].as_str().map(String::from));
+        true
+    }
+
+    /// The change that a file of the project has here, if it has one.
+    pub(super) fn change_of(&self, path: &str, cx: &App) -> Option<Place> {
+        let inside = if self.repo.is_empty() { path } else { path.strip_prefix(&self.repo)?.strip_prefix('/')? };
+        let place = Place::Working { repo: self.repo.clone(), path: inside.into(), staged: false };
+        self.held(&place, cx).map(|_| place)
+    }
+
+    /// Whether there is a file to open behind a change.
+    pub(super) fn there(&self, place: &Place, cx: &App) -> bool {
+        match place {
+            Place::Commit { file, .. } => file.status != "D",
+            _ => self.held(place, cx).is_some_and(|(_, f)| f.mark != "D"),
+        }
+    }
+
+    /// Light the row of what is in front, in the list it is a row of.
+    pub(super) fn follow(&mut self, place: Option<&Place>, cx: &mut Context<Self>) {
+        match place.filter(|p| p.repo() == self.repo) {
+            Some(Place::Working { path, staged, .. }) => (self.selected, self.commit_file, self.open) = (None, None, Some((path.clone(), *staged))),
+            Some(Place::Commit { hash, file, .. }) => (self.selected, self.commit_file) = (Some(hash.clone()), Some(file.clone())),
+            None => (self.open, self.commit_file) = (None, None),
+        }
+        cx.notify();
+    }
+
+    /// The same for a file, which leaves the commit that is being read open.
+    pub(super) fn light(&mut self, path: &str, cx: &mut Context<Self>) {
+        let place = self.change_of(path, cx);
+        self.open = place.and_then(|p| if let Place::Working { path, staged, .. } = p { Some((path, staged)) } else { None });
+        self.commit_file = None;
+        cx.notify();
+    }
+
+    /// The changes and the box to commit them from, or the commit that was picked.
+    pub(super) fn column(&mut self, c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.framed(col().size_full().min_h_0(), c, window, cx, |this, status, groups, c, _, cx| {
+            let Some(hash) = this.selected.clone() else { return Some(this.files_pane(status, groups, c, cx)) };
+            let back = toolbar(c).child(button("working", "Working directory").glyph(i!("arrow-left")).look(Look::Ghost).dim(Dim::Xs).on_click(cx.listener(|this, _, _, cx| this.choose(None, cx))));
+            Some(col().size_full().min_h_0().child(back).child(div().flex_1().min_h_0().w_full().child(this.commit_pane(&hash, c, cx))).into_any_element())
+        })
+    }
+
+    /// The history or the branches, under the file.
+    pub(super) fn drawer(&mut self, pane: Pane, c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(status) = self.status(cx) else {
+            return match failed(&self.route("status", cx), cx) {
+                Some(error) => div().p(px(12.)).child(trouble("copy-drawer-error", error, c)),
+                None => rows_coming("drawer-coming", 4, 8., c),
+            }
+            .into_any_element();
+        };
+        let groups = self.changed(cx);
+        self.body(pane, &status, &groups, c, window, cx)
+    }
+
+    /// One change on its own, for a tab.
+    pub(super) fn diff_at(&mut self, place: &Place, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(shown) = self.shown_at(place.clone(), cx) {
+            if self.hunks.route() != shown.route {
+                let next = self.shelf.remove(&shown.route).unwrap_or_default();
+                let last = std::mem::replace(&mut self.hunks, next);
+                if self.shelf.len() > 24 {
+                    self.shelf.clear();
+                }
+                self.shelf.insert(last.route().to_string(), last);
+            }
+            return self.diff_pane(Some(shown), c, cx);
+        }
+        let route = self.route_in(place.repo(), "status");
+        let page = div().p(px(12.));
+        match (failed(&route, cx), fetch(&route, cx)) {
+            (Some(error), _) => page.child(trouble("copy-place-error", error, c)),
+            (_, None) => page.child(rows_coming("place-coming", 5, 0., c)),
+            _ => page.child(nothing(Some(i!("check")), "This file has no changes left to commit.", c)),
+        }
+        .into_any_element()
     }
 
     // ---- the panes ----
 
     fn keep_layout(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
         edit(&mut self.layout);
-        save_json(LAYOUT, &self.layout);
+        // A line in the hand says so at every step, and only where it is let go is worth writing.
+        let kept = self.layout.clone();
+        self.saving = Some(cx.spawn(async move |_, cx| {
+            crate::platform::sleep(300, cx).await;
+            save_json(LAYOUT, &kept);
+        }));
         cx.notify();
     }
 
@@ -760,7 +1211,7 @@ impl Scm {
     fn body(&mut self, pane: Pane, status: &Value, groups: &[(Group, Vec<File>)], c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match pane {
             Pane::Locations => self.locations_pane(groups.iter().any(|g| !g.1.is_empty()), c, window, cx),
-            Pane::History => self.history_pane(working::counts(status).total, self.branch.clone(), c, cx),
+            Pane::History => self.history_pane(self.counts(cx).total, self.branch.clone(), c, cx),
             Pane::Files => match self.selected.clone() {
                 Some(hash) => self.commit_pane(&hash, c, cx),
                 None => self.files_pane(status, groups, c, cx),
@@ -989,7 +1440,7 @@ impl Scm {
         cx.refresh_windows();
     }
 
-    fn branch_menu(this: &WeakEntity<Self>, menu: Menu, unborn: bool) -> Menu {
+    pub(super) fn branch_menu(this: &WeakEntity<Self>, menu: Menu, unborn: bool) -> Menu {
         let (opened, closed, own) = (this.clone(), this.clone(), this.clone());
         let turn = |this: WeakEntity<Self>, on: bool| {
             move |_: &mut Window, cx: &mut App| {
@@ -1077,7 +1528,8 @@ impl Scm {
         let branch = s["branch"].as_str().or(repo["branch"].as_str()).map_or_else(|| if unborn { "no commits yet" } else { "detached" }.to_string(), String::from);
         let upstream = s["upstream"].as_str().map(String::from);
         let (ahead, behind) = (number(s, "ahead"), number(s, "behind"));
-        let counts = working::counts(s);
+        let counts = self.counts(cx);
+        let tree = self.as_tree(cx);
         let wide = !self.narrow;
         let figure = |word: &str, n: i64| if n > 0 { format!("{word} {n}") } else { word.to_string() };
         let this = cx.entity().downgrade();
@@ -1142,6 +1594,9 @@ impl Scm {
             .child(self.act_key("fetch", i!("cloud-download"), None, "Fetch all remotes (updates ahead/behind)".into(), !here, c, cx))
             .child(self.act_key("pull", i!("arrow-down-to-line"), wide.then(|| figure("Pull", behind)), upstream.as_ref().map_or("Pull".into(), |u| format!("Pull from {u} (fast-forward only)")), !here || unborn, c, cx))
             .child(self.act_key("push", i!("arrow-up-from-line"), wide.then(|| if upstream.is_some() { figure("Push", ahead) } else { "Publish".into() }), upstream.as_ref().map_or("Publish this branch to origin".into(), |u| format!("Push to {u}")), !here || unborn, c, cx))
+            .when(here, |d| {
+                d.child(key("as-tree", if tree { i!("list") } else { i!("list-tree") }, if tree { "Show files as a list" } else { "Show files in their folders" }).dim(Dim::Xs).on_click(move |_, _, cx| set_look(cx, |l| l.change_tree = Some(!tree))))
+            })
             .child({
                 let base = format!("/api/projects/{}/git/", self.project);
                 key("refresh", i!("refresh-cw"), "Refresh repository status").dim(Dim::Xs).on_click(move |_, _, cx| {
@@ -1150,7 +1605,7 @@ impl Scm {
                 })
             })
             .when(here, |d| {
-                let (staged, total, paths) = (counts.staged, counts.total, counts.to_unstage);
+                let (staged, total, paths, desk) = (counts.staged, counts.total, counts.to_unstage.clone(), self.desk);
                 d.child(key("more", i!("ellipsis"), "More").dim(Dim::Xs).menu_from(From::TopRight, move |menu, _, cx| {
                     let act = |label: &'static str, glyph: Glyph, off: bool, f: Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| {
                         let own = more.clone();
@@ -1165,7 +1620,8 @@ impl Scm {
                         .item(act("Unstage everything", i!("minus"), staged == 0, Rc::new(move |t, _, cx| t.write("unstage", json!({"paths": paths}), cx))))
                         .item(act("Stash everything", i!("archive"), total == 0, Rc::new(|t, _, cx| t.write("stash", json!({"message": ""}), cx))))
                         .separator();
-                    Self::panes_menu(&more, menu, cx).separator().item(act("Undo last commit", i!("undo-2"), unborn, Rc::new(|t, window, cx| t.undo(window, cx))))
+                    let menu = if desk { menu } else { Self::panes_menu(&more, menu, cx).separator() };
+                    menu.item(act("Undo last commit", i!("undo-2"), unborn, Rc::new(|t, window, cx| t.undo(window, cx))))
                 }))
             })
             .into_any_element()
@@ -1176,6 +1632,8 @@ impl Scm {
         self.repo = repo;
         (self.selected, self.commit_file, self.open, self.full, self.log_pages) = (None, None, None, None, 1);
         self.picks.clear();
+        self.folded.clear();
+        self.commit_folded.clear();
         self.ticks.clear();
         self.groups = Groups::default();
         self.words = Words::new(window, cx);
@@ -1198,47 +1656,61 @@ impl Render for Scm {
                 }))))
                 .child(div().flex_1().min_h_0().w_full().child(full.clone()));
         }
+        self.framed(page, &c, window, cx, Self::panes)
+    }
+}
+
+type Drawn = Option<AnyElement>;
+
+impl Scm {
+    /// The head over a body that needs the status to be drawn, or why there is neither.
+    fn framed(&mut self, page: Div, c: &Colors, window: &mut Window, cx: &mut Context<Self>, body: impl FnOnce(&mut Self, &Value, &[(Group, Vec<File>)], &Colors, &mut Window, &mut Context<Self>) -> Drawn) -> Div {
         let Some(repos) = self.repos(cx) else {
             let error = failed(&format!("/api/projects/{}/git/repos", self.project), cx);
             return page.child(match error {
-                Some(error) => div().p(px(12.)).child(trouble("copy-repos-error", error, &c)),
-                None => rows_coming("repos-coming", 4, 8., &c),
+                Some(error) => div().p(px(12.)).child(trouble("copy-repos-error", error, c)),
+                None => rows_coming("repos-coming", 4, 8., c),
             });
         };
-        let Some(first) = repos.first() else {
-            return page.child(div().p(px(12.)).child(nothing(Some(i!("git-branch")), "No repository found. This project does not contain a Git repository.", &c)));
-        };
-        if !repos.iter().any(|r| r["path"] == *self.repo) {
-            self.repo = first["path"].as_str().unwrap_or_default().into();
+        if !self.ready(cx) {
+            return page.child(div().p(px(12.)).child(nothing(Some(i!("git-branch")), "No repository found. This project does not contain a Git repository.", c)));
         }
         let status = self.status(cx);
-        self.branch = status.as_ref().and_then(|s| s["branch"].as_str()).map(String::from);
-        let head = self.head(&repos, status.as_deref(), &c, cx);
+        let head = self.head(&repos, status.as_deref(), c, cx);
         let page = page
             .child(head)
-            .when_some(self.error.clone(), |d, words| d.child(div().p(px(12.)).child(trouble("copy-git-error", words, &c))))
+            .when_some(self.error.clone(), |d, words| d.child(div().p(px(12.)).child(trouble("copy-git-error", words, c))))
             .when_some(self.notice.clone(), |d, words| {
                 let close = key("dismiss", i!("x"), "Dismiss message").dim(Dim::Xs).on_click(cx.listener(|this, _, _, cx| {
                     this.notice = None;
                     cx.notify();
                 }));
-                d.child(div().p(px(12.)).child(message(parts::Tone::Info, None, words, vec![close.into_any_element()], &c)))
+                d.child(div().p(px(12.)).child(message(parts::Tone::Info, None, words, vec![close.into_any_element()], c)))
             });
         let Some(status) = status else {
             return page.child(match failed(&self.route("status", cx), cx) {
-                Some(error) => div().p(px(12.)).child(trouble("copy-status-error", error, &c)),
-                None => rows_coming("status-coming", 6, 8., &c),
+                Some(error) => div().p(px(12.)).child(trouble("copy-status-error", error, c)),
+                None => rows_coming("status-coming", 6, 8., c),
             });
         };
-        let groups = working::groups(&status);
-        let body = if self.narrow {
+        let groups = self.changed(cx);
+        let body = body(self, &status, &groups, c, window, cx);
+        let bare = body.is_none();
+        page.child(div().flex_1().min_h_0().w_full().children(body).when(bare, |d| {
+            d.child(div().p(px(12.)).child(nothing(None, "Every pane is hidden. Show one from the More menu.", c)))
+        }))
+    }
+
+    /// The panes as the reader has arranged them.
+    fn panes(&mut self, status: &Value, groups: &[(Group, Vec<File>)], c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> Drawn {
+        if self.narrow {
             let stack = self.stack.clone();
             let front = stack.iter().position(|p| *p == self.stack_front).unwrap_or(0);
-            if stack.is_empty() { None } else { Some(div().size_full().p(px(4.)).child(self.card(&stack, front, true, &status, &groups, &c, window, cx)).into_any_element()) }
+            if stack.is_empty() { None } else { Some(div().size_full().p(px(4.)).child(self.card(&stack, front, true, status, groups, c, window, cx)).into_any_element()) }
         } else {
             let layout = self.layout.clone();
-            let rail = layout.rail.then(|| self.rail(&status, &groups, &c, window, cx));
-            let grid = layout.grid().map(|g| self.grid(g, Vec::new(), true, &status, &groups, &c, window, cx));
+            let rail = layout.rail.then(|| self.rail(status, groups, c, window, cx));
+            let grid = layout.grid().map(|g| self.grid(g, Vec::new(), true, status, groups, c, window, cx));
             (rail.is_some() || grid.is_some()).then(|| {
                 div()
                     .size_full()
@@ -1253,11 +1725,7 @@ impl Render for Scm {
                     .child(div().flex_1().min_w_0().h_full().p(px(4.)).children(grid))
                     .into_any_element()
             })
-        };
-        let bare = body.is_none();
-        page.child(div().flex_1().min_h_0().w_full().children(body).when(bare, |d| {
-            d.child(div().p(px(12.)).child(nothing(None, "Every pane is hidden. Show one from the More menu.", &c)))
-        }))
+        }
     }
 }
 
@@ -1265,6 +1733,27 @@ impl Render for Scm {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn changes_are_laid_out_as_a_list_or_in_their_folders() {
+        let status = json!({"staged": [{"path": "src/a.rs", "index": "modified"}], "unstaged": [{"path": "src/a.rs", "worktree": "modified"}, {"path": "src/ide/b.rs", "worktree": "deleted"}], "untracked": [{"path": "new.txt"}], "conflicted": []});
+        let git = Git::read("app", Rc::new(status));
+        let shape = |shut: &[Group], folded: &[(Group, &str)], tree: bool| -> Vec<String> {
+            let folded = folded.iter().map(|(g, p)| (*g, p.to_string())).collect();
+            lay_out(&git.groups, &shut.iter().copied().collect(), &folded, tree)
+                .iter()
+                .map(|l| match l {
+                    Line::Group(g, files) => format!("{} {}", g.title(), files.len()),
+                    Line::Dir(d) => format!("{}{}/ {}", d.depth, d.name, d.files.len()),
+                    Line::File(_, depth, f) => format!("{depth}{}", f.path),
+                })
+                .collect()
+        };
+        assert_eq!(shape(&[], &[], false), ["Staged Changes 1", "0src/a.rs", "Changes 3", "0new.txt", "0src/a.rs", "0src/ide/b.rs"]);
+        assert_eq!(shape(&[], &[], true), ["Staged Changes 1", "0src/ 1", "1src/a.rs", "Changes 3", "0src/ 2", "1ide/ 1", "2src/ide/b.rs", "1src/a.rs", "0new.txt"]);
+        assert_eq!(shape(&[Group::Staged], &[(Group::Changes, "src")], true), ["Staged Changes 1", "Changes 3", "0src/ 2", "0new.txt"]);
+        assert_eq!(*git.marks, BTreeMap::from([("app/new.txt".to_string(), "?"), ("app/src/a.rs".into(), "M"), ("app/src/ide/b.rs".into(), "D")]));
+    }
 
     #[test]
     fn the_branch_menu_offers_what_is_not_here_yet_and_makes_what_is_nowhere() {

@@ -35,6 +35,12 @@ pub fn view(route: &Route, window: &mut Window, cx: &mut App) -> AnyView {
     }
 }
 
+/// Whether all of a page scrolls, so it can go on under the strip over it. It asks `panel::cover`
+/// how far down it starts.
+pub fn runs_under(route: &Route) -> bool {
+    matches!(route, Route::Thread(_) | Route::Settings(_) | Route::Project(_) | Route::Inbox | Route::Report(_))
+}
+
 /// Move a page that stands for several paths, without rebuilding it.
 pub fn repoint(view: &AnyView, route: &Route, window: &mut Window, cx: &mut App) {
     match route.clone() {
@@ -110,6 +116,12 @@ fn tags_in(held: &[String], closed: bool, vocabulary: &Value) -> Vec<Tag> {
         .collect()
 }
 
+/// Which tag of the vocabulary a thread stands under when a list is split by them: the first put on,
+/// which is the one its row names. What is read off its dates is not one, nor a tag nobody defines.
+pub fn home_tag(held: &[String], known: &[Value]) -> Option<usize> {
+    held.iter().filter(|id| !matches!(id.as_str(), "deleted" | "hidden" | "closed")).find_map(|id| known.iter().position(|t| t["id"] == id.as_str()))
+}
+
 /// The icon a tag names, as `TAG_ICONS` in the web client has them.
 fn tag_glyph(name: &str) -> ui::Glyph {
     match name {
@@ -165,6 +177,7 @@ pub fn picker<V: 'static>(
     let this = cx.entity().downgrade();
     let done = Rc::new(done);
     button(id, current)
+        .max_w_full()
         .look(Look::Ghost)
         .dim(Dim::Sm)
         .trailing(i!("chevron-down"))
@@ -260,7 +273,7 @@ pub fn patch_with(id: impl Into<ElementId>, text: &str, c: &Colors, controls: im
 
 #[cfg(test)]
 mod tests {
-    use super::tags_in;
+    use super::{home_tag, tags_in};
     use crate::i;
     use serde_json::json;
 
@@ -277,5 +290,14 @@ mod tests {
         assert_eq!(drawn, [("Mine".to_string(), i!("tag")), ("GitHub".into(), i!("git-pull-request")), ("Closed".into(), i!("archive"))]);
         // The server may say it is closed as well as when.
         assert_eq!(tags_in(&["closed".into()], true, &known).len(), 1);
+    }
+
+    #[test]
+    fn a_thread_stands_under_the_first_tag_somebody_put_on_it() {
+        let known = [json!({"id": "closed", "title": "Closed"}), json!({"id": "github", "title": "GitHub"}), json!({"id": "mine", "title": "Mine"})];
+        let home = |held: &[&str]| home_tag(&held.iter().map(|id| id.to_string()).collect::<Vec<_>>(), &known);
+        assert_eq!(home(&["closed", "gone", "mine", "github"]), Some(2));
+        assert_eq!(home(&["closed", "gone"]), None);
+        assert_eq!(home(&[]), None);
     }
 }

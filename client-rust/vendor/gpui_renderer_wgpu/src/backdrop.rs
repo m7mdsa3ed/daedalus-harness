@@ -1,6 +1,7 @@
 //! Not in upstream: the blur behind a box. GPUI has no way to ask for one, so it is asked for with
 //! something GPUI can say and nobody means: an inset shadow whose blur is negative. How far the
-//! blur takes to reach its full strength is the shadow's downward offset.
+//! blur takes to reach its full strength is the shadow's downward offset; an upward one has it sharp
+//! at the bottom and blurred towards the top.
 //!
 //! A frame that asks is drawn off screen, because the surface cannot be read everywhere (WebGL),
 //! and shown at the end. A frame that does not is drawn as upstream draws it.
@@ -15,6 +16,12 @@ const SLOT: u64 = 256;
 
 pub(crate) fn asked(shadow: &Shadow) -> bool {
     shadow.inset.as_bool() && shadow.blur_radius.0 < 0.
+}
+
+/// How many pixels it takes to be blurred in full. Below nothing, they are counted from the bottom up.
+fn fade(shadow: &Shadow) -> f32 {
+    let down = shadow.shape_bounds.origin.y.0 - shadow.bounds.origin.y.0;
+    if down < 0. { down.min(-1.) } else { down.max(1.) }
 }
 
 #[repr(C)]
@@ -281,7 +288,7 @@ impl Backdrop {
             small,
             extent: [sheets.first.size.0 as f32, sheets.first.size.1 as f32],
             sigma: -shadow.blur_radius.0 / 2. / SHRINK,
-            fade: (shadow.shape_bounds.origin.y.0 - b.origin.y.0).max(1.),
+            fade: fade(shadow),
         };
         queue.write_buffer(&self.params, slot as u64, bytemuck::bytes_of(&params));
         for (label, target, pipeline, from) in [

@@ -33,6 +33,16 @@ pub fn strip_h(cx: &App) -> Pixels {
 pub fn air(cx: &App) -> Pixels {
     if prefs::get(cx).floating && !ui::narrow() { px(8.) } else { Pixels::ZERO }
 }
+/// How much of a phone's page lies under its status bar. The page goes on up there, out of focus as it
+/// is under the pills, and what is read or pressed stands below it. A wider window starts below the bar.
+pub fn under_bar(window: &Window) -> Pixels {
+    if ui::narrow() { gpui_kit::px(platform::covered(window).0) } else { Pixels::ZERO }
+}
+
+/// How far below a strip that lies over its page the blur under it ends.
+const TAIL: f32 = 16.;
+/// How tall the pills over a phone's page are.
+const PILL: f32 = 36.;
 /// This many tabs and the strip has a list of them.
 const LIST_FROM: usize = 3;
 
@@ -189,25 +199,24 @@ impl Dock {
         let (id, pane_id, active, pinned) = (tab.id, pane.id, index == pane.active, tab.pinned);
         let face = self.face(tab, cx);
         let title = face.title.clone();
-        let narrow = ui::narrow();
-        let bare = pinned && !narrow;
+        let bare = pinned;
         let tone = if active { c.foreground } else { c.muted_fg };
         let mark = (marks || bare).then(|| self.mark(tab, tone, cx));
         let running = matches!(face.status, Some((panel::Tone::Running, _)));
         // It opens out of nothing.
         let width = motion::arrive(("tab-width", id), 34., if bare { PIN } else if active { FRONT } else { WIDE }, motion::GLIDE, window, cx);
-        let tall = f32::from(header_h()) / crate::theme::scale() - if narrow { 4. } else { 6. };
+        let tall = f32::from(header_h()) / crate::theme::scale() - 6.;
         let this = cx.entity().downgrade();
         let menu = { let this = this.clone(); move |menu: Menu, _: &mut Window, cx: &mut App| tab_menu(menu, &this, id, cx) };
-        let under = if active { c.background } else { ui::blend(c.chrome, c.foreground, 0.05) };
+        let strip = if self.flush(self.afloat(pane_id), cx) { c.background } else { c.chrome };
+        let under = if active { c.background } else { ui::blend(strip, c.foreground, 0.05) };
         let flashed = (self.flash.0 == id).then_some(self.flash.1);
         let keys = row()
             .absolute()
-            .right(px(if narrow { (tall - 24.) / 2. } else { 5. }))
+            .right(px(5.))
             .rounded_full()
-            .when(!(narrow && pinned), |d| d.child(row().when(!narrow, |d| d.opacity(0.).group_hover("tab", move |s| s.opacity(1.).bg(under)).rounded_full()).child(key(("tab-menu", id), i!("ellipsis-vertical"), format!("Actions for {title}")).dim(Dim::Xs).size(px(24.)).rounded_full().menu_from(From::TopRight, menu.clone()))))
-            // A phone's tab has one key: the menu, with Close in it, or the pin.
-            .children((pinned || !narrow).then(|| if pinned {
+            .child(row().opacity(0.).group_hover("tab", move |s| s.opacity(1.).bg(under)).rounded_full().child(key(("tab-menu", id), i!("ellipsis-vertical"), format!("Actions for {title}")).dim(Dim::Xs).size(px(24.)).rounded_full().menu_from(From::TopRight, menu.clone())))
+            .child(if pinned {
                 let pin = key(("tab-pin", id), i!("pin"), format!("Unpin {title}")).dim(Dim::Xs).size(px(24.)).rounded_full().on_click(cx.listener(move |this, _, _, cx| this.pin(id, cx)));
                 match flashed {
                     // Asked to show something else, it says why it did not.
@@ -215,8 +224,8 @@ impl Dock {
                     None => pin.into_any_element(),
                 }
             } else {
-                row().when(!narrow, |d| d.opacity(0.).group_hover("tab", move |s| s.opacity(1.).bg(under)).rounded_full()).child(key(("tab-close", id), i!("x"), format!("Close {title}")).dim(Dim::Xs).size(px(24.)).rounded_full().on_click(cx.listener(move |this, _, window, cx| this.close(id, window, cx)))).into_any_element()
-            }));
+                row().opacity(0.).group_hover("tab", move |s| s.opacity(1.).bg(under)).rounded_full().child(key(("tab-close", id), i!("x"), format!("Close {title}")).dim(Dim::Xs).size(px(24.)).rounded_full().on_click(cx.listener(move |this, _, window, cx| this.close(id, window, cx)))).into_any_element()
+            });
         let name = div().flex_1().min_w_0().truncate().text_size(px(13.5)).line_height(px(17.)).when(active, |d| d.font_weight(FontWeight::MEDIUM)).text_color(tone);
         let words = col()
             .flex_1()
@@ -243,17 +252,15 @@ impl Dock {
             .overflow_hidden()
             .gap(px(8.))
             .when(bare, |d| d.justify_center())
-            .when(!bare, |d| {
-                // The keys lie over the end of the words where a pointer brings them out, and beside them where nothing does.
-                d.pl(px(11.)).pr(px(if narrow { 34. } else { 11. }))
-            })
-            .rounded(px(if narrow { tall / 2. } else { 10. }))
+            // The keys lie over the end of the words where a pointer brings them out.
+            .when(!bare, |d| d.px(px(11.)))
+            .rounded(px(10.))
             // Only the one in front is a shape. The rest are a mark and a name until they are pointed at.
             .when(!active, |d| d.hover(|s| s.bg(c.foreground.opacity(0.05))))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.activate(pane_id, index, window, cx)))
             .when(!pinned, |d| d.on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close(id, window, cx))))
-            .when(!narrow, |d| d.on_drag(Carried { tab: id, title: title.clone() }, |drag, _, _, cx| cx.new(|_| drag.clone())))
+            .on_drag(Carried { tab: id, title: title.clone() }, |drag, _, _, cx| cx.new(|_| drag.clone()))
             .when(active, |d| d.child(pane.glider.mark(id)))
             .when(!float::busy(), |d| d.tooltip(ui::tip_of(face.tip.clone())))
             .children(mark.map(|m| {
@@ -267,7 +274,8 @@ impl Dock {
             })
             .context(menu);
         div()
-            .map(|d| if narrow { d.flex_1().min_w_0() } else { d.w(px(width)).map(|d| if active || bare { d.flex_shrink_0() } else { d.flex_shrink(1.).min_w(px(width.min(THIN))) }) })
+            .w(px(width))
+            .map(|d| if active || bare { d.flex_shrink_0() } else { d.flex_shrink(1.).min_w(px(width.min(THIN))) })
             .child(motion::shared(("tab", id), (pane_id, index), shell))
             .into_any_element()
     }
@@ -275,8 +283,7 @@ impl Dock {
     /// The window's own keys, in its top left corner, and what the thread in front is marked with.
     fn corner(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = colors(cx);
-        let narrow = ui::narrow();
-        let away = narrow || !prefs::get(cx).sidebar_open;
+        let away = !prefs::get(cx).sidebar_open;
         let from = Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
         let seen = from.clone();
         let shared = store(cx);
@@ -289,23 +296,44 @@ impl Dock {
             .gap(px(4.))
             .child(key("sidebar-toggle", if away { i!("panel-left-open") } else { i!("panel-left-close") }, format!("{} the sidebar ({})", if away { "Show" } else { "Hide" }, ui::chord("secondary-b"))).on_click(cx.listener(|_, _, _, cx| cx.emit(DockEvent::ToggleSidebar))))
             // The sidebar has the search box; without it there is only this.
-            .when(away && !narrow, |d| {
+            .when(away, |d| {
                 d.child(div().relative().child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().inset_0()).child(key("palette-key", i!("search"), "Search threads and commands").on_click(cx.listener(move |_, _, _, cx| cx.emit(DockEvent::Palette(from.get()))))))
             })
-            .child(key("assistant-key", i!("sparkles"), "Assistant").on_click(|_, window, cx| window.dispatch_action(Box::new(keys::ToggleAssistant), cx)))
-            .when(!narrow, |d| {
-                d.child(key("layout-key", i!("layout-grid"), "Arrange this dock").menu(move |menu, _, _| {
-                    presets().into_iter().fold(menu, |menu, (preset, label, glyph)| {
-                        let this = this.clone();
-                        menu.item(Item::new(label).glyph(glyph).on_click(move |_, window, cx| arrange(&this, preset, window, cx)))
-                    })
-                }))
-                .children(tags.into_iter().map(|t| ui::chip(t, &c).flex_shrink_0()))
-                .children(parent.map(|(id, title)| {
-                    div().max_w(px(190.)).child(button("forked-from", title).look(Look::Outline).dim(Dim::Xs).glyph(i!("git-branch")).tip("Open the thread this one came from").on_click(move |e, window, cx| dock::go(Route::Thread(id.clone()), e, window, cx)))
-                }))
-            })
+            .child(key("assistant-key", crate::voice::mark().0, crate::voice::mark().1).on_click(|_, window, cx| window.dispatch_action(Box::new(keys::ToggleAssistant), cx)))
+            .child(key("layout-key", i!("layout-grid"), "Arrange this dock").menu(move |menu, _, _| {
+                presets().into_iter().fold(menu, |menu, (preset, label, glyph)| {
+                    let this = this.clone();
+                    menu.item(Item::new(label).glyph(glyph).on_click(move |_, window, cx| arrange(&this, preset, window, cx)))
+                })
+            }))
+            .children(tags.into_iter().map(|t| ui::chip(t, &c).flex_shrink_0()))
+            .children(parent.map(|(id, title)| {
+                div().max_w(px(190.)).child(button("forked-from", title).look(Look::Outline).dim(Dim::Xs).glyph(i!("git-branch")).tip("Open the thread this one came from").on_click(move |e, window, cx| dock::go(Route::Thread(id.clone()), e, window, cx)))
+            }))
             .into_any_element()
+    }
+
+    /// A phone has no strip. What it would do is in two pills over the page: the sidebar in one
+    /// corner, and in the other the assistant, a new tab and the menu of what is in front.
+    fn pills(&self, front: Option<u64>, rest: AnyElement, cx: &mut Context<Self>) -> [AnyElement; 3] {
+        let c = colors(cx);
+        let pill = || row().flex_shrink_0().h(px(PILL)).rounded_full().bg(c.composer).border_1().border_color(c.foreground.opacity(if c.dark { 0.13 } else { 0.1 })).shadow(ui::shadow_card(&c));
+        let press = |id: &'static str, glyph: Glyph, name: &'static str| ui::Button::new(id).tip(name).look(Look::Ghost).content(icon(glyph, 18., c.foreground)).w(px(PILL)).h_full().px_0().rounded_full();
+        let this = cx.entity().downgrade();
+        [
+            pill().child(press("sidebar-toggle", i!("menu"), "Show the sidebar").on_click(cx.listener(|_, _, _, cx| cx.emit(DockEvent::ToggleSidebar)))).into_any_element(),
+            rest,
+            pill()
+                .child(press("assistant-key", crate::voice::mark().0, crate::voice::mark().1).on_click(|_, window, cx| window.dispatch_action(Box::new(keys::ToggleAssistant), cx)))
+                .child(press("new-tab", i!("plus"), "New tab").on_click(cx.listener(|this, _, window, cx| this.open(Route::NewTab, window, cx))))
+                .children(front.map(|id| press("tab-menu", i!("ellipsis-vertical"), "More").menu_from(From::TopRight, move |menu, _, cx| tab_menu(menu, &this, id, cx))))
+                .into_any_element(),
+        ]
+    }
+
+    /// Whether a pane's strip lies over its page rather than above it.
+    fn flush(&self, over: bool, cx: &App) -> bool {
+        !over && (ui::narrow() || !prefs::get(cx).floating)
     }
 
     fn draw(&mut self, pane_id: u64, place: Place, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -313,7 +341,7 @@ impl Dock {
         let p = prefs::get(cx);
         let narrow = ui::narrow();
         let card = p.floating && !narrow && !place.over;
-        let bare = p.hide_tabs && !place.over;
+        let bare = narrow || p.hide_tabs && !place.over;
         let Some(pane) = self.at(pane_id) else { return Empty.into_any_element() };
         let count = pane.tabs.len();
         let front = pane.front();
@@ -333,16 +361,14 @@ impl Dock {
         }
         let tabs: Vec<AnyElement> = if bare {
             Vec::new()
-        } else if narrow {
-            // A phone's strip is the tab it is on. The rest are in the list that comes down out of it.
-            vec![self.tab_view(pane, pane.active, window, cx)]
         } else {
             (0..count).map(|n| self.tab_view(pane, n, window, cx)).collect()
         };
         let folded = place.under && self.bottom.is_some_and(|b| !b.open);
         let lit = motion::follow(("pane-lit", pane_id), if self.panes.len() > 1 && self.focused == pane_id { 1. } else { 0. }, motion::QUICK, window, cx);
-        let ground = Ground::new(if narrow { c.composer } else { c.background }, if narrow { (f32::from(header_h()) - 4.) / 2. } else { 10. }).line(c.foreground.opacity(if c.dark { 0.13 } else { 0.1 })).shadow(ui::shadow_edge());
+        let ground = Ground::new(c.background, 10.).line(c.foreground.opacity(if c.dark { 0.13 } else { 0.1 })).shadow(ui::shadow_edge());
         let air = air(cx);
+        let (round, line) = (14., ui::blend(c.rim, c.foreground.opacity(0.2), lit));
         let rects = self.rects.clone();
         let rest = div().id(("strip-rest", pane_id)).flex_1().h_full().min_w(px(if caption::own(window) || place.over { 36. } else { 0. }));
         let rest = match () {
@@ -351,25 +377,37 @@ impl Dock {
             _ if place.top => caption::grip(div().size_full(), window).map(|d| rest.child(d)).into_any_element(),
             _ => rest.into_any_element(),
         };
-        let head = (!bare || place.top).then(|| {
+        // The page fills its pane, and what scrolls goes on under the strip and out of focus there. A
+        // page with a head of its own that stays put begins below it.
+        let laid = self.flush(place.over, cx) && !folded;
+        let bar = if place.top { under_bar(window) } else { Pixels::ZERO };
+        let covered = if laid && (!bare || place.top) { header_h() + bar } else { Pixels::ZERO };
+        let runs = laid && front.is_some_and(|t| pages::runs_under(&t.route));
+        if let Some(view) = &view {
+            panel::set_cover(view.entity_id(), if runs { covered } else { Pixels::ZERO }, cx);
+        }
+        let blurs = runs && covered > Pixels::ZERO;
+        let mut head = (!bare || place.top).then(|| {
             row()
-                .h(header_h() + air + air / 2.)
-                .pt(air)
+                .when(laid, |d| d.absolute().top_0().left_0().block_mouse_except_scroll())
+                .h(header_h() + air + air / 2. + bar)
+                .pt(air + bar)
                 .pb(air / 2.)
                 .flex_shrink_0()
                 .w_full()
-                .px(px(if narrow || card { 8. } else { 6. }))
+                // A phone's stand on the edges of the box at the foot of the page.
+                .px(px(if narrow { 16. } else if card { 8. } else { 6. }))
                 .gap(px(if card { 6. } else { 4. }))
-                .when(place.first, |d| d.child(self.corner(cx)))
+                .when(place.first && !narrow, |d| d.child(self.corner(cx)))
                 .when(!bare, |d| {
                     d.child(
-                        div().relative().min_w_0().when(narrow, |d| d.flex_1()).child(glider.ground(ground)).child(
+                        div().relative().min_w_0().child(glider.ground(ground)).child(
                             row()
                                 .id(("strip", pane_id))
                                 .role(Role::TabList)
                                 .min_w_0()
                                 .gap(px(2.))
-                                .py(px(if narrow { 2. } else { 3. }))
+                                .py(px(3.))
                                 .overflow_x_scroll()
                                 .track_scroll(&strip)
                                 .children(tabs),
@@ -379,9 +417,9 @@ impl Dock {
                         this.focused = pane_id;
                         this.open(Route::NewTab, window, cx)
                     })))
-                    .when(count >= LIST_FROM && !narrow, |d| d.child(key(("tab-list", pane_id), i!("chevron-down"), format!("Switch tabs ({count})")).on_click(cx.listener(move |_, _, window, cx| tab_list(cx.entity().downgrade(), pane_id, window, cx)))))
+                    .when(count >= LIST_FROM, |d| d.child(key(("tab-list", pane_id), i!("chevron-down"), format!("Switch tabs ({count})")).on_click(cx.listener(move |_, _, window, cx| tab_list(cx.entity().downgrade(), pane_id, window, cx)))))
                 })
-                .when(!narrow, |d| d.child(rest))
+                .map(|d| if narrow { d.children(self.pills(shown, rest, cx)) } else { d.child(rest) })
                 .when(place.under, |d| d.child(key("bottom-fold", if folded { i!("chevron-up") } else { i!("chevron-down") }, if folded { "Show the bottom panel" } else { "Hide the bottom panel" }).on_click(cx.listener(|this, _, _, cx| this.toggle_bottom(cx)))))
                 .when(place.corner, |d| d.child(div().flex_shrink_0().w(caption::room(window))))
         });
@@ -395,21 +433,32 @@ impl Dock {
                 }
             }))
             .child(canvas(move |bounds, _, _| { rects.borrow_mut().insert(pane_id, bounds); }, |_, _, _, _| {}).absolute().inset_0())
-            .children(head)
+            .when(!laid, |d| d.children(head.take()))
             .when(!folded, |d| {
                 d.child(
-                    div().flex_1().min_h_0().w_full().child(
+                    div().relative().flex_1().min_h_0().w_full().child(
                         div()
                             .relative()
                             .size_full()
                             .bg(c.background)
                             .overflow_hidden()
-                            .when(card, |d| d.rounded(px(14.)).border_1().border_color(ui::blend(c.rim, c.foreground.opacity(0.2), lit)).shadow(ui::shadow_card(&c)))
-                            .when(!card, |d| d.border_t_1().border_color(c.border))
+                            .when(card, |d| d.rounded(px(round)).border_1().border_color(line).shadow(ui::shadow_card(&c)))
+                            .when(!card && !(laid && place.top), |d| d.border_t_1().border_color(c.border))
+                            .when(!runs, |d| d.pt(covered))
                             .when_some(view, |d, v| d.child(ui::arrive(("page", key_of * 1_000 + turn), way, div().relative().size_full().child(v.cached(StyleRefinement::default().size_full()))))),
+                    )
+                    .when(card, |d| d.children(panel::corners(c.chrome, c.background.blend(line), round))),
+                )
+            })
+            .when(blurs, |d| {
+                let tall = f32::from(covered) / crate::theme::scale() + TAIL;
+                d.child(
+                    div().absolute().top_0().left_0().right_0().h(px(tall)).child(ui::frost(28., -tall).absolute().inset_0()).child(
+                        div().absolute().inset_0().bg(linear_gradient(180., linear_color_stop(c.background.opacity(if narrow { 0.85 } else { 0.6 }), 0.), linear_color_stop(c.background.opacity(0.), if narrow { 1. } else { 0.85 }))),
                     ),
                 )
             })
+            .children(head)
             .into_any_element()
     }
 
@@ -578,18 +627,29 @@ impl Dock {
         cx.notify();
     }
 
-    /// A finger on the strip, or on the head of the list that came out of it. The list lies over the
-    /// strip as soon as it moves, so this hears the pan before either of them.
-    fn pulled(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) -> bool {
+    /// A finger on the top of a phone's page, or on the head of the list that came down over it. The
+    /// list lies over the pills as soon as it moves, so this hears the pan before either of them. Across,
+    /// it is the tab beside, once it is let go of. `bare` is false under the drawer or a sheet.
+    fn pulled(&mut self, e: &ScrollEvent, bare: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let gone = crate::wheel::whole(e);
         match e.touch_phase {
             TouchPhase::Started => {
                 let head = if self.overview { px(52.) } else { header_h() };
-                self.pull = (e.position.y < self.bounds.top() + head).then(|| Pull::new(self.overview));
+                self.pull = (bare && e.position.y < self.bounds.top() + under_bar(window) + head).then(|| Pull::new(self.overview));
             }
+            TouchPhase::Moved if self.pull.is_some_and(|p| p.spent) => return e.source == ScrollSource::Touch,
             TouchPhase::Moved => {}
             TouchPhase::Ended | TouchPhase::Cancelled => {
                 let Some(pull) = self.pull.take().filter(|p| p.ours) else { return false };
+                if pull.across {
+                    if e.touch_phase == TouchPhase::Ended {
+                        self.pull = Some(Pull { ours: false, spent: true, ..pull });
+                        if let Some(by) = pull.turns().filter(|_| self.pane().tabs.len() > 1) {
+                            self.step(by, window, cx);
+                        }
+                    }
+                    return true;
+                }
                 self.overview = if e.touch_phase == TouchPhase::Ended { pull.opens() } else { pull.open };
                 cx.notify();
                 return true;
@@ -602,16 +662,17 @@ impl Dock {
             return false;
         }
         let ours = pull.ours;
-        if ours {
+        if ours && !pull.across {
             cx.notify();
         }
         ours
     }
 
-    /// Every tab, over the whole of a phone's screen. It comes down out of the strip.
-    fn curtain(&mut self, open: f32, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+    /// Every tab, over the whole of a phone's screen. It comes down from the top of it.
+    fn curtain(&mut self, open: f32, c: &Colors, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let full = self.bounds.size.height;
-        let head = header_h();
+        let bar = under_bar(window);
+        let head = header_h() + bar;
         let shut = cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| {
             this.overview = false;
             cx.notify();
@@ -647,6 +708,7 @@ impl Dock {
                     .left_0()
                     .right_0()
                     .h(full)
+                    .pt(bar)
                     .opacity(((open - 0.2) / 0.8).clamp(0., 1.))
                     .child(
                         row()
@@ -872,6 +934,20 @@ fn tab_menu(menu: Menu, this: &WeakEntity<Dock>, id: u64, cx: &mut App) -> Menu 
         }
     };
     let mut menu = menu.width(236.);
+    if narrow {
+        // Nothing else on a phone says what is in front, or leads to the rest.
+        menu = menu
+            .title(dock.name(tab, cx), String::new())
+            .separator()
+            .item(line("All tabs", "", true, cx, |d, _, _, cx| {
+                d.overview = true;
+                cx.notify();
+            }).glyph(i!("layout-grid")).value(count.to_string()));
+        if let Some(inner) = dock.inner().map(|t| t.downgrade()) {
+            menu = menu.page(Item::new("Panels").glyph(i!("panel-right")), move |menu, _, cx| crate::thread_dock::panels(menu, &inner, cx));
+        }
+        menu = menu.separator();
+    }
     if place.is_some() {
         menu = menu
             .item(line("Back", "back", back, cx, |d, id, window, cx| d.travel(id, false, window, cx)).glyph(i!("arrow-left")))
@@ -880,12 +956,15 @@ fn tab_menu(menu: Menu, this: &WeakEntity<Dock>, id: u64, cx: &mut App) -> Menu 
     }
     let sides = [(Side::Left, "Split left", i!("panel-left")), (Side::Right, "Split right", i!("panel-right")), (Side::Top, "Split up", i!("panel-top")), (Side::Bottom, "Split down", i!("panel-bottom"))];
     let splitter = this.clone();
-    let can = others && docked && !narrow;
+    let can = others && docked;
     menu = menu
-        .marks(sides.iter().map(|(_, label, glyph)| (*glyph, (*label).into(), can)).collect(), move |n, window, cx| {
-            let _ = splitter.update(cx, |d, cx| d.split_tab(id, sides[n].0, window, cx));
+        // A phone has one pane, so nothing there is split, arranged or moved.
+        .when(!narrow, |m| {
+            m.marks(sides.iter().map(|(_, label, glyph)| (*glyph, (*label).into(), can)).collect(), move |n, window, cx| {
+                let _ = splitter.update(cx, |d, cx| d.split_tab(id, sides[n].0, window, cx));
+            })
+            .separator()
         })
-        .separator()
         .item(line("Close", "close-tab", true, cx, |d, id, window, cx| d.close(id, window, cx)).glyph(i!("x")));
     let l = line.clone();
     menu = menu.page(Item::new("Close more").glyph(i!("list-x")), move |menu, _, cx| {
@@ -903,26 +982,19 @@ fn tab_menu(menu: Menu, this: &WeakEntity<Dock>, id: u64, cx: &mut App) -> Menu 
         }).glyph(i!("circle-x")))
     });
     let l = line.clone();
-    menu = menu.separator().page(Item::new("Arrange").glyph(i!("layout-panel-left")), move |menu, _, cx| {
+    menu = if narrow { menu.item(line(if full { "Leave full screen" } else { "Full screen" }, "fullscreen", true, cx, |d, id, window, cx| d.toggle_full(Some(id), window, cx)).glyph(if full { i!("minimize-2") } else { i!("maximize-2") })) } else { menu.separator().page(Item::new("Arrange").glyph(i!("layout-panel-left")), move |menu, _, cx| {
         // Its shortcuts are the longest of them all.
-        menu.width(300.).item(l(if filled { "Restore the columns" } else { "Fill the dock" }, "fill", (fills || filled) && !narrow, cx, |d, id, window, cx| d.toggle_fill(Some(id), window, cx)).glyph(if filled { i!("columns-3") } else { i!("maximize") }))
+        menu.width(300.).item(l(if filled { "Restore the columns" } else { "Fill the dock" }, "fill", fills || filled, cx, |d, id, window, cx| d.toggle_fill(Some(id), window, cx)).glyph(if filled { i!("columns-3") } else { i!("maximize") }))
             .item(l(if full { "Leave full screen" } else { "Full screen" }, "fullscreen", true, cx, |d, id, window, cx| d.toggle_full(Some(id), window, cx)).glyph(if full { i!("minimize-2") } else { i!("maximize-2") }))
-            .item(l("Move left", "tab-left", others && !narrow, cx, |d, id, window, cx| d.shift(Some(id), -1, window, cx)).glyph(i!("arrow-left")))
-            .item(l("Move right", "tab-right", others && !narrow, cx, |d, id, window, cx| d.shift(Some(id), 1, window, cx)).glyph(i!("arrow-right")))
-            .item(l("Even out the panes", "even", fills && !narrow, cx, |d, _, _, cx| d.even(cx)).glyph(i!("columns-2")))
-    });
+            .item(l("Move left", "tab-left", others, cx, |d, id, window, cx| d.shift(Some(id), -1, window, cx)).glyph(i!("arrow-left")))
+            .item(l("Move right", "tab-right", others, cx, |d, id, window, cx| d.shift(Some(id), 1, window, cx)).glyph(i!("arrow-right")))
+            .item(l("Even out the panes", "even", fills, cx, |d, _, _, cx| d.even(cx)).glyph(i!("columns-2")))
+    }) };
     let l = line.clone();
-    menu = menu.page(Item::new("Switch tab").glyph(i!("arrow-left-right")), move |menu, _, cx| {
+    menu = if narrow { menu } else { menu.page(Item::new("Switch tab").glyph(i!("arrow-left-right")), move |menu, _, cx| {
         menu.item(l("Next tab", "next-tab", others, cx, |d, id, window, cx| d.step_from(id, 1, window, cx)).glyph(i!("arrow-right")))
             .item(l("Previous tab", "previous-tab", others, cx, |d, id, window, cx| d.step_from(id, -1, window, cx)).glyph(i!("arrow-left")))
-            // The same list comes down when the strip is pulled.
-            .when(narrow, |m| {
-                m.item(l("All tabs", "", true, cx, |d, _, _, cx| {
-                    d.overview = true;
-                    cx.notify();
-                }).glyph(i!("layout-grid")))
-            })
-    });
+    }) };
     menu = menu.separator().item(line(if pinned { "Unpin" } else { "Pin" }, "", true, cx, |d, id, _, cx| d.pin(id, cx)).glyph(if pinned { i!("pin-off") } else { i!("pin") }));
     if let Some(project) = project {
         let this = this.clone();
@@ -952,11 +1024,11 @@ fn tab_menu(menu: Menu, this: &WeakEntity<Dock>, id: u64, cx: &mut App) -> Menu 
         });
     }
     let l = line.clone();
-    menu = menu.page(Item::new("Move to").glyph(i!("move-right")), move |menu, _, cx| {
-        menu.item(if under { l("The main area", "", true, cx, |d, id, window, cx| d.to_main(id, window, cx)).glyph(i!("panel-top")) } else { l("The bottom panel", "", !narrow, cx, |d, id, window, cx| d.to_bottom(id, window, cx)).glyph(i!("panel-bottom")) })
-            .item(if floats { l("The main area", "", true, cx, |d, id, window, cx| d.to_main(id, window, cx)).glyph(i!("panel-top")) } else { l("A floating window", "", !narrow, cx, |d, id, window, cx| d.toggle_float(id, window, cx)).glyph(i!("app-window")) })
-            .when(platform::IS_WEB, |m| m.item(l("A new window", "", !narrow, cx, |d, id, _, cx| d.pop_out(id, cx)).glyph(i!("external-link"))))
-    });
+    menu = if narrow { menu } else { menu.page(Item::new("Move to").glyph(i!("move-right")), move |menu, _, cx| {
+        menu.item(if under { l("The main area", "", true, cx, |d, id, window, cx| d.to_main(id, window, cx)).glyph(i!("panel-top")) } else { l("The bottom panel", "", true, cx, |d, id, window, cx| d.to_bottom(id, window, cx)).glyph(i!("panel-bottom")) })
+            .item(if floats { l("The main area", "", true, cx, |d, id, window, cx| d.to_main(id, window, cx)).glyph(i!("panel-top")) } else { l("A floating window", "", true, cx, |d, id, window, cx| d.toggle_float(id, window, cx)).glyph(i!("app-window")) })
+            .when(platform::IS_WEB, |m| m.item(l("A new window", "", true, cx, |d, id, _, cx| d.pop_out(id, cx)).glyph(i!("external-link"))))
+    }) };
     let saved = own_project.and_then(|p| Some((p.clone(), pages::fetch(&format!("/api/projects/{p}/helpers"), cx)?.as_array().filter(|a| !a.is_empty())?.clone())));
     if let Some((project, commands)) = saved {
         menu = menu.separator().page(Item::new("Project commands").glyph(i!("square-terminal")), move |menu, _, _| {
@@ -1047,18 +1119,19 @@ impl Render for Dock {
         };
         let pulls = narrow.then(|| {
             let this = cx.entity();
-            canvas(|_, _, _| {}, move |_, _, window, _| {
+            canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |_, hitbox, window, _| {
                 let this = this.clone();
-                window.on_mouse_event(move |e: &ScrollEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture && this.update(cx, |d, cx| d.pulled(e, cx)) {
+                window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
+                    let bare = hitbox.should_handle_scroll(window);
+                    if phase == DispatchPhase::Capture && this.update(cx, |d, cx| d.pulled(e, bare, window, cx)) {
                         cx.stop_propagation();
                     }
                 });
             })
             .absolute()
-            .size_0()
+            .inset_0()
         });
-        let curtain = (open > 0.01).then(|| self.curtain(open, &c, cx));
+        let curtain = (open > 0.01).then(|| self.curtain(open, &c, window, cx));
         let landing = (carried && !narrow).then(|| self.landing(&c, cx));
         if self.lost == 0 {
             cx.on_next_frame(window, |this, window, cx| this.catch_keys(window, cx));

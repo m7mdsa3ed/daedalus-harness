@@ -1,0 +1,40 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace = 'com.daedalus.rust'
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId 'com.daedalus.rust'
+        // The icon is drawn from shapes, which older ones cannot show.
+        minSdkVersion 26
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        // The wrapper's own number, which only goes up when something outside the web files changes:
+        // scripts/release-android.mjs --new-wrapper.
+        versionCode new groovy.json.JsonSlurper().parse(file('../wrapper.json')).code
+        versionName file('../../Cargo.toml').text.find(/(?m)^version = "([^"]+)"/) { it[1] }
+        buildConfigField 'String', 'UPDATE_URL', "\"${System.getenv('DAEDALUS_UPDATE_URL') ?: ''}\""
+        buildConfigField 'String', 'UPDATE_KEY', "\"${file('../../update.pub').text.trim()}\""
+    }
+    buildFeatures {
+        buildConfig true
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+}
+
+dependencies {
+    implementation project(':capacitor-android')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core:$androidxCoreVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    // Without Google's plugin and its google-services.json: a server says which project is its own.
+    implementation 'com.google.firebase:firebase-messaging:26.0.3'
+    // Android itself checks this kind of signature only from 13 on.
+    implementation 'com.google.crypto.tink:tink-android:1.24.0'
+    testImplementation "junit:junit:$junitVersion"
+    // The SDK's own is empty outside a phone.
+    testImplementation 'org.json:json:20261213'
+}

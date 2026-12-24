@@ -56,7 +56,8 @@ impl TextViewDefaults {
     }
 
     /// The syntax highlighter for fenced code blocks, when set.
-    pub(crate) fn code_block_highlighter(&self) -> Option<Arc<CodeBlockHighlighterFn>> {
+    /// Public here and not in upstream, so that it can be warmed up.
+    pub fn code_block_highlighter(&self) -> Option<Arc<CodeBlockHighlighterFn>> {
         self.code_block_highlighter.clone()
     }
 
@@ -923,13 +924,18 @@ impl Element for TextView {
         } else {
             let default_format = self.format.unwrap_or(TextViewFormat::Markdown);
             let default_text = self.text.clone().unwrap_or_default();
+            let extensions = self.markdown_extensions.clone();
 
             let state = window.use_keyed_state(
                 SharedString::from(format!("{}/state", self.id)),
                 cx,
                 move |_, cx| {
                     if default_format == TextViewFormat::Markdown {
-                        TextViewState::markdown(default_text.as_str(), cx)
+                        TextViewState::markdown_with_extensions(
+                            default_text.as_str(),
+                            extensions,
+                            cx,
+                        )
                     } else {
                         TextViewState::html(default_text.as_str(), cx)
                     }

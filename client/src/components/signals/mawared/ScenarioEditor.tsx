@@ -13,6 +13,7 @@ import { fieldClass, quietButtonClass, textButtonClass } from "./styles"
 import { WfSelect } from "./wf-select"
 import type { NodeTypeInfo, WorkflowDefinition, WorkflowNode } from "./workflows-api"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 
 /*
  * The two halves of a scenario the Simulate panel edits as forms: how the run
@@ -472,7 +473,9 @@ export function StepScriptsEditor({
                     </span>
                     <span className="shrink-0 text-[11px] text-[var(--wf-ink-3)]">{answers ? answers.label.toLowerCase() : (info?.label ?? node.type)}</span>
                   </Button>
-                  {isOpen ? <StepEditor node={node} info={info} script={scripts[node.id] ?? {}} answers={answers} resetKey={resetKey} onChange={(s) => set(node.id, s)} /> : null}
+                  <Fold open={isOpen}>
+                    {isOpen ? <StepEditor node={node} info={info} script={scripts[node.id] ?? {}} answers={answers} resetKey={resetKey} onChange={(s) => set(node.id, s)} /> : null}
+                  </Fold>
                 </li>
               )
             })}

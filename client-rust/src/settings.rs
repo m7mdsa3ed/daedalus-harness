@@ -44,7 +44,7 @@ const GROUPS: &[Group<&[Entry]>] = &[
         ("agents", "", "", ""),
         ("roles", "", "", ""),
         ("ai", "AI helpers", "Which model does the small jobs around a thread", i!("sparkles")),
-        ("usage", "Usage", "What each provider has been asked for, and what is left of a plan", i!("gauge")),
+        ("usage", "Usage", "What is left of each plan, and where the tokens went", i!("gauge")),
     ]),
     ("Server", i!("hard-drive"), &[
         ("servers", "Servers", "The harness servers this device connects to", i!("server")),
@@ -112,6 +112,7 @@ impl Settings {
                 (_, "appearance") => Some(cx.new(|cx| Appearance::new(cx)).into()),
                 (_, "files") => Some(cx.new(|cx| crate::library::Library::new(window, cx)).into()),
                 (_, "ai") => Some(cx.new(|cx| Helpers::new(cx)).into()),
+                (_, "usage") => Some(cx.new(crate::usage::Usage::new).into()),
                 (_, "backup") => Some(cx.new(|cx| Backup::new(cx)).into()),
                 _ => None,
             };
@@ -125,7 +126,6 @@ impl Settings {
             "notifications" => server_settings::notifications(&c, cx),
             "keyboard" => self.keyboard(&c, window, cx),
             "servers" => servers(&c, cx),
-            "usage" => usage(&c, cx),
             "storage" => storage(&c, cx),
             "about" => server_settings::about(&c, cx),
             OVERVIEW => self.overview(&c, cx),
@@ -134,7 +134,7 @@ impl Settings {
     }
 
     fn keyboard(&self, c: &Colors, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let groups = ["General", "Tabs", "Thread"].map(|group| {
+        let groups = [("General", "Press a shortcut to give it other keys."), ("Tabs", "Moving between what is open."), ("Thread", "While a conversation is in front.")].map(|(group, hint)| {
             let lines = keys::ACTIONS.iter().filter(|s| s.section == group).map(|s| {
                 let chord = keys::chord_of(s, cx);
                 let own = prefs::get(cx).keys.contains_key(s.id);
@@ -178,9 +178,9 @@ impl Settings {
                 };
                 ui::setting(s.label, clash.map_or(String::new(), |other| format!("Also opens: {other}")), c, control).into_any_element()
             });
-            ui::section(group, c).child(ui::rows(c, lines.collect()))
+            ui::block(group, hint, c, ui::rows(c, lines.collect()))
         });
-        let fixed = ui::section("While writing", c).child(ui::rows(c, keys::FIXED.iter().map(|(chord, what)| ui::setting(*what, "", c, ui::kbd(ui::chord(chord), c)).into_any_element()).collect()));
+        let fixed = ui::block("While writing", "These are the composer's own, and stay as they are.", c, ui::rows(c, keys::FIXED.iter().map(|(chord, what)| ui::setting(*what, "", c, ui::kbd(ui::chord(chord), c)).into_any_element()).collect()));
         col().gap(px(32.)).children(groups).child(fixed).into_any_element()
     }
 
@@ -203,14 +203,14 @@ impl Settings {
                             .gap(px(14.))
                             .cursor_pointer()
                             .hover(|s| s.bg(c.hover))
-                            .child(icon(glyph, 17., c.muted_fg))
+                            .child(row().justify_center().flex_shrink_0().size(px(36.)).rounded(px(11.)).bg(c.lift).child(icon(glyph, 17., c.foreground)))
                             .child(col().flex_1().min_w_0().child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(name)).child(div().truncate().text_size(px(13.)).text_color(c.muted_fg).child(lead)))
                             .child(icon(i!("chevron-right"), 15., c.muted_fg))
                             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| this.leave(route.clone(), e.clone(), window, cx)))
                             .into_any_element()
                     })
                     .collect();
-                (!lines.is_empty()).then(|| ui::section(title, c).child(ui::rows(c, lines)).into_any_element())
+                (!lines.is_empty()).then(|| ui::block(title, if title == "Personal" { "Kept on this device." } else { "" }, c, ui::rows(c, lines)).into_any_element())
             })
             .collect();
         let none = blocks.is_empty();
@@ -218,8 +218,8 @@ impl Settings {
     }
 }
 
-pub fn toggle(id: &'static str, on: bool, set: fn(&mut prefs::Prefs, bool)) -> AnyElement {
-    Switch::new(id).checked(on).on_click(move |on, _, cx| prefs::update(cx, |p| set(p, *on))).into_any_element()
+pub fn toggle(id: &'static str, on: bool, set: fn(&mut prefs::Prefs, bool)) -> Switch {
+    Switch::new(id).checked(on).on_click(move |on, _, cx| prefs::update(cx, |p| set(p, *on)))
 }
 
 /// A few choices side by side, one of them on.
@@ -242,7 +242,7 @@ fn grace(ms: Option<u64>) -> String {
 /// One of more choices than fit side by side.
 pub fn choose<T: Copy + PartialEq + 'static>(id: &'static str, current: T, choices: Vec<(String, T)>, set: fn(&mut prefs::Prefs, T)) -> ui::Button {
     let said = choices.iter().find(|(_, v)| *v == current).map(|(l, _)| l.clone()).unwrap_or_default();
-    button(id, said).look(Look::Outline).trailing(i!("chevron-down")).menu(move |menu, _, _| {
+    button(id, said).max_w_full().look(Look::Outline).trailing(i!("chevron-down")).menu(move |menu, _, _| {
         choices.iter().fold(menu, |menu, (label, value)| {
             let value = *value;
             menu.item(crate::float::Item::new(label.clone()).checked(value == current).on_click(move |_, _, cx| prefs::update(cx, |p| set(p, value))))
@@ -254,18 +254,18 @@ fn general(c: &Colors, cx: &App) -> AnyElement {
     let p = prefs::get(cx);
     col()
         .gap(px(32.))
-        .child(ui::section("Sending", c).child(ui::rows(c, vec![
+        .child(ui::block("Sending", "What the Enter key does in the composer.", c, ui::rows(c, vec![
             ui::setting("Enter sends", "Shift Enter always writes a new line. Off, Enter does too, and Ctrl Enter sends.", c, toggle("enter", p.enter_sends, |p, on| p.enter_sends = on)).into_any_element(),
         ])))
-        .child(ui::section("Sending while the agent works", c).child(ui::rows(c, vec![
+        .child(ui::block("While the agent works", "What happens to a message or a setting picked during a turn.", c, ui::rows(c, vec![
             ui::setting("Send button and Enter", format!("{} {}", if p.busy_steers { "Steer: the message joins the running turn at its next step." } else { "Queue: the message waits for the running turn to finish." }, format_args!("{} {}", ui::chord("secondary-enter"), if p.busy_steers { "queues it instead." } else { "steers it instead." })), c, segments("busy", p.busy_steers, &[("Queue", false), ("Steer", true)], c, |p, v| p.busy_steers = v)).into_any_element(),
-            ui::setting("Steer grace window", "How long a steer waits as a row you can edit, remove or take back with Escape before it reaches the agent.", c, choose("grace", p.steer_undo_ms, GRACE.iter().map(|ms| (grace(Some(*ms)), *ms)).collect(), |p, v| p.steer_undo_ms = v)).into_any_element(),
+            ui::setting("Steer grace window", "How long a steer waits as a row you can edit, remove or take back by pressing Escape twice, which stops the turn, before it reaches the agent.", c, choose("grace", p.steer_undo_ms, GRACE.iter().map(|ms| (grace(Some(*ms)), *ms)).collect(), |p, v| p.steer_undo_ms = v)).into_any_element(),
             ui::setting("Settings change grace window", "How long a setting picked while the agent works waits on its card before what the running turn can take is steered in. The rest waits for your next send.", c, choose("config-grace", p.config_steer_ms, std::iter::once(None).chain(GRACE.iter().copied().map(Some)).map(|ms| (grace(ms), ms)).collect(), |p, v| p.config_steer_ms = v)).into_any_element(),
         ])))
-        .child(ui::section("Threads", c).child(ui::rows(c, vec![
+        .child(ui::block("Threads", "What stands beside a conversation.", c, ui::rows(c, vec![
             ui::setting("Details beside every thread", "Context, tools, changes and cost, in a panel on the right.", c, toggle("details", p.details, |p, on| p.details = on)).into_any_element(),
         ])))
-        .child(ui::section("Your prompts", c).child(ui::rows(c, vec![
+        .child(ui::block("Your prompts", "Shared by every device on this server.", c, ui::rows(c, vec![
             ui::setting("Prompt history", "What you sent, on every device, so Up can bring it back.", c, button("forget", "Clear").look(Look::Outline).on_click(|_, window, cx| {
                 crate::sidebar::confirm("Clear your prompt history?", "The threads keep their messages. Only the list Up walks is emptied.", "Clear", window, cx, |_, cx| store(cx).update(cx, |s, cx| s.write("DELETE", "/api/composer-history", None, &["/api/composer-history"], "Couldn't clear it", cx)))
             })).into_any_element(),
@@ -316,40 +316,6 @@ fn servers(c: &Colors, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn usage(c: &Colors, cx: &App) -> AnyElement {
-    let calls = fetch("/api/usage/calls?groupBy=profile", cx);
-    let models = fetch("/api/usage/calls?groupBy=model", cx);
-    let quota = fetch("/api/quota", cx);
-    let table = |answer: &Option<std::rc::Rc<serde_json::Value>>, path: &str| match answer {
-        None => waiting(path, c, cx),
-        Some(v) => {
-            let rows: Vec<AnyElement> = v["groups"].as_array().into_iter().flatten().map(|g| {
-                let n = |key: &str| g[key].as_i64().unwrap_or(0);
-                let cost = g["costUsd"].as_f64().map(|usd| format!(" \u{b7} ${usd:.2}")).unwrap_or_default();
-                let cached = if n("cacheRead") > 0 { format!(", {} cached", ui::tokens(n("cacheRead"))) } else { String::new() };
-                ui::setting(g["name"].as_str().unwrap_or("Unknown").to_string(), format!("{} in{cached}, {} out", ui::tokens(n("input")), ui::tokens(n("output"))), c, div().text_size(px(13.)).text_color(c.muted_fg).child(format!("{}{cost}", ui::plural(n("calls") as usize, "call")))).into_any_element()
-            }).collect();
-            if rows.is_empty() { ui::empty(i!("activity"), "No calls yet", "Usage shows up after the first turn.", c).into_any_element() } else { ui::rows(c, rows).into_any_element() }
-        }
-    };
-    let shared = store(cx);
-    let limits: Vec<AnyElement> = quota.iter().flat_map(|v| v.as_array().cloned().unwrap_or_default()).filter(|q| q["windows"].as_array().is_some_and(|w| !w.is_empty())).map(|q| {
-        let agent = q["agentId"].as_str().and_then(|id| shared.read(cx).agent(id).map(|a| a.name.clone())).unwrap_or_default();
-        let plan = q["planName"].as_str().map(|p| format!(" \u{b7} {p}")).unwrap_or_default();
-        col().px(px(16.)).py(px(12.)).gap(px(10.)).child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(format!("{agent}{plan}"))).children(q["windows"].as_array().cloned().unwrap_or_default().into_iter().map(|w| {
-            let used = w["usedPercent"].as_f64().or(w["percent"].as_f64()).unwrap_or(0.).clamp(0., 100.) as f32;
-            let tone = if used > 90. { c.destructive } else if used > 70. { c.warning } else { c.tint };
-            col().gap(px(5.)).child(row().text_size(px(13.)).child(div().flex_1().child(w["label"].as_str().or(w["name"].as_str()).unwrap_or("Limit").to_string())).child(div().text_color(c.muted_fg).child(format!("{used:.0}% used")))).child(div().w_full().h(px(6.)).rounded_full().bg(c.lift).child(div().h_full().w(relative(used / 100.)).rounded_full().bg(tone)))
-        })).into_any_element()
-    }).collect();
-    col()
-        .gap(px(32.))
-        .when(!limits.is_empty(), |d| d.child(ui::section("Plan limits", c).child(ui::rows(c, limits))))
-        .child(ui::section("By profile", c).child(table(&calls, "/api/usage/calls?groupBy=profile")))
-        .child(ui::section("By model", c).child(table(&models, "/api/usage/calls?groupBy=model")))
-        .into_any_element()
-}
-
 fn storage(c: &Colors, cx: &App) -> AnyElement {
     const PATH: &str = "/api/settings/journal-retention";
     let Some(now) = fetch(PATH, cx) else { return waiting(PATH, c, cx) };
@@ -357,9 +323,9 @@ fn storage(c: &Colors, cx: &App) -> AnyElement {
     const KEEP: [(&str, i64); 4] = [("7 days", 7), ("30 days", 30), ("90 days", 90), ("Always", -1)];
     let on = KEEP.iter().position(|k| k.1 == days).unwrap_or(usize::MAX);
     let choose = ui::segmented("keep", KEEP.map(|k| k.0), on, |n, _, cx| store(cx).update(cx, |s, cx| s.write("PUT", PATH, Some(serde_json::json!({"days": KEEP[n].1})), &[PATH], "Couldn't change that", cx)));
-    ui::rows(c, vec![
+    ui::block("Transcripts", "The server's copy of what was said.", c, ui::rows(c, vec![
         ui::setting("Keep closed journals", "An agent restores a conversation from its own store, so this only affects what can be read here without starting it.", c, choose).into_any_element(),
-    ]).into_any_element()
+    ])).into_any_element()
 }
 
 

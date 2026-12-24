@@ -11,7 +11,7 @@ use crate::{
     AsyncWindowContext, AtlasKey, AtlasTextureId, AtlasTile, AvailableSpace, Background,
     BorderStyle, Bounds, BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle,
     Decorations, DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId,
-    Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId,
+    Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphMotion,
     GlyphId, GpuSpecs, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding,
     KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex,
     Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
@@ -19,7 +19,7 @@ use crate::{
     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
     PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage, RenderImageParams,
     RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X,
-    SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation,
+    SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, SideFade, Size, SpriteAnimation,
     SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
     SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
     TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
@@ -1578,6 +1578,14 @@ pub struct Window {
     pub(crate) needs_present: Rc<Cell<bool>>,
     /// Not in upstream: how long each frame took to draw and to present, while somebody asks.
     frame_costs: Option<Vec<(Duration, Duration)>>,
+    /// Not in upstream: what the text that is painted now does by itself.
+    glyph_motion: Option<GlyphMotion>,
+    /// Not in upstream: how many times the window was drawn, and whether a cached view is being drawn
+    /// again. Upstream says the second with `refreshing`, which a view that is `kept` tells apart.
+    pub(crate) draws: u64,
+    pub(crate) rerendering: bool,
+    /// Not in upstream: where [`Self::paint_moving`] catches what is painted.
+    moving_scene: Scene,
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
     scene_animation_interval: Rc<Cell<Option<Duration>>>,
@@ -2787,6 +2795,10 @@ impl Window {
             hovered,
             needs_present,
             frame_costs: None,
+            glyph_motion: None,
+            draws: 0,
+            rerendering: false,
+            moving_scene: Scene::default(),
             scene_animation_interval,
             input_rate_tracker,
             #[cfg(feature = "profiler")]
@@ -3410,9 +3422,74 @@ impl Window {
         self.on_next_frame(move |_, cx| cx.notify(entity));
     }
 
+    /// Not in upstream: the time everything the window moves by itself goes by.
+    pub fn animation_clock(&self, cx: &App) -> Duration {
+        cx.background_executor().now() - cx.synced_animation_epoch
+    }
+
     pub(crate) fn advance_scene_animations(&mut self, cx: &App) {
-        let elapsed = cx.background_executor().now() - cx.synced_animation_epoch;
+        let elapsed = self.animation_clock(cx);
         self.rendered_frame.scene.advance_animations(elapsed);
+        self.scene_animation_interval
+            .set(self.rendered_frame.scene.animation_frame_interval(elapsed));
+        let Some(mut lifted) = self.rendered_frame.scene.lift_moving(elapsed) else {
+            return;
+        };
+        self.invalidator.set_phase(DrawPhase::Paint);
+        for moving in lifted.iter_mut().filter(|moving| moving.due(elapsed)) {
+            moving.at = elapsed;
+            let paint = moving.paint.clone();
+            moving.now = self.with_content_mask(Some(moving.mask.clone()), |window| {
+                let outer = mem::replace(&mut window.element_opacity, moving.opacity);
+                let painted = window.painted_by(&*paint);
+                window.element_opacity = outer;
+                painted
+            });
+        }
+        self.invalidator.set_phase(DrawPhase::None);
+        self.rendered_frame.scene.place_moving(lifted);
+    }
+
+    /// What `paint` paints, without it going into the frame.
+    fn painted_by(&mut self, paint: &dyn Fn(&mut Window)) -> Vec<crate::Primitive> {
+        mem::swap(&mut self.next_frame.scene, &mut self.moving_scene);
+        self.next_frame.scene.push_layer();
+        paint(self);
+        let painted = self.next_frame.scene.drain_painted();
+        mem::swap(&mut self.next_frame.scene, &mut self.moving_scene);
+        painted
+    }
+
+    /// Not in upstream: paints shadows, quads and paths that never stand still. `paint` reads the
+    /// clock by itself. It is called again before a present, no sooner than `every` after the last
+    /// time, and the rest of the scene stays as it is: nothing is drawn again for it.
+    pub fn paint_moving(&mut self, every: Duration, paint: impl Fn(&mut Window) + 'static, cx: &App) {
+        self.invalidator.debug_assert_paint();
+        let now = self.painted_by(&paint);
+        let Some(bounds) = now
+            .iter()
+            .map(|primitive| *primitive.bounds())
+            .reduce(|all, one| all.union(&one))
+        else {
+            return;
+        };
+        // It will be a little to the side of where it is now.
+        let room = Pixels(32.).scale(self.scale_factor());
+        let bounds = bounds
+            .dilate(room)
+            .intersect(&self.snapped_content_mask().bounds);
+        let moving = crate::scene::Moving {
+            paint: Rc::new(paint),
+            every,
+            at: self.animation_clock(cx),
+            mask: self.content_mask(),
+            opacity: self.element_opacity(),
+            bounds,
+            now,
+            order: 0,
+            placed: Default::default(),
+        };
+        self.next_frame.scene.insert_moving(moving);
     }
 
     /// Runs all callbacks scheduled via [`Self::on_next_frame`], returning how many ran.
@@ -4217,6 +4294,7 @@ impl Window {
         if self.platform_window.prepare_frame() {
             self.refresh();
         }
+        self.draws += 1;
         self.invalidate_entities();
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());
@@ -4311,7 +4389,7 @@ impl Window {
         let previous_window_active = self.rendered_frame.window_active;
         mem::swap(&mut self.rendered_frame, &mut self.next_frame);
         self.scene_animation_interval
-            .set(self.rendered_frame.scene.animation_frame_interval());
+            .set(self.rendered_frame.scene.animation_frame_interval(self.animation_clock(cx)));
         self.next_frame.clear();
         self.image_atlas_cache.finish_frame(
             self.sprite_atlas.as_ref(),
@@ -5037,6 +5115,54 @@ impl Window {
         result
     }
 
+    /// The fade of a box with this much hidden before and after it, or nothing when
+    /// all of it shows. It comes in with the first pixels scrolled.
+    pub(crate) fn side_fade(
+        &self,
+        bounds: Bounds<Pixels>,
+        before: Pixels,
+        after: Pixels,
+    ) -> Option<SideFade> {
+        const WIDE: f32 = 32.;
+        let gone = |hidden: Pixels| {
+            if hidden.0 < 0.5 {
+                0.
+            } else {
+                (hidden.0 / WIDE).min(1.)
+            }
+        };
+        let (before, after) = (gone(before), gone(after));
+        let wide = WIDE.min(bounds.size.width.0 / 4.) * self.scale_factor();
+        let step = (wide / SideFade::STRIPS as f32).round();
+        if (before == 0. && after == 0.) || step < 1. {
+            return None;
+        }
+        let edges = self.cover_bounds(bounds);
+        Some(SideFade {
+            left: edges.left().0,
+            right: edges.right().0,
+            step,
+            before,
+            after,
+        })
+    }
+
+    /// Thins out what `f` paints at the sides of a box that scrolls. Prepaint goes
+    /// through here as well, so that a cached view knows what it was painted under.
+    pub(crate) fn with_side_fade<R>(
+        &mut self,
+        fade: Option<SideFade>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let Some(fade) = fade else {
+            return f(self);
+        };
+        self.next_frame.scene.side_fades.push(fade);
+        let result = f(self);
+        self.next_frame.scene.side_fades.pop();
+        result
+    }
+
     pub(crate) fn with_element_opacity<R>(
         &mut self,
         opacity: Option<f32>,
@@ -5680,6 +5806,19 @@ impl Window {
         });
     }
 
+    /// Not in upstream: the text that `f` paints is lit or moves by itself, for as long as it is there.
+    /// The scene is presented again for it and nothing is drawn again.
+    pub fn with_glyph_motion<R>(
+        &mut self,
+        motion: GlyphMotion,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let outer = self.glyph_motion.replace(motion);
+        let result = f(self);
+        self.glyph_motion = outer;
+        result
+    }
+
     /// Paints a monochrome (non-emoji) glyph into the scene for the next frame at the current z-index.
     ///
     /// The y component of the origin is the baseline of the glyph.
@@ -5713,7 +5852,9 @@ impl Window {
             (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
         );
         let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
-        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
+        // Only a sprite of one colour can be animated.
+        let subpixel_rendering = self.glyph_motion.is_none()
+            && self.should_use_subpixel_rendering(font_id, font_size);
         let dilation = self.text_system().glyph_dilation_for_color(color);
         let params = RenderGlyphParams {
             font_id,
@@ -5747,7 +5888,7 @@ impl Window {
                     transformation: TransformationMatrix::unit(),
                 });
             } else {
-                self.next_frame.scene.insert_primitive(MonochromeSprite {
+                let sprite = MonochromeSprite {
                     order: 0,
                     animation: SpriteAnimationId::NONE,
                     bounds,
@@ -5755,7 +5896,22 @@ impl Window {
                     color: color.opacity(element_opacity),
                     tile,
                     transformation: TransformationMatrix::unit(),
-                });
+                };
+                match self.glyph_motion {
+                    Some(GlyphMotion::Light(light)) => {
+                        self.next_frame.scene.insert_animated_sprite(
+                            sprite,
+                            SpriteAnimation::lit(light, origin.x - light.left),
+                        )
+                    }
+                    Some(GlyphMotion::Roll(roll)) => {
+                        self.next_frame.scene.insert_animated_sprite(
+                            sprite,
+                            SpriteAnimation::rolled(roll, scale_factor),
+                        )
+                    }
+                    None => self.next_frame.scene.insert_primitive(sprite),
+                }
             }
         }
         Ok(())
@@ -6859,6 +7015,7 @@ impl Window {
             self.long_press_capture = None;
         }
         let mut tapped = false;
+        let focused = self.focus;
         for gesture in recognized_gestures {
             tapped |= matches!(gesture, RecognizedTouchGesture::Tap { .. });
             self.dispatch_recognized_touch_gesture(gesture, cx);
@@ -6872,8 +7029,9 @@ impl Window {
         // as soon as this dispatch returns (the web platform decides virtual
         // keyboard visibility there, inside the user gesture). Input handlers
         // are registered during draw, so draw now to make them reflect any
-        // focus change the tap just caused.
-        if tapped && self.invalidator.is_dirty() {
+        // focus change the tap just caused. Not in upstream: only for one that did, any other tap
+        // would be drawn twice.
+        if tapped && self.focus != focused && self.invalidator.is_dirty() {
             self.draw(cx).clear(cx);
         }
         if self.touch_gestures.has_momentum() {

@@ -98,6 +98,8 @@ pub fn blocked(connection: &Connection, cx: &App) -> Option<AnyElement> {
         Connection::Incompatible(_) => ("This app needs an update", "The server is newer than this app can work with. Install the latest version of the app.".into(), None),
         _ => return None,
     };
+    let update = matches!(connection, Connection::Incompatible(why) if *why != Compat::ServerOld).then(|| (crate::update::says(cx), crate::update::control(cx)));
+    let (news, update) = update.unwrap_or_default();
     let id = store(cx).read(cx).server().map(|s| s.id.clone()).unwrap_or_default();
     Some(
         col()
@@ -107,9 +109,11 @@ pub fn blocked(connection: &Connection, cx: &App) -> Option<AnyElement> {
             .gap(px(12.))
             .child(ui::empty(i!("plug-zap"), title, detail, &c).py(px(0.)))
             .when_some(code, |d, code| d.child(ui::chip(code, &c)))
+            .children(news.map(|news| div().text_size(px(13.)).text_color(c.muted_fg).child(news)))
             .child(
                 row()
                     .gap(px(8.))
+                    .children(update)
                     .child(button("again", "Try again").look(Look::Primary).on_click(|_, _, cx| store(cx).update(cx, |s, cx| s.connect(cx))))
                     .child(button("forget", "Use another server").look(Look::Outline).on_click(move |_, _, cx| store(cx).update(cx, |s, cx| s.remove_server(&id, cx)))),
             )

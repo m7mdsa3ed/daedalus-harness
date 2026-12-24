@@ -1,5 +1,6 @@
 //! What only a browser page has to be asked for.
 
+use crate::voice::{Clip, Heard};
 use futures::channel::oneshot;
 use wasm_bindgen::{JsCast, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
@@ -156,12 +157,52 @@ pub fn updates() -> futures::channel::mpsc::UnboundedReceiver<()> {
     rx
 }
 
+fn css(color: gpui_kit::Hsla) -> String {
+    let color = gpui_kit::Rgba::from(color);
+    let [r, g, b] = [color.r, color.g, color.b].map(|v| (v * 255.).round() as u8);
+    format!("rgb({r}, {g}, {b})")
+}
+
+/// The colours the loading page wears the next time (`index.html`), which is before there is anything
+/// here to work them out. Both, because the system may have turned by then.
+pub fn keep_look(light: &crate::theme::Colors, dark: &crate::theme::Colors) {
+    let look = |c: &crate::theme::Colors| {
+        let solid = |color| css(c.background.blend(color));
+        serde_json::json!({
+            "background": css(c.background), "chrome": solid(c.chrome), "foreground": solid(c.foreground), "muted": solid(c.muted_fg),
+            "border": solid(c.border), "tint": solid(c.tint), "composer": solid(c.composer),
+        })
+    };
+    crate::platform::save_json("daedalus.look", &serde_json::json!({ "light": look(light), "dark": look(dark) }));
+}
+
+/// Takes the loading page away once the app's first frame is on the screen. Said each time the shell
+/// draws; the canvas is made long before, and shows nothing until then.
+pub fn drawn(window: &gpui_kit::Window) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // Drawn once before the page has said how large it is, which nobody sees.
+    if window.viewport_size().width <= gpui_kit::px(0.) || SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    // This frame may be shown at the end of the next one's turn, so it is the one after that which is sure.
+    window.on_next_frame(|window, _| window.on_next_frame(|_, _| say_drawn()));
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
+export function say_drawn() {
+  dispatchEvent(new Event("daedalus:drawn"))
+  // The Android app keeps a new build only once it has gone on for a while after its first frame.
+  setTimeout(() => globalThis.DaedalusPhone?.started?.(), 5000)
+}
+"#)]
+extern "C" {
+    fn say_drawn();
+}
+
 /// The page behind the canvas, in the app's own colour: whenever the canvas has nothing in it yet,
 /// right after it was given another size, this is what is seen.
 pub fn ground(color: gpui_kit::Hsla) {
-    let color = gpui_kit::Rgba::from(color);
-    let [r, g, b] = [color.r, color.g, color.b].map(|v| (v * 255.).round() as u8);
-    let color = format!("rgb({r}, {g}, {b})");
+    let color = css(color);
     let Some(page) = web_sys::window().and_then(|w| w.document()) else { return };
     if let Some(body) = page.body() {
         let _ = body.style().set_property("background", &color);
@@ -173,6 +214,138 @@ pub fn ground(color: gpui_kit::Hsla) {
             }
         }
     }
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export const phone_rates = () => globalThis.DaedalusPhone?.rates()")]
+extern "C" {
+    fn phone_rates() -> Option<String>;
+}
+
+/// In the Android app: how often Android lets it draw, and what the screen is set to.
+pub fn phone() -> Option<(f32, f32)> {
+    let said = phone_rates()?;
+    let (app, screen) = said.split_once(',')?;
+    Some((app.parse().ok()?, screen.parse().ok()?))
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
+export const phone_update = () => globalThis.DaedalusPhone?.update?.()
+export const phone_look = () => globalThis.DaedalusPhone?.lookForUpdate?.()
+export const phone_take = () => globalThis.DaedalusPhone?.takeUpdate?.()
+export const phone_update_watch = (moved) => { globalThis.daedalusUpdate = moved }
+"#)]
+extern "C" {
+    /// In the Android app: how its update stands, as the JSON of `update::Said`. The rest is `Updates.java`.
+    pub fn phone_update() -> Option<String>;
+    pub fn phone_look();
+    pub fn phone_take();
+    fn phone_update_watch(moved: &Closure<dyn FnMut(String)>);
+}
+
+/// Each time that has changed.
+pub fn phone_updates() -> futures::channel::mpsc::UnboundedReceiver<String> {
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let moved = Closure::<dyn FnMut(String)>::new(move |said| {
+        let _ = tx.unbounded_send(said);
+    });
+    phone_update_watch(&moved);
+    moved.forget();
+    rx
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
+export const phone_notices = () => globalThis.DaedalusPhone?.notices?.()
+export const phone_ask_notices = () => globalThis.DaedalusPhone?.askNotices?.()
+export const phone_want_notices = (kinds) => globalThis.DaedalusPhone?.wantNotices?.(kinds)
+export const phone_try_notice = (title, body) => globalThis.DaedalusPhone?.tryNotice?.(title, body)
+export const phone_opened = () => globalThis.DaedalusPhone?.opened?.()
+export const page_hidden = () => document.visibilityState === "hidden"
+export function phone_news_watch(moved) {
+  globalThis.daedalusNews = () => moved()
+  document.addEventListener("visibilitychange", () => moved())
+}
+const asked = new Map()
+let last = 0
+export const phone_token = (config) => new Promise((done, fail) => {
+  const id = String(++last)
+  asked.set(id, { done, fail })
+  globalThis.daedalusToken = (id, token, why) => {
+    const one = asked.get(id)
+    asked.delete(id)
+    if (token) one?.done(token)
+    else one?.fail(new Error(why))
+  }
+  globalThis.DaedalusPhone.pushToken(id, config)
+})
+"#)]
+extern "C" {
+    /// In the Android app: whether it may show notifications, as `Notices.java` says it: "on", "ask" or "off".
+    pub fn phone_notices() -> Option<String>;
+    /// Has Android ask the reader, or opens its settings when it no longer would.
+    pub fn phone_ask_notices();
+    pub fn phone_want_notices(kinds: &str);
+    pub fn phone_try_notice(title: &str, body: &str);
+    /// Where the notification that was tapped leads. It is said once.
+    pub fn phone_opened() -> Option<String>;
+    pub fn page_hidden() -> bool;
+    fn phone_news_watch(moved: &Closure<dyn FnMut()>);
+    #[wasm_bindgen::prelude::wasm_bindgen(catch)]
+    async fn phone_token(config: String) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>;
+}
+
+/// Each time one of those may have another answer.
+pub fn phone_news() -> futures::channel::mpsc::UnboundedReceiver<()> {
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let moved = Closure::<dyn FnMut()>::new(move || {
+        let _ = tx.unbounded_send(());
+    });
+    phone_news_watch(&moved);
+    moved.forget();
+    rx
+}
+
+/// This phone's address at the Firebase project a server named.
+pub async fn push_token(config: String) -> Result<String, String> {
+    let said = phone_token(config).await.map_err(|e| e.dyn_ref::<js_sys::Error>().map_or_else(|| "Firebase did not answer.".into(), |e| String::from(e.message())))?;
+    said.as_string().ok_or_else(|| "Firebase did not answer.".into())
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
+export function keyboard_watch(moved) {
+  if (!globalThis.DaedalusPhone?.followsKeyboard?.()) return false
+  // The page keeps its size under this keyboard, and GPUI reads here that its size says nothing about one.
+  const meta = document.querySelector("meta[name=viewport]")
+  if (meta) meta.content = meta.content.replace("resizes-content", "overlays-content")
+  globalThis.daedalusKeyboard = moved
+  return true
+}
+"#)]
+extern "C" {
+    fn keyboard_watch(moved: &Closure<dyn FnMut(f32, bool)>) -> bool;
+}
+
+thread_local! {
+    static KEYBOARD: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+/// In the Android app: how much of the page the keyboard covers now, wherever it is on its way.
+/// A browser only says where it is going.
+pub fn keyboard() -> Option<f32> {
+    KEYBOARD.get()
+}
+
+/// Each time it has moved, and whether it has gone for good.
+pub fn keyboard_moves() -> futures::channel::mpsc::UnboundedReceiver<bool> {
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let moved = Closure::<dyn FnMut(f32, bool)>::new(move |height, closed| {
+        KEYBOARD.set(Some(height));
+        let _ = tx.unbounded_send(closed);
+    });
+    if keyboard_watch(&moved) {
+        KEYBOARD.set(Some(0.));
+        moved.forget();
+    }
+    rx
 }
 
 pub fn reload() {
@@ -205,67 +378,274 @@ pub fn show(bytes: &[u8], mime: &str) -> Option<()> {
 }
 
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
-let recorder, chunks, stream, heard, listening
+// The server takes 25 MB, and the piece that crosses the line still has to fit.
+const MOST = 25 * 1024 * 1024 - 256 * 1024
+let note
+const speech = () => globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition
+const records = () => !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined"
+// Off a secure page a browser gives nobody the microphone.
+export const voice_can = () => isSecureContext && (records() || !!speech())
 export async function voice_start(record) {
-  if (!record) {
-    const Speech = globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition
-    if (!Speech) throw new Error("This browser has no speech recognition. Pick a voice model in Settings, AI helpers.")
-    heard = ""
-    listening = new Speech()
-    listening.continuous = true
-    listening.lang = navigator.language
-    listening.onresult = (e) => { heard = [...e.results].map((r) => r[0].transcript).join(" ") }
-    listening.start()
+  voice_drop()
+  const mine = (note = { over: false, at: 0, words: "", pieces: [] })
+  if (!(record && records())) {
+    const Speech = speech()
+    if (!Speech) {
+      note = undefined
+      throw new Error("This browser has no speech recognition. Pick a voice model in Settings, AI helpers.")
+    }
+    const own = (mine.speech = new Speech())
+    own.continuous = true
+    own.lang = navigator.language
+    own.onresult = (e) => {
+      mine.words = [...e.results].map((r) => r[0].transcript).join(" ")
+      mine.at = performance.now()
+    }
+    own.onerror = (e) => { if (e.error === "not-allowed") mine.trouble = "Microphone access was refused." }
+    mine.ended = new Promise((done) => { own.onend = () => { mine.over = true; done() } })
+    own.start()
     return
   }
-  stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-  chunks = []
-  recorder = new MediaRecorder(stream)
-  recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
-  recorder.start(250)
+  let stream
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+  } catch (e) {
+    if (note === mine) note = undefined
+    throw new Error(e.name === "NotAllowedError" ? "Microphone access was refused." : e.message)
+  }
+  // Ended while the microphone was still opening: nothing was said.
+  if (note !== mine) return stream.getTracks().forEach((t) => t.stop())
+  mine.stream = stream
+  try {
+    mine.sound = new AudioContext()
+    mine.ear = mine.sound.createAnalyser()
+    mine.ear.fftSize = 1024
+    mine.wave = new Float32Array(1024)
+    mine.sound.createMediaStreamSource(stream).connect(mine.ear)
+  } catch { mine.ear = undefined }
+  const own = (mine.recorder = new MediaRecorder(stream))
+  let size = 0
+  own.ondataavailable = (e) => {
+    if (!e.data.size) return
+    mine.pieces.push(e.data)
+    size += e.data.size
+    if (size >= MOST && own.state === "recording") own.stop()
+  }
+  mine.ended = new Promise((done) => { own.onstop = () => { mine.over = true; quiet(mine); done() } })
+  own.start(250)
+}
+function quiet(mine) {
+  mine.stream?.getTracks().forEach((t) => t.stop())
+  mine.sound?.close().catch(() => {})
+  mine.sound = mine.ear = undefined
 }
 export async function voice_stop() {
-  if (listening) {
-    const own = listening
-    listening = undefined
-    await new Promise((done) => { own.onend = done; own.stop(); setTimeout(done, 1500) })
-    return heard
+  const mine = note
+  note = undefined
+  if (mine?.speech) {
+    if (!mine.over) {
+      mine.speech.stop()
+      await Promise.race([mine.ended, new Promise((done) => setTimeout(done, 1500))])
+    }
+    if (mine.trouble) throw new Error(mine.trouble)
+    return mine.words
   }
-  if (!recorder) return ""
-  const own = recorder
-  recorder = undefined
-  await new Promise((done) => { own.onstop = done; own.stop() })
-  stream.getTracks().forEach((t) => t.stop())
-  return new Uint8Array(await new Blob(chunks, { type: own.mimeType }).arrayBuffer())
+  if (!mine?.recorder) return ""
+  if (mine.recorder.state !== "inactive") mine.recorder.stop()
+  await mine.ended
+  if (!mine.pieces.length) return ""
+  const mime = (mine.recorder.mimeType || "audio/webm").split(";")[0]
+  return [new Uint8Array(await new Blob(mine.pieces).arrayBuffer()), mime]
+}
+export function voice_drop() {
+  const mine = note
+  note = undefined
+  if (!mine) return
+  if (mine.speech) mine.speech.abort()
+  if (mine.recorder && mine.recorder.state !== "inactive") mine.recorder.stop()
+  quiet(mine)
+}
+export function voice_level() {
+  if (!note?.ear) return undefined
+  note.ear.getFloatTimeDomainData(note.wave)
+  let sum = 0
+  for (const v of note.wave) sum += v * v
+  return Math.min(1, Math.sqrt(sum / note.wave.length) * 4)
+}
+export const voice_silent = () => (note?.speech && note.at ? performance.now() - note.at : undefined)
+export const voice_over = () => !!note?.over
+export const voice_hold = () => new Promise((done) => {
+  // From the press itself: what it started may have kept the page busy since.
+  const from = globalThis.event?.type === "keydown" ? globalThis.event.timeStamp : performance.now()
+  const up = (e) => {
+    removeEventListener("keyup", up, true)
+    removeEventListener("blur", up)
+    done(e.timeStamp - from)
+  }
+  addEventListener("keyup", up, true)
+  addEventListener("blur", up)
+})
+export const voice_buzz = (pattern) => void navigator.vibrate?.([...pattern])
+export function voice_chirp() {
+  try {
+    const sound = new AudioContext(), tone = sound.createOscillator(), loud = sound.createGain(), now = sound.currentTime
+    tone.frequency.value = 880
+    loud.gain.setValueAtTime(0.0001, now)
+    loud.gain.exponentialRampToValueAtTime(0.12, now + 0.01)
+    loud.gain.exponentialRampToValueAtTime(0.0001, now + 0.06)
+    tone.connect(loud).connect(sound.destination)
+    tone.start()
+    tone.stop(now + 0.07)
+    tone.onended = () => void sound.close()
+  } catch {}
 }
 "#)]
 extern "C" {
+    fn voice_can() -> bool;
     #[wasm_bindgen::prelude::wasm_bindgen(catch)]
     async fn voice_start(record: bool) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>;
     #[wasm_bindgen::prelude::wasm_bindgen(catch)]
     async fn voice_stop() -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>;
+    fn voice_drop();
+    fn voice_level() -> Option<f64>;
+    fn voice_silent() -> Option<f64>;
+    fn voice_over() -> bool;
+    fn voice_hold() -> js_sys::Promise;
+    fn voice_buzz(pattern: &[u32]);
+    fn voice_chirp();
 }
 
 fn why(error: wasm_bindgen::JsValue) -> String {
     error.dyn_ref::<js_sys::Error>().map_or("The microphone would not start.".into(), |e| String::from(e.message()))
 }
 
-/// What a voice note came to: a recording for the server to read, or the browser's own words.
-pub enum Heard {
-    Audio(Vec<u8>),
-    Words(String),
+/// Whether this page can listen at all.
+pub fn can() -> bool {
+    thread_local! {
+        static CAN: bool = voice_can();
+    }
+    CAN.with(|can| *can)
 }
 
+/// Start to listen: a recording for the server, or the browser's own recognition.
 pub async fn listen(record: bool) -> Result<(), String> {
     voice_start(record).await.map(|_| ()).map_err(why)
 }
 
+/// End it, and what was said.
 pub async fn heard() -> Result<Heard, String> {
     let value = voice_stop().await.map_err(why)?;
     Ok(match value.as_string() {
         Some(words) => Heard::Words(words),
-        None => Heard::Audio(js_sys::Uint8Array::new(&value).to_vec()),
+        None => {
+            let pair = js_sys::Array::from(&value);
+            Heard::Audio(std::rc::Rc::new(Clip { bytes: js_sys::Uint8Array::new(&pair.get(0)).to_vec(), mime: pair.get(1).as_string().unwrap_or_default() }))
+        }
     })
+}
+
+/// End it, and forget what was said.
+pub fn hush() {
+    voice_drop();
+}
+
+/// How loud it is now, from 0 to 1. The browser's own recognition does not say.
+pub fn level() -> Option<f32> {
+    voice_level().map(|v| v as f32)
+}
+
+/// How long ago the browser's own recognition last heard a phrase.
+pub fn silent() -> Option<i64> {
+    voice_silent().map(|v| v as i64)
+}
+
+/// It ended by itself: the browser gave up, or the recording is as long as it may be.
+pub fn over() -> bool {
+    voice_over()
+}
+
+/// Once a key that is down now comes up, or the page loses the keyboard: how long it was down. It is
+/// listened for from the call on, not from when the answer is first waited for.
+pub fn let_go() -> impl Future<Output = i64> {
+    let up = JsFuture::from(voice_hold());
+    async move { up.await.ok().and_then(|ms| ms.as_f64()).unwrap_or_default() as i64 }
+}
+
+pub fn buzz(pattern: &[u32]) {
+    voice_buzz(pattern);
+}
+
+/// A short tone, for somebody who is not looking.
+pub fn chirp() {
+    voice_chirp();
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
+let moved, wanted = false, on = false
+const pull = { x: 0, y: 0, z: 0 }
+function feel(e) {
+  let { x, y, z } = e.acceleration ?? {}
+  if (x == null || y == null || z == null) {
+    // Only with gravity in it, which is what stays the same.
+    const g = e.accelerationIncludingGravity
+    if (g?.x == null || g.y == null || g.z == null) return
+    for (const side of ["x", "y", "z"]) pull[side] = 0.9 * pull[side] + 0.1 * g[side]
+    ;[x, y, z] = [g.x - pull.x, g.y - pull.y, g.z - pull.z]
+  }
+  moved(e.timeStamp, x, y, z, e.rotationRate?.gamma ?? 0)
+}
+function settle() {
+  const should = !!moved && wanted && document.visibilityState === "visible"
+  if (should === on) return
+  on = should
+  if (on) addEventListener("devicemotion", feel)
+  else removeEventListener("devicemotion", feel)
+}
+export function motion_watch(tell) {
+  moved = tell
+  document.addEventListener("visibilitychange", settle)
+  settle()
+}
+export function motion_want(yes) {
+  wanted = yes
+  settle()
+}
+export const motion_there = () => typeof DeviceMotionEvent !== "undefined"
+export async function motion_leave() {
+  if (typeof DeviceMotionEvent === "undefined") return false
+  if (!DeviceMotionEvent.requestPermission) return true
+  try { return (await DeviceMotionEvent.requestPermission()) === "granted" } catch { return false }
+}
+"#)]
+extern "C" {
+    fn motion_watch(tell: &Closure<dyn FnMut(f64, f32, f32, f32, f32)>);
+    fn motion_want(yes: bool);
+    fn motion_there() -> bool;
+    async fn motion_leave() -> wasm_bindgen::JsValue;
+}
+
+/// How the phone is moved, while that is wanted and the page is on screen.
+pub fn motions() -> futures::channel::mpsc::UnboundedReceiver<crate::gesture::Sample> {
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let tell = Closure::<dyn FnMut(f64, f32, f32, f32, f32)>::new(move |t, x, y, z, turn| {
+        let _ = tx.unbounded_send(crate::gesture::Sample { t, push: [x, y, z], turn });
+    });
+    motion_watch(&tell);
+    tell.forget();
+    rx
+}
+
+pub fn motion_on(yes: bool) {
+    motion_want(yes);
+}
+
+pub fn motion_can() -> bool {
+    motion_there()
+}
+
+/// Ask for leave to read it, which an iPhone wants inside a tap.
+pub async fn motion_ask() -> bool {
+    motion_leave().await.as_bool().unwrap_or(false)
 }
 
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
@@ -348,18 +728,66 @@ export async function picture_decode(bytes) {
   const { data } = pen.getImageData(0, 0, width, height)
   return { width, height, data: new Uint8Array(data.buffer) }
 }
+const work = async ({ data: { id, bytes, most } }) => {
+  try {
+    let picture = await createImageBitmap(new Blob([bytes]))
+    const part = Math.min(1, most / Math.max(picture.width, picture.height))
+    const width = Math.round(picture.width * part), height = Math.round(picture.height * part)
+    const pen = new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true })
+    pen.imageSmoothingQuality = "medium"
+    pen.drawImage(picture, 0, 0, width, height)
+    picture.close()
+    const { buffer } = pen.getImageData(0, 0, width, height).data
+    postMessage({ id, width, height, buffer }, [buffer])
+  } catch (e) {
+    postMessage({ id, failed: String(e) })
+  }
+}
+// The browser takes a picture smaller and reads it back on the thread that asks, so that is one of its own.
+let hand, last = 0
+const asked = new Map()
+export function picture_within(bytes, most) {
+  if (!hand) {
+    hand = new Worker(URL.createObjectURL(new Blob([`onmessage = ${work}`], { type: "text/javascript" })))
+    hand.onmessage = ({ data: { id, failed, width, height, buffer } }) => {
+      const { done, fail } = asked.get(id)
+      asked.delete(id)
+      if (failed) fail(failed)
+      else done({ width, height, data: new Uint8Array(buffer) })
+    }
+    hand.onerror = (e) => {
+      asked.forEach(({ fail }) => fail(e.message))
+      asked.clear()
+    }
+  }
+  const own = bytes.slice()
+  return new Promise((done, fail) => {
+    asked.set(++last, { done, fail })
+    hand.postMessage({ id: last, bytes: own, most }, [own.buffer])
+  })
+}
 export function finger() { return matchMedia("(pointer: coarse)").matches }
 "#)]
 extern "C" {
     #[wasm_bindgen::prelude::wasm_bindgen(catch)]
     async fn picture_decode(bytes: Vec<u8>) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>;
+    #[wasm_bindgen::prelude::wasm_bindgen(catch)]
+    async fn picture_within(bytes: &[u8], most: u32) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>;
     pub fn finger() -> bool;
 }
 
 /// A JPEG as its pixels. The browser's own decoder does it off the page's thread, and much faster
 /// than one compiled into the page would.
 pub async fn decode(bytes: Vec<u8>) -> Option<(u32, u32, Vec<u8>)> {
-    let made = picture_decode(bytes).await.ok()?;
+    pixels(picture_decode(bytes).await.ok()?)
+}
+
+/// Any still picture the browser knows, no longer than `most` on its longer side.
+pub async fn decode_within(bytes: &[u8], most: u32) -> Option<(u32, u32, Vec<u8>)> {
+    pixels(picture_within(bytes, most).await.ok()?)
+}
+
+fn pixels(made: wasm_bindgen::JsValue) -> Option<(u32, u32, Vec<u8>)> {
     let read = |key: &str| js_sys::Reflect::get(&made, &key.into()).ok();
     let side = |key: &str| read(key)?.as_f64().map(|n| n as u32);
     Some((side("width")?, side("height")?, js_sys::Uint8Array::new(&read("data")?).to_vec()))

@@ -234,7 +234,7 @@ mod tests {
 
     fn out(id: &str, state: &str, workflow: Option<serde_json::Value>) -> Item {
         let s = Subagent { name: id.into(), task: format!("Do {id}\nin full"), state: state.into(), workflow, ..Default::default() };
-        Item::new(id.to_string(), Kind::Subagent(Box::new(s)))
+        Item::new(id.to_string(), Kind::Subagent(crate::fold::Held::new(s)))
     }
 
     #[test]

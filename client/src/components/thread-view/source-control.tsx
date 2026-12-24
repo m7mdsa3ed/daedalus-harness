@@ -7,10 +7,10 @@ import {
   ArrowUpFromLineIcon,
   CheckIcon,
   ChevronDownIcon,
-  ChevronRightIcon,
   CloudDownloadIcon,
   FileIcon,
   GitBranchIcon,
+  LayoutPanelLeftIcon,
   MinusIcon,
   MoreHorizontalIcon,
   PlusIcon,
@@ -21,9 +21,9 @@ import {
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { Button } from "@/components/ui/busy-button"
+import { buttonVariants } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Empty } from "@/components/empty"
 import { ErrorNote } from "@/components/error-note"
 import { Notice } from "@/components/notice"
@@ -41,9 +41,8 @@ import { HunkDiff, type DiffSource, type HunkVerb } from "@/components/workspace
 import { Locations } from "@/components/workspace/scm/locations"
 import { ScmDock, type ScmDockControls } from "@/components/workspace/scm/scm-dock"
 import { SCM_PANES } from "@/lib/workspace/scm-dock"
-import { LineCounts } from "@/components/workspace/scm/shared"
-import { Panel, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
-import { Tracking } from "@/components/workspace/scm/branch-menu"
+import { ChangedFile, revealed, rowClass, ROWS, SectionHead } from "@/components/workspace/scm/shared"
+import { Panel, PanelCheckboxItem, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { useConfirm } from "@/components/confirm-dialog"
 import { captureError, inlineFromQuery, type InlineError } from "@/lib/errors"
 import { useCoarsePointer } from "@/hooks/use-device"
@@ -51,6 +50,7 @@ import { projectGitBranchesKey, projectGitRefsKey, projectGitLogKey, projectGitS
 import { useGitStatus } from "@/lib/queries/surfaces"
 import { useServer } from "@/lib/server-context"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import { countsOf, linesOf, scmGroups, workingSet, type GroupId, type WorkingFile } from "@/lib/workspace/working-set"
 import { basename } from "@/lib/workspace/fs-api"
 import {
@@ -406,7 +406,7 @@ function GitWorkspace({ projectId, pinnedRepo }: { projectId: string; pinnedRepo
   if (!repo) return null
 
   const remote = !!status?.repository && !status.unborn
-  const iconButton = coarse ? "size-10" : "size-6"
+  const iconButton = cn("text-muted-foreground", coarse ? "size-10" : "size-6")
 
   /* The four panes, built here and handed to the dock: they all read the one
      selection (which commit, which file), which a dock cannot own. */
@@ -459,7 +459,7 @@ function GitWorkspace({ projectId, pinnedRepo }: { projectId: string; pinnedRepo
             ) : statusQuery.isLoading && !status ? (
               <PanelRowsSkeleton />
             ) : groups.length === 0 ? (
-              <Empty className="m-3" icon={FileIcon}>Working tree is clean. Changes will appear here as the project moves.</Empty>
+              <Empty className="m-3 w-auto" icon={FileIcon}>Working tree is clean. Changes will appear here as the project moves.</Empty>
             ) : (
               groups.map((group) => {
                 const shut = collapsed.has(group.id)
@@ -467,63 +467,67 @@ function GitWorkspace({ projectId, pinnedRepo }: { projectId: string; pinnedRepo
                 const lines = linesOf(group.files)
                 const tracked = group.files.filter((file) => !file.untracked).map((file) => file.path)
                 return (
-                  <section key={group.id}>
-                    <div className={cn("flex items-center gap-2 border-l-2 border-transparent bg-muted pl-2 pr-1 text-xs font-medium text-muted-foreground", coarse ? "min-h-11" : "min-h-6")}>
-                      <Checkbox
-                        aria-label={`Select all in ${group.title}`}
-                        className="size-3.5 rounded-md"
-                        checked={group.files.every((file) => picks.has(pickKey(group.id, file.path)))}
-                        indeterminate={group.files.some((file) => picks.has(pickKey(group.id, file.path))) && !group.files.every((file) => picks.has(pickKey(group.id, file.path)))}
-                        onCheckedChange={(on) => pickGroup(group.id, on)}
-                      />
-                      <button type="button" aria-expanded={!shut} onClick={() => setCollapsed((current) => toggled(current, group.id))} className="flex min-w-0 items-center gap-1 self-stretch text-left">
-                        {shut ? <ChevronRightIcon className="size-4 shrink-0" /> : <ChevronDownIcon className="size-4 shrink-0" />}
-                        <span className="truncate">{group.title}</span>
-                        <span className="font-mono tabular-nums normal-case">({group.files.length})</span>
-                        <LineCounts insertions={lines.insertions} deletions={lines.deletions} className="font-normal normal-case" />
-                      </button>
-                      {group.id === "staged" ? (
-                        <TextVerb disabled={busy} onClick={() => void write({ action: "unstage", paths })}>Unstage All</TextVerb>
-                      ) : (
-                        <>
-                          {group.id === "changes" && tracked.length > 0 && (
-                            <TextVerb destructive disabled={busy} onClick={() => void discard(tracked, `all ${tracked.length} files`)}>Discard All</TextVerb>
-                          )}
-                          <TextVerb disabled={busy} onClick={() => void write({ action: "stage", paths })}>{group.id === "merge" ? "Mark Resolved" : "Stage All"}</TextVerb>
-                        </>
+                  <section key={group.id} className="border-b last:border-b-0">
+                    <SectionHead
+                      title={group.title}
+                      count={group.files.length}
+                      lines={lines}
+                      open={!shut}
+                      onToggle={() => setCollapsed((current) => toggled(current, group.id))}
+                      coarse={coarse}
+                      leading={
+                        <Checkbox
+                          aria-label={`Select all in ${group.title}`}
+                          className="size-3.5"
+                          checked={group.files.every((file) => picks.has(pickKey(group.id, file.path)))}
+                          indeterminate={group.files.some((file) => picks.has(pickKey(group.id, file.path))) && !group.files.every((file) => picks.has(pickKey(group.id, file.path)))}
+                          onCheckedChange={(on) => pickGroup(group.id, on)}
+                        />
+                      }
+                      actions={
+                        group.id === "staged" ? (
+                          <Verb label="Unstage all" coarse={coarse} disabled={busy} onClick={() => void write({ action: "unstage", paths })}><MinusIcon /></Verb>
+                        ) : (
+                          <>
+                            {group.id === "changes" && tracked.length > 0 && (
+                              <Verb label="Discard all" coarse={coarse} destructive disabled={busy} onClick={() => void discard(tracked, `all ${tracked.length} files`)}><Undo2Icon /></Verb>
+                            )}
+                            <Verb label={group.id === "merge" ? "Mark all resolved" : "Stage all"} coarse={coarse} disabled={busy} onClick={() => void write({ action: "stage", paths })}><PlusIcon /></Verb>
+                          </>
+                        )
+                      }
+                    />
+                    <Fold open={!shut}>
+                      {!shut && (
+                        <div className={ROWS}>
+                          {group.files.map((file, index) => (
+                            <FileRow
+                              key={file.path}
+                              file={file}
+                              group={group.id}
+                              picked={picks.has(pickKey(group.id, file.path))}
+                              selecting={picked.length > 0}
+                              onPick={(shift) => togglePick(group.id, index, shift)}
+                              active={active?.file.path === file.path && active.group === group.id}
+                              busy={busy}
+                              coarse={coarse}
+                              onOpen={() => setOpenFile({ path: file.path, staged: group.id === "staged" })}
+                              onStage={() => void write({ action: group.id === "staged" ? "unstage" : "stage", paths: [file.path] })}
+                              onDiscard={() => void discard([file.path], basename(file.path))}
+                            />
+                          ))}
+                        </div>
                       )}
-                      {/* The rest of the bar still folds the group, as the title did. */}
-                      <button type="button" tabIndex={-1} aria-hidden onClick={() => setCollapsed((current) => toggled(current, group.id))} className="min-h-5 flex-1 self-stretch" />
-                    </div>
-                    {!shut && (
-                      <div>
-                        {group.files.map((file, index) => (
-                          <FileRow
-                            key={file.path}
-                            file={file}
-                            group={group.id}
-                            picked={picks.has(pickKey(group.id, file.path))}
-                            selecting={picked.length > 0}
-                            onPick={(shift) => togglePick(group.id, index, shift)}
-                            active={active?.file.path === file.path && active.group === group.id}
-                            busy={busy}
-                            coarse={coarse}
-                            onOpen={() => setOpenFile({ path: file.path, staged: group.id === "staged" })}
-                            onStage={() => void write({ action: group.id === "staged" ? "unstage" : "stage", paths: [file.path] })}
-                            onDiscard={() => void discard([file.path], basename(file.path))}
-                          />
-                        ))}
-                      </div>
-                    )}
+                    </Fold>
                   </section>
                 )
               })
             )}
           </div>
           {picked.length > 0 && (
-            <div role="toolbar" aria-label="Bulk actions" className="flex shrink-0 flex-wrap items-center gap-1 border-t bg-accent px-2 py-1 text-xs">
+            <div role="toolbar" aria-label="Bulk actions" className="flex shrink-0 flex-wrap items-center gap-1 border-t bg-muted/50 px-3 py-1 text-xs">
               <span className="mr-auto font-medium tabular-nums">{picked.length} selected</span>
-              {picked.some((row) => row.group !== "staged") && <TextVerb disabled={busy} onClick={() => void bulk("stage")}>{picked.every((row) => row.group === "merge") ? "Mark Resolved" : "Stage"}</TextVerb>}
+              {picked.some((row) => row.group !== "staged") && <TextVerb disabled={busy} onClick={() => void bulk("stage")}>{picked.every((row) => row.group === "merge") ? "Mark resolved" : "Stage"}</TextVerb>}
               {picked.some((row) => row.group === "staged") && <TextVerb disabled={busy} onClick={() => void bulk("unstage")}>Unstage</TextVerb>}
               {picked.some((row) => row.group === "changes" && !row.file.untracked) && <TextVerb destructive disabled={busy} onClick={() => void bulk("discard")}>Discard</TextVerb>}
               <Button variant="ghost" size="icon-xs" title="Clear selection" aria-label="Clear selection" onClick={() => setPicks(new Set())} className="text-muted-foreground"><XIcon /></Button>
@@ -583,9 +587,10 @@ function GitWorkspace({ projectId, pinnedRepo }: { projectId: string; pinnedRepo
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header title={standing ?? undefined} className="contents">
-      <PanelToolbar className="flex-wrap">
-        <div className="contents">
+      {/* Where you are on the left, what moves it on the right; the right half
+          drops to a line of its own when the panel cannot hold both. */}
+      <PanelToolbar className="flex-wrap" title={standing ?? undefined}>
+        <div className="flex min-w-48 flex-1 items-center gap-1">
           {repos.length > 1 ? (
             <Panel>
               <PanelTrigger
@@ -595,11 +600,11 @@ function GitWorkspace({ projectId, pinnedRepo }: { projectId: string; pinnedRepo
                     size="xs"
                     aria-label="Repository"
                     title={repoTitle(repo)}
-                    className="order-1 h-6 min-w-0 max-w-44 shrink gap-1.5 px-2 font-medium"
+                    className={cn("min-w-0 max-w-44 shrink px-2", coarse && "min-h-10")}
                   >
                     <span className="truncate">{repoLabel(repo)}</span>
                     {repo.worktree && <WorktreeBadge />}
-                    <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <ChevronDownIcon className="text-muted-foreground" />
                   </Button>
                 }
               />
@@ -639,41 +644,12 @@ function GitWorkspace({ projectId, pinnedRepo }: { projectId: string; pinnedRepo
                 })}
               </PanelContent>
             </Panel>
-          ) : <div className="order-1 flex min-w-0 max-w-44 shrink items-center gap-2 text-sm font-medium" title={repoTitle(repo)}><span className="truncate">{repoLabel(repo)}</span>{repo.worktree && <WorktreeBadge />}</div>}
-          <Button variant="ghost" size="icon-xs" title="Refresh repository status" aria-label="Refresh repository status" loading={statusQuery.isFetching} onClick={() => void statusQuery.refetch()} className={cn(iconButton, "order-5")}>
-            <RefreshCwIcon className={cn(statusQuery.isFetching && "animate-spin")} />
-          </Button>
-          {status?.repository && (
-            <Panel>
-              <PanelTrigger render={<Button variant="ghost" size="icon-xs" aria-label={`More for ${repo.name}`} className={cn(iconButton, "order-6")}><MoreHorizontalIcon /></Button>} />
-              <PanelContent align="end" className={MENU_WIDTH}>
-                <PanelItem disabled={busy} onClick={() => void write({ action: "fetch" })}><CloudDownloadIcon />Fetch all remotes</PanelItem>
-                <PanelItem disabled={busy || counts.staged === 0} onClick={() => void write({ action: "unstage", paths: files.filter((file) => file.staged !== "no").map((file) => file.path) })}><MinusIcon />Unstage everything</PanelItem>
-                <PanelItem disabled={busy || counts.total === 0} onClick={() => void stash("")}><ArchiveIcon />Stash everything</PanelItem>
-                {scmControls && (
-                  <>
-                    <PanelSeparator />
-                    {SCM_PANES.map((pane) => {
-                      const open = scmControls.openIds.includes(pane.id)
-                      return (
-                        <PanelItem key={pane.id} onClick={() => scmControls.toggle(pane.id)}>
-                          <CheckIcon className={cn("size-3.5", open ? "opacity-100" : "opacity-0")} />
-                          {pane.title}
-                        </PanelItem>
-                      )
-                    })}
-                    <PanelItem onClick={() => scmControls.reset()}>
-                      <Undo2Icon />Reset layout
-                    </PanelItem>
-                  </>
-                )}
-                <PanelSeparator />
-                <PanelItem disabled={busy || status.unborn} onClick={() => void undo()}><Undo2Icon />Undo last commit</PanelItem>
-              </PanelContent>
-            </Panel>
+          ) : (
+            <div className="flex min-w-0 max-w-44 shrink items-center gap-1.5 px-2 text-xs font-medium" title={repoTitle(repo)}>
+              <span className="truncate">{repoLabel(repo)}</span>
+              {repo.worktree && <WorktreeBadge />}
+            </div>
           )}
-        </div>
-        <div className="contents">
           <BranchPicker
             projectId={projectId}
             repo={repoPath}
@@ -681,25 +657,58 @@ function GitWorkspace({ projectId, pinnedRepo }: { projectId: string; pinnedRepo
             unborn={status?.unborn ?? false}
             disabled={busy || !status?.repository}
             onPick={(choice) => void write({ action: "checkout", branch: choice.branch, create: choice.create, track: choice.track })}
-            className={cn("order-2 flex min-w-0 max-w-full items-center gap-1 rounded-md border bg-background px-2 py-0.5 font-mono text-sm", coarse && "min-h-11")}
+            className={cn(buttonVariants({ variant: "ghost", size: "xs" }), "min-w-0 shrink px-2", coarse && "min-h-10")}
           >
-            <GitBranchIcon className="size-3.5 shrink-0" /><span className="truncate">{branch}</span>
+            <GitBranchIcon className="text-muted-foreground" />
+            <span className="truncate">{branch}</span>
+            <ChevronDownIcon className="text-muted-foreground" />
           </BranchPicker>
-          <div className="order-3"><Tracking status={status} /></div>
-          <div className="order-4 ml-auto flex shrink-0 gap-1">
-            <Button variant="ghost" size="icon-xs" disabled={busy || !status?.repository} onClick={() => void act.run("fetch", () => write({ action: "fetch" }))} title="Fetch all remotes (updates ahead/behind)" aria-label="Fetch" className={cn(iconButton, actionClass(act.phase("fetch")))}>
-              <ActionIcon phase={act.phase("fetch")}><CloudDownloadIcon /></ActionIcon>
-            </Button>
-            <Button variant="outline" size="xs" disabled={busy || !remote} onClick={() => void act.run("pull", () => write({ action: "pull" }))} title={status?.upstream ? `Pull from ${status.upstream} (fast-forward only)` : "Pull"} className={cn(coarse && "min-h-10", actionClass(act.phase("pull")))}>
-              <ActionIcon phase={act.phase("pull")}><ArrowDownToLineIcon data-icon="inline-start" /></ActionIcon><span className="hidden @panel-sm:inline">Pull{status?.behind ? ` ${status.behind}` : ""}</span>
-            </Button>
-            <Button variant="outline" size="xs" disabled={busy || !remote} onClick={() => void act.run("push", () => write({ action: "push" }))} title={status?.upstream ? `Push to ${status.upstream}` : "Publish this branch to origin"} className={cn(coarse && "min-h-10", actionClass(act.phase("push")))}>
-              <ActionIcon phase={act.phase("push")}><ArrowUpFromLineIcon data-icon="inline-start" /></ActionIcon><span className="hidden @panel-sm:inline">{status?.upstream ? `Push${status.ahead ? ` ${status.ahead}` : ""}` : "Publish"}</span>
-            </Button>
-          </div>
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <Button variant="ghost" size="icon-xs" disabled={busy || !status?.repository} onClick={() => void act.run("fetch", () => write({ action: "fetch" }))} title="Fetch all remotes (updates ahead/behind)" aria-label="Fetch" className={cn(iconButton, actionClass(act.phase("fetch")))}>
+            <ActionIcon phase={act.phase("fetch")}><CloudDownloadIcon /></ActionIcon>
+          </Button>
+          {/* The count is how far the branch is from its upstream, so it stays when the word goes. */}
+          <Button variant="outline" size="xs" disabled={busy || !remote} onClick={() => void act.run("pull", () => write({ action: "pull" }))} aria-label={status?.behind ? `Pull ${status.behind}` : "Pull"} title={status?.upstream ? `Pull from ${status.upstream} (fast-forward only)` : "Pull"} className={cn(coarse && "min-h-10", actionClass(act.phase("pull")))}>
+            <ActionIcon phase={act.phase("pull")}><ArrowDownToLineIcon data-icon="inline-start" /></ActionIcon>
+            <span className="hidden @panel-sm:inline">Pull</span>
+            {!!status?.behind && <span className="tabular-nums">{status.behind}</span>}
+          </Button>
+          <Button variant="outline" size="xs" disabled={busy || !remote} onClick={() => void act.run("push", () => write({ action: "push" }))} aria-label={!status?.upstream ? "Publish" : status.ahead ? `Push ${status.ahead}` : "Push"} title={status?.upstream ? `Push to ${status.upstream}` : "Publish this branch to origin"} className={cn(coarse && "min-h-10", actionClass(act.phase("push")))}>
+            <ActionIcon phase={act.phase("push")}><ArrowUpFromLineIcon data-icon="inline-start" /></ActionIcon>
+            <span className="hidden @panel-sm:inline">{status?.upstream ? "Push" : "Publish"}</span>
+            {!!status?.upstream && !!status.ahead && <span className="tabular-nums">{status.ahead}</span>}
+          </Button>
+          <Button variant="ghost" size="icon-xs" title="Refresh repository status" aria-label="Refresh repository status" loading={statusQuery.isFetching} onClick={() => void statusQuery.refetch()} className={iconButton}>
+            <RefreshCwIcon className={cn(statusQuery.isFetching && "animate-spin")} />
+          </Button>
+          {scmControls && (
+            <Panel>
+              <PanelTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Show or hide panes" title="Show or hide panes" className={iconButton}><LayoutPanelLeftIcon /></Button>} />
+              <PanelContent align="end" className={MENU_WIDTH}>
+                {SCM_PANES.map((pane) => (
+                  <PanelCheckboxItem key={pane.id} checked={scmControls.openIds.includes(pane.id)} onCheckedChange={() => scmControls.toggle(pane.id)}>
+                    {pane.title}
+                  </PanelCheckboxItem>
+                ))}
+                <PanelSeparator />
+                <PanelItem onClick={() => scmControls.reset()}><Undo2Icon />Reset layout</PanelItem>
+              </PanelContent>
+            </Panel>
+          )}
+          {status?.repository && (
+            <Panel>
+              <PanelTrigger render={<Button variant="ghost" size="icon-xs" aria-label={`More for ${repo.name}`} title="More" className={iconButton}><MoreHorizontalIcon /></Button>} />
+              <PanelContent align="end" className={MENU_WIDTH}>
+                <PanelItem disabled={busy || counts.staged === 0} onClick={() => void write({ action: "unstage", paths: files.filter((file) => file.staged !== "no").map((file) => file.path) })}><MinusIcon />Unstage everything</PanelItem>
+                <PanelItem disabled={busy || counts.total === 0} onClick={() => void stash("")}><ArchiveIcon />Stash everything</PanelItem>
+                <PanelSeparator />
+                <PanelItem disabled={busy || status.unborn} onClick={() => void undo()}><Undo2Icon />Undo last commit</PanelItem>
+              </PanelContent>
+            </Panel>
+          )}
         </div>
       </PanelToolbar>
-      </header>
 
       <ErrorNote error={error} className="m-3" />
       {notice && (
@@ -726,14 +735,9 @@ function GitWorkspace({ projectId, pinnedRepo }: { projectId: string; pinnedRepo
   )
 }
 
-/** Hover-revealed with a mouse, always there on a finger. */
-function RowVerbs({ coarse, children }: { coarse: boolean; children: React.ReactNode }) {
-  return <div className={cn("flex shrink-0 items-center", !coarse && "opacity-0 group-hover:opacity-100 has-focus-visible:opacity-100")}>{children}</div>
-}
-
-function Verb({ label, onClick, disabled, destructive, children }: { label: string; onClick: () => void; disabled?: boolean; destructive?: boolean; children: React.ReactNode }) {
+function Verb({ label, onClick, disabled, destructive, coarse, children }: { label: string; onClick: () => void; disabled?: boolean; destructive?: boolean; coarse: boolean; children: React.ReactNode }) {
   return (
-    <Button variant="ghost" size="icon-xs" title={label} aria-label={label} disabled={disabled} onClick={onClick} className={cn("text-muted-foreground", destructive && "hover:bg-destructive/10 hover:text-destructive")}>
+    <Button variant="ghost" size="icon-xs" title={label} aria-label={label} disabled={disabled} onClick={onClick} className={cn("text-muted-foreground", coarse && "size-10", destructive && "hover:bg-destructive/10 hover:text-destructive")}>
       {children}
     </Button>
   )
@@ -770,31 +774,27 @@ function TextVerb({ onClick, disabled, destructive, children }: { onClick: () =>
 }
 
 function FileRow({ file, group, active, picked, selecting, onPick, busy, coarse, onOpen, onStage, onDiscard }: { file: WorkingFile; group: GroupId; active: boolean; picked: boolean; selecting: boolean; onPick: (shift: boolean) => void; busy: boolean; coarse: boolean; onOpen: () => void; onStage: () => void; onDiscard: () => void }) {
-  const markColor = file.conflicted ? "text-destructive" : file.mark === "A" || file.mark === "?" ? "text-success" : file.mark === "D" ? "text-destructive" : file.mark === "R" ? "text-primary" : "text-warning"
   const name = basename(file.path)
-  const dir = file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : ""
   return (
-    <div className={cn("group flex items-center gap-2 border-l-2 border-transparent pl-2 pr-1 hover:bg-muted", file.conflicted && "bg-destructive/10", active && "border-primary bg-accent", picked && "bg-primary/10", coarse ? "min-h-11" : "min-h-6")}>
+    <div className={cn(rowClass({ coarse, active }), "pr-1", file.conflicted && "bg-destructive/10", picked && "bg-primary/10")}>
       {/* The tick shows on hover, and everywhere once something is ticked - so
           a second row is one click, and shift-click takes the range between. */}
       <Checkbox
         aria-label={`Select ${name}`}
-        className={cn("size-3.5 rounded-md", !(picked || selecting || coarse) && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")}
+        className={cn("size-3.5", !(picked || selecting) && revealed(coarse))}
         checked={picked}
         onClick={(event) => onPick(event.shiftKey)}
       />
-      <button type="button" onClick={onOpen} title={`Open diff: ${file.from ? `${file.from} → ${file.path}` : file.path}`} className="flex min-w-0 flex-1 items-center gap-2 text-left">
-        <span className={cn("grid size-4 shrink-0 place-items-center rounded-md bg-current/10 font-mono text-xs font-medium", markColor)}>{file.mark}</span>
-        <span className={cn("min-w-0 shrink-0 truncate text-sm", file.mark === "D" && "line-through opacity-70")}>{name}</span>
-        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{file.from ? `← ${file.from}` : dir}</span>
-        <LineCounts insertions={file.insertions} deletions={file.deletions} />
+      <button type="button" aria-current={active || undefined} onClick={onOpen} title={`Open diff: ${file.from ? `${file.from} → ${file.path}` : file.path}`} className="flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-sm text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
+        <ChangedFile mark={file.mark} path={file.path} from={file.from} insertions={file.insertions} deletions={file.deletions} />
       </button>
-      <RowVerbs coarse={coarse}>
-        {group === "changes" && !file.untracked && <Verb label={`Discard ${name}`} destructive disabled={busy} onClick={onDiscard}><Undo2Icon /></Verb>}
-        <Verb label={group === "staged" ? `Unstage ${name}` : group === "merge" ? `Mark ${name} resolved` : `Stage ${name}`} disabled={busy} onClick={onStage}>
+      {/* No width until asked for: a narrow pane has none to hold open for them. */}
+      <div className={cn("flex shrink-0 items-center", !coarse && "w-0 overflow-hidden group-hover:w-auto has-focus-visible:w-auto", revealed(coarse))}>
+        {group === "changes" && !file.untracked && <Verb label={`Discard ${name}`} coarse={coarse} destructive disabled={busy} onClick={onDiscard}><Undo2Icon /></Verb>}
+        <Verb label={group === "staged" ? `Unstage ${name}` : group === "merge" ? `Mark ${name} resolved` : `Stage ${name}`} coarse={coarse} disabled={busy} onClick={onStage}>
           {group === "staged" ? <MinusIcon /> : <PlusIcon />}
         </Verb>
-      </RowVerbs>
+      </div>
     </div>
   )
 }

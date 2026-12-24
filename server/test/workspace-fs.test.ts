@@ -345,6 +345,83 @@ await test("the watcher batches events and refcounts its handle", async () => {
   assert.deepEqual(watchedProjects(), [], "last subscriber closed the watcher");
 });
 
+await test("a thread's checkout is searched and watched on its own, in the project's paths", async () => {
+  const checkout = ".daedalus/worktrees/t1";
+  mkdirSync(join(root, checkout, "src"), { recursive: true });
+  writeFileSync(join(root, checkout, "src", "only-here.ts"), "const inCheckout = 1\n");
+
+  const names = async (under?: string) =>
+    (await fs.searchEntries(project.id, "onlyhere", { under })).entries.map((entry) => entry.path);
+  assert.deepEqual(await names(checkout), [`${checkout}/src/only-here.ts`]);
+  assert.deepEqual(await names(), [], "the project's own search leaves it alone");
+  const words = await fs.searchContents(project.id, "incheckout", { under: checkout });
+  assert.deepEqual(words.matches.map((m) => m.path), [`${checkout}/src/only-here.ts`]);
+  assert.equal(await status(() => fs.searchEntries(project.id, "x", { under: "../" })), 403);
+  assert.equal(await status(() => fs.searchContents(project.id, "x", { under: "escape" })), 403);
+  assert.equal(await status(() => watchProject(project.id, () => {}, undefined, "gone")), 404);
+
+  const here: string[] = [];
+  const there: string[] = [];
+  const off = await watchProject(project.id, (b) => there.push(...b.events.map((e) => e.path)));
+  const off2 = await watchProject(project.id, (b) => here.push(...b.events.map((e) => e.path)), undefined, checkout);
+  assert.deepEqual(watchedProjects(), [project.id]);
+  writeFileSync(join(root, checkout, "src", "only-here.ts"), "const inCheckout = 2\n");
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.ok(here.includes(`${checkout}/src/only-here.ts`), here.join());
+  assert.ok(!there.some((path) => path.startsWith(checkout)), there.join());
+  off();
+  assert.deepEqual(watchedProjects(), [project.id], "the checkout's watch outlives the project's");
+  stopWatching(project.id);
+  assert.deepEqual(watchedProjects(), [], "a project takes every watch of its own");
+  off2();
+  rmSync(join(root, ".daedalus"), { recursive: true });
+});
+
+await test("a file, a folder and an old version are downloaded whole", async () => {
+  const { download } = await import("../src/workspace-download.js");
+  const bytes = async (body: ReadableStream | Buffer) =>
+    Buffer.isBuffer(body) ? body : Buffer.from(await new Response(body).arrayBuffer());
+  const big = Buffer.alloc(3 * 1024 * 1024, 7);
+  writeFileSync(join(root, "big.bin"), big);
+  const file = await download(project.id, "big.bin");
+  assert.equal(file.name, "big.bin");
+  assert.ok((await bytes(file.body)).equals(big), "past what the viewer reads");
+
+  mkdirSync(join(root, "pack", "in ner"), { recursive: true });
+  mkdirSync(join(root, "pack", "node_modules"));
+  writeFileSync(join(root, "pack", "in ner", "\u00e9.txt"), "hello ".repeat(100));
+  writeFileSync(join(root, "pack", "empty"), "");
+  writeFileSync(join(root, "pack", "node_modules", "junk"), "x");
+  symlinkSync(join(outside, "secret.txt"), join(root, "pack", "link"));
+  const zipped = await download(project.id, "pack");
+  assert.equal(zipped.name, "pack.zip");
+  const at = join(outside, "pack.zip");
+  writeFileSync(at, await bytes(zipped.body));
+  const read = "import sys,zipfile,json; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(json.dumps({n: z.read(n).decode() for n in sorted(z.namelist())}))";
+  assert.deepEqual(JSON.parse(execFileSync("python3", ["-c", read, at], { encoding: "utf8" })), {
+    "pack/empty": "",
+    "pack/in ner/\u00e9.txt": "hello ".repeat(100),
+  });
+
+  const repo = join(root, "versions");
+  mkdirSync(repo);
+  const run = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, encoding: "utf8" });
+  run("init", "-q");
+  const old = Buffer.from([0, 255, 128, 10]);
+  writeFileSync(join(repo, "a.bin"), old);
+  run("add", ".");
+  run("commit", "-qm", "one");
+  const hash = run("rev-parse", "HEAD").trim();
+  writeFileSync(join(repo, "a.bin"), "new");
+  assert.ok((await bytes((await download(project.id, "versions/a.bin", hash)).body)).equals(old));
+
+  assert.equal(await status(() => download(project.id, "versions/gone", hash)), 404);
+  assert.equal(await status(() => download(project.id, "versions/a.bin", "HEAD")), 400);
+  assert.equal(await status(() => download(project.id, "escape/secret.txt")), 403);
+  assert.equal(await status(() => download(project.id, "nothing")), 404);
+  for (const name of ["pack", "versions", "big.bin"]) rmSync(join(root, name), { recursive: true });
+});
+
 await test("watching an unknown project refuses instead of watching nothing", async () => {
   assert.equal(await status(() => watchProject("no-such-project", () => {})), 404);
 });

@@ -43,7 +43,7 @@ export function makeBridgeHost(session: Session, owner: BridgeHostOwner): Bridge
   return {
     threadId: session.id,
     emit: (event, except) => owner.emit(session, event, except),
-    peerCount: () => session.peers.size,
+    watcherCount: () => watchers(session),
     markTurnStderr: () => markTurnStderr(session),
     enrichError: (error) => enrichError(session, error),
     /* A workflow step never pushes: its question and its turn end belong to

@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { loadConfig } from "../config.js";
 import { defaultSearchProvider } from "../search-providers.js";
 import { getWebSearchUsage } from "../websearch-usage.js";
-import { SPEND_GROUPS, spendBy, type SpendGroupBy } from "../model-calls/index.js";
+import { SPEND_BUCKETS, SPEND_GROUPS, spendBy, spendOver, type SpendBucket, type SpendGroupBy } from "../model-calls/index.js";
 import { SEARCH_LIMIT, searchEvents } from "../search.js";
 import { KnowledgeInputSchema, addKnowledge, deleteKnowledge, listAllKnowledge, listKnowledge } from "../knowledge.js";
 import { BundleSchema, exportBundle, importBundle } from "../backup.js";
@@ -343,6 +343,26 @@ export function miscRoutes(
     return c.json({ groupBy, groups: await spendBy(groupBy as SpendGroupBy, from || undefined, to || undefined) });
   });
 
+  /* The same sums over time (feature `usageTimeline`): `?bucket=hour|day`, cut
+     at the reader's own midnight (`?offset=` minutes east of UTC). */
+  app.get("/api/usage/timeline", async (c) => {
+    const groupBy = c.req.query("groupBy") ?? "model";
+    const bucket = c.req.query("bucket") ?? "day";
+    const offset = Number(c.req.query("offset") ?? 0);
+    if (!(SPEND_GROUPS as readonly string[]).includes(groupBy)) {
+      return c.json({ error: `groupBy must be one of ${SPEND_GROUPS.join(", ")}` }, 400);
+    }
+    if (!(SPEND_BUCKETS as readonly string[]).includes(bucket)) {
+      return c.json({ error: `bucket must be one of ${SPEND_BUCKETS.join(", ")}` }, 400);
+    }
+    if (!Number.isInteger(offset) || Math.abs(offset) > 14 * 60) {
+      return c.json({ error: "offset must be whole minutes east of UTC, at most 840 either way" }, 400);
+    }
+    const from = Number(c.req.query("from"));
+    const to = Number(c.req.query("to"));
+    return c.json({ groupBy, bucket, ...(await spendOver(groupBy as SpendGroupBy, bucket as SpendBucket, offset, from || undefined, to || undefined)) });
+  });
+
   /*
    * ---- subscription quota ----
    *
@@ -410,7 +430,7 @@ export function miscRoutes(
     );
   });
 
-  app.get("/api/push/config", async (c) => c.json({ enabled: push.enabled, ...push.webConfig() }));
+  app.get("/api/push/config", async (c) => c.json({ enabled: push.enabled, ...push.clientConfig() }));
   app.post("/api/push/register", async (c) => {
     const { token } = await c.req.json();
     if (typeof token !== "string" || !token) return c.json({ error: "token required" }, 400);

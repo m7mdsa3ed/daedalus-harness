@@ -892,14 +892,15 @@ export interface BridgeHost {
   /** Journal (when the event is journaled) and fan out to every peer but
       `except` — which is how a peer avoids being told about its own action. */
   emit(event: ThreadEvent, except?: Peer): void;
-  peerCount(): number;
+  /** Peers that could still tell the user something themselves (`watchers`). */
+  watcherCount(): number;
   /** Mark where this turn's stderr starts, so a failure is explained by its own
       output and not the previous turn's. */
   markTurnStderr(): void;
   /** Splice the agent's stderr into an error on its way out. "Internal error"
       is a code, not an explanation, and the explanation was only on stderr. */
   enrichError(error: WireError): WireError;
-  /** Push hooks. Fired only when nobody is attached to see the thread. */
+  /** Push hooks. Fired only when nobody is there to see the thread. */
   onPermissionRequest(): void;
   onElicitationRequest(): void;
   /** Apply an agent-authored session title to the thread row. */
@@ -2271,7 +2272,7 @@ export class AcpBridge implements ConnectionRoute {
         entry.timer.unref();
       }
       this.host.onParked?.(kind, requestId);
-      if (this.host.peerCount() === 0) {
+      if (this.host.watcherCount() === 0) {
         if (kind === "permission") this.host.onPermissionRequest();
         else this.host.onElicitationRequest();
       }

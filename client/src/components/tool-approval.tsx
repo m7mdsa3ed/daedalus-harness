@@ -333,7 +333,7 @@ function EvidenceFold({
         />
         {label}
       </CollapsibleTrigger>
-      <CollapsibleContent className="harness-collapse">
+      <CollapsibleContent>
         <div className="mt-2 space-y-3">{children}</div>
       </CollapsibleContent>
     </Collapsible>
@@ -390,7 +390,7 @@ function PlanApproval({
       </AgentRequestHeader>
       <AgentRequestBody>
         <Collapsible open={open} onOpenChange={setOpen}>
-          <CollapsibleContent className="harness-collapse">
+          <CollapsibleContent>
             <AgentRequestWell className="max-h-[calc(var(--panel-h,100svh)*0.5)] overflow-auto overscroll-contain">
               <Prose text={plan} />
             </AgentRequestWell>
@@ -738,7 +738,7 @@ function PermissionRow({
             </pre>
           </AgentRequestWell>
         )}
-        <CollapsibleContent className="harness-collapse">
+        <CollapsibleContent>
           <div className="mt-2 max-h-[calc(var(--panel-h,100svh)*0.4)] space-y-3 overflow-auto overscroll-contain">
             {content.length > 0 ? (
               <ToolCallContent content={content} />

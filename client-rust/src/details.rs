@@ -53,8 +53,7 @@ fn loaded(items: &[crate::fold::Item]) -> BTreeMap<String, String> {
         }
     };
     for tool in items.iter().filter(|i| i.parent_id.is_none()).filter_map(|i| i.tool()) {
-        let name = crate::tools::bare(tool);
-        if !matches!(name.as_str(), "search_tools" | "toolsearch" | "tool_search" | "searchtools") {
+        if !crate::tools::is_tool_search(tool) {
             continue;
         }
         take(&tool.raw_output);
@@ -243,25 +242,23 @@ impl ThreadView {
         // ---- the plan: the board's when the thread has one, else the transcript's ----
         if let Some(list) = crate::todos::of(&s, &live.read(cx).data, cx) {
             let (done, whole) = (list.done(), list.todos.len());
-            let bar = ui::meter("plan-bar", list.part(), if done == whole { c.success } else { c.primary }, &c, window, cx);
-            let folds = |this: &Self, id: &str| this.is_open(id, false);
-            let (reads, looks) = (folds(self, "plan-notes"), folds(self, "plan-done"));
-            let flip = |id: &'static str, label: String, on: bool, cx: &mut Context<Self>| {
-                button(id, label).look(Look::Ghost).dim(Dim::Xs).ml(px(-8.)).trailing(if on { i!("chevron-up") } else { i!("chevron-down") }).on_click(cx.listener(move |this, _, _, cx| {
-                    this.open.insert(id.into(), !on);
-                    cx.notify();
-                }))
-            };
-            let notes = list.notes.clone().map(|text| {
-                let key = flip("plan-notes", "Plan notes".into(), reads, cx);
-                let body = ui::fold("plan-notes-fold", reads, window, cx, |_, cx| div().pt(px(4.)).child(ui::scroller("plan-notes-text", div().p(px(10.)).child(prose("plan-notes-prose", text, false, cx).text_size(px(13.)).line_height(px(19.)))).tall(220.).wraps(true)).into_any_element());
-                col().child(row().child(key)).children(body.map(|b| div().rounded(px(10.)).bg(c.lift).overflow_hidden().child(b)))
-            });
+            let bar = ui::meter("plan-bar", list.part(), list.tone(&c), &c, window, cx);
+            let (reads, looks) = (self.is_open("plan-notes", false), self.is_open("plan-done", false));
             let over = (done > 0).then(|| {
-                let key = flip("plan-done", format!("{} {done} done", if looks { "Hide" } else { "Show" }), looks, cx);
-                let lines: Vec<AnyElement> = list.todos.iter().enumerate().filter(|(_, t)| t.done()).map(|(n, t)| crate::todos::line(n, t, &c)).collect();
-                let body = ui::fold("plan-done-fold", looks, window, cx, |_, _| col().children(lines).into_any_element());
-                col().child(row().child(key)).children(body)
+                let key = crate::todos::done_flap("plan-done", &list, looks, &c, window, cx).on_click(cx.listener(move |this, _, _, cx| {
+                    this.open.insert("plan-done".into(), !looks);
+                    cx.notify();
+                }));
+                let body = ui::fold("plan-done-fold", looks, window, cx, |_, _| crate::todos::lines(&list, true, false, &c).into_any_element());
+                col().w_full().child(key).children(body)
+            });
+            let notes = list.notes.clone().map(|text| {
+                let key = crate::todos::notes_flap("plan-notes", reads, &c, window, cx).on_click(cx.listener(move |this, _, _, cx| {
+                    this.open.insert("plan-notes".into(), !reads);
+                    cx.notify();
+                }));
+                let body = ui::fold("plan-notes-fold", reads, window, cx, |_, cx| crate::todos::notes("plan-notes-text", text, cx));
+                col().w_full().child(key).children(body)
             });
             let way = list.card.as_ref().and_then(|card| crate::todos::way(card, cx));
             out.push(Part {
@@ -273,9 +270,7 @@ impl ThreadView {
                 body: col()
                     .gap(px(8.))
                     .child(bar)
-                    .children(notes)
-                    .child(crate::todos::open(&list, &c))
-                    .children(over)
+                    .child(col().mx(px(-6.)).when(!list.finished(), |d| d.child(crate::todos::lines(&list, false, false, &c))).children(over).children(notes))
                     .children(way.map(|to| row().child(button("plan-task", "Open on board").look(Look::Ghost).dim(Dim::Xs).ml(px(-8.)).glyph(i!("square-kanban")).on_click(move |e, window, cx| dock::go(to.clone(), e, window, cx)))))
                     .into_any_element(),
             });
@@ -336,7 +331,7 @@ impl ThreadView {
                     .gap(px(6.))
                     .when(!repo_rows.is_empty(), |d| d.child(col().children(repo_rows)))
                     .when(!file_rows.is_empty(), |d| d.child(note("Last turn that wrote anything".into())).child(col().children(file_rows)))
-                    .child(row().child(button("open-scm", "Open Source Control").look(Look::Ghost).dim(Dim::Xs).ml(px(-8.)).glyph(i!("panel-right")).on_click(move |_, window, cx| dock::beside(all.clone(), Side::Right, window, cx))))
+                    .child(row().child(button("open-scm", "Open in the IDE").look(Look::Ghost).dim(Dim::Xs).ml(px(-8.)).glyph(i!("panel-right")).on_click(move |_, window, cx| dock::beside(all.clone(), Side::Right, window, cx))))
                     .into_any_element(),
             });
         }

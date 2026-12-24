@@ -1,6 +1,7 @@
 /** The conversations `run.mjs` holds with both runtimes. */
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { crc32, deflateSync } from "node:zlib";
 import { startMcp } from "./mcp-http-server.mjs";
 
 const helpers = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "agent", "test", "helpers");
@@ -10,6 +11,22 @@ const fresh = async (c, cwd, extra = {}) => (await c.say("session/new", { cwd, m
 const background = async (c, id, call) => {
   await c.until(() => c.updates.some(({ update: u }) => u.toolCallId === call && u._meta?.daedalus?.canBackground), `${call} to be movable`);
   await c.say("_daedalus/session/background_command", { sessionId: id, toolCallId: call });
+};
+/** A black picture of this size, as base64. */
+const png = (width, height) => {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2], 8);
+  const rows = deflateSync(Buffer.alloc((width * 3 + 1) * height));
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", head), chunk("IDAT", rows), chunk("IEND", Buffer.alloc(0))]).toString("base64");
 };
 const mcp = { name: "full", command: process.execPath, args: [join(helpers, "mcp-full-server.mjs")], env: [] };
 
@@ -526,6 +543,35 @@ export const SCENARIOS = [
       await c.prompt(id, parts);
       await c.say("session/set_config_option", { sessionId: id, configId: "model", value: "m2" });
       await c.prompt(id, parts);
+    },
+  },
+  {
+    name: "tall-image",
+    counts: false,
+    env: { DAEDALUS_AGENT_MODEL_WINDOWS: '{"m1":[100000,4000,["text","image"]]}' },
+    script: [{ text: "seen" }, { text: "seen again" }],
+    // Each runtime has its own PNG encoder: the size is what has to be the same.
+    compare: (seen) => {
+      const sizes = [];
+      for (const { body } of Object.values(seen.requests).flat()) {
+        for (const part of body.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : []))) {
+          if (part.type !== "image_url") continue;
+          const [kind, data] = part.image_url.url.split(";base64,");
+          const bytes = Buffer.from(data, "base64");
+          part.image_url.url = `${kind} ${bytes.readUInt32BE(16)}x${bytes.readUInt32BE(20)}`;
+          sizes.push(part.image_url.url);
+        }
+      }
+      const wanted = ["data:image/png 16x8000", "data:image/png 16x8000", "data:image/png 16x8000", "data:image/png 16x8000"];
+      if (JSON.stringify(sizes) !== JSON.stringify(wanted)) throw new Error(`the provider was sent ${sizes}`);
+      return seen;
+    },
+    run: async (c, { cwd }) => {
+      const id = await fresh(c, cwd);
+      const image = (height, width = 16) => ({ type: "image", data: png(width, height), mimeType: "image/png" });
+      await c.prompt(id, [{ type: "text", text: "look" }, image(8000), image(16000, 32)]);
+      // The history still holds the picture as it came.
+      await c.prompt(id, "and again");
     },
   },
   {

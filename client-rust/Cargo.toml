@@ -1,6 +1,6 @@
 [package]
 name = "daedalus-client"
-version = "0.1.0"
+version = "0.1.2"
 edition = "2024"
 publish = false
 description = "The Daedalus Harness client on GPUI: desktop and web (PWA) from one crate."
@@ -25,6 +25,8 @@ web-time = "1"
 regex = "1"
 log = "0.4"
 similar = "2.7"
+# Where the words of a message are and where its code is. The one GPUI reads markdown with.
+markdown = "1"
 # Word, Excel and PowerPoint files are zips of XML. Both are GPUI's own dependencies already.
 roxmltree = "0.21"
 miniz_oxide = "0.8"
@@ -42,6 +44,11 @@ tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
 dirs = "6"
 env_logger = "0.11"
 
+# What an update is checked with.
+[target.'cfg(windows)'.dependencies]
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+sha2 = "0.10"
+
 [target.'cfg(target_family = "wasm")'.dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
 wasm-bindgen = "0.2"
@@ -56,6 +63,8 @@ embed-resource = "3"
 [dev-dependencies]
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["test-support"] }
 gpui_renderer_wgpu = "0.3"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+sha2 = "0.10"
 
 # GPUI 0.3 cannot blur what stands behind a box. These renderers can: `src/backdrop.rs` in each is ours, the
 # rest is upstream's. Take it out when GPUI learns to.

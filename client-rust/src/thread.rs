@@ -17,9 +17,31 @@ use gpui_kit::{prelude::FluentBuilder as _, *};
 use serde_json::json;
 use std::collections::HashMap;
 
+/// The conversation, in a view of its own. What moves beside it, which is the light at the foot of the
+/// page while a turn runs, leaves it as it was drawn.
+struct Rows(WeakEntity<ThreadView>);
+
+impl Rows {
+    fn new(thread: Entity<ThreadView>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&thread, |_, _, cx| cx.notify()).detach();
+        Self(thread.downgrade())
+    }
+}
+
+impl Render for Rows {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(thread) = self.0.upgrade() else { return Empty.into_any_element() };
+        let state = thread.read(cx).list.clone();
+        list(state, move |n, window, cx| thread.update(cx, |thread, cx| thread.draw_row(n, window, cx))).size_full().into_any_element()
+    }
+}
+
 pub struct ThreadView {
+    page: Entity<Rows>,
     /// How tall the box is, with all that stands on it.
     pub foot: std::rc::Rc<std::cell::Cell<Pixels>>,
+    /// How much of its top lies under the strip of tabs (`panel::cover`).
+    pub cover: Pixels,
     /// On its way to the end, and where it had got to.
     homing: Option<(crate::motion::Clock, f32)>,
     pub id: String,
@@ -51,6 +73,8 @@ pub struct ThreadView {
     /// The steps that came while the page was open, how many items are let in, and the wait for the next.
     pub arrivals: crate::arrivals::Arrivals,
     pub shown: usize,
+    /// Which items are drawn under which, as of the last change.
+    pub kids: HashMap<String, Vec<usize>>,
     beat: Option<Task<()>>,
     /// Where this page stands in the window.
     pub place: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -71,10 +95,15 @@ impl ThreadView {
         let shared = store(cx);
         shared.update(cx, |store, cx| store.locate(&id, cx));
         let live = shared.update(cx, |store, cx| store.thread(&id, cx)).unwrap_or_else(|| {
-            let server = crate::net::Server { id: String::new(), name: String::new(), url: String::new(), token: String::new() };
             let weak = shared.downgrade();
-            cx.new(|_| crate::live::LiveThread::new(id.clone(), server, weak))
+            cx.new(|_| crate::live::LiveThread::alone(id.clone(), weak))
         });
+        Self::over(id, live, window, cx)
+    }
+
+    /// The page of a thread that is already at hand.
+    pub fn over(id: String, live: LiveHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let shared = store(cx);
         let composer = cx.new(|cx| Composer::new(id.clone(), live.clone(), window, cx));
         cx.observe_in(&live, window, |this, _, window, cx| this.sync(window, cx)).detach();
         cx.subscribe(&composer, |this, _, jump: &crate::composer::activity::Jump, cx| this.jump(&jump.0, cx)).detach();
@@ -93,6 +122,7 @@ impl ThreadView {
                 let ok = this.update(cx, |this, cx| {
                     let live = this.live.read(cx);
                     if live.data.turn_active || live.data.background || matches!(live.phase, Phase::Reconnecting { .. }) {
+                        this.composer.update(cx, |_, cx| cx.notify());
                         cx.notify();
                     }
                 });
@@ -105,7 +135,9 @@ impl ThreadView {
         live.update(cx, |live, cx| live.open(cx));
         let list = ListState::new(0, ListAlignment::Top, px(600.));
         list.set_follow_mode(FollowMode::Tail);
-        let mut this = Self { id, live, composer, rows: Vec::new(), open: HashMap::new(), asks: Vec::new(), list, moving: HashMap::new(), inside: false, among: Default::default(), side: None, live_until: HashMap::new(), status_open: false, agents_shown: 0, agents_all: false, finder: None, turn_since: None, fresh: HashMap::new(), arrivals: Default::default(), shown: 0, beat: None, place: Default::default(), pressed: None, question: None, quoted: None, aside: None, rail_: Default::default(), seeking: None, rung: None, homing: None, foot: std::rc::Rc::new(std::cell::Cell::new(gpui_kit::px(110.))) };
+        let this = cx.entity();
+        let page = cx.new(|cx| Rows::new(this, cx));
+        let mut this = Self { page, id, live, composer, rows: Vec::new(), open: HashMap::new(), asks: Vec::new(), list, moving: HashMap::new(), inside: false, among: Default::default(), side: None, live_until: HashMap::new(), status_open: false, agents_shown: 0, agents_all: false, finder: None, turn_since: None, fresh: HashMap::new(), arrivals: Default::default(), shown: 0, kids: HashMap::new(), beat: None, place: Default::default(), pressed: None, question: None, quoted: None, aside: None, rail_: Default::default(), seeking: None, rung: None, homing: None, cover: Pixels::ZERO, foot: std::rc::Rc::new(std::cell::Cell::new(gpui_kit::px(110.))) };
         this.sync(window, cx);
         this
     }
@@ -124,12 +156,12 @@ impl ThreadView {
         self.open.insert(id.into(), true);
         self.moves(id, cx);
         self.list.set_follow_mode(FollowMode::Normal);
-        self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(-72.) });
+        self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(-72.) - self.cover });
         cx.notify();
     }
 
     /// The row this step is in is about to change its height.
-    fn moves(&mut self, id: &str, cx: &App) {
+    pub fn moves(&mut self, id: &str, cx: &App) {
         if let Some(row) = self.row_of(id, cx).and_then(|n| self.rows.get(n)) {
             self.moving.insert(row.id.clone(), now_ms() + 700);
         }
@@ -160,6 +192,7 @@ impl ThreadView {
         let (shown, wait) = self.arrivals.admit(&live.data.items, following, live.data.turn_active && !crate::motion::calm(), now);
         self.shown = shown;
         let items = &live.data.items[..shown];
+        self.kids = transcript::kids(&live.data, items);
         let mut next = transcript::rows(&live.data, items, &rules(prefs::get(cx)));
         for row in &next {
             self.arrivals.gather(&row.row, &row.id, items, now);
@@ -309,9 +342,9 @@ impl ThreadView {
         let asking = d.permissions.len() + d.elicitations.len() > 0;
         let (glyph, tone, text, detail): (Option<ui::Glyph>, Hsla, String, Option<String>) = if let Some(retry) = &d.retry {
             let of = retry.of.map_or(String::new(), |n| format!(" of {n}"));
-            (Some(i!("rotate-cw")), c.warning, format!("Request failed, trying again (attempt {}{of})", retry.attempt), retry.error.as_ref().map(|e| e.message.clone()))
+            (Some(i!("rotate-cw")), c.warning, format!("Request failed, trying again (attempt {}{of})", retry.attempt), retry.error.as_ref().map(|e| e.whole()))
         } else if d.paused_by_error {
-            (Some(i!("triangle-alert")), c.warning, "The turn is held after an error. Change the model or resume.".into(), d.paused_error.as_ref().map(|e| e.message.clone()))
+            (Some(i!("triangle-alert")), c.warning, "The turn is held after an error. Change the model or resume.".into(), d.paused_error.as_ref().map(|e| e.whole()))
         } else if d.paused {
             (Some(i!("pause")), c.muted_fg, "Paused at a step boundary".into(), None)
         } else if asking {
@@ -340,10 +373,14 @@ impl ThreadView {
         let steps = d.items.iter().rev().take_while(|i| !matches!(&i.kind, crate::fold::Kind::Text { role: crate::fold::Role::User, .. })).filter(|i| i.parent_id.is_none()).count();
         let (can_retry, held) = (d.retry.is_some() && d.can_retry_now, d.paused);
         let folds = detail.is_some();
+        let failure = detail.clone().filter(|_| d.retry.is_some() || d.paused_by_error);
         let open = self.status_open;
         let more = folds.then(|| {
             ui::fold("status-more", open, window, cx, |_, _| {
                 col()
+                    .id("status-detail")
+                    .max_h(px(240.))
+                    .overflow_y_scroll()
                     .gap(px(6.))
                     .pl(px(crate::steps::TITLE))
                     .pb(px(10.))
@@ -353,10 +390,14 @@ impl ThreadView {
                     .into_any_element()
             })
         });
-        let time = spent.map(|s| crate::motion::rolling("status-time", &s, 20., window, cx));
+        let time = spent.map(|s| crate::motion::rolling("status-time", &s, crate::steps::LINE, window, cx).into_any_element());
+        let count = (steps > 0 && !still).then(|| div().child(ui::plural(steps, "step")).into_any_element());
+        let figures: Vec<AnyElement> = time.into_iter().chain(count).collect();
         Some(
             col()
                 .w_full()
+                // A step's columns start inside its card's line.
+                .px(px(1.))
                 .child(
                     row()
                         .id("status")
@@ -369,14 +410,17 @@ impl ThreadView {
                             this.moving.insert("status".into(), now_ms() + 700);
                             cx.notify();
                         })))
-                        .child(row().justify_center().flex_shrink_0().size(px(crate::steps::MARK)).child(match glyph {
+                        .child(row().debug_selector(|| "status-mark".into()).justify_center().flex_shrink_0().size(px(crate::steps::MARK)).child(match glyph {
                             Some(glyph) => icon(glyph, 15., tone).into_any_element(),
                             None => ui::beat("status-beat", 8., c.tint).into_any_element(),
                         }))
-                        .child(div().min_w_0().child(if still { div().truncate().text_color(c.muted_fg).child(text).into_any_element() } else { ui::shimmer("status-text", text, c.foreground).into_any_element() }))
-                        .when_some(time, |d, time| d.child(div().text_size(px(12.5)).text_color(c.muted_fg).child(time)))
-                        .when(steps > 0 && !still, |d| d.child(div().text_size(px(12.5)).text_color(c.muted_fg).child(format!("\u{b7} {}", ui::plural(steps, "step")))))
+                        .child(div().debug_selector(|| "status-title".into()).min_w_0().text_size(crate::steps::title_size()).line_height(px(crate::steps::LINE)).child(if still { div().truncate().text_color(c.muted_fg).child(text).into_any_element() } else { ui::shimmer("status-text", text, c.foreground).into_any_element() }))
+                        .when(!figures.is_empty(), |d| d.child(crate::steps::dotted(figures, false, &c)))
                         .child(div().flex_1())
+                        .when_some(failure, |d, failure| d.child(key("status-copy", i!("copy"), "Copy the error").dim(ui::Dim::Xs).on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(failure.clone()));
+                            store(cx).update(cx, |s, cx| s.toast(crate::store::Tone::Success, "Error copied", "", cx));
+                        })))
                         .when(can_retry, |d| d.child(button("retry-now", "Retry now").look(Look::Outline).dim(ui::Dim::Xs).on_click(cx.listener(|this, _, _, cx| this.live.update(cx, |live, cx| live.act("retry_now", json!({}), "Couldn't retry now", cx))))))
                         .when(held, |d| d.child(button("resume", "Resume").look(Look::Outline).dim(ui::Dim::Xs).on_click(cx.listener(|this, _, _, cx| this.live.update(cx, |live, cx| live.act("resume", json!({}), "Couldn't continue the turn", cx))))))
                         .when(folds, |d| d.child(icon(if open { i!("chevron-up") } else { i!("chevron-down") }, 12., c.muted_fg))),
@@ -546,7 +590,7 @@ impl ThreadView {
         *at = if found.is_empty() { 0 } else if fresh { found.len() - 1 } else { (*at as isize + by).rem_euclid(found.len() as isize) as usize };
         if let Some(row) = found.get(*at) {
             self.list.set_follow_mode(FollowMode::Normal);
-            self.list.scroll_to(ListOffset { item_ix: *row, offset_in_item: px(-60.) });
+            self.list.scroll_to(ListOffset { item_ix: *row, offset_in_item: px(-60.) - self.cover });
         }
         cx.notify();
     }
@@ -562,8 +606,9 @@ impl ThreadView {
                 180,
                 row()
                     .absolute()
-                    .mt(px(8.))
-                    .right(px(52.))
+                    .mt(px(8.) + self.cover)
+                    // Clear of the key for the panels, which a phone has elsewhere.
+                    .right(px(if ui::narrow() { 16. } else { 52. }))
                     .w(px(320.))
                     .h(px(40.))
                     .pl(px(12.))
@@ -601,6 +646,13 @@ impl ThreadView {
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
+        let cover = crate::panel::cover(cx.entity_id(), cx);
+        if std::mem::replace(&mut self.cover, cover) != cover && !self.rows.is_empty() {
+            // The first row is what stands clear of the strip.
+            self.list.remeasure_items(0..1);
+            let page = self.page.clone();
+            cx.defer(move |cx| page.update(cx, |_, cx| cx.notify()));
+        }
         let now = now_ms();
         self.moving.retain(|_, until| *until > now);
         if !self.moving.is_empty() {
@@ -619,10 +671,16 @@ impl Render for ThreadView {
         let blank = live.data.items.is_empty() && !live.data.turn_active;
         let draft = store(cx).read(cx).session(&self.id).is_some_and(|s| s.draft);
         if blank && draft {
+            self.composer.read(cx).stands.set(false);
+        }
+        if blank && draft && ui::narrow() {
+            // As the New tab page has it: where it will be once there is something over it.
+            return col().size_full().justify_end().items_center().px(px(16.)).pb(px(12.)).child(div().relative().w_full().max_w(crate::theme::composer_width()).child(crate::motion::shared(("composer", &self.id), "welcome", self.composer.clone()).within(2.))).into_any_element();
+        }
+        if blank && draft {
             return col().size_full().justify_center().items_center().px(px(16.)).pb(px(48.)).gap(px(28.)).child(self.welcome(cx)).child(ui::enter_after("welcome-box", 6, 520, div().relative().w_full().max_w(crate::theme::composer_width()).child(crate::motion::shared(("composer", &self.id), "welcome", self.composer.clone()).within(2.)))).into_any_element();
         }
         let loading = blank && matches!(live.phase, Phase::Idle | Phase::Loading | Phase::Attaching);
-        let this = cx.entity();
         // Asked whether it is at its end, the list does not know until every row has been measured, and in
         // a long thread the ones above have not been. How much is left below it always knows.
         let left = f32::from(self.list.max_offset_for_scrollbar().y + self.list.scroll_px_offset_for_scrollbar().y);
@@ -630,9 +688,14 @@ impl Render for ThreadView {
         let jump = crate::motion::follow("jump", if away { 1. } else { 0. }, crate::motion::MORPH, window, cx).max(0.);
         let foot = self.foot.get();
         let worn = {
-            let (look, d) = (&prefs::get(cx).composer, &self.live.read(cx).data);
-            ((d.turn_active || d.can_pause && d.paused) && look.on_screen()).then(|| div().absolute().bottom_0().left_0().right_0().h(px(96.)).child(crate::composer::run::on_page(look.effect, d.paused)))
+            let (look, live) = (&prefs::get(cx).composer, &self.live.read(cx).data);
+            let shows = (live.turn_active || live.can_pause && live.paused) && look.on_screen();
+            shows.then(|| div().absolute().bottom_0().left_0().right_0().h(px(96.)).child(crate::composer::run::on_page(look, live.paused)))
         };
+        // Its height is only known once it has been drawn. A box that grows does so from its foot up.
+        let tall = self.composer.read(cx).tall.get();
+        self.composer.read(cx).stands.set(tall > Pixels::ZERO);
+        let boxed = if tall > Pixels::ZERO { self.composer.clone().kept(StyleRefinement::default().w_full().h(tall)).into_any_element() } else { self.composer.clone().into_any_element() };
         let finder = self.finder_bar(cx);
         let rail = if loading { None } else { self.turn_rail(window, cx) };
         let (offer, aside) = (self.quote_offer(window, cx), self.aside_window(window, cx));
@@ -644,9 +707,9 @@ impl Render for ThreadView {
                     .absolute()
                     .inset_0()
                     .when(loading, |d| {
-                        d.child(transcript::column(col().pt(px(32.)).gap(px(16.)).items_start().children([(0usize, 420.), (1, 560.), (2, 300.), (3, 500.)].map(|(n, w)| ui::skeleton(("line", n as usize), w, 16., &c)))))
+                        d.child(transcript::column(col().pt(px(32.) + self.cover).gap(px(16.)).items_start().children([(0usize, 420.), (1, 560.), (2, 300.), (3, 500.)].map(|(n, w)| ui::skeleton(("line", n as usize), w, 16., &c)))))
                     })
-                    .when(!loading, |d| d.child(list(self.list.clone(), move |n, window, cx| this.update(cx, |this, cx| this.draw_row(n, window, cx))).size_full()))
+                    .when(!loading, |d| d.child(self.page.clone().kept(StyleRefinement::default().size_full())))
                     .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, cx| {
                         this.pressed = Some(e.position);
                         if this.quoted.take().is_some() {
@@ -662,7 +725,7 @@ impl Render for ThreadView {
             .child({
                 // The conversation goes on under the box, out of focus, and comes out over it.
                 let clear = c.background.opacity(0.);
-                div().absolute().bottom_0().left_0().right_0().h(foot + px(44.)).child(ui::frost(30., f32::from(foot) / crate::theme::scale() + 44.).absolute().inset_0()).child(div().absolute().inset_0().bg(linear_gradient(180., linear_color_stop(clear, 0.15), linear_color_stop(c.background.opacity(0.6), 1.))))
+                div().absolute().bottom_0().left_0().right_0().h(foot + px(44.)).child(ui::frost(30., f32::from(foot) / crate::theme::scale() + 44.).absolute().inset_0()).child(div().absolute().inset_0().bg(linear_gradient(180., linear_color_stop(clear, 0.15), linear_color_stop(c.background.opacity(if prefs::get(cx).blur { 0.6 } else { 0.96 }), 1.))))
             })
             .children(worn)
             // Over what is out of focus, and under the box it comes out from behind.
@@ -682,7 +745,7 @@ impl Render for ThreadView {
                         window.request_animation_frame();
                     }
                 }, |_, _, _, _| {}).absolute().inset_0()
-            }).child(div().w_full().max_w(crate::theme::composer_width()).child(crate::motion::shared(("composer", &self.id), "foot", self.composer.clone()).within(2.))))
+            }).child(div().w_full().max_w(crate::theme::composer_width()).child(crate::motion::shared(("composer", &self.id), "foot", boxed).within(2.))))
             .children(rail)
             .children(offer)
             .children(finder)

@@ -296,6 +296,26 @@ export const FEATURES = [
       running tool call to the background. Without this name the button is not
       drawn, whatever the agent marks its calls with. */
   "backgroundCommand",
+  /** `GET /api/usage/timeline`: the model-call ledger's sums per hour or day and
+      group. Without this name a client has `/api/usage/calls` totals only. */
+  "usageTimeline",
+  /** `?under=` on `GET /api/projects/:id/files/search`, `…/files/grep` and
+      `…/watch`: start at a folder of the project, which is how a panel beside
+      an isolated thread searches and follows that thread's checkout. A server
+      without this name ignores it and answers for the whole project. */
+  "folderScope",
+  /** `GET /api/projects/:id/file-download?path=`: a file of any kind and size
+      up to 256 MB, a folder as a zip, and with `&rev=` a file as a commit had
+      it. Without this name the client offers no download. */
+  "fileDownload",
+  /** `android` on `GET /api/push/config`: the Firebase app the Android client
+      registers with, when `fcm.android` is configured. Absent, it registers
+      nothing and says so in Settings. */
+  "androidPush",
+  /** Performance tests on a connected device (`perf-tests.ts`): a device opts in
+      with `/events?perf=1&device=`, is sent `perf_run`, and answers on
+      `/api/perf/runs/:id/report`. Without this name the setting is not drawn. */
+  "perfTests",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

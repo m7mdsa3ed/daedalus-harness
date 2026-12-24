@@ -2,8 +2,9 @@
 //! whatever is about this thread moved, split and resized around it. Nothing crosses into the dock
 //! outside or out of it.
 //!
-//! It opens as the transcript alone, edge to edge. Once something stands beside it they are cards on one
-//! ground with air between them, and each wears its panels as a capsule of signs of which the front
+//! It opens as the transcript alone, edge to edge. What stands beside it is drawn as the page is
+//! (Settings, Appearance, Page): on Flush they meet at a line, and on Card they are cards on one
+//! ground with air between them. Each wears its panels as a capsule of signs of which the front
 //! one says its name. What can be opened is one key in the corner that unfolds into all of them. On a
 //! phone there is no beside, so every panel is in the capsule with the transcript's own.
 //! None of this is how the web client looks, and it is not meant to be.
@@ -12,7 +13,7 @@ use crate::{
     browser::Browser,
     float::{From, Item},
     i,
-    ide::{Ide, Section},
+    ide::{Goal, Ide},
     keys,
     motion,
     panel,
@@ -30,20 +31,52 @@ use serde::{Deserialize, Serialize};
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase", tag = "kind", content = "at")]
+#[serde(rename_all = "lowercase", tag = "kind", content = "at", from = "Written")]
 pub enum Kind {
     Transcript,
-    Changes,
+    /// The thread's files and its source control, and what it was asked to show. It keeps for itself
+    /// what it has open.
+    Ide(Option<Goal>),
     Details,
     Trace,
-    /// The project's files, with the one that is open.
-    Files(Option<String>),
     /// A view of the project's browser, and the tab it looks at.
     Browser(Option<String>),
     /// A shell, once it has one.
     Terminal(Option<String>),
     /// What one turn changed.
     Turn(String),
+}
+
+/// A kind as it is found on this device. The files and the changes were a panel each once.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase", tag = "kind", content = "at")]
+enum Written {
+    Transcript,
+    Changes,
+    Files(Option<String>),
+    Ide(Option<Goal>),
+    Details,
+    Trace,
+    Browser(Option<String>),
+    Terminal(Option<String>),
+    Turn(String),
+}
+
+impl std::convert::From<Written> for Kind {
+    fn from(kind: Written) -> Self {
+        match kind {
+            Written::Transcript => Kind::Transcript,
+            Written::Changes => Kind::Ide(Some(Goal::Changes)),
+            // Which file it was is known to the panel too, and it knows whose checkout to look in.
+            Written::Files(_) => Kind::Ide(Some(Goal::Files)),
+            Written::Ide(goal) => Kind::Ide(goal),
+            Written::Details => Kind::Details,
+            Written::Trace => Kind::Trace,
+            Written::Browser(tab) => Kind::Browser(tab),
+            Written::Terminal(shell) => Kind::Terminal(shell),
+            Written::Turn(turn) => Kind::Turn(turn),
+        }
+    }
 }
 
 /// Where each kind lives until it is moved.
@@ -61,7 +94,7 @@ impl Kind {
     fn slot(&self) -> Slot {
         match self {
             Kind::Terminal(_) => Slot::Below,
-            Kind::Files(_) | Kind::Browser(_) => Slot::Beside,
+            Kind::Ide(_) | Kind::Browser(_) => Slot::Beside,
             _ => Slot::Side,
         }
     }
@@ -69,10 +102,10 @@ impl Kind {
     fn glyph(&self) -> Glyph {
         match self {
             Kind::Transcript => i!("daedalus"),
-            Kind::Changes | Kind::Turn(_) => i!("git-compare"),
+            Kind::Ide(_) => i!("code"),
+            Kind::Turn(_) => i!("git-compare"),
             Kind::Details => i!("info"),
             Kind::Trace => i!("activity"),
-            Kind::Files(_) => i!("app-window"),
             Kind::Browser(_) => i!("globe"),
             Kind::Terminal(_) => i!("square-terminal"),
         }
@@ -81,10 +114,9 @@ impl Kind {
     fn title(&self) -> String {
         match self {
             Kind::Transcript => "Thread",
-            Kind::Changes => "Source Control",
+            Kind::Ide(_) => "IDE",
             Kind::Details => "Details",
             Kind::Trace => "Trace",
-            Kind::Files(file) => return file.as_deref().and_then(|f| f.rsplit('/').next()).unwrap_or("Files").into(),
             Kind::Browser(_) => "Browser",
             Kind::Terminal(_) => "Terminal",
             Kind::Turn(_) => "Turn changes",
@@ -103,9 +135,8 @@ fn page(kind: &Kind, thread: &Entity<ThreadView>, session: &str, project: &str, 
     match kind.clone() {
         Kind::Transcript => thread.clone().into(),
         Kind::Details => cx.new(|cx| Reading::new(thread.clone(), cx)).into(),
-        Kind::Changes => cx.new(|cx| Ide::beside(session, Section::Changes, window, cx)).into(),
+        Kind::Ide(goal) => cx.new(|cx| Ide::beside(session, goal, window, cx)).into(),
         Kind::Trace => cx.new(|cx| crate::trace::Trace::new(session.into(), true, cx)).into(),
-        Kind::Files(file) => cx.new(|cx| Ide::beside(session, Section::Files(file), window, cx)).into(),
         Kind::Turn(turn) => cx.new(|cx| crate::changes::Turn::new(session.into(), turn, cx)).into(),
         Kind::Browser(tab) => cx.new(|cx| Browser::new(project.into(), Some(session.into()), tab, window, cx)).into(),
         Kind::Terminal(shell) => {
@@ -157,8 +188,49 @@ const KEY: &str = "daedalus.thread-docks";
 /// The thread arranged longest ago goes when there are more than this.
 const KEEP: usize = 100;
 
+/// Each thread's by itself: one that cannot be read is not the end of the others.
 fn arranged() -> Vec<(String, Saved)> {
-    load_json(KEY).unwrap_or_default()
+    load_json::<Vec<(String, serde_json::Value)>>(KEY).unwrap_or_default().into_iter().filter_map(|(id, saved)| Some((id, serde_json::from_value(saved).ok()?))).collect()
+}
+
+impl Saved {
+    fn panes<'a>(&'a self, out: &mut Vec<(&'a [Kind], usize)>) {
+        match self {
+            Saved::Pane { panels, active } => out.push((panels, *active)),
+            Saved::Split { a, b, .. } => {
+                a.panes(out);
+                b.panes(out);
+            }
+        }
+    }
+
+    /// With one workbench at most. A thread that had its files and its changes open has them in one
+    /// panel now: where one of them was in front, else where the first was.
+    fn joined(self) -> Self {
+        let mut panes = Vec::new();
+        self.panes(&mut panes);
+        let ides: Vec<(usize, bool)> = panes.iter().flat_map(|(kinds, active)| kinds.iter().enumerate().map(move |(n, k)| (k, n == *active))).enumerate().filter(|(_, (k, _))| matches!(k, Kind::Ide(_))).map(|(n, (_, front))| (n, front)).collect();
+        let Some(kept) = ides.iter().find(|(_, front)| *front).or(ides.first()).map(|(n, _)| *n) else { return self };
+        let mut at = 0;
+        self.keeping(kept, &mut at).unwrap_or(Saved::Pane { panels: Vec::new(), active: 0 })
+    }
+
+    fn keeping(self, kept: usize, at: &mut usize) -> Option<Self> {
+        match self {
+            Saved::Pane { panels, active } => {
+                let first = *at;
+                *at += panels.len();
+                let stays: Vec<bool> = panels.iter().enumerate().map(|(n, k)| first + n == kept || !matches!(k, Kind::Ide(_))).collect();
+                let active = stays.iter().take(active).filter(|s| **s).count();
+                let panels: Vec<Kind> = panels.into_iter().zip(stays).filter(|(_, s)| *s).map(|(k, _)| k).collect();
+                (!panels.is_empty()).then(|| Saved::Pane { active: active.min(panels.len() - 1), panels })
+            }
+            Saved::Split { row, ratio, a, b } => match (a.keeping(kept, at), b.keeping(kept, at)) {
+                (Some(a), Some(b)) => Some(Saved::Split { row, ratio, a: Box::new(a), b: Box::new(b) }),
+                (a, b) => a.or(b),
+            },
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -275,7 +347,7 @@ impl ThreadDock {
     fn restore(&mut self, saved: Option<Saved>, window: &mut Window, cx: &mut Context<Self>) {
         self.panes.clear();
         if let Some(saved) = saved {
-            self.root = self.unpack(saved, window, cx);
+            self.root = self.unpack(saved.joined(), window, cx);
         }
         if self.home().is_none() {
             let id = self.mint();
@@ -337,6 +409,8 @@ impl ThreadDock {
                 let pane = self.panes.iter().find(|p| p.id == *id);
                 let kind = |p: &Panel| match &p.kind {
                     Kind::Browser(_) => Kind::Browser(p.view.clone().downcast::<Browser>().ok().and_then(|b| b.read(cx).tab().map(str::to_string))),
+                    // What it was asked for once is not asked for again.
+                    Kind::Ide(_) => Kind::Ide(None),
                     kind => kind.clone(),
                 };
                 Saved::Pane { panels: pane.iter().flat_map(|p| &p.panels).map(kind).collect(), active: pane.map_or(0, |p| p.active) }
@@ -409,11 +483,9 @@ impl ThreadDock {
                     browser.update(cx, |b, cx| b.look_at(tab.clone(), cx));
                 }
             }
-            (Kind::Files(Some(file)), Some(view)) => {
-                let route = crate::route::Route::Files(self.project(cx), Some(file.clone()));
-                crate::pages::repoint(&view, &route, window, cx);
-                if let Some(p) = self.pane_mut(pane) {
-                    p.panels[index].kind = kind;
+            (Kind::Ide(Some(goal)), Some(view)) => {
+                if let Ok(ide) = view.downcast::<Ide>() {
+                    ide.update(cx, |ide, cx| ide.aim(goal.clone(), window, cx));
                 }
             }
             _ => {}
@@ -462,7 +534,7 @@ impl ThreadDock {
         self.filled = None;
         let Some(home) = self.home() else { return };
         let slot = panel.kind.slot();
-        let wide = panel.kind == Kind::Changes;
+        let wide = matches!(panel.kind, Kind::Ide(_));
         let beside: Vec<&Pane> = self.panes.iter().filter(|p| p.id != home).collect();
         let has = |p: &&&Pane, want: &dyn Fn(Slot) -> bool| p.panels.iter().any(|p| want(p.kind.slot()));
         let host = if self.stacked {
@@ -494,11 +566,10 @@ impl ThreadDock {
         let id = self.mint();
         match slot {
             Slot::Side => {
-                let ratio = if wide { 0.3 } else { part(340., all.width) };
-                self.root = splits::beside(std::mem::replace(&mut self.root, Node::Pane(id)), id, Side::Right, ratio);
+                self.root = splits::beside(std::mem::replace(&mut self.root, Node::Pane(id)), id, Side::Right, part(340., all.width));
             }
             Slot::Beside => {
-                splits::split(&mut self.root, home, id, Side::Right, part(520., room.width).min(0.55));
+                splits::split(&mut self.root, home, id, Side::Right, if wide { 0.3 } else { part(520., room.width).min(0.55) });
             }
             Slot::Below => {
                 splits::split(&mut self.root, home, id, Side::Bottom, part(260., room.height));
@@ -508,7 +579,7 @@ impl ThreadDock {
         self.focused = id;
     }
 
-    /// Reviewing a change wants most of the thread's width.
+    /// Files and their changes want most of the thread's width.
     fn widen(&mut self, pane: u64) {
         let Some(path) = splits::path_to(&self.root, pane) else { return };
         if let Some(n) = (0..path.len()).find(|n| matches!(splits::at(&self.root, &path[..*n]), Node::Split { row: true, .. })) {
@@ -674,12 +745,23 @@ impl ThreadDock {
             .into_any_element()
     }
 
-    /// Whether the cards stand apart, as a number that takes its time.
-    fn apart(&self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+    /// Whether there is more than one pane to see, as a number that takes its time.
+    fn beside(&self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
         let own = cx.entity_id();
         let leaving = self.leaving.is_some() && self.panes.len() == 2;
         let on = !self.stacked && self.panes.len() > 1 && self.filled.is_none() && !leaving;
-        motion::follow(SharedString::from(format!("apart-{own}")), if on { 1. } else { 0. }, motion::MORPH, window, cx).clamp(0., 1.)
+        motion::follow(SharedString::from(format!("beside-{own}")), if on { 1. } else { 0. }, motion::MORPH, window, cx).clamp(0., 1.)
+    }
+
+    /// Whether panes are cards or meet at a line, which is the page's own setting.
+    fn carded(&self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        let (own, on) = (cx.entity_id(), prefs::get(cx).floating);
+        motion::follow(SharedString::from(format!("carded-{own}")), if on { 1. } else { 0. }, motion::MORPH, window, cx).clamp(0., 1.)
+    }
+
+    /// How far the panes stand apart as cards.
+    fn apart(&self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        self.beside(window, cx) * self.carded(window, cx)
     }
 
     fn ground(c: &Colors) -> Hsla {
@@ -719,7 +801,7 @@ impl ThreadDock {
                         .opacity(if lit { 1. } else { ui::resting() })
                         .group_hover("panel-head", |s| s.opacity(1.))
                         .when(fills, |d| {
-                            d.child(key(("panel-fill", id), if filled { i!("minimize-2") } else { i!("maximize-2") }, if filled { "Restore the cards" } else { "Fill the thread" }).dim(Dim::Xs).on_click(cx.listener(move |this, _, window, cx| {
+                            d.child(key(("panel-fill", id), if filled { i!("minimize-2") } else { i!("maximize-2") }, if filled { "Restore the panels" } else { "Fill the thread" }).dim(Dim::Xs).on_click(cx.listener(move |this, _, window, cx| {
                                 this.filled = if this.filled.is_some() { None } else { Some(id) };
                                 this.show(id, active, window, cx);
                             })))
@@ -746,7 +828,8 @@ impl ThreadDock {
                 // What comes to the front rises into its card. The conversation is always just there.
                 d.child(if transcript { page.into_any_element() } else { ui::enter(("panel-in", shown), 300, page).into_any_element() })
             })
-            .when(transcript, |d| d.child(div().absolute().top(px(8.)).right(px(10.)).child(self.launcher(&c, window, cx))))
+            // A phone has them in the menu at the top of the screen.
+            .when(transcript && !self.stacked, |d| d.child(div().absolute().top(px(8.) + self.thread.read(cx).cover).right(px(10.)).child(self.launcher(&c, window, cx))))
             .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Carried>, _, cx| {
                 if e.drag(cx).dock != own {
                     return;
@@ -767,6 +850,7 @@ impl ThreadDock {
             .when_some(mark, |d, side| d.child(div().absolute().inset_0().p(px(6.)).child(div().relative().size_full().child(crate::dock::landing(side, &c)))));
         let frame = panel::frame(Self::ground(&c), apart, &c);
         col()
+            .debug_selector(|| format!("pane-{id}"))
             .size_full()
             .relative()
             .rounded(px(panel::ROUND * apart))
@@ -802,14 +886,15 @@ impl ThreadDock {
         };
         let own = cx.entity_id();
         let ratio = motion::arrive(ElementId::Name(format!("inner-{own}-{path:?}").into()), 1., ratio, feel, window, cx).clamp(0.0, 1.);
-        let air = panel::AIR * self.apart(window, cx);
+        let (beside, carded) = (self.beside(window, cx), self.carded(window, cx));
+        let air = beside * (panel::SEAM + (panel::AIR - panel::SEAM) * carded);
         let (mut left, mut right) = (path.clone(), path.clone());
         left.push(false);
         right.push(true);
         let a = self.node(left, window, cx);
         let b = self.node(right, window, cx);
         let (moved, evened) = (path.clone(), path.clone());
-        let grip = panel::grip(ElementId::Name(format!("edge-{path:?}").into()), across, air, &c)
+        let grip = panel::grip(ElementId::Name(format!("edge-{path:?}").into()), across, air, beside * (1. - carded), &c)
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if e.click_count() == 2 {
                     splits::set_ratio(&mut this.root, &evened, 0.5);
@@ -841,16 +926,12 @@ impl ThreadDock {
     /// The key in the corner. The pointer on it unfolds everything that can stand beside the
     /// conversation, and what is open already is lit.
     fn launcher(&self, c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if ui::narrow() || self.stacked {
-            return row().size(px(32.)).justify_center().rounded(px(16.)).bg(c.card.opacity(0.92)).child(self.menu(cx)).into_any_element();
-        }
         let own = cx.entity_id();
         let (trace, browser) = (store(cx).read(cx).has("modelCalls"), crate::browser::available(cx));
         let kinds: Vec<(Kind, &'static str)> = [
-            Some((Kind::Changes, "Source Control")),
+            Some((Kind::Ide(None), "IDE")),
             Some((Kind::Details, "Details")),
             trace.then_some((Kind::Trace, "Trace")),
-            Some((Kind::Files(None), "Files")),
             browser.then_some((Kind::Browser(None), "Browser")),
             Some((Kind::Terminal(None), "Terminal")),
         ]
@@ -905,25 +986,26 @@ impl ThreadDock {
     /// The one door to the thread's panels, since the transcript wears no strip.
     fn menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
-        key("open-panel", i!("panel-right"), "Panels of this thread").look(Look::Ghost).menu_from(From::TopRight, move |menu, _, cx| {
-            let s = store(cx);
-            let trace = s.read(cx).has("modelCalls");
-            let browser = crate::browser::available(cx);
-            let item = |label: &'static str, glyph: Glyph, kind: Kind, reuse: bool| {
-                let this = this.clone();
-                Item::new(label).glyph(glyph).on_click(move |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| this.open(kind.clone(), reuse, window, cx));
-                })
-            };
-            menu.item(item("Source Control", i!("git-compare"), Kind::Changes, true))
-                .item(item("Details", i!("info"), Kind::Details, true).keys(&keys::spoken("details", cx)))
-                .when(trace, |m| m.item(item("Trace", i!("activity"), Kind::Trace, true)))
-                .separator()
-                .item(item("Files", i!("folder-tree"), Kind::Files(None), true))
-                .when(browser, |m| m.item(item("Browser", i!("globe"), Kind::Browser(None), true)))
-                .item(item("New terminal", i!("square-terminal"), Kind::Terminal(None), false))
-        })
+        key("open-panel", i!("panel-right"), "Panels of this thread").look(Look::Ghost).menu_from(From::TopRight, move |menu, _, cx| panels(menu, &this, cx))
     }
+}
+
+/// Everything that can stand beside a conversation, as the lines of a menu.
+pub(crate) fn panels(menu: crate::float::Menu, this: &WeakEntity<ThreadDock>, cx: &mut App) -> crate::float::Menu {
+    let trace = store(cx).read(cx).has("modelCalls");
+    let browser = crate::browser::available(cx);
+    let item = |label: &'static str, glyph: Glyph, kind: Kind, reuse: bool| {
+        let this = this.clone();
+        Item::new(label).glyph(glyph).on_click(move |_, window, cx| {
+            let _ = this.update(cx, |this, cx| this.open(kind.clone(), reuse, window, cx));
+        })
+    };
+    menu.item(item("IDE", i!("code"), Kind::Ide(None), true))
+        .item(item("Details", i!("info"), Kind::Details, true).keys(&keys::spoken("details", cx)))
+        .when(trace, |m| m.item(item("Trace", i!("activity"), Kind::Trace, true)))
+        .separator()
+        .when(browser, |m| m.item(item("Browser", i!("globe"), Kind::Browser(None), true)))
+        .item(item("New terminal", i!("square-terminal"), Kind::Terminal(None), false))
 }
 
 impl Render for ThreadDock {
@@ -947,13 +1029,18 @@ impl Render for ThreadDock {
         if !cx.has_active_drag() {
             self.mark = None;
         }
+        // A conversation on its own goes on under the strip of tabs. Cards and their capsules stand below it.
+        let cover = panel::cover(cx.entity_id(), cx);
+        let alone = self.filled.or(if self.panes.len() == 1 { self.panes.first().map(|p| p.id) } else { None }).and_then(|id| self.pane(id)).is_some_and(|p| p.panels.len() == 1 && p.panels[0].kind == Kind::Transcript);
+        let under = if alone { cover } else { Pixels::ZERO };
+        panel::set_cover(self.thread.entity_id(), under, cx);
         let body = match self.filled.filter(|f| self.pane(*f).is_some()) {
             Some(pane) => self.draw(pane, window, cx),
             None => self.node(Vec::new(), window, cx),
         };
         let c = colors(cx);
         let apart = self.apart(window, cx);
-        div().size_full().p(px(panel::AIR * apart)).bg(ui::blend(c.background, Self::ground(&c), apart)).child(body)
+        div().size_full().p(px(panel::AIR * apart)).pt(px(panel::AIR * apart) + cover - under).bg(ui::blend(c.background, Self::ground(&c), apart)).child(body)
     }
 }
 
@@ -979,8 +1066,71 @@ mod tests {
     #[test]
     fn every_kind_has_a_place_and_a_shell_shares_with_nothing() {
         assert!(Kind::Terminal(None).slot() == Slot::Below);
-        assert!([Kind::Changes, Kind::Details, Kind::Trace].iter().all(|k| k.slot() == Slot::Side));
+        assert!([Kind::Details, Kind::Trace].iter().all(|k| k.slot() == Slot::Side));
         assert!(Kind::Browser(None).same(&Kind::Browser(Some("a".into()))));
-        assert_eq!(Kind::Files(Some("src/main.rs".into())).title(), "main.rs");
+        assert!(Kind::Ide(None).same(&Kind::Ide(Some(Goal::Changes))));
+    }
+
+    fn read(saved: serde_json::Value) -> Saved {
+        serde_json::from_value::<Saved>(saved).unwrap().joined()
+    }
+
+    fn kinds(saved: &Saved) -> Vec<(Vec<Kind>, usize)> {
+        let mut out = Vec::new();
+        saved.panes(&mut out);
+        out.into_iter().map(|(k, active)| (k.to_vec(), active)).collect()
+    }
+
+    /// As it was written when the files and the changes were a panel each.
+    #[test]
+    fn an_older_arrangement_opens_with_one_workbench() {
+        use serde_json::json;
+        let pane = |kinds: serde_json::Value, active: usize| json!({"panels": kinds, "active": active});
+        let split = |a: serde_json::Value, b: serde_json::Value| json!({"row": true, "ratio": 0.6, "a": a, "b": b});
+        let (home, changes, files, details) = (json!({"kind": "transcript"}), json!({"kind": "changes"}), json!({"kind": "files", "at": "src/a.rs"}), json!({"kind": "details"}));
+
+        let one = read(split(pane(json!([home]), 0), pane(json!([{"kind": "files", "at": null}]), 0)));
+        assert_eq!(kinds(&one)[1], (vec![Kind::Ide(Some(Goal::Files))], 0));
+
+        // Side by side: the first stays, and the pane of the other closes on it.
+        let two = read(split(split(pane(json!([home]), 0), pane(json!([files]), 0)), pane(json!([changes]), 0)));
+        assert_eq!(kinds(&two), [(vec![Kind::Transcript], 0), (vec![Kind::Ide(Some(Goal::Files))], 0)]);
+
+        // Behind one another: the one in front, and what stood beside them is still there.
+        let tabs = read(split(pane(json!([home]), 0), pane(json!([files, details, changes]), 2)));
+        assert_eq!(kinds(&tabs)[1], (vec![Kind::Details, Kind::Ide(Some(Goal::Changes))], 1));
+
+        let plain = read(split(pane(json!([home]), 0), pane(json!([details]), 0)));
+        assert_eq!(kinds(&plain).len(), 2);
+    }
+
+    /// Flush runs the panes to the edges of the thread, and Card puts air round each.
+    #[gpui_kit::test]
+    fn panes_are_cards_only_where_the_page_is_one(cx: &mut gpui_kit::TestAppContext) {
+        for (floating, edge, between) in [(false, 0., panel::SEAM), (true, panel::AIR, panel::AIR)] {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                prefs::pretend(prefs::Prefs { floating, ..Default::default() }, cx);
+                crate::theme::apply(None, cx);
+                crate::store::init(cx);
+            });
+            let (view, cx) = cx.add_window_view(|window, cx| ThreadDock::new(format!("panes-{floating}"), window, cx));
+            view.update_in(cx, |view, window, cx| {
+                if view.panes.len() < 2 {
+                    view.open(Kind::Details, true, window, cx);
+                }
+            });
+            for _ in 0..120 {
+                std::thread::sleep(std::time::Duration::from_millis(16));
+                view.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            }
+            let ids: Vec<u64> = view.update(cx, |view, _| view.panes.iter().map(|p| p.id).collect());
+            assert_eq!(ids.len(), 2);
+            let mut panes: Vec<_> = ids.iter().map(|id| cx.debug_bounds(format!("pane-{id}").leak()).expect("the pane is not drawn")).collect();
+            panes.sort_by(|a, b| a.left().partial_cmp(&b.left()).unwrap());
+            assert_eq!((panes[0].left(), panes[0].top()), (px(edge), px(edge)));
+            assert_eq!(panes[1].left() - panes[0].right(), px(between));
+        }
     }
 }

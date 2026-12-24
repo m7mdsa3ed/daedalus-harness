@@ -46,6 +46,7 @@ import { StepIcon } from "./StepIcon"
 import { fieldClass, quietButtonClass, textButtonClass } from "./styles"
 import type { FieldSpec, NodeTypeInfo, PortDef, StateOp, WorkflowNode } from "./workflows-api"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 
 /** What each section holds, said under its title. */
 const SECTION_HINTS: Record<string, string> = {
@@ -181,7 +182,7 @@ function FieldList({ fields, node, open, onOpen, render }: { fields: FieldSpec[]
               </span>
               <ChevronRightIcon aria-hidden className={cn("size-3.5 shrink-0 text-[var(--wf-ink-3)] transition-transform", on && "rotate-90")} />
             </button>
-            {on ? <div className="min-w-0 border-t border-[var(--wf-line)] bg-[var(--wf-panel-2)]/30 p-3">{render(f)}</div> : null}
+            <Fold open={on}>{on ? <div className="min-w-0 border-t border-[var(--wf-line)] bg-[var(--wf-panel-2)]/30 p-3">{render(f)}</div> : null}</Fold>
           </li>
         )
       })}

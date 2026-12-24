@@ -298,6 +298,12 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   `(at)`. **Not exported by backup** — a spend history is a reading of this install, not data a
   restore onto another machine should adopt. `pruneModelCalls(cutoff)` exists and is wired to no
   sweep yet; when retention is decided it is one line beside `pruneWebSearchUsage`.
+- **`GET /api/usage/timeline` is the same ledger over time** (feature `usageTimeline`):
+  `?groupBy=&bucket=hour|day&offset=<minutes east of UTC>&from=<ms>&to=<ms>` → `{ groupBy, bucket,
+  since, rows: [{ at, key, name, calls, input, cacheRead, cacheWrite, output, costUsd, costed }] }`
+  (`spendOver`). Buckets start at the reader's midnight, `since` is the oldest call still held and
+  `costed` how many calls reported a cost. `client-rust`'s Usage page (`src/usage.rs`) draws from it and
+  ranks by all tokens, since `input` is only what no cache held; without the feature it shows totals.
 - **Settings › Usage is the one surface that lists spend**, on its **Spend** tab
   (`components/settings/spend.tsx`, a `TabBar` beside Plans, gated on the `modelCalls` feature):
   `GET /api/usage/calls?groupBy=profile|model|project|agent|source&from=<ms>&to=<ms>` →

@@ -1,31 +1,41 @@
 /* ── The commit table ──
    Sublime Merge's top pane: one line per commit with the lanes at its left, ref
    badges and the subject, then author, date and hash as columns. The first row
-   is not a commit but "Working Directory" - what is outstanding right now - and
+   is not a commit but "Working directory" - what is outstanding right now - and
    selecting it is how the detail pane below becomes the staging area.
 
    Lanes are `lib/workspace/git-graph.ts` and the lane colours are
    `commit-graph.tsx`'s; only the row height differs, because a table row is one
-   line where the sidebar's history row was two. */
+   line where the sidebar's history row was two. It is a fixed height, a mouse's
+   or a finger's, because the lanes are drawn to it. */
 import * as React from "react"
 
+import { TagIcon } from "lucide-react"
+
+import { Badge } from "@/components/ui/badge"
 import { fillOf, strokeOf } from "@/components/workspace/scm/commit-graph"
 import { PanelRowsSkeleton } from "@/components/ui/skeletons"
+import { useCoarsePointer } from "@/hooks/use-device"
 import { shortAge } from "@/lib/time"
 import { cn } from "@/lib/utils"
 import { useFocusedRow, useWindowedRows } from "@/lib/windowed-rows"
 import type { GitCommit } from "@/lib/workspace/git-api"
 import { graphWidth, laneX, layoutGraph } from "@/lib/workspace/git-graph"
 
-const ROW = 24
-
-/** Local branch, remote branch and tag each read differently at a glance. */
-function refClass(ref: string, current: string | null): string {
-  if (ref.startsWith("tag: ")) return "border-warning/40 bg-warning/10 text-warning"
-  if (ref === current || ref === "HEAD") return "border-primary bg-primary font-medium text-primary-foreground"
-  if (ref.includes("/")) return "border-primary/40 bg-primary/10 text-primary"
-  return "border-success/40 bg-success/10 text-success"
+/** The checked-out branch is filled, every other place is outlined, and a tag
+    says it is one. A local `feat/x` and a remote `origin/x` are not told apart:
+    the log gives names, and a slash is in both. */
+function RefBadge({ name, current }: { name: string; current: string | null }) {
+  const tag = name.startsWith("tag: ")
+  return (
+    <Badge variant={name === current || name === "HEAD" ? "default" : "outline"} className="max-w-36 shrink-0">
+      {tag && <TagIcon data-icon="inline-start" />}
+      <span className="truncate">{name.replace(/^tag: /, "")}</span>
+    </Badge>
+  )
 }
+
+const ROW_BUTTON = "flex h-full w-full items-center gap-2 rounded-md px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset"
 
 export function CommitTable({
   commits,
@@ -48,6 +58,7 @@ export function CommitTable({
   onMore?: () => void
   loading?: boolean
 }) {
+  const ROW = useCoarsePointer() ? 40 : 28
   const rows = React.useMemo(() => layoutGraph(commits), [commits])
   const width = graphWidth(rows) + 4
   const box = React.useRef<HTMLDivElement>(null)
@@ -92,8 +103,8 @@ export function CommitTable({
      titles over their columns. */
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div aria-hidden style={{ paddingLeft: width }} className="flex h-6 shrink-0 items-center gap-2 overflow-hidden border-b bg-muted/50 pr-3 text-xs font-medium text-muted-foreground [scrollbar-gutter:stable]">
-        <span className="min-w-0 flex-1 pl-1">Message</span>
+      <div aria-hidden style={{ paddingLeft: width }} className="hidden h-7 shrink-0 items-center gap-2 overflow-hidden border-b pr-3 @panel-sm:flex text-xs font-medium text-muted-foreground [scrollbar-gutter:stable]">
+        <span className="min-w-0 flex-1 pl-2">Message</span>
         <span className="hidden w-28 shrink-0 @panel-sm:block">Author</span>
         <span className="hidden w-14 shrink-0 text-right @panel-sm:block">Date</span>
         <span className="hidden w-14 shrink-0 @panel-md:block">Commit</span>
@@ -128,6 +139,7 @@ export function CommitTable({
       <ol
         ref={ol}
         style={{ paddingLeft: width }}
+        className="pr-1"
         onFocus={onListFocus}
       >
         {w.rows.map(({ index, key, before }) => {
@@ -140,8 +152,8 @@ export function CommitTable({
           if (index === 0)
             return (
               <li key={key} {...li}>
-                <button type="button" data-hash="" aria-current={selected === null} onClick={() => onSelect(null)} className={cn("flex h-full w-full items-center gap-2 pr-3 pl-1 text-left text-sm hover:bg-muted", selected === null && "bg-muted")}>
-                  <span className="font-medium italic">Working Directory</span>
+                <button type="button" data-hash="" aria-current={selected === null} onClick={() => onSelect(null)} className={cn(ROW_BUTTON, selected === null && "bg-muted")}>
+                  <span className="font-medium">Working directory</span>
                   <span className="text-xs text-muted-foreground">{changes === 0 ? "clean" : `${changes} ${changes === 1 ? "file" : "files"} changed`}</span>
                 </button>
               </li>
@@ -149,10 +161,8 @@ export function CommitTable({
           const { commit } = rows[index - 1]
           return (
             <li key={key} {...li}>
-              <button type="button" data-hash={commit.hash} aria-current={selected === commit.hash} onClick={() => onSelect(commit)} title={`${commit.hash}\n${commit.subject}`} className={cn("flex h-full w-full items-center gap-2 pr-3 pl-1 text-left text-sm hover:bg-muted", selected === commit.hash && "bg-muted")}>
-                {commit.refs.map((ref) => (
-                  <span key={ref} className={cn("shrink-0 rounded-md border px-1.5 text-xs leading-4", refClass(ref, current))}>{ref.replace(/^tag: /, "")}</span>
-                ))}
+              <button type="button" data-hash={commit.hash} aria-current={selected === commit.hash} onClick={() => onSelect(commit)} title={`${commit.hash}\n${commit.subject}`} className={cn(ROW_BUTTON, selected === commit.hash && "bg-muted")}>
+                {commit.refs.map((ref) => <RefBadge key={ref} name={ref} current={current} />)}
                 <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
                 <span className="hidden w-28 shrink-0 truncate text-xs text-muted-foreground @panel-sm:block">{commit.author}</span>
                 <span className="hidden w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground @panel-sm:block">{shortAge(commit.at * 1000)}</span>

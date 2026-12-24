@@ -348,6 +348,8 @@ pub enum Easing {
     EaseInOut,
     /// Starts quickly and decelerates to a stop.
     EaseOutQuint,
+    /// Not in upstream: starts quickly and decelerates to a stop, less than `EaseOutQuint`.
+    EaseOutQuart,
     /// Two quick beats, a strong one then a weaker one, followed by a rest.
     /// Unlike the other easings it ends where it started, so the value
     /// reaches `to` at the first beat and is back at `from` by the end.
@@ -361,6 +363,7 @@ impl Easing {
             Easing::Quadratic => quadratic(delta),
             Easing::EaseInOut => ease_in_out(delta),
             Easing::EaseOutQuint => ease_out_quint()(delta),
+            Easing::EaseOutQuart => 1. - (1. - delta).powi(4),
             Easing::Heartbeat => heartbeat(delta),
         }
     }

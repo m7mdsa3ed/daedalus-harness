@@ -1,8 +1,9 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { getModelCapabilities } from "@ai-sdk/anthropic/internal";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import type { LanguageModel } from "ai";
+import { wrapLanguageModel, type LanguageModel } from "ai";
 import type { AgentEnv, Effort } from "./env.js";
+import { fitImages } from "./images.js";
 import type { SharedV4ProviderOptions } from "@ai-sdk/provider";
 
 export type ModelFactory = (env: AgentEnv, modelId: string) => LanguageModel;
@@ -19,7 +20,16 @@ export const PROVIDER_OPTIONS_KEY = "daedalus";
    gateway, a router or OpenAI itself serves — and Anthropic /messages. The API
    key falls back to a placeholder because some local gateways require the
    header to be present while ignoring its value. */
-export const makeModel: ModelFactory = (env, modelId) => {
+export const makeModel: ModelFactory = (env, modelId) =>
+  wrapLanguageModel({
+    model: wireModel(env, modelId),
+    middleware: {
+      specificationVersion: "v4",
+      transformParams: async ({ params }) => ({ ...params, prompt: await fitImages(params.prompt) }),
+    },
+  });
+
+function wireModel(env: AgentEnv, modelId: string) {
   if (env.protocol === "anthropic") {
     return createAnthropic({
       baseURL: env.baseUrl ?? "https://api.anthropic.com/v1",
@@ -32,7 +42,7 @@ export const makeModel: ModelFactory = (env, modelId) => {
     apiKey: env.apiKey ?? "daedalus",
     includeUsage: true,
   }).chatModel(modelId);
-};
+}
 
 /* A prefix cache lives on the machine that built it, so a router free to pick
    a different backend per request answers a warm prompt from a cold one. The

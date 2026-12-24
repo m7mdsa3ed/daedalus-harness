@@ -4,7 +4,7 @@
    same doors the inbox and the `signal_workflow` tool use, so a lost race (it
    was answered elsewhere first) is the server's 409 and nothing is assumed. */
 import * as React from "react"
-import { BellRingIcon, HourglassIcon, MoonIcon, SendIcon, ShieldQuestionIcon } from "lucide-react"
+import { BellRingIcon, ChevronRightIcon, HourglassIcon, MoonIcon, SendIcon, ShieldQuestionIcon } from "lucide-react"
 
 import { useElapsed } from "@/components/step-row"
 import { Button } from "@/components/ui/busy-button"
@@ -18,6 +18,7 @@ import {
   useSignalWorkflowRun,
   type WorkflowGateView,
 } from "@/lib/queries/workflows"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
 import { clockLabel, remainingLabel } from "./step-status"
 
@@ -39,19 +40,22 @@ export function GatePanel({ gates, run, live }: { gates: WorkflowGateView[]; run
         <WaitingGate key={gate.key} gate={gate} run={run} now={now} live={live} />
       ))}
       {settled.length > 0 && (
-        <details className="group/settled px-2 py-1.5 text-xs text-muted-foreground">
-          <summary className="cursor-pointer select-none">
+        <Collapsible className="px-2 py-1.5 text-xs text-muted-foreground">
+          <CollapsibleTrigger className="group/settled flex w-full items-center gap-1 text-start outline-none select-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring">
+            <ChevronRightIcon aria-hidden className="size-3 shrink-0 transition-transform group-data-[panel-open]/settled:rotate-90" />
             {settled.length} resolved {settled.length === 1 ? "gate" : "gates"}
-          </summary>
-          <ul className="mt-1 space-y-0.5">
-            {settled.map((gate) => (
-              <li key={gate.key} className="flex min-w-0 items-baseline gap-2">
-                <span className="min-w-0 flex-1 truncate">{gateTitle(gate)}</span>
-                <span className="shrink-0">{settledLabel(gate)}</span>
-              </li>
-            ))}
-          </ul>
-        </details>
+          </CollapsibleTrigger>
+          <CollapsibleContent className="pt-1">
+            <ul className="space-y-0.5">
+              {settled.map((gate) => (
+                <li key={gate.key} className="flex min-w-0 items-baseline gap-2">
+                  <span className="min-w-0 flex-1 truncate">{gateTitle(gate)}</span>
+                  <span className="shrink-0">{settledLabel(gate)}</span>
+                </li>
+              ))}
+            </ul>
+          </CollapsibleContent>
+        </Collapsible>
       )}
     </section>
   )

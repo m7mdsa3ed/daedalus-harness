@@ -83,7 +83,7 @@ table! {
 }
 
 /// Keys that belong to the control they are pressed in, so they are only listed.
-pub const FIXED: &[(&str, &str)] = &[("enter", "Send"), ("secondary-enter", "Send the other way while a turn runs"), ("up", "The prompt before, in an empty message"), ("escape", "Stop the turn, or close what is open"), ("1", "Pick the first answer to a question")];
+pub const FIXED: &[(&str, &str)] = &[("enter", "Send"), ("secondary-enter", "Send the other way while a turn runs"), ("up", "The prompt before, in an empty message"), ("escape", "Stop the turn when pressed twice, or close what is open"), ("1", "Pick the first answer to a question")];
 
 /// The platform's own modifier, which a browser page only learns when it runs.
 /// Leaked because GPUI keeps a chord for the life of the process, and there are only a few.

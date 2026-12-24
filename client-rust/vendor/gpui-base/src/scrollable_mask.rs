@@ -108,6 +108,7 @@ pub(crate) fn horizontal_scroll_area(
                 .refine_style(style)
                 .overflow_hidden()
                 .track_scroll(scroll_handle)
+                .fade_sides()
                 .child(child),
         )
         .child(ScrollableMask::new(Axis::Horizontal, scroll_handle).id(id))

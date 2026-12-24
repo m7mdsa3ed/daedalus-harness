@@ -6,7 +6,7 @@ use super::{
     nav::{self, folder},
     office::{self, Cell, Deck, Piece, Sheet, Side},
     parts::{nothing, tick, trouble, why},
-    state::{Drafts, Moved, Watch, drafts, watch},
+    state::{Drafts, Moved, Typed, Watch, drafts, watch_of},
 };
 use crate::{
     net::encode,
@@ -125,14 +125,20 @@ pub struct Preview {
 }
 
 impl Preview {
-    pub fn new(project: String, path: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(project: String, root: &str, path: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let drafts = drafts(cx);
         // An edit is shown here too, not the text it has left behind.
         cx.observe_in(&drafts, window, |this, _, window, cx| this.redraw(window, cx)).detach();
+        cx.subscribe_in(&drafts, window, |this, _, typed: &Typed, window, cx| {
+            if typed.path == this.path && typed.project == this.project {
+                this.redraw(window, cx);
+            }
+        })
+        .detach();
         // What is outside the project is on nobody's watch, and a film must not start again because
         // something wrote to it.
         let watch = (!nav::outside(&path) && !kind(&path).bytes()).then(|| {
-            let watch = watch(&project, cx);
+            let watch = watch_of(&project, root, &path, cx);
             cx.subscribe_in(&watch, window, |this, _, moved: &Moved, window, cx| {
                 if moved.touches(&this.path) {
                     this.read(250, window, cx);
@@ -279,7 +285,7 @@ impl Preview {
     /// Draw the text there is: the edit nobody saved, or what is on disk.
     fn redraw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(disk) = &self.words else { return };
-        let edit = self.drafts.read(cx).get(&self.project, &self.path).filter(|d| d.dirty()).map(|d| d.text.clone());
+        let edit = self.drafts.read(cx).get(&self.project, &self.path).filter(|d| d.dirty()).map(|d| d.text.to_string());
         let words = edit.unwrap_or_else(|| disk.clone());
         match if self.source { Kind::Text } else { self.kind } {
             Kind::Markdown => self.shown = Shown::Prose(words.into()),

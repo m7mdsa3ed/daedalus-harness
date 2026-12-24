@@ -53,6 +53,7 @@ import {
 } from "@/lib/tools"
 import type { ToolItem } from "@/lib/store"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import { useLayoutOptionsContext } from "@/lib/layout-options"
 import { useCoarsePointer } from "@/hooks/use-device"
 import { recoverUnfencedOpenui } from "@/lib/openui/recover-unfenced"
@@ -287,6 +288,7 @@ export function Disclosure({
     <button
       type="button"
       onClick={onToggle}
+      aria-expanded={open}
       className={cn(DISCLOSURE, className)}
     >
       <ChevronRightIcon
@@ -1002,39 +1004,41 @@ function JsonNode({
         )}
         {!open && comma}
       </button>
-      {open && entries.length > 0 && (
-        <>
-          {/* The rail is the child container's own edge rather than a drawn
-              line, so every level of the tree hangs off the last by one
-              indent — `ms-1.5` puts it under the chevron it belongs to. */}
-          <div className="ms-1.5 border-s ps-2">
-            {visible.map((entry, position) => (
-              <JsonNode
-                key={entry.key}
-                name={entry.name}
-                index={entry.index}
-                value={entry.value}
-                depth={depth + 1}
-                preview={preview}
-                last={position === visible.length - 1 && !capped}
-              />
-            ))}
-            {capped && (
-              <button
-                type="button"
-                onClick={() => setShowAll(true)}
-                className="font-mono text-xs leading-5 text-muted-foreground transition-colors hover:text-foreground"
-              >
-                {entries.length - JSON_CHILD_LIMIT} more …
-              </button>
-            )}
-          </div>
-          <div className="flex gap-1 font-mono text-xs leading-5 ps-4">
-            <span className="text-code-punctuation">{brackets[1]}</span>
-            {comma}
-          </div>
-        </>
-      )}
+      <Fold open={open}>
+        {open && entries.length > 0 && (
+          <>
+            {/* The rail is the child container's own edge rather than a drawn
+                line, so every level of the tree hangs off the last by one
+                indent — `ms-1.5` puts it under the chevron it belongs to. */}
+            <div className="ms-1.5 border-s ps-2">
+              {visible.map((entry, position) => (
+                <JsonNode
+                  key={entry.key}
+                  name={entry.name}
+                  index={entry.index}
+                  value={entry.value}
+                  depth={depth + 1}
+                  preview={preview}
+                  last={position === visible.length - 1 && !capped}
+                />
+              ))}
+              {capped && (
+                <button
+                  type="button"
+                  onClick={() => setShowAll(true)}
+                  className="font-mono text-xs leading-5 text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {entries.length - JSON_CHILD_LIMIT} more …
+                </button>
+              )}
+            </div>
+            <div className="flex gap-1 font-mono text-xs leading-5 ps-4">
+              <span className="text-code-punctuation">{brackets[1]}</span>
+              {comma}
+            </div>
+          </>
+        )}
+      </Fold>
     </div>
   )
 }

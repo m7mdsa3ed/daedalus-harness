@@ -20,6 +20,7 @@ import {
 } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Kbd } from "@/components/ui/kbd"
@@ -787,9 +788,11 @@ export function TaskDetailDialog({
                 <ChevronDown className={cn("transition-transform", extraOpen && "rotate-180")} data-icon="inline-start" />
                 {extraOpen ? "Fewer properties" : `${extraCount} more properties`}
               </Button>
-              <div id="task-more-properties" className={cn("gap-0.5", extraOpen ? "grid" : "hidden", "@panel-md:grid")}>
-                {extraRows}
-              </div>
+              <Fold open swap={extraOpen}>
+                <div id="task-more-properties" className={cn("gap-0.5", extraOpen ? "grid" : "hidden", "@panel-md:grid")}>
+                  {extraRows}
+                </div>
+              </Fold>
             </div>
 
             <dl className="mt-4 grid gap-1 border-t pt-4 text-xs text-muted-foreground">

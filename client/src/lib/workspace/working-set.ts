@@ -193,12 +193,12 @@ export function scmGroups(status: GitStatus): WorkGroup[] {
   const groups: WorkGroup[] = [
     {
       id: "merge",
-      title: "Merge Changes",
+      title: "Merge changes",
       files: status.conflicted.map((f) => file(f, "no", "U", { conflicted: true })).sort(byPath),
     },
     {
       id: "staged",
-      title: "Staged Changes",
+      title: "Staged changes",
       files: status.staged
         .filter((f) => !conflicted.has(f.path))
         .map((f) => file(f, "yes", markOf(f.index || "modified")))

@@ -21,6 +21,16 @@ const releaseDir = new URL("../release/", import.meta.url).pathname
 const distDir = new URL("../dist/", import.meta.url).pathname
 const manifest = join(releaseDir, "latest.yml")
 
+/* The Rust client's releases and their manifests, as `--publish` of `client-rust/scripts/release-*.mjs` left them.
+   Only what was published is there, so a build never publishes one that was made to be tried. */
+const rustDir = join(releaseDir, "rust")
+if (existsSync(rustDir) && existsSync(distDir)) {
+  for (const name of readdirSync(rustDir)) {
+    copyFileSync(join(rustDir, name), join(distDir, name))
+    console.log(`published ${name}`)
+  }
+}
+
 /* `--if-present` is the build's call: a checkout that never built a desktop
    release has nothing to restore, and that is not a failed build. */
 if (!existsSync(manifest) && process.argv.includes("--if-present")) process.exit(0)

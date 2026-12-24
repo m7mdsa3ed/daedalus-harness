@@ -1119,6 +1119,8 @@ async function commitAll(dir: string, message: string): Promise<void> {
 }
 
 const HASH = /^[0-9a-f]{7,40}$/;
+/** One file out of a commit, for a download. */
+const MAX_FILE_BUFFER = 256 * 1024 * 1024;
 
 /**
  * The shared body of the restore below. Anything uncommitted is committed
@@ -1196,6 +1198,39 @@ export async function fileAt(
   comparison: Comparison | { rev: string },
 ): Promise<{ content: string; missing: boolean }> {
   if (comparison === "worktree") return { content: "", missing: true };
+  const { dir, ref } = await refOf(projectId, path, comparison);
+  try {
+    const { stdout } = await run(dir, ["show", ref]);
+    return { content: stdout, missing: false };
+  } catch {
+    return { content: "", missing: true };
+  }
+}
+
+/** The same file as a commit had it, byte for byte: text or not. */
+export async function bytesAt(projectId: string, path: string, rev: string): Promise<Buffer> {
+  const { dir, ref } = await refOf(projectId, path, { rev });
+  return new Promise((resolve, reject) => {
+    execFile(
+      "git",
+      ["--no-optional-locks", "show", ref],
+      { cwd: dir, timeout: TIMEOUT_MS, maxBuffer: MAX_FILE_BUFFER, windowsHide: true, encoding: "buffer" },
+      (error, stdout) => {
+        if (!error) return resolve(stdout);
+        if ((error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
+          return reject(fail(413, "this version is too large to download"));
+        reject(fail(404, "that commit does not have this file"));
+      },
+    );
+  });
+}
+
+/** What git calls one side of a file, and where to ask it. */
+async function refOf(
+  projectId: string,
+  path: string,
+  comparison: "head" | "staged" | { rev: string },
+): Promise<{ dir: string; ref: string }> {
   /* A commit's side — the history's diff. A hash and nothing else, so the
      value can never be read as a ref expression or a flag. */
   if (typeof comparison === "object" && !HASH.test(comparison.rev)) throw fail(400, "a revision must be a commit hash");
@@ -1218,12 +1253,7 @@ export async function fileAt(
       : comparison === "staged"
         ? `:./${name}`
         : `HEAD:./${name}`;
-  try {
-    const { stdout } = await run(dir, ["show", ref]);
-    return { content: stdout, missing: false };
-  } catch {
-    return { content: "", missing: true };
-  }
+  return { dir, ref };
 }
 
 /* ── Trees: what a turn did to the worktree ──

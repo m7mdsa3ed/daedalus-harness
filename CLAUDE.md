@@ -36,6 +36,25 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
 - Typecheck `pnpm exec tsc -b` (client), `pnpm exec tsc --noEmit` (server).
 - **`client-rust/` is a second client on GPUI** (Rust, `gpui-kit =1.0.0`): one crate for the desktop (`cargo run`) and the web PWA (`trunk serve` / `trunk build --release`, wasm, single-threaded on stable). The Windows `.exe` is built from WSL by `scripts/windows.sh`. Check every target: `cargo test`, `cargo check --target wasm32-unknown-unknown` and `--target x86_64-pc-windows-msvc`. It mirrors `API`/`MIN_SERVER_API` from `server/src/compat.ts` in `src/compat.rs` — **bump both together**. Its fold (`src/fold.rs`) is held to snapshots of the React reducer (`node scripts/fold-snapshot.mjs --check`) and its themes come from `client/` (`node scripts/themes.mjs --check`): change either there first, then regenerate. The React `client/` stays authoritative for behaviour and copy; the look and the motion are its own, and everything that opens over a page goes through `src/float.rs`. → `client-rust/README.md`.
 - **`agent-rust/` is the same runtime in Rust**, one binary with a terminal UI: `daedalus-rs` (TUI), `daedalus-rs <prompt>`, `daedalus-rs acp`. `agent/` stays the reference and the default; a row is moved by its `command`/`args`. **A behaviour change in `agent/` is made in both, with a scenario in `agent-rust/tests/parity/`**; its prompts and tool schemas are generated from `agent/` (`node scripts/assets.mjs`, `--check`). Run cargo from inside the directory. Checks: `cargo test`, `cargo clippy --all-targets`, `node tests/parity/run.mjs`, `node tests/parity/cli.mjs`, `node tests/tui/run.mjs`. → `agent-rust/README.md`.
+- **Ask the user before every Rust build, and wait for the yes.** That is anything that compiles:
+  `cargo build`/`run`/`test`/`check`/`clippy`, `trunk build`/`serve`, `scripts/windows.sh`,
+  `scripts/android.sh`, and the parity and TUI suites when they need a fresh binary. Say which target
+  and why, how much is free on `F:`, and what you would remove first. One yes covers the builds it
+  named, not later ones. With no yes, or nobody there to ask, do not build: finish the rest and
+  report the checks as not run.
+- **Free space before any Rust build, and measure it on the drive that holds the WSL disk**
+  (`df -h / /mnt/f`; this distro is `F:\WSL\main.vhdx`). `/` is a file on `F:` that grows and never
+  shrinks by itself, so the hundreds of GB `df /` shows are not there. First check that no other
+  build is running (`pgrep -a 'cargo|rustc|trunk'`), then `rm -rf` by name what this build will not
+  use: `target/**/incremental` of other targets and profiles, then whole idle ones
+  (`client-rust/target/x86_64-pc-windows-msvc/debug`, `client-rust/target/android`). A build can reuse
+  that space, but `F:` does not get it back: with under 10 GB free on `F:`, stop and ask the user to
+  compact the disk (`F:\WSL\compact.ps1`). Never run that yourself, it shuts WSL down and every
+  thread with it. **Never a bare `cargo clean`**: `agent-rust/target/release/daedalus` is the binary
+  live threads spawn, a running `trunk serve` owns
+  `client-rust/target/{wasm32-unknown-unknown/debug,wasm-bindgen,serve-dist}`, and
+  `client-rust/target/windows-release` holds the built installer. Build only the target you need, one
+  build at a time, with `CARGO_INCREMENTAL=0` for a one-off check.
 - `tsconfig` uses `erasableSyntaxOnly` — no TS constructor parameter properties.
 - eslint crashes at startup (typescript-eslint vs typescript 7 — pre-existing).
 - **Schema change: edit `server/src/db/schema.ts`, run `pnpm db:push`.** No migration files

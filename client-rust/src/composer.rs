@@ -2,6 +2,7 @@
 
 use crate::theme::px;
 use crate::{
+    chips::{self, Chip, sent::{self, Parked, Sent}},
     dock,
     float::{From, Item},
     fold,
@@ -9,7 +10,7 @@ use crate::{
     live::LiveHandle,
     net,
     platform::{self, new_id, now_ms},
-    prefs::{self, Align, Corner, Density, Elevation, SendLabel},
+    prefs::{self, Align, Corner, Density, Elevation, Layout, SendLabel},
     route::Route,
     store::{Tone, store},
     theme::{Colors, colors},
@@ -21,9 +22,12 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
+use mentions::{came, content};
 use serde_json::{Value, json};
 
 pub mod activity;
+mod mentions;
+mod layout;
 mod queue;
 mod readings;
 pub mod run;
@@ -67,6 +71,16 @@ fn trigger(text: &str, cursor: usize) -> Option<Trigger> {
     fits.then(|| Trigger { sign, start, needle: word[1..].to_string() })
 }
 
+/// How long the first Escape waits for the second.
+const STOP_ARMED_MS: u64 = 2_000;
+
+/// Escape was pressed once while a turn runs, and pressed again it stops the turn.
+struct StopArmed {
+    /// The key came up since. One that is held repeats, and that is not a second press.
+    released: bool,
+    _lapse: Task<()>,
+}
+
 pub struct Composer {
     id: String,
     live: LiveHandle,
@@ -87,6 +101,7 @@ pub struct Composer {
     /// How a completion model would finish the sentence, and the question that is out for it.
     ending: Option<String>,
     asking: Option<Task<()>>,
+    stop_armed: Option<StopArmed>,
     glider: crate::motion::Glider,
     config: crate::config::Config,
     /// Whether the caret is in the box, for a paste that has to be answered at once.
@@ -97,6 +112,10 @@ pub struct Composer {
     room: std::rc::Rc<std::cell::Cell<f32>>,
     /// The same for the part of its row that says where the thread works and who answers.
     slot: std::rc::Rc<std::cell::Cell<f32>>,
+    /// How tall it is, for the thread's page, which draws it from what it drew before.
+    pub tall: std::rc::Rc<std::cell::Cell<Pixels>>,
+    /// Its place is as tall as it was the last time, so it stands on the foot of that.
+    pub stands: std::cell::Cell<bool>,
     /// The box is opened, for a long message.
     opened: bool,
     /// What waits is being taken now.
@@ -106,6 +125,14 @@ pub struct Composer {
     queue: queue::Queue,
     /// The docks on its top edge that are open.
     docks: std::collections::HashSet<String>,
+    /// The pointer is on it, so what it only shows when it is wanted stays.
+    near: bool,
+    /// The bodies whose tokens stand in the text.
+    parked: std::sync::Arc<Sent>,
+    /// The text before the last change, which is how a paste is told from typing.
+    last: String,
+    /// A paste is being put back in the box, so it is not parked again.
+    unfolding: bool,
 }
 
 /// The prompts that were sent from anywhere, newest first.
@@ -158,19 +185,34 @@ pub fn keep_draft(id: &str, text: &str) {
     platform::storage_set(&draft_key(id), Some(text));
 }
 
+/// Forget what was being written for a thread that is gone.
+pub fn drop_draft(id: &str) {
+    platform::storage_set(&draft_key(id), None);
+}
+
 fn draft_key(id: &str) -> String {
     format!("daedalus.draft.{id}")
 }
 
+fn parked_key(id: &str) -> String {
+    format!("daedalus.draft-parked.{id}")
+}
+
 impl Composer {
     pub fn new(id: String, live: LiveHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let saved = platform::storage_get(&draft_key(&id)).unwrap_or_default();
+        let mut parked = Sent { parked: platform::load_json(&parked_key(&id)).unwrap_or_default(), ..Default::default() };
+        // A passage to ask about is left here as a quote.
+        let saved = sent::fold_into(&platform::storage_get(&draft_key(&id)).unwrap_or_default(), &mut parked.parked);
+        if !parked.parked.is_empty() {
+            platform::save_json(&parked_key(&id), &parked.parked);
+        }
         let sends = prefs::get(cx).enter_sends;
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 9).submit_on_enter(sends).placeholder("Message the agent...").default_value(saved.clone()));
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 9).submit_on_enter(sends).placeholder("Message the agent..."));
+        input.update(cx, |input, cx| input.set_value(content(&saved, &parked, None, &[], true), window, cx));
         // Words brought back are there to go on with, so the caret stands after them.
         input.update(cx, |input, cx| input.set_selected_range(saved.len()..saved.len(), cx));
         cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
-            InputEvent::Change => this.changed(cx),
+            InputEvent::Change => this.changed(window, cx),
             InputEvent::PressEnter { secondary, shift } => {
                 if *secondary || (!shift && prefs::get(cx).enter_sends) {
                     this.send(*secondary, window, cx);
@@ -182,7 +224,21 @@ impl Composer {
             }
         })
         .detach();
-        cx.observe(&live, |_, _, cx| cx.notify()).detach();
+        let mut seen = None;
+        cx.observe(&live, move |this, live, cx| {
+            let live = live.read(cx);
+            let d = &live.data;
+            if !d.turn_active {
+                this.stop_armed = None;
+            }
+            // Words that are being written say nothing here, and they come many times a second.
+            let now = Some((d.told, d.items.len(), d.turn_active, d.paused, d.queue.len(), d.staged.is_some(), d.permissions.len() + d.elicitations.len(), live.phase.clone(), live.loaded));
+            if now != seen {
+                seen = now;
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe(&store(cx), |_, _, cx| cx.notify()).detach();
         input.update(cx, |input, cx| input.focus(window, cx));
         let config = crate::config::Config::new(id.clone(), live.clone());
@@ -203,7 +259,8 @@ impl Composer {
             .detach();
             pasting
         };
-        Self { typing, #[cfg(target_family = "wasm")] _pasting, config, room: std::rc::Rc::new(std::cell::Cell::new(f32::MAX)), slot: std::rc::Rc::new(std::cell::Cell::new(400.)), opened: false, applying: None, counting: None, queue: Default::default(), docks: Default::default(), id, live, input, files: Vec::new(), trigger: None, found: Vec::new(), selected: 0, dismissed: None, search: None, history: None, warmed: false, sending: false, sharpening: false, voice: Voice::Off, ending: None, asking: None, glider: Default::default() }
+        let (parked, last) = (std::sync::Arc::new(parked), saved);
+        Self { parked, last, unfolding: false, typing, #[cfg(target_family = "wasm")] _pasting, config, room: std::rc::Rc::new(std::cell::Cell::new(f32::MAX)), slot: std::rc::Rc::new(std::cell::Cell::new(400.)), tall: Default::default(), stands: Default::default(), opened: false, applying: None, counting: None, queue: Default::default(), docks: Default::default(), near: false, id, live, input, files: Vec::new(), trigger: None, found: Vec::new(), selected: 0, dismissed: None, search: None, history: None, warmed: false, sending: false, sharpening: false, voice: Voice::Off, ending: None, asking: None, stop_armed: None, glider: Default::default() }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -218,14 +275,65 @@ impl Composer {
         self.input.read(cx).value().trim().is_empty()
     }
 
+    /// Write this in the box. A message that was sent comes back as it was typed.
     pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let text = text.to_string();
+        let mut parked = self.parked.parked.clone();
+        let text = sent::fold_into(&sent::fold_context(text), &mut parked);
+        parked.retain(|p| text.contains(&p.token()));
+        self.park(parked);
+        self.put(text.clone(), text.len(), true, window, cx);
+        self.input.update(cx, |input, cx| input.focus(window, cx));
+        self.remember(cx);
+    }
+
+    fn put(&mut self, text: String, caret: usize, whole: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let content = content(&text, &self.parked, (!whole).then_some(caret), &[], whole);
+        self.last = text;
         self.input.update(cx, |input, cx| {
-            input.set_value(text.clone(), window, cx);
-            input.set_selected_range(text.len()..text.len(), cx);
+            input.set_value(content, window, cx);
+            input.set_selected_range(caret..caret, cx);
+        });
+    }
+
+    fn park(&mut self, parked: Vec<Parked>) {
+        if self.parked.parked != parked {
+            if parked.is_empty() { platform::storage_set(&parked_key(&self.id), None) } else { platform::save_json(&parked_key(&self.id), &parked) }
+            self.parked = std::sync::Arc::new(Sent { parked, ..Default::default() });
+        }
+    }
+
+    /// Put something else where a chip stands.
+    fn swap(&mut self, at: std::ops::Range<usize>, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| {
+            input.set_selected_range(at, cx);
+            input.replace(text, window, cx);
             input.focus(window, cx);
         });
-        self.remember(cx);
+    }
+
+    /// The chips of the text as it is now. A long paste becomes one first; then there is another change.
+    fn chip(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let new = came(&self.last, text);
+        self.last = text.to_string();
+        let unfolding = std::mem::take(&mut self.unfolding);
+        // What is still being composed was not pasted.
+        if !unfolding && !self.input.read(cx).is_composing() && sent::is_long(&text[new.clone()]) {
+            let mut parked = self.parked.parked.clone();
+            let body = text[new.clone()].replace("\r\n", "\n");
+            let token = sent::park(&mut parked, false, None, &body);
+            self.park(parked);
+            self.swap(new, format!("{token} "), window, cx);
+            return false;
+        }
+        let whole = new.len() > 1;
+        self.input.update(cx, |input, cx| {
+            let had: Vec<_> = input.tokens().iter().map(|t| t.range()).collect();
+            // Refused while a character is being composed; the change that ends it asks again.
+            if let Err(error) = input.set_tokens(content(text, &self.parked, Some(input.cursor()), &had, whole), cx) {
+                log::debug!("the chips stay as they were: {error}");
+            }
+        });
+        true
     }
 
     fn remember(&self, cx: &App) {
@@ -243,7 +351,8 @@ impl Composer {
         self.ending = None;
         self.asking = None;
         let text = self.text(cx);
-        let ready = self.trigger.is_none() && text.trim().chars().count() > 3 && self.input.read(cx).cursor() == text.len();
+        // A performance test's sample has no session, and asks no model.
+        let ready = !crate::perf::running() && self.trigger.is_none() && text.trim().chars().count() > 3 && self.input.read(cx).cursor() == text.len();
         if !ready || crate::pages::fetch("/api/fim", cx).is_none_or(|a| a["default"].is_null()) {
             return;
         }
@@ -272,11 +381,17 @@ impl Composer {
         true
     }
 
-    fn changed(&mut self, cx: &mut Context<Self>) {
+    fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        if !self.chip(&text, window, cx) {
+            return;
+        }
         self.remember(cx);
         self.warm(cx);
-        let text = self.text(cx);
         let cursor = self.input.read(cx).cursor();
+        // A chip is finished: there is nothing left to complete in it.
+        let done = self.input.read(cx).tokens().iter().any(|t| t.range().end == cursor);
+        let trigger = |text: &str, cursor: usize| trigger(text, cursor).filter(|_| !done);
         let next = trigger(&text, cursor).filter(|t| self.dismissed.as_ref().is_none_or(|d| (d.sign, d.start) != (t.sign, t.start)));
         if trigger(&text, cursor).is_none() {
             self.dismissed = None;
@@ -337,24 +452,7 @@ impl Composer {
             self.found = self.lines(&project, &needle, cx);
             return;
         }
-        let path = format!("/api/projects/{project}/files/search?q={}&limit=20", net::encode(&trigger.needle));
-        let call = store(cx).update(cx, |store, cx| store.call("GET", &path, None, cx));
-        self.search = Some(cx.spawn(async move |this, cx| {
-            let Ok(answer) = call.await else { return };
-            let _ = this.update(cx, |this, cx| {
-                this.found = answer["entries"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|e| {
-                        let path = e["path"].as_str()?;
-                        let dir = e["type"] == "directory" || e["type"] == "dir";
-                        Some(Suggestion { glyph: if dir { i!("folder") } else { i!("file-text") }, label: e["name"].as_str().unwrap_or(path).into(), detail: path.into(), insert: format!("@{path} ") })
-                    })
-                    .collect();
-                cx.notify();
-            });
-        }));
+        self.mention(project, trigger.needle, cx);
     }
 
     /// Lines this project runs: the commands saved for it, what its manifests declare, what was run before.
@@ -413,12 +511,9 @@ impl Composer {
         let end = trigger.start + 1 + trigger.needle.len();
         let next = format!("{}{}{}", &text[..trigger.start], found.insert, text.get(end..).unwrap_or(""));
         let at = trigger.start + found.insert.len();
-        self.input.update(cx, |input, cx| {
-            input.set_value(next, window, cx);
-            input.set_selected_range(at..at, cx);
-        });
-        self.remember(cx);
-        cx.notify();
+        self.put(next, at, false, window, cx);
+        // One that is left open goes on being completed.
+        self.changed(window, cx);
     }
 
     fn walk(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -436,9 +531,11 @@ impl Composer {
             .collect();
         // Past this thread's own, the prompts sent from anywhere.
         let mut sent = sent;
+        // They are kept as they were typed, and the thread has them as they went out.
+        let own: Vec<String> = sent.iter().map(|s| sent::typed(s)).collect();
         let elsewhere = crate::pages::fetch(SENT, cx);
         for entry in elsewhere.iter().flat_map(|v| v["items"].as_array().cloned().unwrap_or_default()) {
-            if let Some(text) = entry["text"].as_str().filter(|t| !sent.iter().any(|s| s == t)) {
+            if let Some(text) = entry["text"].as_str().filter(|t| !sent.iter().chain(&own).any(|s| s == t)) {
                 sent.push(text.to_string());
             }
         }
@@ -470,11 +567,55 @@ impl Composer {
         if let Some(line) = text.strip_prefix('!').map(str::trim).filter(|l| !l.is_empty() && self.files.is_empty()) {
             return self.shell(line.to_string(), window, cx);
         }
+        let outgoing = sent::expand(&text, &self.parked.parked).trim().to_string();
+        // What it mentions is read before the box clears, so a failed reading leaves the words where they are.
+        let harness = self.session(cx).is_some_and(|s| Self::works_tasks(&s));
+        let named = chips::scan(&text);
+        let tasks = harness && named.iter().any(|(_, c)| matches!(c, Chip::Task(_)));
+        let kinds = store(cx).read(cx).has("mentionKinds") && named.iter().any(|(_, c)| c.is_expanded());
+        if !tasks && !kinds {
+            return self.dispatch(other, text, outgoing, window, cx);
+        }
+        self.sending = true;
+        let project = self.session(cx).map(|s| s.project_id).unwrap_or_default();
+        let shared = store(cx);
+        let ask = |path: &str, body: Value, cx: &mut Context<Self>| shared.update(cx, |s, cx| s.call("POST", path, Some(body), cx));
+        let tasks = tasks.then(|| ask("/api/tasks/mention-context", json!({"text": outgoing}), cx));
+        let kinds = kinds.then(|| ask("/api/mentions/context", json!({"text": outgoing, "projectId": project, "sessionId": self.id}), cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let mut whole = outgoing;
+            let mut failed = None;
+            for (call, title) in [(tasks, "Couldn't read the mentioned task"), (kinds, "Couldn't read the mentioned items")] {
+                let Some(call) = call else { continue };
+                match call.await {
+                    Ok(answer) => whole.push_str(answer["text"].as_str().unwrap_or_default()),
+                    Err(error) => failed = failed.or(Some((title, error))),
+                }
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.sending = false;
+                match failed {
+                    Some((title, error)) => store(cx).update(cx, |s, cx| s.failed(title, &error, cx)),
+                    None => this.dispatch(other, text, whole, window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Send it. `typed` is what stood in the box and `text` what goes to the agent.
+    fn dispatch(&mut self, other: bool, typed: String, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = sent::unquote(&typed, &self.parked.parked).trim().to_string();
         let files: Vec<AttachmentRef> = self.files.drain(..).map(|f| f.row).collect();
         // The other key does the other thing: queue where Send steers, steer where it queues.
         let steer = prefs::get(cx).busy_steers != other;
         crate::motion::takeoff(("words", &self.id), &text, None);
-        self.set_text("", window, cx);
+        // What was written while it was being read is another message.
+        if self.text(cx).trim() == typed {
+            self.set_text("", window, cx);
+        }
         self.history = None;
         self.opened = false;
         let running = self.live.read(cx).data.turn_active;
@@ -495,7 +636,7 @@ impl Composer {
                 } else if !text.is_empty() {
                     // Kept with every other prompt, for Up and for "Earlier prompt". A hint: the message has left.
                     let title = this.session(cx).map(|s| s.title).unwrap_or_default();
-                    let call = store(cx).update(cx, |s, cx| s.call("POST", "/api/composer-history", Some(json!({"text": text, "sessionId": this.id, "threadTitle": title})), cx));
+                    let call = store(cx).update(cx, |s, cx| s.call("POST", "/api/composer-history", Some(json!({"text": kept, "sessionId": this.id, "threadTitle": title})), cx));
                     cx.spawn(async move |_, cx| {
                         if let Err(error) = call.await {
                             return log::debug!("the prompt was not kept: {error}");
@@ -512,6 +653,8 @@ impl Composer {
     }
 
     fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_armed = None;
+        cx.notify();
         let reclaim = self.is_empty(cx);
         let stopped = self.live.update(cx, |live, cx| live.stop(reclaim, cx));
         cx.spawn_in(window, async move |this, cx| {
@@ -530,8 +673,24 @@ impl Composer {
         } else if self.ending.take().is_some() {
             cx.notify();
         } else if self.live.read(cx).data.turn_active {
-            self.stop(window, cx);
+            match &self.stop_armed {
+                Some(armed) if armed.released => self.stop(window, cx),
+                Some(_) => {}
+                None => self.arm_stop(cx),
+            }
         }
+    }
+
+    fn arm_stop(&mut self, cx: &mut Context<Self>) {
+        let _lapse = cx.spawn(async move |this, cx| {
+            platform::sleep(STOP_ARMED_MS, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                this.stop_armed = None;
+                cx.notify();
+            });
+        });
+        self.stop_armed = Some(StopArmed { released: false, _lapse });
+        cx.notify();
     }
 
     pub fn attach(&mut self, name: String, mime: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
@@ -812,17 +971,17 @@ impl Composer {
 
     /// Three backticks round the caret.
     fn fence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.input.update(cx, |input, cx| {
+        let (next, caret) = self.input.update(cx, |input, _| {
             let (text, at) = (input.value().to_string(), input.cursor());
             let before = &text[..at];
             let open = if before.is_empty() || before.ends_with('\n') { "```\n" } else { "\n```\n" };
             let next = format!("{before}{open}\n```\n{}", &text[at..]);
             let caret = at + open.len();
-            input.set_value(next, window, cx);
-            input.set_selected_range(caret..caret, cx);
-            input.focus(window, cx);
+            (next, caret)
         });
-        self.changed(cx);
+        self.put(next, caret, false, window, cx);
+        self.input.update(cx, |input, cx| input.focus(window, cx));
+        self.changed(window, cx);
     }
 
     /// A file the library has already. The server attaches it, so only its name crosses.
@@ -855,7 +1014,8 @@ impl Composer {
     }
 
     pub fn enhance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.text(cx);
+        let written = self.text(cx);
+        let text = sent::unquote(&written, &self.parked.parked);
         let Some(s) = self.session(cx) else { return };
         if text.trim().is_empty() || self.sharpening {
             return;
@@ -871,7 +1031,7 @@ impl Composer {
                     Ok(answer) => {
                         if let Some(better) = answer["enhanced"].as_str().filter(|t| !t.trim().is_empty()) {
                             // Only if nobody has typed since.
-                            if this.text(cx) == text {
+                            if this.text(cx) == written {
                                 this.set_text(better, window, cx);
                             }
                         }
@@ -888,20 +1048,27 @@ impl Composer {
     /// Start a voice note, or end it and put its words after what is written. Never sends.
     #[cfg(target_family = "wasm")]
     fn talk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::voice;
         let model = crate::pages::fetch("/api/transcription", cx).is_some_and(|v| v["default"].is_object());
         let Some(server) = store(cx).read(cx).server().cloned() else { return };
         let ending = matches!(self.voice, Voice::On(_));
+        if let Err(why) = voice::claim(voice::Owner::Note) {
+            return store(cx).update(cx, |s, cx| s.toast(Tone::Info, &why, "", cx));
+        }
         self.voice = if ending { Voice::Reading } else { Voice::On(crate::platform::now_ms()) };
         cx.spawn_in(window, async move |this, cx| {
             let words = if !ending {
-                crate::web::listen(model).await.map(|_| None)
+                voice::listen(model).await.map(|_| None)
             } else {
-                match crate::web::heard().await {
-                    Ok(crate::web::Heard::Words(words)) => Ok(Some(words)),
-                    Ok(crate::web::Heard::Audio(bytes)) => crate::net::upload_to(&server, "/api/transcribe", "note.webm".into(), "audio/webm".into(), bytes).await.map(|v| Some(v["text"].as_str().unwrap_or_default().to_string())).map_err(|e| e.to_string()),
+                match voice::heard().await {
+                    Ok(voice::Heard::Words(words)) => Ok(Some(words)),
+                    Ok(voice::Heard::Audio(clip)) => voice::transcribe(&server, &clip).await.map(Some),
                     Err(error) => Err(error),
                 }
             };
+            if !matches!(words, Ok(None)) {
+                voice::release(voice::Owner::Note);
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 match words {
                     Ok(None) => return,
@@ -919,13 +1086,20 @@ impl Composer {
         .detach();
         // The clock beside it counts.
         cx.spawn(async move |this, cx| {
-            while this.update(cx, |this, cx| {
-                cx.notify();
-                matches!(this.voice, Voice::On(_))
-            })
-            .unwrap_or(false)
-            {
-                crate::platform::sleep(500, cx).await;
+            loop {
+                match this.update(cx, |this, cx| {
+                    cx.notify();
+                    matches!(this.voice, Voice::On(_))
+                }) {
+                    Ok(true) => crate::platform::sleep(500, cx).await,
+                    Ok(false) => break,
+                    // The box went while it was listening, so nobody is left to end it.
+                    Err(_) => {
+                        voice::hush();
+                        voice::release(voice::Owner::Note);
+                        break;
+                    }
+                }
             }
         })
         .detach();
@@ -959,7 +1133,7 @@ impl Composer {
                 input.insert(if spaced { format!(" {sign}") } else { sign }, window, cx);
             }
         });
-        self.changed(cx);
+        self.changed(window, cx);
     }
 
     /// Where the thread works. A draft can still choose; after that it is only said.
@@ -1015,7 +1189,6 @@ impl Composer {
     /// Strip layout's strip.
     fn scope(&self, s: &Session, words: bool, align: Align, cx: &mut Context<Self>) -> Div {
         let (others, window_) = self.readings(s, cx);
-        let (isolate, own) = (s.isolate, self.id.clone());
         let branch = self.branch(s, cx).map(|r| Self::reading(r, true, cx).flex_shrink_1().min_w_0());
         let place = self.place(s, true, cx);
         let gap = || div().flex_1();
@@ -1026,19 +1199,23 @@ impl Composer {
             .when(align == Align::End, |d| d.child(gap()))
             .child(place)
             .children(branch)
-            .when(s.draft, |d| {
-                d.child(button("isolate", if isolate { "Worktree" } else { "In place" }).look(Look::Ghost).dim(Dim::Xs).glyph(i!("folder-tree")).tip("Run this thread in its own git worktree").on_click(move |_, _, cx| {
-                    crate::store::store(cx).update(cx, |store, cx| store.edit_session(&own, |s| s.isolate = !s.isolate, cx))
-                }))
-            })
+            .when(s.draft, |d| d.child(self.isolate(s)))
             .when(align == Align::Split, |d| d.child(gap()))
             .children(others.into_iter().chain(window_).map(|r| Self::reading(r, words, cx)))
             .when(align == Align::Start, |d| d.child(gap()))
     }
 
+    fn isolate(&self, s: &Session) -> ui::Button {
+        let own = self.id.clone();
+        button("isolate", if s.isolate { "Worktree" } else { "In place" }).look(Look::Ghost).dim(Dim::Xs).glyph(i!("folder-tree")).tip("Run this thread in its own git worktree").on_click(move |_, _, cx| {
+            crate::store::store(cx).update(cx, |store, cx| store.edit_session(&own, |s| s.isolate = !s.isolate, cx))
+        })
+    }
+
     /// How long the message is, once that is worth knowing.
     fn length(&self, cx: &App) -> Option<(String, String)> {
-        let text = self.text(cx);
+        // With what the chips stand for.
+        let text = sent::expand(&self.text(cx), &self.parked.parked);
         let (chars, lines) = (text.chars().count() as i64, text.lines().count());
         let about = ui::tokens((chars + 3) / 4);
         (chars >= 240 || lines >= 3).then(|| (format!("{} \u{b7} ~{about} tok", ui::tokens(chars)), format!("{chars} characters, {lines} lines: roughly {about} tokens")))
@@ -1094,11 +1271,12 @@ impl Render for Composer {
         let live = self.live.read(cx);
         let (running, paused, failed, can_pause) = (live.data.turn_active, live.data.paused, live.data.paused_by_error, live.data.can_pause);
         let hint = if paused { "Send to continue the turn..." } else if running { "Queue a message..." } else { "Message the agent..." };
-        let opened = self.opened;
+        let (opened, wide) = (self.opened, self.room.get());
+        let shape = layout::Shape::of(&look, wide);
         self.input.update(cx, |input, cx| {
             input.set_placeholder(hint, window, cx);
             input.set_submit_on_enter(sends, cx);
-            input.set_auto_grow(if look.density == Density::Roomy { 2 } else { 1 }, if opened { ROWS.1 } else { ROWS.0 }, cx);
+            input.set_auto_grow(shape.least, if opened { ROWS.1 } else { ROWS.0 }, cx);
         });
         if s.draft && !s.profile_id.is_empty() {
             self.config.learn(false, cx);
@@ -1152,15 +1330,15 @@ impl Render for Composer {
                     .into_any_element()
             })
             .collect();
-        let wide = self.room.get();
         // Room for words beside the marks, and for the verb on Send.
-        let (worded, verbed) = (wide >= 608., match look.send_label { SendLabel::Always => true, SendLabel::Never => false, SendLabel::Auto => wide >= 544. });
-        let round = match look.corner { Corner::Square => 6., Corner::Theme => 20., Corner::Round => 24. };
-        // The strip stands on the box, or under it; a draft's is there in either layout.
-        let band = (look.strip || s.draft).then(|| self.scope(&s, worded && (look.strip_labels || !look.strip), if look.strip { look.strip_align } else { Align::Split }, cx));
-        let (joined, below) = (look.strip && look.strip_joined, look.strip && look.strip_below);
+        let (worded, verbed) = (wide >= 608., match shape.frame.send_label { SendLabel::Always => true, SendLabel::Never => false, SendLabel::Auto => wide >= 544. });
+        let (round, desk, stripped) = (shape.round, shape.is(Layout::Desk), shape.is(Layout::Strip));
+        // The strip stands on the box, or under it; a draft's is there in every layout but a desk, which
+        // says the same in its column.
+        let band = (stripped || s.draft && !desk).then(|| self.scope(&s, worded && (look.strip_labels || !stripped), if stripped { look.strip_align } else { Align::Split }, cx));
+        let (joined, below) = (stripped && look.strip_joined, stripped && look.strip_below);
         let band = band.map(|band| {
-            if !look.strip {
+            if !stripped {
                 return band.px(px(2.)).pb(px(6.));
             }
             let corner = px(round);
@@ -1171,118 +1349,96 @@ impl Render for Composer {
             })
         });
         let (others, ring) = if band.is_some() { (Vec::new(), None) } else { self.readings(&s, cx) };
-        let slot = self.slot.get();
+        // A desk has a line for each of them.
+        let slot = if desk { shape.column - 20. } else { self.slot.get() };
         // What the slot cannot hold beside the settings goes to the list of readings instead.
         let branch = if band.is_some() { None } else { self.branch(&s, cx) };
-        let place = (band.is_none() && slot >= 230.).then(|| self.place(&s, slot >= 420., cx));
+        let place = (band.is_none() && (desk || slot >= 230.)).then(|| self.place(&s, desk || slot >= 420., cx));
         let mut said = 0.;
-        if place.is_some() {
+        if place.is_some() && !desk {
             said += if slot >= 420. { store(cx).read(cx).project(&s.project_id).map_or(0., |p| (p.name.chars().count() as f32 * 6.6).min(118.)) + 32. } else { 26. };
         }
-        let (branch, mut folded) = if slot >= 300. { (branch, Vec::new()) } else { (None, branch.into_iter().collect::<Vec<_>>()) };
-        if let Some(b) = &branch {
+        let (branch, mut folded) = if desk || slot >= 300. { (branch, Vec::new()) } else { (None, branch.into_iter().collect::<Vec<_>>()) };
+        if let Some(b) = branch.as_ref().filter(|_| !desk) {
             said += b.wide() + 6.;
         }
         let branch = branch.map(|b| Self::reading(b, true, cx));
-        let shown: Vec<ui::Button> = if worded { others.into_iter().map(|r| Self::reading(r, true, cx)).collect() } else { folded.extend(others); Vec::new() };
+        let shown: Vec<ui::Button> = if worded || desk { others.into_iter().map(|r| Self::reading(r, !desk || look.desk.names, cx)).collect() } else { folded.extend(others); Vec::new() };
         let more = (!folded.is_empty()).then(|| Self::folded_readings(folded));
         let settings = self.config(slot - said, window, cx).into_any_element();
         let length = self.length(cx).filter(|_| worded);
-        let over = self.opened || lines_in(&self.text(cx), wide) > ROWS.0;
+        let over = self.opened || lines_in(&self.text(cx), wide - shape.taken) > ROWS.0;
         let (room, held) = (self.room.clone(), self.slot.clone());
-        let seen = |cell: std::rc::Rc<std::cell::Cell<f32>>| {
-            canvas(move |bounds, window, _| {
-                let wide = f32::from(bounds.size.width) / crate::theme::scale();
-                if (cell.replace(wide) - wide).abs() > 1. {
-                    window.request_animation_frame();
-                }
-            }, |_, _, _, _| {}).absolute().inset_0()
-        };
-        let tools = row()
-            .flex_shrink_0()
-            .gap(px(4.))
-            .child(self.add_menu(full, cx))
-            .child(key("enhance", i!("sparkles"), "Sharpen this prompt").dim(Dim::Xs).busy(self.sharpening).disabled(self.is_empty(cx)).on_click(cx.listener(|this, _, window, cx| this.enhance(window, cx))));
-        let model = row().relative().flex_1().min_w_0().gap(px(2.)).overflow_hidden().child(seen(held)).children(place).children(branch).child(div().min_w_0().flex_shrink_1().overflow_hidden().child(settings));
+        let add = self.add_menu(full, cx).into_any_element();
+        let enhance = key("enhance", i!("sparkles"), "Sharpen this prompt").dim(Dim::Xs).busy(self.sharpening).disabled(self.is_empty(cx)).on_click(cx.listener(|this, _, window, cx| this.enhance(window, cx))).into_any_element();
         let verb = if paused { "Continue" } else if running && steers { "Steer" } else if running { "Queue" } else { "Send" };
-        let send = row()
+        let told = !shown.is_empty() || more.is_some() || ring.is_some() || length.is_some();
+        let readings = row()
             .flex_shrink_0()
             .gap(px(4.))
             .children(shown)
             .children(more)
             .children(ring.map(|r| Self::reading(r, true, cx)))
-            .children(length.map(|(says, tip)| div().id("length").px(px(4.)).child(says).tooltip(ui::tip_of(tip))))
+            .children(length.map(|(says, tip)| div().id("length").px(px(4.)).child(says).tooltip(ui::tip_of(tip))));
+        let voice = self.voice_key(&c, cx);
+        let acts = over || voice.is_some() || running || can_pause && paused;
+        let keys = row()
+            .flex_shrink_0()
+            .gap(px(4.))
             .when(over, |d| {
                 d.child(key("open-box", if opened { i!("minimize-2") } else { i!("maximize-2") }, if opened { "Collapse the box" } else { "Expand the box" }).dim(Dim::Xs).when(opened, |b| b.tint(c.tint)).on_click(cx.listener(|this, _, _, cx| {
                     this.opened = !this.opened;
                     cx.notify();
                 })))
             })
-            .children(self.voice_key(&c, cx))
+            .children(voice)
             .when(can_pause && (running || paused), |d| {
                 d.child(key("pause", if paused { i!("play") } else { i!("pause") }, if failed { "Continue. Change the model first if the same one will fail again" } else if paused { "Resume" } else { "Pause at the next step" }).dim(Dim::Xs).when(paused, |b| b.tint(c.tint)).on_click(cx.listener(move |this, _, _, cx| {
                     if paused { this.act("resume", json!({}), "Couldn't continue the turn", cx) } else { this.act("pause", json!({}), "Couldn't pause the turn", cx) }
                 })))
             })
-            .when(running, |d| d.child(key("stop", i!("square"), "Stop").dim(Dim::Xs).on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)))))
-            // It is there before anything is written, so it never moves under the finger that aims at it.
-            .child(
-                ui::Button::new("send")
+            .when(running, |d| d.child(key("stop", i!("square"), "Stop").dim(Dim::Xs).when(self.stop_armed.is_some(), |b| b.look(Look::Danger).label("Esc again to stop")).on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)))));
+        // It is there before anything is written, so it never moves under the finger that aims at it.
+        let send = ui::Button::new("send")
                     .look(Look::Primary)
-                    .dim(Dim::Xs)
                     .trailing(i!("arrow-up"))
-                    .when(verbed, |b| b.label(verb))
                     .tip(if paused { "Continue the turn with this".into() } else if running { format!("{verb}. {} does the other", ui::chord("secondary-enter")) } else { format!("Send ({})", ui::chord(if sends { "enter" } else { "secondary-enter" })) })
                     .busy(self.sending)
                     .disabled(!full)
-                    .on_click(cx.listener(|this, _, window, cx| this.send(false, window, cx))),
-            );
-        let controls = row()
-            .min_h(px(28.))
-            .gap(px(4.))
-            .text_size(px(12.))
-            .text_color(c.muted_fg)
-            .when(look.divider, |d| d.pt(px(6.)).border_t_1().border_color(c.foreground.opacity(0.09)))
-            .map(|d| if look.tools_end { d.child(model).child(tools).child(send) } else { d.child(tools).child(model).child(send) });
-        let (pad_x, pad_top, pad_bottom, gap) = match look.density { Density::Compact => (7., 5., 5., 2.), Density::Default => (8., 8., 8., 5.), Density::Roomy => (15., 13., 10., 8.) };
-        let shade = match look.elevation {
+                    .on_click(cx.listener(|this, _, window, cx| this.send(false, window, cx)));
+        let shade = match shape.frame.elevation {
             Elevation::Flat => Vec::new(),
             Elevation::Raised => shadow_card(&c).into_iter().chain([BoxShadow::new(px(0.), px(18.), black().opacity(0.14 * lit)).blur_radius(px(40.)).spread_radius(px(-18.))]).collect(),
             Elevation::Lifted => shadow_card(&c).into_iter().chain([BoxShadow::new(px(0.), px(24.), black().opacity(0.34)).blur_radius(px(48.)).spread_radius(px(-22.))]).collect(),
         };
-        let edge = if look.accent { c.primary.opacity(0.55) } else { c.ring.opacity(0.34) };
-        let worn = ((running || can_pause && paused) && look.on_box()).then(|| run::on_box(look.effect, paused, round));
+        let edge = if shape.frame.accent { c.primary.opacity(0.55) } else { c.ring.opacity(0.34) };
+        let worn = ((running || can_pause && paused) && look.on_box()).then(|| run::on_box(&look, paused, round));
         let card = col()
             .relative()
-            .child(seen(room))
             .w_full()
-            .px(px(pad_x))
-            .pt(px(pad_top))
-            .pb(px(pad_bottom))
-            .gap(px(gap))
+            .min_w_0()
             .rounded(px(round))
-            .when(joined && !below, |d| d.rounded_t(px(0.)))
-            .when(joined && below, |d| d.rounded_b(px(0.)))
-            .bg(c.composer.opacity(0.82))
-            .border_1()
             // Its edge is the one every card has. Written in, it only says so quietly, and stands higher.
-            .border_color(ui::blend(c.rim, edge, lit))
-            .shadow(shade)
+            .when(!shape.is(Layout::Page), |d| d.bg(c.composer.opacity(0.82)).border_1().border_color(ui::blend(c.rim, edge, lit)).shadow(shade))
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(c.tint).bg(c.tint.opacity(0.08)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.take_paths(paths.paths(), cx)))
-            .children(worn)
+            .children(worn);
+        let (letters, line) = shape.letters;
+        let written = col()
+            .min_w_0()
+            .debug_selector(|| "composer-words".into())
             .when(!files.is_empty(), |d| d.child(row().flex_wrap().gap(px(4.)).px(px(4.)).pt(px(2.)).children(files)))
             .child({
                 // What is written here becomes the message, and what is taken back comes home here.
                 let said = self.text(cx);
                 let (wide, high) = (crate::theme::composer_width(), px(220.));
-                let face = crate::motion::Face::new(round, c.composer, move |_, _| div().max_w(wide).max_h(high).px(px(16.)).pt(px(6.)).text_size(px(15.)).line_height(px(22.)).child(said.clone()).into_any_element());
+                let face = crate::motion::Face::new(round, c.composer, move |_, _| div().max_w(wide).max_h(high).px(px(16.)).pt(px(6.)).text_size(px(letters)).line_height(px(line)).child(said.clone()).into_any_element());
                 let field = div()
                     // The words start where the marks under them do.
                     .mx(px(-4.))
                     .pt(px(2.))
-                    .text_size(px(15.))
-                    .line_height(px(22.))
+                    .text_size(px(letters))
+                    .line_height(px(line))
                     .capture_action(cx.listener(|this, _: &input::MoveUp, window, cx| {
                         if this.suggesting() {
                             this.selected = (this.selected + this.found.len() - 1) % this.found.len();
@@ -1301,6 +1457,14 @@ impl Render for Composer {
                             cx.stop_propagation();
                         }
                     }))
+                    // It ends here: a browser that is told nobody took the key sends a second one, and by
+                    // then the list is closed and the message would leave.
+                    .capture_action(cx.listener(|this, enter: &input::Enter, window, cx| {
+                        if this.suggesting() && !enter.shift {
+                            this.accept(this.selected, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
                     .capture_action(cx.listener(|this, _: &input::IndentInline, window, cx| {
                         if this.suggesting() {
                             this.accept(this.selected, window, cx);
@@ -1313,8 +1477,15 @@ impl Render for Composer {
                         this.escape(window, cx);
                         cx.stop_propagation();
                     }))
+                    .capture_key_up(cx.listener(|this, e: &KeyUpEvent, _, _| {
+                        if e.keystroke.key == "escape"
+                            && let Some(armed) = &mut this.stop_armed
+                        {
+                            armed.released = true;
+                        }
+                    }))
                     .capture_action(cx.listener(|this, _: &input::Paste, window, cx| this.paste(window, cx)))
-                    .child(ui::edited(self.input.focus_handle(cx), Textarea::new(&self.input).appearance(false).bordered(false)));
+                    .child(ui::edited(self.input.focus_handle(cx), self.field(&s, letters, cx).text_size(px(letters)).when(shape.mono, |f| f.font_family(crate::theme::MONO))));
                 crate::motion::landing(("words", &self.id), "", face, field)
             })
             .when_some(self.ending.clone(), |d, ending| {
@@ -1323,17 +1494,53 @@ impl Render for Composer {
                         this.finish(window, cx);
                     })),
                 )
-            })
-            .child(controls);
-        let apart = look.strip && !look.strip_joined;
+            });
+        let parts = layout::Parts {
+            card,
+            written,
+            add,
+            enhance,
+            place,
+            branch,
+            isolate: (s.draft && desk).then(|| self.isolate(&s)),
+            settings,
+            readings: (readings, told),
+            keys: (keys, acts),
+            send: send.debug_selector(|| "composer-send".into()),
+            verb,
+            verbed,
+            wide,
+            slot: held,
+            wanted: focused || full || running || paused || self.near || crate::float::open(),
+            lit,
+            joined: (joined && !below, joined && below),
+        };
+        let body = layout::arrange(shape, &look, parts, &c, window, cx);
+        let apart = stripped && !look.strip_joined;
         let (over_box, under_box) = if below { (None, band) } else { (band, None) };
-        col()
+        let whole = col()
+            .id("composer")
+            .debug_selector(|| "composer".into())
+            .relative()
             .w_full()
+            .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                this.near = *on;
+                cx.notify();
+            }))
+            .child(layout::seen(room))
             .child(strip)
             .children(over_box.map(|b| b.when(apart, |d| d.mb(px(8.)))))
-            .child(card)
+            .child(body)
             .children(under_box.map(|b| b.when(apart, |d| d.mt(px(8.)))))
-            .into_any_element()
+            .child({
+                let tall = self.tall.clone();
+                canvas(move |bounds, window, _| {
+                    if tall.replace(bounds.size.height) != bounds.size.height {
+                        window.request_animation_frame();
+                    }
+                }, |_, _, _, _| {}).absolute().inset_0()
+            });
+        if self.stands.get() { div().relative().size_full().child(whole.absolute().bottom_0().left_0()).into_any_element() } else { whole.into_any_element() }
     }
 }
 
@@ -1367,5 +1574,35 @@ mod tests {
         assert_eq!(at("done "), None);
         assert_eq!(at("!pn"), Some(('!', 0, "pn".into())));
         assert_eq!(at("wow !pn"), None);
+    }
+
+    /// The key that picks from the list is used up by it, or a browser sends another that sends the message.
+    #[gpui_kit::test]
+    fn enter_on_a_suggestion_only_picks_it(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            let shared = crate::store::init(cx);
+            shared.update(cx, |s, _| s.sessions.push(Session { id: "picks".into(), ..Default::default() }));
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| crate::thread::ThreadView::new("picks".into(), window, cx));
+        cx.run_until_parked();
+        let composer = view.read_with(cx, |view, _| view.composer.clone());
+        composer.update_in(cx, |this, window, cx| {
+            this.set_text("read @ma", window, cx);
+            this.trigger = trigger("read @ma", 8);
+            this.found = vec![Suggestion { glyph: i!("file-text"), label: "main.rs".into(), detail: "src/main.rs".into(), insert: "@src/main.rs ".into() }];
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let press = KeyDownEvent { keystroke: Keystroke::parse("enter").unwrap(), is_held: false, prefer_character_input: false };
+        let passed_on = cx.update(|window, cx| window.dispatch_event(PlatformInput::KeyDown(press), cx).propagate);
+        cx.run_until_parked();
+        assert!(!passed_on);
+        composer.read_with(cx, |this, cx| {
+            assert_eq!(this.text(cx), "read @src/main.rs ");
+            assert!(!this.sending && !this.suggesting());
+        });
     }
 }

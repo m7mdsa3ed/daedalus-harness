@@ -41,6 +41,7 @@ import {
   type HarnessTable,
 } from "@/lib/tools"
 import type { ToolItem } from "@/lib/store"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
 
 const ACTION_ICONS: Record<HarnessAction, React.ComponentType<{ className?: string }>> = {
@@ -227,13 +228,15 @@ function ResultTable({ table, value }: { table: HarnessTable; value: unknown }) 
     the way to check what it chose not to. */
 function RawJson({ value }: { value: unknown }) {
   return (
-    <details className="group text-xs">
-      <summary className={cn(DISCLOSURE, "cursor-pointer list-none select-none [&::-webkit-details-marker]:hidden")}>
-        <ChevronRightIcon aria-hidden className="size-3 shrink-0 transition-transform duration-200 group-open:rotate-90" />
+    <Collapsible className="text-xs">
+      <CollapsibleTrigger className={cn(DISCLOSURE, "group select-none")}>
+        <ChevronRightIcon aria-hidden className="size-3 shrink-0 transition-transform group-data-[panel-open]:rotate-90" />
         Raw JSON
-      </summary>
-      <JsonView value={value} text={safeStringify(value)} preview={2} className="mt-1" />
-    </details>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <JsonView value={value} text={safeStringify(value)} preview={2} className="mt-1" />
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
 

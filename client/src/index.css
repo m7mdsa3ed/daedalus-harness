@@ -1963,28 +1963,38 @@
   }
 }
 
-/* Base UI publishes the measured panel height as a variable; transitioning to
-   and from it is what makes the checklist slide instead of pop. Scoped to the
-   plan so no other collapsible in the app inherits an animation it never
-   asked for. */
-.harness-collapse {
-  height: var(--collapsible-panel-height);
-  overflow: hidden;
-  transition: height var(--dur) var(--ease);
+/* ── A fold's chevron, and a fold in Markdown ──
+   What a fold holds is moved by `ui/fold.tsx`; its chevron turns on the same
+   spring, whatever duration its own utilities name. The transcript's rows keep
+   their own clock. A `<details>` an answer wrote is the browser's, so it is
+   given the same movement here, where the browser can. */
+[aria-expanded]:not(.step-line, [data-group-head]) svg.transition-transform {
+  transition-duration: var(--spring-slide-dur);
+  transition-timing-function: var(--spring-slide);
 }
-.harness-collapse[data-starting-style],
-.harness-collapse[data-ending-style] {
-  height: 0;
+@supports selector(::details-content) {
+  details {
+    interpolate-size: allow-keywords;
+  }
+  details::details-content {
+    height: 0;
+    overflow: clip;
+    transition:
+      height var(--spring-slide-dur) var(--spring-slide),
+      content-visibility var(--spring-slide-dur) allow-discrete;
+  }
+  details[open]::details-content {
+    height: auto;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .harness-collapse { transition: none; }
+  [aria-expanded] svg.transition-transform,
+  details::details-content { transition: none; }
 }
 
 /* ── The composer shelf ──
-   Three movements, one curve (the same ease-out the collapsible above uses, so
-   a checklist opening *inside* the shelf reads as the same material as the
-   shelf opening). The shelf sits under the composer in the layout, so all of
+   Three movements, one curve. The shelf sits under the composer in the layout, so all of
    this moves the transcript above it — which is why the box is the slowest of
    the three and everything else lands under it.
 
@@ -4958,7 +4968,7 @@ html .dock-nested .dv-tab {
   height: 100%;
 }
 
-/* A thread dock's strip is full width: the tabs share it equally, so a lone
+/* A thread dock's strip (and Source Control's, which wears the class) is full width: the tabs share it equally, so a lone
    Details tab is the whole title bar and its underline runs the pane's width,
    and a row of four splits it four ways (each title truncates). Dockview wraps
    the tabs in a scroller that sizes to its content, so that and the tab
@@ -4998,11 +5008,8 @@ html .dock-nested .dv-tab {
 html .dock-nested .dv-groupview.dv-groupview-edge > .dv-tabs-and-actions-container {
   padding: 4px 0;
   border-bottom: 0;
-  /* No rule on the rail's inner edge. The panes beside it are floating cards
-     with their own border and a gutter either side, so a hairline here was a
-     second edge for a surface that already has one - the same reason the
-     outer strip draws no line under its tabs. */
-  border-right: 0;
+  /* The title bar's own rule, on the side its pane is. */
+  border-right: 1px solid var(--border);
 }
 
 /* The strip's actions box is `height: 100%` so a horizontal strip's + is

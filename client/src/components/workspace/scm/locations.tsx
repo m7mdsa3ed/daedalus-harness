@@ -5,7 +5,7 @@
    the one `branches` read the picker uses, so opening both costs one request. */
 import * as React from "react"
 import { useInfiniteQuery } from "@tanstack/react-query"
-import { ArchiveIcon, ChevronRightIcon, CheckIcon, LogInIcon, PinIcon, PinOffIcon, SearchIcon } from "lucide-react"
+import { ArchiveIcon, CheckIcon, LogInIcon, PinIcon, PinOffIcon, SearchIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -19,10 +19,12 @@ import { PanelRowsSkeleton } from "@/components/ui/skeletons"
 import { errorText } from "@/lib/errors"
 import { usePrompt } from "@/components/prompt-dialog"
 import { StashSection } from "@/components/workspace/scm-log"
+import { revealed, rowClass, ROWS, SectionHead } from "@/components/workspace/scm/shared"
 import { setBranchPinned, usePinnedBranches } from "@/lib/pinned-branches"
 import { projectGitRefsKey } from "@/lib/queries/keys"
 import { useServer } from "@/lib/server-context"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import { gitRefs, type GitAction, type GitStatus, type RefKind } from "@/lib/workspace/git-api"
 
 const PAGE = 30
@@ -36,6 +38,7 @@ function RefGroup({
   projectId,
   repo,
   q,
+  coarse,
   children,
 }: {
   title: string
@@ -43,6 +46,7 @@ function RefGroup({
   projectId: string
   repo: string
   q: string
+  coarse: boolean
   children: (name: string) => React.ReactNode
 }) {
   const settings = useServer()
@@ -74,44 +78,27 @@ function RefGroup({
   }, [hasNextPage, isFetchingNextPage, fetchNextPage, names.length])
 
   return (
-    <section>
-      {/* A caption, not a slab: the panes beside this rail are floating cards,
-          and a full-width grey band on one read as a toolbar inside a card that
-          already has a frame. The app's own caption voice (`text-2xs`,
-          tracking-wider) is quieter and still says where a run of rows starts;
-          one chevron turns rather than two glyphs swapping. */}
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="flex min-h-7 w-full items-center gap-1.5 px-2 py-1 text-left outline-none hover:bg-accent/40 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset"
-      >
-        <ChevronRightIcon
-          aria-hidden
-          className={cn("size-3 shrink-0 text-muted-foreground/70 transition-transform duration-150 motion-reduce:transition-none", open && "rotate-90")}
-        />
-        <span className="flex-1 truncate text-2xs font-medium tracking-wider uppercase text-muted-foreground">{title}</span>
-        {total !== undefined && (
-          <span className="shrink-0 tabular-nums text-2xs text-muted-foreground/70">{total}</span>
+    <section className="border-b last:border-b-0">
+      <SectionHead title={title} count={total} open={open} onToggle={() => setOpen(!open)} coarse={coarse} />
+      <Fold open={open}>
+        {open && (
+          <ul className={ROWS}>
+            {names.map((name) => <React.Fragment key={name}>{children(name)}</React.Fragment>)}
+            {query.isError ? (
+              <li className="p-1">
+                <Notice size="sm" tone="error" copy={errorText(query.error, `Could not load ${title.toLowerCase()}`)}>
+                  Could not load {title.toLowerCase()}.
+                </Notice>
+              </li>
+            ) : query.isPending ? (
+              <li><PanelRowsSkeleton rows={3} className="space-y-1.5 p-1" /></li>
+            ) : names.length === 0 ? (
+              <li><Empty className="m-1">{q ? "No match" : "None"}</Empty></li>
+            ) : null}
+            {hasNextPage && <li ref={sentinel} className="min-h-2">{isFetchingNextPage && <PanelRowsSkeleton rows={1} className="p-1" />}</li>}
+          </ul>
         )}
-      </button>
-      {open && (
-        <ul className="pb-1">
-          {names.map((name) => <React.Fragment key={name}>{children(name)}</React.Fragment>)}
-          {query.isError ? (
-            <li className="p-1">
-              <Notice size="sm" tone="error" copy={errorText(query.error, `Could not load ${title.toLowerCase()}`)}>
-                Could not load {title.toLowerCase()}.
-              </Notice>
-            </li>
-          ) : query.isPending ? (
-            <li><PanelRowsSkeleton rows={3} className="space-y-1.5 p-1" /></li>
-          ) : names.length === 0 ? (
-            <li><Empty className="m-1">{q ? "No match" : "None"}</Empty></li>
-          ) : null}
-          {hasNextPage && <li ref={sentinel} className="min-h-2">{isFetchingNextPage && <PanelRowsSkeleton rows={1} className="p-1" />}</li>}
-        </ul>
-      )}
+      </Fold>
     </section>
   )
 }
@@ -131,18 +118,22 @@ interface Tick {
   toggle: () => void
 }
 
+/** A row's button, which takes its width only when it shows, so a long branch
+    name has the row until the pointer is on it. */
+const ACTION = (coarse: boolean) => cn(!coarse && "w-0 overflow-hidden border-0 group-hover:w-6 focus-visible:w-6", revealed(coarse))
+
 function Place({ name, current, onReveal, onCheckout, coarse, menu = [], tick, pin }: { name: string; current?: boolean; onReveal: () => void; onCheckout?: () => void; coarse: boolean; menu?: MenuItem[]; tick?: Tick; pin?: { pinned: boolean; toggle: () => void } }) {
   /* One leading slot every row fills, so a ticked row, a plain row and the
      checked-out branch all start their name on the same line - the branch used
      to pull its name 4px left with a negative margin to make the check fit, so
      the current branch did not align with anything. */
   const row = (
-    <li className={cn("group flex items-center gap-1 rounded-sm pr-1 outline-none focus-within:bg-accent/60 hover:bg-accent/60", current && "bg-accent/40", coarse ? "min-h-10" : "min-h-6")}>
-      <span className="flex w-6 shrink-0 items-center justify-center">
+    <li className={cn(rowClass({ coarse, active: current }), "pr-1")}>
+      <span className="grid size-4 shrink-0 place-items-center">
         {tick ? (
           <Checkbox
             aria-label={`Select ${name}`}
-            className={cn(!(tick.on || tick.selecting || coarse) && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")}
+            className={cn("size-3.5", !(tick.on || tick.selecting) && revealed(coarse))}
             checked={tick.on}
             onClick={tick.toggle}
           />
@@ -158,17 +149,17 @@ function Place({ name, current, onReveal, onCheckout, coarse, menu = [], tick, p
         onDoubleClick={onCheckout}
         title={current ? `${name} (checked out)` : name}
         aria-current={current ? "true" : undefined}
-        className={cn("flex min-w-0 flex-1 items-center text-left text-sm", current && "font-medium")}
+        className={cn("flex min-w-0 flex-1 items-center self-stretch rounded-sm text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50", current && "font-medium")}
       >
         <span className="truncate">{name}</span>
       </button>
       {pin && (
-        <Button variant="ghost" size="icon-xs" onClick={pin.toggle} title={pin.pinned ? `Unpin ${name}` : `Pin ${name}`} aria-label={pin.pinned ? `Unpin ${name}` : `Pin ${name}`} className={cn("shrink-0 text-muted-foreground", !coarse && !pin.pinned && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")}>
+        <Button variant="ghost" size="icon-xs" onClick={pin.toggle} title={pin.pinned ? `Unpin ${name}` : `Pin ${name}`} aria-label={pin.pinned ? `Unpin ${name}` : `Pin ${name}`} className={cn("shrink-0 text-muted-foreground", !pin.pinned && ACTION(coarse))}>
           {pin.pinned ? <PinOffIcon /> : <PinIcon />}
         </Button>
       )}
       {onCheckout && !current && (
-        <Button variant="ghost" size="icon-xs" onClick={onCheckout} title={`Check out ${name}`} aria-label={`Check out ${name}`} className={cn("shrink-0 text-muted-foreground", !coarse && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")}>
+        <Button variant="ghost" size="icon-xs" onClick={onCheckout} title={`Check out ${name}`} aria-label={`Check out ${name}`} className={cn("shrink-0 text-muted-foreground", ACTION(coarse))}>
           <LogInIcon />
         </Button>
       )}
@@ -309,7 +300,7 @@ export function Locations({
        put. Everything scrolled together before, so a long branch list carried
        the one action this pane offers off the bottom of it. */
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0 border-b p-1.5">
+      <div className="shrink-0 border-b p-2">
         <InputGroup className="h-8">
           <InputGroupAddon>
             <SearchIcon />
@@ -326,28 +317,25 @@ export function Locations({
       </div>
       <div className="min-h-0 flex-1 overflow-auto">
         {shownPins.length > 0 && (
-          <section>
-            <div className="flex min-h-7 items-center gap-1.5 px-2 py-1">
-              <PinIcon aria-hidden className="size-3 shrink-0 text-muted-foreground/70" />
-              <span className="flex-1 truncate text-2xs font-medium tracking-wider uppercase text-muted-foreground">Pinned</span>
-            </div>
-            <ul className="pb-1">
+          <section className="border-b">
+            <SectionHead title="Pinned" icon={<PinIcon />} coarse={coarse} />
+            <ul className={ROWS}>
               {shownPins.map((name) => <React.Fragment key={name}>{localRow(name)}</React.Fragment>)}
             </ul>
           </section>
         )}
-        <RefGroup title="Local branches" kind="local" projectId={projectId} repo={repo} q={q}>
+        <RefGroup title="Local branches" kind="local" projectId={projectId} repo={repo} q={q} coarse={coarse}>
           {localRow}
         </RefGroup>
-        <RefGroup title="Remote branches" kind="remote" projectId={projectId} repo={repo} q={q}>
+        <RefGroup title="Remote branches" kind="remote" projectId={projectId} repo={repo} q={q} coarse={coarse}>
           {(name) => <Place name={name} coarse={coarse} onReveal={() => onReveal(name)} onCheckout={() => onCheckout(name, true)} menu={menuFor(name, "remote")} />}
         </RefGroup>
-        <RefGroup title="Tags" kind="tag" projectId={projectId} repo={repo} q={q}>
+        <RefGroup title="Tags" kind="tag" projectId={projectId} repo={repo} q={q} coarse={coarse}>
           {(name) => <Place name={name} coarse={coarse} onReveal={() => onReveal(`tag: ${name}`)} menu={menuFor(name, "tag")} tick={tickFor(`tag\0${name}`)} />}
         </RefGroup>
       </div>
       <div className="shrink-0 border-t">
-        <form className="flex items-center gap-1 px-2 py-1.5" onSubmit={(event) => { event.preventDefault(); onStash(message.trim()); setMessage("") }}>
+        <form className="flex items-center gap-1 p-2" onSubmit={(event) => { event.preventDefault(); onStash(message.trim()); setMessage("") }}>
           <Input value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Stash message" aria-label="Stash message" className="h-8 min-w-0 flex-1" />
           <Button type="submit" size="icon-sm" variant="outline" disabled={busy || !canStash} title="Stash the working directory" aria-label="Stash the working directory"><ArchiveIcon /></Button>
         </form>

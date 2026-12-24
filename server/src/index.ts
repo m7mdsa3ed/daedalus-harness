@@ -38,6 +38,7 @@ import { attachBrowserViewer, killProjectBrowsers } from "./browsers.js";
 import { BROWSER_CLOSE, BROWSER_SOCKET_PATH } from "./browser-protocol.js";
 import { attachCdpRelay, parseCdpRelayPath, relaySessions } from "./browser-cdp.js";
 import { BROWSER_HOST_CLOSE, BROWSER_HOST_PATH, attachBrowserHost, closeBrowserHosts, recheckClaims, setClaimGate } from "./browser-hosts.js";
+import { perfTests } from "./perf-tests.js";
 import { serverEvents } from "./server-events.js";
 import { onBoardWrite } from "./tasks-board.js";
 import { getProject } from "./projects.js";
@@ -65,6 +66,7 @@ import { attachmentRoutes } from "./routes/attachments.js";
 import { fileRoutes } from "./routes/files.js";
 import { libraryRoutes } from "./routes/library.js";
 import { sessionRoutes } from "./routes/sessions.js";
+import { perfRoutes } from "./routes/perf.js";
 import { prewarmRoutes } from "./routes/prewarm.js";
 import { classifyRoutes } from "./routes/classify.js";
 import { classifyTurnEnd } from "./classify/turn-end.js";
@@ -379,6 +381,7 @@ fileRoutes(app);
 libraryRoutes(app, { sessions });
 sessionRoutes(app, { sessions });
 prewarmRoutes(app, { sessions });
+perfRoutes(app, { perf: perfTests });
 classifyRoutes(app, { sessions });
 searchProviderRoutes(app);
 transcriptionRoutes(app);
@@ -521,6 +524,7 @@ server.on("upgrade", (req, socket, head) => {
        whole server, never a peer of any thread — a peer would silence push. */
     if (url.pathname === "/events") {
       serverEvents.attach(ws, { browserHost: url.searchParams.get("browserHost") === "1" });
+      perfTests.attach(ws, url.searchParams, req.headers["user-agent"] ?? null);
       return;
     }
     // The refusal reason rides the close frame — the client shows it verbatim

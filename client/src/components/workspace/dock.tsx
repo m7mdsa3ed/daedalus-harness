@@ -490,15 +490,15 @@ export function useWorkspaceDock(): DockController {
   )
 
   /* A thread you asked for was already open, so its tab came forward instead
-     of a second copy — said, so the jump is not a mystery, with the one thing
-     the reader might have meant instead. */
+     of a second copy — said in one line, so the jump is not a mystery, with the
+     one thing the reader might have meant instead. Which thread is not said:
+     they just picked it, and it is in front of them. */
   const hintSwitched = React.useCallback(
-    (landed: IDockviewPanel, from: IDockviewPanel | undefined, path: string) => {
-      const title = landed.title ?? PANEL_SPECS.chat.defaultTitle
+    (from: IDockviewPanel | undefined, path: string) => {
       const back = from && isNavigable(from) && !isPanelPinned(from.id) ? from.id : null
-      toast(`Switched to “${title}”`, {
+      toast.info("Already open in a tab", {
         id: "dock-tab-switched",
-        description: "It was already open in a tab.",
+        inline: true,
         duration: 4000,
         action: back
           ? {
@@ -543,7 +543,7 @@ export function useWorkspaceDock(): DockController {
             releaseDraft(active, api)
             silently(() => api.removePanel(active))
           } else if (landed && target.kind === "chat" && options?.ask && layoutOptionsNow().tabSwitchHint) {
-            hintSwitched(landed, active, path)
+            hintSwitched(active, path)
           }
           return
         }

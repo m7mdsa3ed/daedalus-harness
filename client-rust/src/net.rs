@@ -281,6 +281,30 @@ pub async fn picture(url: String) -> Option<(String, Vec<u8>)> {
     work.await
 }
 
+/// A file from outside the harness, no longer than it is said to be. One that stops arriving is given up.
+#[cfg(windows)]
+pub async fn download(url: String, most: usize) -> Result<Vec<u8>, String> {
+    use futures::StreamExt;
+    const QUIET: std::time::Duration = std::time::Duration::from_secs(30);
+    let work = async move {
+        let late = |_| "The update address stopped answering.".to_string();
+        let response = tokio::time::timeout(QUIET, client().get(url).send()).await.map_err(late)?.map_err(|_| "The update address can't be reached.".to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("The update address answered {}.", response.status().as_u16()));
+        }
+        let mut chunks = response.bytes_stream();
+        let mut held = Vec::new();
+        while let Some(chunk) = tokio::time::timeout(QUIET, chunks.next()).await.map_err(late)? {
+            held.extend_from_slice(&chunk.map_err(|_| "The download broke off.".to_string())?);
+            if held.len() > most {
+                return Err("The update address sent more than it should.".into());
+            }
+        }
+        Ok(held)
+    };
+    native::runtime().spawn(work).await.map_err(|e| e.to_string())?
+}
+
 async fn send(server: Server, method: String, path: String, body: Body) -> Result<(u16, Vec<u8>), ApiError> {
     let fail = |e: reqwest::Error| {
         use std::error::Error;

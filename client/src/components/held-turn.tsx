@@ -11,6 +11,7 @@ import {
 import { SessionConfigPopover } from "@/components/session-config"
 import { Button } from "@/components/ui/button"
 import { CopyButton } from "@/components/ui/copy-button"
+import { Fold } from "@/components/ui/fold"
 import type { Actions } from "@/lib/actions"
 import { describeError, reportError } from "@/lib/errors"
 import type { ThreadState } from "@/lib/store"
@@ -78,25 +79,27 @@ export function InlineHeldTurn({
             provider's sentence in the header is often the whole of what a rate
             limit or a bad-key failure said, and it is the part someone pastes
             into a support thread. */}
-        <div className="flex items-center gap-2">
-          {info?.detail && (
-            <Disclosure open={open} onToggle={() => setOpen((v) => !v)}>
-              {open ? "Hide details" : "Show details"}
-            </Disclosure>
-          )}
-          <CopyButton
-            text={[reason, info?.detail].filter(Boolean).join("\n\n")}
-            size="icon-xs"
-            className="text-muted-foreground hover:text-foreground"
-          />
+        <div>
+          <div className="flex items-center gap-2">
+            {info?.detail && (
+              <Disclosure open={open} onToggle={() => setOpen((v) => !v)}>
+                {open ? "Hide details" : "Show details"}
+              </Disclosure>
+            )}
+            <CopyButton
+              text={[reason, info?.detail].filter(Boolean).join("\n\n")}
+              size="icon-xs"
+              className="text-muted-foreground hover:text-foreground"
+            />
+          </div>
+          <Fold open={open && !!info?.detail}>
+            <AgentRequestWell className="mt-3">
+              <pre className="max-h-56 overflow-auto font-mono text-xs whitespace-pre-wrap">
+                {info?.detail}
+              </pre>
+            </AgentRequestWell>
+          </Fold>
         </div>
-        {open && info?.detail && (
-          <AgentRequestWell>
-            <pre className="max-h-56 overflow-auto font-mono text-xs whitespace-pre-wrap">
-              {info.detail}
-            </pre>
-          </AgentRequestWell>
-        )}
       </AgentRequestBody>
       <AgentRequestActions>
         {/* The whole config menu, opened by this card's own button — see

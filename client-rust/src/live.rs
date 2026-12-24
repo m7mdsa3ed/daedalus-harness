@@ -139,6 +139,11 @@ impl LiveThread {
         }
     }
 
+    /// One with no server behind it.
+    pub fn alone(id: String, store: WeakEntity<Store>) -> Self {
+        Self::new(id, Server { id: String::new(), name: String::new(), url: String::new(), token: String::new() }, store)
+    }
+
     pub fn set_phase(&mut self, phase: Phase, cx: &mut Context<Self>) {
         if self.phase != phase {
             self.phase = phase;
@@ -234,6 +239,13 @@ impl LiveThread {
             }
         })
         .detach();
+    }
+
+    /// The server only sends a notification about a thread that nobody is there to see.
+    pub fn out_of_sight(&self, hidden: bool) {
+        if let Some(ws) = &self.ws {
+            ws.send(json!({"cmd": "background", "background": hidden}).to_string());
+        }
     }
 
     fn close_socket(&mut self) {
@@ -362,6 +374,9 @@ impl LiveThread {
                 self.loaded = true;
                 if self.ws.is_some() {
                     self.attempt = 0;
+                    if crate::push::hidden() {
+                        self.out_of_sight(true);
+                    }
                     self.set_phase(Phase::Live, cx);
                     for waiter in self.caught_up.drain(..) {
                         let _ = waiter.send(Ok(()));

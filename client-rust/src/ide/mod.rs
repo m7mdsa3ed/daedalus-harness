@@ -1,10 +1,11 @@
 //! A project's files and its source control, as one panel that stands on its own or beside a thread.
 //!
-//! `Ide::page` is the panel in a tab of its own, `Ide::beside` the one for a dock next to a thread.
-//! Both fit whatever width they are given.
+//! `Ide::page` and `Ide::changes` are one of them in a tab of its own. `Ide::beside` is both at once,
+//! the workbench of a thread. All fit whatever width they are given.
 
 mod commit;
 mod compare;
+mod download;
 mod editor;
 mod files;
 mod history;
@@ -20,7 +21,10 @@ pub mod preview;
 mod scm;
 mod state;
 mod tree;
+mod workbench;
 mod working;
+
+pub use workbench::Goal;
 
 use crate::store::store;
 use gpui_kit::*;
@@ -39,19 +43,41 @@ enum View {
     Changes(Entity<scm::Scm>),
 }
 
-pub struct Ide(View);
+/// The second is only held: it is what a workbench hears of its thread's checkout by.
+pub struct Ide(View, #[allow(dead_code)] Option<Subscription>);
 
 impl Ide {
     /// In a tab of its own. The address follows the file in front.
     pub fn page(project: String, section: Section, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::make(project, None, files::Seat::Page, section, window, cx)
+        Self::make(project, None, section, window, cx)
     }
 
     /// Beside a thread: its own checkout is the one that is looked at, and the files it had open are
     /// kept with it.
-    pub fn beside(thread: &str, section: Section, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (project, checkout) = whose(thread, cx);
-        Self::make(project, checkout, files::Seat::Beside(thread.into()), section, window, cx)
+    pub fn beside(thread: &str, goal: Option<Goal>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let make = |thread: &str, goal, window: &mut Window, cx: &mut Context<Self>| {
+            let (project, checkout) = whose(thread, cx);
+            View::Files(cx.new(|cx| files::Files::beside(thread, project, checkout, goal, window, cx)))
+        };
+        let id = thread.to_string();
+        // A thread is given its checkout with its first message, which may be after this was opened.
+        // Edits nobody saved are of the folder they were made in, so they are waited for.
+        let heard = cx.observe_in(&store(cx), window, move |this: &mut Self, _, window, cx| {
+            let View::Files(files) = &this.0 else { return };
+            let root = whose(&id, cx).1.unwrap_or_default();
+            if files.read(cx).root != root && this.unsaved(cx).is_none() && store(cx).read(cx).session(&id).is_some() {
+                this.0 = make(&id, None, window, cx);
+                cx.notify();
+            }
+        });
+        Self(make(thread, goal, window, cx), Some(heard))
+    }
+
+    /// Show this in a thread's workbench.
+    pub fn aim(&mut self, goal: Goal, window: &mut Window, cx: &mut Context<Self>) {
+        if let View::Files(files) = &self.0 {
+            files.update(cx, |f, cx| f.aim(goal, window, cx));
+        }
     }
 
     /// A thread's changes or a project's, by the id of either.
@@ -68,17 +94,17 @@ impl Ide {
                     *this = Self::changes(&id, window, cx);
                     cx.notify();
                 }
-            }) });
+            }) }, None);
         }
         let (project, checkout) = whose(id, cx);
-        Self::make(project, checkout, files::Seat::Page, Section::Changes, window, cx)
+        Self::make(project, checkout, Section::Changes, window, cx)
     }
 
-    fn make(project: String, checkout: Option<String>, seat: files::Seat, section: Section, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn make(project: String, checkout: Option<String>, section: Section, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self(match section {
-            Section::Files(file) => View::Files(cx.new(|cx| files::Files::new(project, file, seat, window, cx))),
+            Section::Files(file) => View::Files(cx.new(|cx| files::Files::new(project, file, window, cx))),
             Section::Changes => View::Changes(cx.new(|cx| scm::Scm::new(project, checkout, window, cx))),
-        })
+        }, None)
     }
 
     /// Point it at another file.
@@ -124,11 +150,6 @@ pub fn ask_before_closing(view: &AnyView, window: &mut Window, cx: &mut App, clo
     true
 }
 
-/// A path as the repository has it, as the project's own routes want it.
-fn working_path(repo: &str, path: &str) -> String {
-    nav::join(repo, path)
-}
-
 impl Render for Ide {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(match &self.0 {
@@ -162,14 +183,12 @@ mod tests {
         });
         for width in [300., 500., 700., 1200.] {
             for section in [Section::Files(None), Section::Files(Some("src/main.rs".into())), Section::Changes] {
-                for beside in [true, false] {
-                    let section = section.clone();
-                    let (_, cx) = cx.add_window_view(move |window, cx| {
-                        let ide = cx.new(|cx| if beside { Ide::beside("thread", section, window, cx) } else { Ide::page("project".into(), section, window, cx) });
-                        Stand(ide.into(), width)
-                    });
-                    cx.run_until_parked();
-                }
+                let (_, cx) = cx.add_window_view(move |window, cx| Stand(cx.new(|cx| Ide::page("project".into(), section, window, cx)).into(), width));
+                cx.run_until_parked();
+            }
+            for goal in [None, Some(Goal::Files), Some(Goal::Changes), Some(Goal::File("src/main.rs".into()))] {
+                let (_, cx) = cx.add_window_view(move |window, cx| Stand(cx.new(|cx| Ide::beside("thread", goal, window, cx)).into(), width));
+                cx.run_until_parked();
             }
             let (_, cx) = cx.add_window_view(move |window, cx| Stand(cx.new(|cx| crate::library::Library::new(window, cx)).into(), width));
             cx.run_until_parked();

@@ -3,6 +3,7 @@
 //! aside back. Selecting words also offers to quote them in the message being written.
 
 use crate::{
+    chips::{self, Scope},
     i,
     motion::{self, MORPH},
     route::Route,
@@ -65,11 +66,17 @@ fn find(text: &str, passage: &str) -> Option<Range<usize>> {
 }
 
 /// Prose with the passages of its asides marked, each of which opens its aside.
-pub fn marked(id: String, text: String, live: bool, marks: &Marks, cx: &App) -> AnyElement {
+/// `written` is whose words they are, when somebody wrote them: then they have every kind of chip.
+pub fn marked(id: String, text: impl Into<SharedString>, live: bool, marks: &Marks, written: Option<Scope>, cx: &App) -> AnyElement {
     if marks.0.is_empty() {
-        return prose(SharedString::from(id), text, live, cx).into_any_element();
+        let view = prose(SharedString::from(id), text, live, cx);
+        return match written {
+            Some(scope) => view.markdown_extensions(chips::all(scope)),
+            None => view,
+        }
+        .into_any_element();
     }
-    Marked { id: id.into(), text: text.into(), live, marks: marks.clone() }.into_any_element()
+    Marked { id: id.into(), text: text.into(), live, marks: marks.clone(), written }.into_any_element()
 }
 
 #[derive(IntoElement)]
@@ -78,6 +85,7 @@ struct Marked {
     text: SharedString,
     live: bool,
     marks: Marks,
+    written: Option<Scope>,
 }
 
 /// What a text was last marked with, and where.
@@ -114,7 +122,12 @@ impl RenderOnce for Marked {
             });
         }
         let own = state.clone();
-        div().id(self.id).w_full().child(dressed(TextView::new(&state), self.live, cx)).on_click(move |e, window, cx| {
+        let view = dressed(TextView::new(&state), self.live, cx);
+        let view = match self.written {
+            Some(scope) => view.markdown_extensions(chips::all(scope)),
+            None => view,
+        };
+        div().id(self.id).w_full().child(view).on_click(move |e, window, cx| {
             if !TextSelection::selected_text(window, cx).trim().is_empty() {
                 return;
             }

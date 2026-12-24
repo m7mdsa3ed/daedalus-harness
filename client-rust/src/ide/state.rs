@@ -4,7 +4,7 @@
 use super::nav::{remap, within};
 use crate::{
     platform::{load_json, save_json},
-    store::store,
+    store::{StoreEvent, store},
 };
 use futures::StreamExt as _;
 use gpui_kit::*;
@@ -14,6 +14,19 @@ use std::{
     collections::{BTreeMap, HashMap},
     time::Duration,
 };
+
+// ---- what is heard ----
+
+/// Hear of the routes that start like this, and of nothing else the store has to say: a panel that is
+/// drawn again for every thread's every word is drawn all the time. No route is all of them.
+pub fn hear<V: 'static>(prefix: String, cx: &mut Context<V>, told: impl Fn(&mut V, Option<&str>, &mut Context<V>) + 'static) {
+    cx.subscribe(&store(cx), move |this, _, event: &StoreEvent, cx| match event {
+        StoreEvent::Route(path) if path.starts_with(&prefix) => told(this, Some(path), cx),
+        StoreEvent::Catalog | StoreEvent::Connected => told(this, None, cx),
+        _ => {}
+    })
+    .detach();
+}
 
 // ---- how it is drawn here ----
 
@@ -28,26 +41,29 @@ pub struct Look {
     pub width: f32,
     pub hidden: bool,
     pub ignored: bool,
+    /// Changes stand in their folders. Until the reader has said, they do in a workbench only.
+    pub change_tree: Option<bool>,
     /// Branches kept at the top, by project and repository.
     pub pins: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { explorer: true, width: 260., hidden: false, ignored: false, pins: BTreeMap::new() }
+        Self { explorer: true, width: 260., hidden: false, ignored: false, change_tree: None, pins: BTreeMap::new() }
     }
 }
 
 const LOOK: &str = "daedalus.ide.look";
 
-struct Held(Look);
+/// The second is only held: it is the write that waits for an edge to come to rest.
+struct Held(Look, #[allow(dead_code)] Option<Task<()>>);
 impl Global for Held {}
 
 pub fn look(cx: &mut App) -> Look {
     if !cx.has_global::<Held>() {
         let mut look: Look = load_json(LOOK).unwrap_or_default();
         look.width = look.width.clamp(*TREE.start(), *TREE.end());
-        cx.set_global(Held(look));
+        cx.set_global(Held(look, None));
     }
     cx.global::<Held>().0.clone()
 }
@@ -57,10 +73,20 @@ pub fn set_look(cx: &mut App, edit: impl FnOnce(&mut Look)) {
     let mut next = now.clone();
     edit(&mut next);
     if next != now {
-        save_json(LOOK, &next);
-        cx.set_global(Held(next));
-        cx.refresh_windows();
+        // An edge in the hand says so at every step, and only where it is let go is worth writing.
+        let kept = next.clone();
+        let saving = cx.spawn(async move |cx| {
+            crate::platform::sleep(300, cx).await;
+            save_json(LOOK, &kept);
+        });
+        cx.set_global(Held(next, Some(saving)));
     }
+}
+
+/// Draw this again when the look changes.
+pub fn follow_look<V: 'static>(cx: &mut Context<V>) {
+    look(cx);
+    cx.observe_global::<Held>(|_, cx| cx.notify()).detach();
 }
 
 fn pin_key(project: &str, repo: &str) -> String {
@@ -88,8 +114,8 @@ pub fn pin(project: &str, repo: &str, name: &str, on: bool, cx: &mut App) {
 /// over a file that may have moved on.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Draft {
-    pub text: String,
-    pub base: String,
+    pub text: SharedString,
+    pub base: SharedString,
     pub version: String,
 }
 
@@ -99,8 +125,23 @@ impl Draft {
     }
 }
 
+/// Whether it is an edit is asked in every frame and answered once: the texts may be long.
+struct Kept {
+    draft: Draft,
+    dirty: bool,
+}
+
+/// It says that it changed when a file became an edit or stopped being one, and each word typed as an
+/// event.
 #[derive(Default)]
-pub struct Drafts(BTreeMap<(String, String), Draft>);
+pub struct Drafts(BTreeMap<(String, String), Kept>);
+
+/// The text of this file is another.
+pub struct Typed {
+    pub project: String,
+    pub path: String,
+}
+impl EventEmitter<Typed> for Drafts {}
 
 struct AllDrafts(Entity<Drafts>);
 impl Global for AllDrafts {}
@@ -115,17 +156,30 @@ pub fn drafts(cx: &mut App) -> Entity<Drafts> {
 
 impl Drafts {
     pub fn get(&self, project: &str, path: &str) -> Option<&Draft> {
+        self.kept(project, path).map(|k| &k.draft)
+    }
+    fn kept(&self, project: &str, path: &str) -> Option<&Kept> {
         self.0.get(&(project.to_string(), path.to_string()))
     }
     pub fn dirty(&self, project: &str, path: &str) -> bool {
-        self.get(project, path).is_some_and(Draft::dirty)
+        self.kept(project, path).is_some_and(|k| k.dirty)
     }
-    pub fn put(&mut self, project: &str, path: &str, draft: Draft) {
-        self.0.insert((project.into(), path.into()), draft);
+    /// True when it is an edit now and was not, or the other way.
+    pub fn put(&mut self, project: &str, path: &str, draft: Draft) -> bool {
+        let dirty = draft.dirty();
+        let was = self.0.insert((project.into(), path.into()), Kept { draft, dirty });
+        was.is_some_and(|k| k.dirty) != dirty
+    }
+    /// What was typed. Nothing when it is what is held already, else as `put` says it.
+    pub fn write(&mut self, project: &str, path: &str, text: SharedString) -> Option<bool> {
+        let kept = self.0.get_mut(&(project.to_string(), path.to_string())).filter(|k| k.draft.text != text)?;
+        kept.draft.text = text;
+        let was = std::mem::replace(&mut kept.dirty, kept.draft.dirty());
+        Some(was != kept.dirty)
     }
     /// The files of a project with edits in them, sorted.
     pub fn unsaved(&self, project: &str) -> Vec<String> {
-        self.0.iter().filter(|((p, _), d)| p == project && d.dirty()).map(|((_, path), _)| path.clone()).collect()
+        self.0.iter().filter(|((p, _), k)| p == project && k.dirty).map(|((_, path), _)| path.clone()).collect()
     }
     /// The edits of a renamed file, or of everything in a renamed folder, go with it.
     pub fn rename(&mut self, project: &str, from: &str, to: &str) {
@@ -170,22 +224,33 @@ struct Watches(HashMap<String, WeakEntity<Watch>>);
 impl Global for Watches {}
 
 pub fn watch(project: &str, cx: &mut App) -> Entity<Watch> {
+    watch_in(project, "", cx)
+}
+
+/// The one that hears about this path: a thread's checkout has a watch of its own, because the
+/// project's leaves it out.
+pub fn watch_of(project: &str, root: &str, path: &str, cx: &mut App) -> Entity<Watch> {
+    watch_in(project, if within(path, root) { root } else { "" }, cx)
+}
+
+pub fn watch_in(project: &str, root: &str, cx: &mut App) -> Entity<Watch> {
     // Another server's project of the same name is another project.
-    let key = format!("{} {project}", store(cx).read(cx).server().map_or("", |s| &s.id));
+    let key = format!("{} {project} {root}", store(cx).read(cx).server().map_or("", |s| &s.id));
     if let Some(held) = cx.default_global::<Watches>().0.get(&key).and_then(WeakEntity::upgrade) {
         return held;
     }
-    let project = project.to_string();
-    let made = cx.new(|cx| Watch { repos: false, settling: None, _run: cx.spawn(async move |this, cx| run(project, this, cx).await) });
+    let (project, root) = (project.to_string(), root.to_string());
+    let made = cx.new(|cx| Watch { repos: false, settling: None, _run: cx.spawn(async move |this, cx| run(project, root, this, cx).await) });
     cx.default_global::<Watches>().0.insert(key, made.downgrade());
     made
 }
 
-async fn run(project: String, this: WeakEntity<Watch>, cx: &mut AsyncApp) {
+async fn run(project: String, root: String, this: WeakEntity<Watch>, cx: &mut AsyncApp) {
     let mut tries = 0;
+    let route = if root.is_empty() { format!("/api/projects/{project}/watch") } else { format!("/api/projects/{project}/watch?under={}", crate::net::encode(&root)) };
     loop {
         let Some(server) = cx.update(|cx| store(cx).read(cx).server().cloned()) else { return };
-        let mut parts = crate::net::follow(server, format!("/api/projects/{project}/watch"));
+        let mut parts = crate::net::follow(server, route.clone());
         while let Some(part) = parts.next().await {
             match part {
                 Ok(batch) => {
@@ -244,6 +309,10 @@ mod tests {
         assert_eq!(held.unsaved("p"), ["src/a.rs"]);
         held.rename("p", "src", "lib");
         assert_eq!((held.unsaved("p"), held.unsaved("other")), (vec!["lib/a.rs".to_string()], vec!["src/a.rs".to_string()]));
+        assert_eq!(held.write("p", "lib/a.rs", "b".into()), None, "it is what is held");
+        assert_eq!(held.write("p", "lib/a.rs", "bc".into()), Some(false), "an edit still");
+        assert_eq!(held.write("p", "lib/a.rs", "a".into()), Some(true), "typed back to what was read");
+        assert_eq!(held.write("p", "lib/a.rs", "b".into()), Some(true));
         held.forget("p", "lib");
         assert!(held.unsaved("p").is_empty() && held.dirty("other", "src/a.rs"));
     }

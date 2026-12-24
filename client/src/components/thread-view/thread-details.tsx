@@ -151,14 +151,17 @@ function ChecklistSection({ sessionId }: { sessionId: string }) {
           <div className="h-full rounded-full bg-primary transition-[width] motion-reduce:transition-none" style={{ width: `${percent}%` }} />
         </div>
         {card && markdown && (
-          <details className="group/plan rounded-lg bg-muted/40 px-2 py-1">
-            <summary className="cursor-pointer list-none text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring">
+          <Collapsible className="rounded-lg bg-muted/40 px-2 py-1">
+            <CollapsibleTrigger className="group/plan flex w-full items-center gap-1 rounded-sm text-start text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring">
+              <ChevronRightIcon aria-hidden className="size-3 shrink-0 transition-transform group-data-[panel-open]/plan:rotate-90" />
               Plan notes
-            </summary>
-            <div className="mt-1 max-h-32 overflow-y-auto overscroll-contain">
-              <Prose text={markdown} className="text-xs" />
-            </div>
-          </details>
+            </CollapsibleTrigger>
+            <CollapsibleContent className="pt-1">
+              <div className="max-h-32 overflow-y-auto overscroll-contain">
+                <Prose text={markdown} className="text-xs" />
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
         )}
         <CompactChecklist items={todos} className="-mx-1.5" />
         {card && (

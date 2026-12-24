@@ -381,7 +381,8 @@ pub fn board(scope: Option<&Rc<Scope>>, window: &mut Window, cx: &mut App) {
                 if this.guessed.as_ref().is_some_and(|g| *g != plain) {
                     this.guessed = None;
                 }
-                if plain != said {
+                // A word that is being composed is the keyboard's; the change that ends it asks again.
+                if plain != said && !input.read(cx).is_composing() {
                     input.update(cx, |k, cx| k.set_value(plain, window, cx));
                 }
                 cx.notify();

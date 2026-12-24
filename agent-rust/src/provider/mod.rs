@@ -1,6 +1,7 @@
 //! Model calls: one request out, a stream of parts back, over either wire.
 
 mod anthropic;
+mod images;
 mod openai;
 pub mod sse;
 
@@ -95,6 +96,9 @@ pub fn http() -> reqwest::Client {
 }
 
 pub async fn open(env: &AgentEnv, request: &Request) -> Result<Stream, Failure> {
+    let mut request = request.clone();
+    images::fit(&mut request.messages).await;
+    let request = &request;
     // Some local gateways want the header there and ignore what it says.
     let key = env.api_key.as_deref().unwrap_or("daedalus");
     let (post, wire) = match env.protocol {

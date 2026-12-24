@@ -70,6 +70,7 @@ import {
 } from "@/lib/trace"
 import { stepLeadOf } from "@/lib/tools"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import {
   Facts,
   HATCH,
@@ -802,11 +803,13 @@ function CallRow({
           {cache === null ? "—" : `${cache}%`}
         </span>
       </button>
-      {open && (
-        <div className="border-t border-dashed px-3">
-          <CallDetail call={call} calls={calls} gap={gap} />
-        </div>
-      )}
+      <Fold open={open}>
+        {open && (
+          <div className="border-t border-dashed px-3">
+            <CallDetail call={call} calls={calls} gap={gap} />
+          </div>
+        )}
+      </Fold>
     </li>
   )
 }

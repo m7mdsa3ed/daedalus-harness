@@ -4,7 +4,7 @@
 use super::{
     parts::{nothing, toolbar, trouble},
     patch::{FilePatch, parse, patch_for},
-    scm::Scm,
+    scm::{Place, Scm},
 };
 use crate::{
     i,
@@ -32,6 +32,7 @@ pub struct Shown {
     pub acts: bool,
     pub staged: bool,
     pub untracked: bool,
+    pub place: Place,
 }
 
 struct Drawn {
@@ -56,6 +57,10 @@ impl Default for Hunks {
 }
 
 impl Hunks {
+    pub fn route(&self) -> &str {
+        &self.route
+    }
+
     fn read(&mut self, route: &str, cx: &App) {
         let found = fetch(route, cx);
         // Another file is not a refresh: its hunks must not stay under keys that would apply them.
@@ -91,10 +96,10 @@ impl Hunks {
 }
 
 impl Scm {
-    fn act_on_hunk(&mut self, h: usize, verb: Verb, window: &mut Window, cx: &mut Context<Self>) {
+    fn act_on_hunk(&mut self, repo: &str, h: usize, verb: Verb, window: &mut Window, cx: &mut Context<Self>) {
         let Some(drawn) = self.hunks.drawn.clone() else { return };
         let Some(patch) = drawn.file.hunks.get(h).and_then(|hunk| patch_for(&drawn.file, hunk, self.hunks.picked.get(&h), verb != Verb::Stage)) else { return };
-        let body = json!({"patch": patch, "cached": verb != Verb::Discard, "reverse": verb != Verb::Stage});
+        let body = json!({"patch": patch, "cached": verb != Verb::Discard, "reverse": verb != Verb::Stage, "repo": repo});
         if verb != Verb::Discard {
             return self.write("apply", body, cx);
         }
@@ -113,7 +118,8 @@ impl Scm {
             n => format!("{n} lines"),
         };
         let key = |verb: Verb, label: String, look: Look, cx: &mut Context<Self>| {
-            button(SharedString::from(format!("{label}-{h}-{over}")), label).look(look).dim(Dim::Xs).h(px(22.)).font_family(FONT).disabled(self.busy).on_click(cx.listener(move |this, _, window, cx| this.act_on_hunk(h, verb, window, cx)))
+            let repo = shown.place.repo().to_string();
+            button(SharedString::from(format!("{label}-{h}-{over}")), label).look(look).dim(Dim::Xs).h(px(22.)).font_family(FONT).disabled(self.busy).on_click(cx.listener(move |this, _, window, cx| this.act_on_hunk(&repo, h, verb, window, cx)))
         };
         row()
             .id(("hunk", h * 2 + over as usize))
@@ -175,13 +181,15 @@ impl Scm {
     pub(super) fn diff_pane(&mut self, shown: Option<Shown>, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
         let Some(shown) = shown else { return div().p(px(12.)).child(nothing(None, "Pick a file to see its changes.", c)).into_any_element() };
         self.hunks.read(&shown.route, cx);
-        let page = col().size_full().min_h_0().child(
+        let place = shown.place.clone();
+        // A tab has said all of this over it.
+        let page = col().size_full().min_h_0().when(!self.desk, |d| d.child(
             toolbar(c)
                 .px(px(12.))
                 .gap(px(8.))
                 .child(div().id("diff-path").flex_1().min_w_0().truncate().font_family(MONO).text_size(px(12.)).when_some(shown.from.clone(), |d, from| d.tooltip(crate::ui::tip_of(format!("{from} to {}", shown.path)))).child(shown.path.clone()))
-                .child(button("full-diff", "Full diff").glyph(i!("external-link")).look(Look::Ghost).dim(Dim::Xs).tip("Open the whole file as a side-by-side diff").on_click(cx.listener(|this, _, _, cx| this.full_diff(cx)))),
-        );
+                .child(button("full-diff", "Full diff").glyph(i!("external-link")).look(Look::Ghost).dim(Dim::Xs).tip("Open the whole file as a side-by-side diff").on_click(cx.listener(move |this, _, _, cx| this.full_diff(place.clone(), cx)))),
+        ));
         if let Some(error) = failed(&shown.route, cx) {
             return page.child(div().p(px(12.)).child(trouble("copy-diff-error", error, c))).into_any_element();
         }

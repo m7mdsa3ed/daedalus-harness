@@ -1,0 +1,24 @@
+/* ── A pane dock's bodies ──
+   The body scrollbar and section rhythm of the Signals builder's panels
+   (`.cd-body`, `.wf-section`). How the dock itself is drawn - flush panes, a
+   hairline between them, underlined titles - is `.dock-nested` in index.css,
+   shared with the thread dock and Source Control. */
+
+/* Panel bodies scroll with a quiet scrollbar. */
+.cd-body {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklch, var(--foreground) 18%, transparent) transparent;
+}
+
+/* Inside a builder panel: sections are separated by space and a faint rule, never boxed twice. */
+.pane-dock .cd-body .wf-section + .wf-section {
+  border-top: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
+}
+.pane-dock .cd-body .wf-section {
+  padding: 1rem;
+}
+/* The scrollbar's gutter is held, so a panel's content does not shift when it
+   starts to scroll. */
+.pane-dock .cd-body {
+  scrollbar-gutter: stable;
+}

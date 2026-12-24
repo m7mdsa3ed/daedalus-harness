@@ -298,7 +298,7 @@ export const KEYS = {
       would quit the app rather than close a tab — the reason `splitRight` is
       not ⌘W either. Alt+W is free in both browsers. */
   closeTab: ["alt+w"],
-  /** Skip the question, reject the permission, stop the turn — in that order. */
+  /** Skip the question, reject the permission, stop the turn (on a second press) — in that order. */
   escape: "esc",
   /** Workspace. Not `mod+w`: Electron gives that to close-window, and a chord
       that closes the app when the dock is empty is not a panel shortcut. */
@@ -649,7 +649,7 @@ export const SHORTCUTS: ShortcutDef[] = [
     scope: "Thread",
     label: "Stop the running turn",
     chords: [KEYS.escape],
-    note: "When nothing is waiting on an answer.",
+    note: "Press it twice. When nothing is waiting on an answer.",
   },
 
   {

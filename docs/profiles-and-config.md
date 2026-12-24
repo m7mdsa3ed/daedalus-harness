@@ -349,9 +349,9 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   prompt that lands mid-turn waits its turn. The row is `components/composer-queue.tsx` on the
   strip (summary id `queue`).
 
-- **Escape stops the turn AND takes back the message that has not landed** — `cancel
+- **Escape, pressed twice, stops the turn AND takes back the message that has not landed** — `cancel
   {reclaim:true}`, answered `CancelReply {reclaimed?}`, and the words go back in the composer.
-  A send made a second ago costs one key to undo, and the rows older than it are sent once the
+  A send made a second ago is undone by it, and the rows older than it are sent once the
   stopped turn settles rather than parked behind it. A held steer's row wears a warning
   (`SentSteerWarning`): it cannot be undone, and a Stop will not resend it as its own message.
 

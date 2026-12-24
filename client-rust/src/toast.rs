@@ -36,6 +36,8 @@ struct Note {
     left: u64,
     /// It stays until it is answered or put away.
     kept: bool,
+    /// It says what just happened to the page, so it is not counted when it happens again.
+    passing: bool,
     open: bool,
     copied: bool,
     leaving: bool,
@@ -51,9 +53,17 @@ pub fn offer(tone: Tone, title: impl Into<SharedString>, detail: impl Into<Share
 }
 
 /// The same, for something that waits until the reader has decided.
-#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_family = "wasm")), allow(dead_code))]
 pub fn hold(tone: Tone, title: impl Into<SharedString>, detail: impl Into<SharedString>, verb: impl Into<SharedString>, act: impl Fn(&mut Window, &mut App) + 'static, cx: &mut App) {
     put(tone, title, detail, verb, act, true, cx);
+}
+
+/// One line about something the reader has just seen happen. It goes as soon as it is read, even
+/// with an answer on it.
+pub fn passing(title: impl Into<SharedString>, answer: Option<(SharedString, Act)>, cx: &mut App) {
+    let Some(toasts) = HERE.with_borrow(|h| h.as_ref().and_then(WeakEntity::upgrade)) else { return };
+    let title = title.into();
+    toasts.update(cx, |t, cx| t.pass(title, answer, cx));
 }
 
 fn put(tone: Tone, title: impl Into<SharedString>, detail: impl Into<SharedString>, verb: impl Into<SharedString>, act: impl Fn(&mut Window, &mut App) + 'static, kept: bool, cx: &mut App) {
@@ -166,7 +176,7 @@ impl Toasts {
         if let Some(at) = self.notes.iter().position(|n| !n.leaving && n.whole == whole) {
             let mut note = self.notes.remove(at);
             // One that is still waiting has not been said again: it is the same question.
-            note.times += usize::from(!note.kept);
+            note.times += usize::from(!note.kept && !note.passing);
             (note.tone, note.act, note.verb, note.left) = (tone, act, None, left);
             self.notes.insert(0, note);
             return cx.notify();
@@ -175,7 +185,7 @@ impl Toasts {
         let id = self.next;
         let lines = detail.lines().count();
         let detail = within(&detail).into();
-        self.notes.insert(0, Note { id, tone, title: title.into(), detail, gist: gist.into(), whole, lines, act, verb: None, times: 1, left, kept: false, open: false, copied: false, leaving: false });
+        self.notes.insert(0, Note { id, tone, title: title.into(), detail, gist: gist.into(), whole, lines, act, verb: None, times: 1, left, kept: false, passing: false, open: false, copied: false, leaving: false });
         // While they are being read they all stay.
         let most = if self.near { usize::MAX } else if ui::narrow() { 3 } else { 4 };
         for old in self.notes.iter_mut().filter(|n| !n.leaving).skip(most).filter(|n| !n.open && !n.kept) {
@@ -191,6 +201,14 @@ impl Toasts {
         })
         .detach();
         cx.notify();
+    }
+
+    fn pass(&mut self, title: SharedString, answer: Option<(SharedString, Act)>, cx: &mut Context<Self>) {
+        let (verb, act) = answer.unzip();
+        self.say(Tone::Info, title, "", act, cx);
+        if let Some(note) = self.notes.first_mut() {
+            (note.verb, note.passing) = (verb, true);
+        }
     }
 
     /// A beat of a note's time has gone by. Whether there is another to wait for.
@@ -570,6 +588,20 @@ mod tests {
         cx.simulate_mouse_move(at(300.), None, Modifiers::default());
         settle(cx);
         assert!(!toasts.read_with(cx, |t, _| t.near));
+    }
+
+    #[gpui_kit::test]
+    fn a_passing_one_is_not_counted_and_does_not_linger(cx: &mut gpui_kit::TestAppContext) {
+        let toasts = cx.new(|_| Toasts::new());
+        toasts.update(cx, |t, cx| {
+            t.pass("Already open in a tab".into(), Some(("Open here too".into(), Rc::new(|_, _| {}))), cx);
+            t.pass("Already open in a tab".into(), None, cx);
+            assert_eq!(t.notes.len(), 1);
+            let note = &t.notes[0];
+            assert!(note.times == 1 && note.left == stay(Tone::Info, 5));
+            // What it offered was about the last one.
+            assert!(note.verb.is_none() && note.act.is_none());
+        });
     }
 
     #[test]

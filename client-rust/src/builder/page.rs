@@ -714,7 +714,7 @@ impl Page {
                 }
             }))
             .child(div().min_w_0().min_h_0().map(|d| if across { d.w(relative(ratio)).h_full() } else { d.h(relative(ratio)).w_full() }).child(a))
-            .child(crate::panel::grip(name.into(), across, crate::panel::AIR, &c).on_drag(Pull(path), |d, _, _, cx| cx.new(|_| d.clone())))
+            .child(crate::panel::grip(name.into(), across, crate::panel::AIR, 0., &c).on_drag(Pull(path), |d, _, _, cx| cx.new(|_| d.clone())))
             .child(div().flex_1().min_w_0().min_h_0().overflow_hidden().child(b))
             .into_any_element()
     }

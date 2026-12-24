@@ -219,8 +219,6 @@ function syncStrips(api: DockviewApi) {
   for (const group of api.groups) {
     const bare = group.panels.length === 1 && group.panels[0].id === "transcript"
     if (group.header.hidden !== bare) group.header.hidden = bare
-    /* The transcript's group is the ground the other panes are cut from (only `scm-dock`'s card look reads it). */
-    group.element.toggleAttribute("data-ground", group.panels.some((p) => p.id === "transcript"))
   }
 }
 
@@ -471,7 +469,7 @@ export const ThreadDock = React.memo(function ThreadDock({
       )
     const map: Record<string, React.FC<IDockviewPanelProps>> = {
       transcript: contained(() => (
-        <div data-dock-ground className="relative flex h-full min-h-0 flex-col">
+        <div className="relative flex h-full min-h-0 flex-col">
           <ThreadView sessionId={sessionId} actions={actions} docked />
           <ThreadPanelsMenu />
         </div>

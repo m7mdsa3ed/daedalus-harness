@@ -7,11 +7,11 @@ mod data;
 mod detail;
 mod dialogs;
 mod editor;
-mod fields;
+pub mod fields;
 mod fill;
 mod kanban;
 mod lists;
-mod model;
+pub mod model;
 mod newtask;
 mod table;
 mod timeline;
@@ -953,6 +953,37 @@ impl Render for Board {
         let (header, tabs, toolbar, pills, bulk) = (self.header(&all, &page, cx), self.tabs(&page, cx), self.toolbar(&page, cx), self.pills(&page, cx), self.bulk(&page, cx));
         base.children(rail).child(col().flex_1().min_w_0().h_full().child(header).child(tabs).child(toolbar).children(pills).child(div().relative().w_full().flex_1().min_h_0().child(body).children(bulk)))
     }
+}
+
+/// A task as something outside the board names it.
+pub struct Known {
+    pub key: String,
+    /// What its board is called.
+    pub board: String,
+    pub task: Task,
+    pub status: Option<model::Status>,
+}
+
+impl Known {
+    pub fn glyph(&self) -> Glyph {
+        fields::type_glyph(&self.task.kind)
+    }
+}
+
+/// The task with this key, once the boards have come.
+pub fn known(key: &str, cx: &App) -> Option<Known> {
+    data::everything(cx)?.named().find(|(k, ..)| k == key).map(|(key, board, task, status)| Known { key, board: board.name.clone(), task: task.clone(), status: status.cloned() })
+}
+
+/// The live tasks that a few letters could mean.
+pub fn matching(needle: &str, most: usize, cx: &App) -> Vec<Known> {
+    let Some(all) = data::everything(cx) else { return Vec::new() };
+    let needle = needle.to_lowercase();
+    all.named()
+        .filter(|(key, _, task, _)| !task.archived && format!("{key} {}", task.title).to_lowercase().contains(&needle))
+        .take(most)
+        .map(|(key, board, task, status)| Known { key, board: board.name.clone(), task: task.clone(), status: status.cloned() })
+        .collect()
 }
 
 #[cfg(test)]

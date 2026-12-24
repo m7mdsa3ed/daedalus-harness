@@ -36,6 +36,7 @@ import { TimeSummary } from "@/components/thread-view/time-summary"
 import { useGrowGlide } from "@/lib/morph"
 import { ActionPill, DetailsToggle, STATUS_ACTIONS, STATUS_BODY } from "@/components/thread-cards"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import { Button } from "@/components/ui/button"
 import { CopyButton } from "@/components/ui/copy-button"
 import { Progress } from "@/components/ui/progress"
@@ -567,16 +568,18 @@ export const ThreadStatus = React.memo(function ThreadStatus({
           </button>
         )}
       </div>
-      {showLog && (
-        <ul className="harness-status-log">
-          {[...log].reverse().map((e, i) => (
-            <li key={i} className="flex gap-2">
-              <time className="shrink-0 tabular-nums">{clock(e.at)}</time>
-              <span className="min-w-0 break-words">{e.text}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      <Fold open={showLog}>
+        {showLog && (
+          <ul className="harness-status-log">
+            {[...log].reverse().map((e, i) => (
+              <li key={i} className="flex gap-2">
+                <time className="shrink-0 tabular-nums">{clock(e.at)}</time>
+                <span className="min-w-0 break-words">{e.text}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Fold>
       {last.current && (
         <div ref={bodyRef} className="harness-status-body" data-open={hasBody} inert={!hasBody}>
           <div className="harness-status-clip">{last.current}</div>

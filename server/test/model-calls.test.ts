@@ -15,6 +15,7 @@ import {
   recordCall,
   sources,
   spendBy,
+  spendOver,
   usageFallback,
   type Attached,
   type CallThread,
@@ -229,6 +230,32 @@ async function check(shape: RequestShape, expect: { system: boolean; tools: bool
   assert.deepEqual(missing ?? [], expect.missing ?? []);
   return prompt;
 }
+
+await test("spendOver cuts the ledger at the reader's midnight, says how far back it goes, and counts the priced calls", async () => {
+  await db.delete(modelCalls);
+  const thread = fakeThread("s-over");
+  const call = (callId: string, at: string, model: string, input: number, costUsd?: number) =>
+    fileCall(thread, { callId, at: Date.parse(at), who: "turn", step: 1, model, source: "acp", billed: billed(input), ...(costUsd === undefined ? {} : { costUsd }) });
+  await call("o1", "2026-12-01T21:30:00Z", "a", 10);
+  await call("o2", "2026-12-01T22:30:00Z", "a", 20, 0.5);
+  await call("o3", "2026-12-02T10:00:00Z", "a", 30);
+  await call("o4", "2026-12-02T10:59:00Z", "b", 40);
+
+  /* Two hours east, 22:00Z is midnight: o2 belongs to the 2nd with o3. */
+  const east = await spendOver("model", "day", 120);
+  assert.equal(east.since, Date.parse("2026-12-01T21:30:00Z"));
+  const days = east.rows.map((r) => [new Date(r.at).toISOString(), r.key, r.calls, r.input, r.costUsd, r.costed]).sort();
+  assert.deepEqual(days, [
+    ["2026-11-30T22:00:00.000Z", "a", 1, 10, null, 0],
+    ["2026-12-01T22:00:00.000Z", "a", 2, 50, 0.5, 1],
+    ["2026-12-01T22:00:00.000Z", "b", 1, 40, null, 0],
+  ]);
+
+  const hours = await spendOver("agent", "hour", 0, Date.parse("2026-12-02T00:00:00Z"));
+  assert.deepEqual(hours.rows.map((r) => [r.at, r.calls]), [[Date.parse("2026-12-02T10:00:00Z"), 2]]);
+  await db.delete(modelCalls);
+  assert.deepEqual(await spendOver("model", "day"), { since: null, rows: [] });
+});
 
 await test("anthropic-messages: system blocks, tools, a reminder counted as system, a tool_result as results", async () => {
   const shape = fromAnthropicMessages({

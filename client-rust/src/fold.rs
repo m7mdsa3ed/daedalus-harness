@@ -23,6 +23,29 @@ pub struct Terminal {
     pub exited: bool,
 }
 
+/// Something large that rows are drawn from. A copy costs nothing until one of the two is changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Held<T>(std::sync::Arc<T>);
+
+impl<T> Held<T> {
+    pub fn new(value: T) -> Self {
+        Self(std::sync::Arc::new(value))
+    }
+}
+
+impl<T> std::ops::Deref for Held<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for Held<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tool {
     pub title: String,
@@ -81,8 +104,8 @@ impl Subagent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Text { role: Role, text: String, turn_id: Option<String>, local: bool, sending: bool, attachments: Vec<AttachmentRef>, config: bool, change: Value },
-    Tool(Box<Tool>),
-    Subagent(Box<Subagent>),
+    Tool(Held<Tool>),
+    Subagent(Held<Subagent>),
     Plan { entries: Vec<Value>, markdown: Option<String>, uri: Option<String> },
     Error { title: String, reason: Option<String>, detail: Option<String>, retry_text: Option<String>, severity: &'static str, revision: i64, stopped: bool },
     Compaction { status: String, summary: Vec<Value>, error: Option<String> },
@@ -130,6 +153,8 @@ pub struct Ask {
 #[derive(Default)]
 pub struct Thread {
     pub items: Vec<Item>,
+    /// Moves with every event but one that only made the words at the end longer.
+    pub told: u64,
     tools: HashMap<String, usize>,
     seq: u64,
     pub turn_active: bool,
@@ -447,6 +472,13 @@ impl Thread {
     /// One `ThreadEvent`. `now` stamps what the event does not. Lifecycle events that move the
     /// connection rather than the transcript are the caller's.
     pub fn event(&mut self, event: &Value, now: i64, catching_up: bool) {
+        let had = self.items.len();
+        self.take(event, now, catching_up);
+        let words = matches!(event["update"]["sessionUpdate"].as_str(), Some("agent_message_chunk" | "agent_thought_chunk"));
+        self.told += (!words || self.items.len() != had) as u64;
+    }
+
+    fn take(&mut self, event: &Value, now: i64, catching_up: bool) {
         match event["ev"].as_str().unwrap_or("") {
             "replay" => {
                 for journaled in event["events"].as_array().into_iter().flatten() {
@@ -749,7 +781,7 @@ impl Thread {
                 } else if let Some(end) = ended {
                     started = self.floor(&parent).filter(|f| *f <= end).unwrap_or(now);
                 }
-                let item = Item { id, parent_id: parent, at, started_at: Some(started), ended_at: ended, kind: Kind::Tool(Box::new(tool)), rev };
+                let item = Item { id, parent_id: parent, at, started_at: Some(started), ended_at: ended, kind: Kind::Tool(Held::new(tool)), rev };
                 match found {
                     Some(i) => self.items[i] = item,
                     None => self.push(item),
@@ -1120,7 +1152,7 @@ impl Thread {
         if running && !was_running {
             s.running_since = Some(now);
         }
-        let mut item = Item::new(id, Kind::Subagent(Box::new(s)));
+        let mut item = Item::new(id, Kind::Subagent(Held::new(s)));
         item.started_at = Some(started);
         item.at = held.as_ref().and_then(|h| h.at).or(at);
         item.parent_id = owner.or_else(|| held.and_then(|h| h.parent_id));

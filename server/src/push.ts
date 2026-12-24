@@ -40,9 +40,17 @@ export class Push {
     return this.fcm !== undefined;
   }
 
-  /** Public config the web client needs to register for push. */
-  webConfig() {
-    return this.fcm ? { firebase: this.fcm.webConfig, vapidKey: this.fcm.vapidKey } : null;
+  /** Public config a client needs to register for push: a browser's, and the
+      Android app's when the project has one. */
+  clientConfig() {
+    if (!this.fcm) return null;
+    const { webConfig, vapidKey, android } = this.fcm;
+    const { apiKey, projectId, messagingSenderId } = webConfig;
+    return {
+      firebase: webConfig,
+      vapidKey,
+      ...(android ? { android: { apiKey, projectId, messagingSenderId, ...android } } : {}),
+    };
   }
 
   async registerToken(token: string): Promise<void> {
@@ -84,6 +92,10 @@ export class Push {
       const result = await this.messaging.sendEachForMulticast({
         tokens: batch,
         data: { ...data, title, body },
+        // The Android app draws these itself (Messages.java). A data message is
+        // held back from a sleeping phone unless it is said to be urgent. No
+        // collapse key: a device may only have four of them waiting.
+        android: { priority: "high", ttl: TTL_SECONDS * 1000 },
         webpush: {
           headers: {
             // These are turn-completions and questions the agent is blocked on —

@@ -3,6 +3,7 @@ import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 
 export interface ChecklistItem {
   content: string
@@ -107,11 +108,13 @@ export function TodoChecklist({ items, className }: { items: ChecklistItem[]; cl
   const { shown, hidden } = peekChecklist(items, all)
   return (
     <div className={cn("flex min-w-0 flex-col", className)}>
-      <ul className="flex min-w-0 flex-col">
-        {shown.map((item, index) => (
-          <ChecklistRow key={`${item.content}-${index}`} item={item} index={index} />
-        ))}
-      </ul>
+      <Fold open swap={all}>
+        <ul className="flex min-w-0 flex-col">
+          {shown.map((item, index) => (
+            <ChecklistRow key={`${item.content}-${index}`} item={item} index={index} />
+          ))}
+        </ul>
+      </Fold>
       {hidden > 0 && (
         <button
           type="button"
@@ -208,11 +211,13 @@ export function CompactChecklist({ items, className }: { items: ChecklistItem[];
             {showDone ? <ChevronUpIcon className="size-3" /> : <ChevronDownIcon className="size-3" />}
             {showDone ? "Hide" : "Show"} {done.length} done
           </button>
-          {showDone && (
-            <ul className="flex max-h-40 min-w-0 flex-col overflow-y-auto overscroll-contain">
-              {done.map((item, index) => row(item, index))}
-            </ul>
-          )}
+          <Fold open={showDone}>
+            {showDone && (
+              <ul className="flex max-h-40 min-w-0 flex-col overflow-y-auto overscroll-contain">
+                {done.map((item, index) => row(item, index))}
+              </ul>
+            )}
+          </Fold>
         </>
       )}
     </div>

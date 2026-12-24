@@ -11,7 +11,9 @@ use std::{
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
 };
+use std::time::Duration;
 use web_time::Instant;
+use gpui_kit::prelude::FluentBuilder as _;
 
 static CALM: AtomicBool = AtomicBool::new(false);
 /// The reader asked for less movement: everything arrives at once.
@@ -98,6 +100,9 @@ impl Moving {
 /// the reader is doing.
 const BEAT: u64 = if crate::platform::IS_WEB { 33 } else { 16 };
 
+/// The same, for what is painted again by itself (`Window::paint_moving`).
+pub const EVERY: Duration = Duration::from_millis(BEAT);
+
 /// Draw this view again a beat from now, however many things in it asked.
 pub fn pace(window: &Window, cx: &mut App) {
     thread_local! {
@@ -134,6 +139,51 @@ impl RenderOnce for Round {
         let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         (self.draw)((now % self.ms) as f32 / self.ms as f32)
     }
+}
+
+/// Words the window lights or moves by itself, so nothing is drawn again for it.
+pub struct Lit(AnyElement, Option<GlyphRoll>);
+
+/// A light passes through them, over and over.
+pub fn lit(words: impl IntoElement) -> Lit {
+    Lit(words.into_any_element(), None)
+}
+
+impl Element for Lit {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.0.request_layout(window, cx), ())
+    }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.0.prepaint(window, cx);
+    }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        if calm() {
+            return self.0.paint(window, cx);
+        }
+        if let Some(roll) = self.1 {
+            return window.with_glyph_motion(GlyphMotion::Roll(roll), |window| self.0.paint(window, cx));
+        }
+        let light = GlyphLight { left: bounds.left(), width: bounds.size.width, reach: px(56.), period: Duration::from_millis(1_800), dim: 0.38, interval: Duration::from_millis(BEAT) };
+        window.with_glyph_motion(GlyphMotion::Light(light), |window| self.0.paint(window, cx));
+    }
+}
+
+/// A round light that grows from one size to another and fades, over and over, in the middle of a box
+/// of this size. The window moves it, as it does `lit`.
+pub fn pulse(of: f32, from: f32, to: f32, seen: f32, ms: u64, color: Hsla) -> Svg {
+    const DISC: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12"/></svg>"#;
+    let at = |part: f32, seen: f32| Transformation::scale(size(part, part)).with_alpha(seen);
+    let moves = TimedTransformation::new(Duration::from_millis(ms)).from(at(from / to, seen)).to(at(1., 0.)).with_easing(Easing::EaseOutQuart).with_max_fps(1_000. / BEAT as f32);
+    svg().data(DISC).absolute().top(px((of - to) / 2.)).left(px((of - to) / 2.)).size(px(to)).text_color(color).with_timed_transformation(moves)
 }
 
 /// Time since the last frame of a movement. A pause between two movements is not part of either.
@@ -584,17 +634,56 @@ pub fn place(key: impl Hash) -> u64 {
     hashed(key)
 }
 
+/// What is seen of the box a flight ends in while it is still on its way.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// Its face. The box itself is not drawn until it is there.
+    Face,
+    /// The box itself, with everything in it.
+    Whole,
+    /// It is in its place all along, and what lands in it goes out there.
+    Stays,
+}
+
 /// A box that can become another: `child` in its place, and how it is drawn on the way.
 pub struct Landing {
     key: u64,
     words: String,
     face: Face,
-    child: AnyElement,
+    child: Option<AnyElement>,
+    way: Way,
     away: bool,
 }
 
 pub fn landing(key: impl Hash, words: impl Into<String>, face: Face, child: impl IntoElement) -> Landing {
-    Landing { key: hashed(key), words: words.into(), face, child: child.into_any_element(), away: false }
+    Landing { key: hashed(key), words: words.into(), face, child: Some(child.into_any_element()), way: Way::Face, away: false }
+}
+
+/// A box laid out in one place and drawn in another.
+struct Moved {
+    child: AnyElement,
+    at: Point<Pixels>,
+}
+
+impl Element for Moved {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (window.request_layout(Style::default(), None, cx), ())
+    }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        window.with_absolute_element_offset(self.at, |window| self.child.prepaint(window, cx));
+    }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.paint(window, cx);
+    }
 }
 
 /// How far along a flight is, as the spring the web client flies on.
@@ -615,8 +704,20 @@ pub fn smooth(x: f32) -> f32 {
 }
 
 impl Landing {
-    /// The box in the air, or nothing when there is none.
-    fn ghost(&mut self, to: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Option<(AnyElement, Point<Pixels>)> {
+    /// It flies as itself, so nothing in it is missing on the way and nothing turns up at the end.
+    pub fn whole(mut self) -> Self {
+        self.way = Way::Whole;
+        self
+    }
+
+    /// It is where other boxes go in, and stays what it is meanwhile.
+    pub fn stays(mut self) -> Self {
+        self.way = Way::Stays;
+        self
+    }
+
+    /// The box in the air and how much of what it becomes is seen, or nothing when there is none.
+    fn ghost(&mut self, to: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Option<(AnyElement, Bounds<Pixels>, f32)> {
         let (from, face, t) = FIELD.with_borrow_mut(|f| {
             if f.places.len() > 500 {
                 f.places.retain(|_, p| p.2.elapsed().as_secs() < 60);
@@ -654,7 +755,8 @@ impl Landing {
         let lift = (std::f32::consts::PI * p.clamp(0., 1.)).sin();
         let pane = |of: Bounds<Pixels>, seen: f32, face: &Face, window: &mut Window, cx: &mut App| div().absolute().top_0().left_0().w(of.size.width).h(of.size.height).overflow_hidden().opacity(seen).child((face.draw)(window, cx));
         let leaving = pane(from, 1. - smooth(t / 0.5), &face, window, cx);
-        let arriving = pane(to, smooth(t / 0.7), &self.face, window, cx);
+        let seen = smooth(t / 0.7);
+        let arriving = (self.way == Way::Face).then(|| pane(to, seen, &self.face, window, cx));
         let short = f32::from(box_.size.width.min(box_.size.height)) / 2. / crate::theme::scale();
         let mut ghost = div()
             .id(("ghost", self.key))
@@ -665,11 +767,12 @@ impl Landing {
             .rounded(px((face.radius + (self.face.radius - face.radius) * p).clamp(0., short)))
             .bg(crate::ui::blend(face.fill, self.face.fill, p.clamp(0., 1.)))
             .shadow(vec![BoxShadow::new(px(0.), px(8. * lift), black().opacity(0.16 * lift)).blur_radius(px(24. * lift))])
+            .when(self.way == Way::Stays, |d| d.opacity(1. - smooth((t - 0.3) / 0.6)))
             .child(leaving)
-            .child(arriving)
+            .children(arriving)
             .into_any_element();
         ghost.layout_as_root(box_.size.map(AvailableSpace::Definite), window, cx);
-        Some((ghost, box_.origin))
+        Some((ghost, box_, seen))
     }
 }
 
@@ -684,19 +787,28 @@ impl Element for Landing {
         None
     }
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        (self.child.request_layout(window, cx), ())
+        (self.child.as_mut().map(|c| c.request_layout(window, cx)).unwrap_or_else(|| window.request_layout(Style::default(), None, cx)), ())
     }
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
-        if let Some((ghost, at)) = self.ghost(bounds, window, cx) {
-            self.away = true;
-            window.defer_draw(ghost, at, 2, None);
+        if let Some((ghost, at, seen)) = self.ghost(bounds, window, cx) {
+            self.away = self.way == Way::Face;
+            window.defer_draw(ghost, at.origin, 2, None);
+            if let Some(child) = self.child.take_if(|_| self.way == Way::Whole) {
+                // No id on the way: what is in it is known by where it stands in the tree.
+                let from = window.element_offset() + (at.origin - bounds.origin);
+                let mut box_ = div().w(at.size.width).h(at.size.height).overflow_hidden().opacity(seen).child(Moved { child, at: from }).into_any_element();
+                box_.layout_as_root(at.size.map(AvailableSpace::Definite), window, cx);
+                window.defer_draw(box_, at.origin, 2, None);
+            }
         }
-        self.child.prepaint(window, cx);
+        if let Some(child) = &mut self.child {
+            child.prepaint(window, cx);
+        }
     }
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
         // It keeps its place while the one in the air is still on its way.
-        if !self.away {
-            self.child.paint(window, cx);
+        if let Some(child) = self.child.as_mut().filter(|_| !self.away) {
+            child.paint(window, cx);
         }
     }
 }
@@ -831,21 +943,29 @@ pub fn ring(part: f32, box_size: f32, thick: f32, color: Hsla) -> impl IntoEleme
 }
 
 /// Figures that roll to their next value, each in its own column. Read from the right, so the
-/// ones stay the ones when a number gets longer.
+/// ones stay the ones when a number gets longer. The window rolls them: a clock that counts would
+/// draw its page again for a third of every second.
 pub fn rolling(id: impl Into<ElementId>, text: &str, line: f32, window: &mut Window, cx: &mut App) -> Div {
+    const LASTING: Duration = Duration::from_millis(320);
     let id: ElementId = id.into();
     let count = text.chars().count();
+    let now = window.animation_clock(cx);
     div().flex().flex_shrink_0().children(text.chars().enumerate().map(|(n, ch)| {
-        let (from, t) = change((id.clone(), SharedString::from((count - n).to_string())).into(), &ch, GLIDE, window, cx);
-        let up = matches!((from.and_then(|f| f.to_digit(10)), ch.to_digit(10)), (Some(a), Some(b)) if b > a);
-        let way = if up { 1. } else { -1. };
-        let base = div().relative().h(px(line)).line_height(px(line)).overflow_hidden();
-        match from {
-            Some(from) => base
-                .child(div().opacity(t.clamp(0., 1.)).relative().top(px((1. - t) * line * way)).child(ch.to_string()))
-                .child(div().absolute().left_0().top(px(-t * line * way)).opacity((1. - t).clamp(0., 1.)).child(from.to_string())),
-            None => base.child(ch.to_string()),
+        let state = window.use_keyed_state((id.clone(), SharedString::from((count - n).to_string())), cx, |_, _| Rc::new(Cell::new((ch, ch, Duration::ZERO))));
+        let turn = state.read(cx).clone();
+        let (mut from, mut to, mut since) = turn.get();
+        if to != ch {
+            (from, to, since) = (to, ch, now);
+            turn.set((from, to, since));
         }
+        let base = div().relative().h(px(line)).line_height(px(line)).overflow_hidden();
+        if calm() || from == to || now >= since + LASTING {
+            return base.child(ch.to_string());
+        }
+        let far = px(if matches!((from.to_digit(10), to.to_digit(10)), (Some(a), Some(b)) if b > a) { line } else { -line });
+        let roll = |below, seen| Some(GlyphRoll { since, lasting: LASTING, below, seen });
+        base.child(Lit(div().child(ch.to_string()).into_any_element(), roll((far, Pixels::ZERO), (0., 1.))))
+            .child(div().absolute().left_0().top_0().child(Lit(div().child(from.to_string()).into_any_element(), roll((Pixels::ZERO, -far), (1., 0.)))))
     }))
 }
 
@@ -862,6 +982,35 @@ mod tests {
             frames += 1;
         }
         (frames, furthest)
+    }
+
+    struct Handed(bool);
+    impl Render for Handed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let face = || Face::new(4., gpui_kit::white(), |_, _| div().into_any_element());
+            let mark = div().debug_selector(|| "mark".into()).size(gpui_kit::px(10.));
+            div().size_full().child(div().h(gpui_kit::px(300.)).when(self.0, |d| d.child(landing("test-to", "the words", face(), div().id("card").size(gpui_kit::px(40.)).child(mark)).whole()))).child(landing("test-from", "", face(), div().size(gpui_kit::px(40.))))
+        }
+    }
+
+    /// A box that flies whole has everything that is in it from its first frame on.
+    #[gpui_kit::test]
+    fn a_whole_box_is_all_there_on_its_way(cx: &mut gpui_kit::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Handed(false));
+        cx.run_until_parked();
+        takeoff("test-from", "the words", None);
+        let mut seen = Vec::new();
+        for _ in 0..60 {
+            view.update(cx, |view, cx| {
+                view.0 = true;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            seen.push(f32::from(cx.debug_bounds("mark").expect("the mark is drawn").top()));
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        assert!(seen[0] > 200., "it starts where it left from: {seen:?}");
+        assert!(seen.last().unwrap().abs() < 1., "and ends in its place: {seen:?}");
     }
 
     #[test]

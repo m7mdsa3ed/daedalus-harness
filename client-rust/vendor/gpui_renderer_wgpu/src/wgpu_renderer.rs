@@ -404,8 +404,16 @@ impl WgpuRenderer {
             wgpu::TextureFormat::Bgra8Unorm,
             wgpu::TextureFormat::Rgba8Unorm,
         ];
-        let surface_format = preferred_formats
-            .iter()
+        // Not in upstream: a browser says which format its canvas is shown in, and that one comes first.
+        // In any other it draws into a texture of its own, made and thrown away in every frame, which on
+        // an Android phone took longer than the frame has.
+        let browsers = (adapter.get_info().backend == wgpu::Backend::BrowserWebGpu)
+            .then(|| surface_caps.formats.first())
+            .flatten()
+            .filter(|format| preferred_formats.contains(format));
+        let surface_format = browsers
+            .into_iter()
+            .chain(preferred_formats.iter())
             .find(|f| surface_caps.formats.contains(f))
             .copied()
             .or_else(|| {

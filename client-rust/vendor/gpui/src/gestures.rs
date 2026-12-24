@@ -502,6 +502,12 @@ const MAX_FLING_VELOCITY: f32 = 8000.;
 /// of its own.)
 const MOMENTUM_STOP_VELOCITY: f32 = 10.;
 
+/// Not in upstream: a touch that lands on a fling slower than this, in pixels
+/// per second, is an ordinary touch and can still be a tap. The recognizer
+/// flings whether or not anything scrolls, and its last second or two is too
+/// slow to see, so a tap there looked as if it had been ignored.
+const CATCH_FLING_VELOCITY: f32 = 300.;
+
 /// How far back the release-velocity estimate looks. Samples older than this
 /// reflect an earlier part of the gesture, not the speed at release.
 const VELOCITY_WINDOW: Duration = Duration::from_millis(100);
@@ -613,6 +619,17 @@ struct Momentum {
     emitted_distance: f32,
 }
 
+impl Momentum {
+    /// How fast the fling is going at `now`, in pixels per second.
+    fn speed_at(&self, now: Instant, physics: ScrollPhysics) -> f32 {
+        const STEP: Duration = Duration::from_millis(8);
+        let elapsed = now.duration_since(self.started_at);
+        let ahead = physics.fling_distance(self.speed, elapsed + STEP)
+            - physics.fling_distance(self.speed, elapsed);
+        ahead / STEP.as_secs_f32()
+    }
+}
+
 impl TouchGestureRecognizer {
     pub(crate) fn new(tuning: GestureTuning) -> Self {
         Self {
@@ -639,12 +656,13 @@ impl TouchGestureRecognizer {
         match event.phase {
             TouchPhase::Started => {
                 let caught_fling = if let Some(momentum) = self.momentum.take() {
+                    let speed = momentum.speed_at(now, self.tuning.scroll_physics);
                     recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
                         momentum.position,
                         Point::default(),
                         TouchPhase::Ended,
                     )));
-                    true
+                    speed >= CATCH_FLING_VELOCITY
                 } else {
                     false
                 };
@@ -1826,6 +1844,55 @@ mod tests {
             panic!("expected scroll, got {recognized:?}");
         };
         assert_eq!(scroll.touch_phase, TouchPhase::Ended);
+    }
+
+    #[test]
+    fn a_fling_too_slow_to_see_leaves_the_next_touch_a_tap() {
+        for scroll_physics in [ScrollPhysics::ios(), ScrollPhysics::android()] {
+            // A tap that slipped, and a flick with most of its way behind it.
+            for (travel, wait) in [(12., 200), (100., 1200)] {
+                let mut recognizer = TouchGestureRecognizer::new(GestureTuning {
+                    scroll_physics,
+                    ..GestureTuning::default()
+                });
+                let now = Instant::now();
+                recognizer.handle_event_at(
+                    &touch_event(TouchId(1), TouchPhase::Started, 100., 300.),
+                    now,
+                );
+                for step in 1..=3 {
+                    recognizer.handle_event_at(
+                        &touch_event(
+                            TouchId(1),
+                            TouchPhase::Moved,
+                            100.,
+                            300. - travel * step as f32 / 3.,
+                        ),
+                        now + Duration::from_millis(step * 16),
+                    );
+                }
+                recognizer.handle_event_at(
+                    &touch_event(TouchId(1), TouchPhase::Ended, 100., 300. - travel),
+                    now + Duration::from_millis(64),
+                );
+                assert!(recognizer.has_momentum());
+
+                let landed = now + Duration::from_millis(64 + wait);
+                recognizer.handle_event_at(
+                    &touch_event(TouchId(2), TouchPhase::Started, 100., 200.),
+                    landed,
+                );
+                assert!(!recognizer.has_momentum());
+                let recognized = recognizer.handle_event_at(
+                    &touch_event(TouchId(2), TouchPhase::Ended, 100., 200.),
+                    landed + Duration::from_millis(60),
+                );
+                assert!(
+                    matches!(recognized.as_slice(), [RecognizedTouchGesture::Tap { .. }]),
+                    "{scroll_physics:?}, {travel}px: {recognized:?}"
+                );
+            }
+        }
     }
 
     #[test]

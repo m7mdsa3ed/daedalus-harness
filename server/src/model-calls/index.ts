@@ -305,6 +305,61 @@ export async function spendBy(groupBy: SpendGroupBy, from?: number, to?: number)
   }));
 }
 
+export const SPEND_BUCKETS = ["hour", "day"] as const;
+export type SpendBucket = (typeof SPEND_BUCKETS)[number];
+
+/** `spendBy` cut into hours or days: one row per bucket and group, oldest
+    first, so one answer draws a chart and the totals under it. A bucket starts
+    at the *reader's* midnight, `offset` minutes east of UTC. `since` is the
+    oldest call the ledger still holds (it is pruned), and `costed` how many
+    calls reported a cost at all.
+    ponytail: one offset for the whole range, so days before a clock change
+    start an hour off; send a zone name if that ever matters. */
+export async function spendOver(groupBy: SpendGroupBy, bucket: SpendBucket, offset = 0, from?: number, to?: number) {
+  const size = bucket === "hour" ? 3_600_000 : 86_400_000;
+  const shift = offset * 60_000;
+  const bounds = [from !== undefined ? gte(modelCalls.at, from) : undefined, to !== undefined ? lte(modelCalls.at, to) : undefined].filter(Boolean);
+  const key = GROUP_KEY[groupBy];
+  const start = sql<number>`((${modelCalls.at} + ${shift}::bigint) / ${size}::bigint) * ${size}::bigint - ${shift}::bigint`;
+  const [rows, [oldest]] = await Promise.all([
+    db
+      .select({
+        at: start,
+        key,
+        name: sql<string>`max(${GROUP_NAME[groupBy]})`,
+        calls: sql<number>`count(*)::int`,
+        input: sql<number>`sum(${modelCalls.inputTokens})::bigint`,
+        cacheRead: sql<number>`coalesce(sum(${modelCalls.cacheReadTokens}), 0)::bigint`,
+        cacheWrite: sql<number>`coalesce(sum(${modelCalls.cacheWriteTokens}), 0)::bigint`,
+        output: sql<number>`sum(${modelCalls.outputTokens})::bigint`,
+        costUsd: sql<number | null>`sum(${modelCalls.costUsd})`,
+        costed: sql<number>`count(${modelCalls.costUsd})::int`,
+      })
+      .from(modelCalls)
+      .where(bounds.length ? and(...bounds) : undefined)
+      /* By position: the bucket's parameters are numbered afresh each time it is
+         written out, so Postgres would not see the two as one expression. */
+      .groupBy(sql`1`, sql`2`)
+      .orderBy(sql`1`),
+    db.select({ at: sql<number | null>`min(${modelCalls.at})` }).from(modelCalls),
+  ]);
+  return {
+    since: oldest?.at == null ? null : Number(oldest.at),
+    rows: rows.map((r) => ({
+      at: Number(r.at),
+      key: r.key,
+      name: r.name,
+      calls: Number(r.calls),
+      input: Number(r.input),
+      cacheRead: Number(r.cacheRead),
+      cacheWrite: Number(r.cacheWrite),
+      output: Number(r.output),
+      costUsd: r.costUsd === null ? null : Number(r.costUsd),
+      costed: Number(r.costed),
+    })),
+  };
+}
+
 /** Drop ledger rows older than `cutoff` (epoch ms), on the journal's sweep. */
 export async function pruneModelCalls(cutoff: number): Promise<number> {
   return (await db.delete(modelCalls).where(lt(modelCalls.at, cutoff))).rowCount ?? 0;

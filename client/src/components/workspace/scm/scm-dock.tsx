@@ -11,13 +11,10 @@
    and opens back to the width it had. Branches and stashes are visited, not
    read, so they give their width back to the diff between visits.
 
-   It is the thread dock's recipe one level in: the same `.dock-nested` surface
-   drawn as cards (`card-dock.css` - no ground here, every grid pane is a card;
-   the Locations rail is an edge group and keeps its own look),
+   It is the thread dock's recipe one level in: the same `.dock-nested` surface,
+   flush panes meeting at a hairline under underlined titles, and
    its own closed world (nothing crosses into or out of it), and on a phone-wide
    panel every pane is a tab in one group, since a split has no room there. */
-import { MENU_WIDTH } from "@/components/menu-row"
-import "@/components/workspace/card-dock.css"
 import * as React from "react"
 import {
   DockviewReact,
@@ -27,20 +24,23 @@ import {
   type IDockviewPanelHeaderProps,
   type IDockviewPanelProps,
 } from "dockview-react"
-import { LayoutPanelLeftIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, XIcon } from "lucide-react"
+import { FileDiffIcon, FilesIcon, HistoryIcon, PanelLeftCloseIcon, PanelLeftOpenIcon, XIcon, type LucideIcon } from "lucide-react"
 
-import { Button } from "@/components/ui/button"
-import { Panel, PanelCheckboxItem, PanelContent, PanelItem, PanelSeparator, PanelTrigger } from "@/components/ui/panel"
 import { watchSashReset } from "@/components/workspace/dock-sizes"
 import { keepInStep } from "@/components/workspace/dock-step"
 import { PanelContainer } from "@/components/workspace/panel-container"
+import { TabControl } from "@/components/workspace/tab-control"
 import { useIsNarrow } from "@/hooks/use-device"
 import { saveScmLayout, savedScmLayout, SCM_PANES, type ScmPaneId } from "@/lib/workspace/scm-dock"
 import { useTheme } from "@/lib/theme"
+import { useTabGlide } from "@/lib/workspace/tab-glide"
+import { cn } from "@/lib/utils"
 
 const TITLE = Object.fromEntries(SCM_PANES.map((pane) => [pane.id, pane.title])) as Record<ScmPaneId, string>
 
 type GridPaneId = Exclude<ScmPaneId, "locations">
+
+const ICON: Partial<Record<ScmPaneId, LucideIcon>> = { files: FilesIcon, history: HistoryIcon, diff: FileDiffIcon }
 
 /* Which grid pane opens where, and how big. The changes are what the panel is
    for, so the diff takes the room: a full-height pane filling everything right
@@ -97,16 +97,18 @@ function stack(api: DockviewApi) {
 /** The nodes `GitWorkspace` builds, one per pane. */
 const PanesContext = React.createContext<Record<ScmPaneId, React.ReactNode> | null>(null)
 
-/** The one close door, so a tab's own ✕ folds its pane back like the Panes menu
+/** The one close door, so a tab's own ✕ hides its pane like the Panes menu
     does. A tab is drawn by dockview, outside the component that owns the dock's
     scope, so the door reaches it through context. */
 const CloseContext = React.createContext<((id: ScmPaneId) => void) | null>(null)
 
 function Pane({ api }: IDockviewPanelProps) {
   const panes = React.useContext(PanesContext)
+  /* An edge group sits outside the grid, so no dockview seam is drawn between them. */
+  const edge = useGroupState(api, () => api.group.api.location.type === "edge")
   return (
     <PanelContainer>
-      <div data-dock-flush={api.id === "locations" || undefined} className="flex h-full min-h-0 flex-col">{panes?.[api.id as ScmPaneId]}</div>
+      <div className={cn("flex h-full min-h-0 flex-col", edge && "border-r")}>{panes?.[api.id as ScmPaneId]}</div>
     </PanelContainer>
   )
 }
@@ -166,7 +168,7 @@ function RailTab({ api }: IDockviewPanelHeaderProps) {
       ref={ref}
       data-collapsed={collapsed || undefined}
       title={`${verb} ${api.title}`}
-      className="flex items-center gap-2 py-2.5 text-xs font-medium tracking-wide text-foreground data-[collapsed]:text-muted-foreground hover:text-foreground"
+      className="flex items-center gap-2 py-2.5 text-xs font-medium text-foreground data-[collapsed]:text-muted-foreground hover:text-foreground"
     >
       <Icon aria-hidden className="size-3.5 shrink-0" />
       <span>{api.title}</span>
@@ -174,7 +176,8 @@ function RailTab({ api }: IDockviewPanelHeaderProps) {
   )
 }
 
-/** The inner tab: the dock tab's material, a title and a ✕ - hiding is closing. */
+/** The inner tab: the thread dock's (`.dock-tab`, underlined in front), with a
+    ✕ over the title's end - hiding is closing. */
 function StripTab({ api }: IDockviewPanelHeaderProps) {
   const close = React.useContext(CloseContext)
   const active = React.useSyncExternalStore(
@@ -185,43 +188,43 @@ function StripTab({ api }: IDockviewPanelHeaderProps) {
     () => api.isActive,
     () => api.isActive
   )
+  const ref = React.useRef<HTMLDivElement>(null)
+  useTabGlide(ref, active)
+  const Icon = ICON[api.id as ScmPaneId]
+  const hide = () => {
+    if (close) close(api.id as ScmPaneId)
+    else api.close()
+  }
   return (
-    <div className="flex h-full min-w-0 items-center">
-      <div
-        data-active={active || undefined}
-        className="cd-tab"
-        onKeyDown={(event) => {
-          if (event.key !== "Delete" && event.key !== "Backspace") return
-          if (close) close(api.id as ScmPaneId)
-          else api.close()
-        }}
-      >
-        <span data-tab-title className="truncate pl-1">{api.title}</span>
-        <button
-          type="button"
-          tabIndex={-1}
-          data-tab-action="close"
-          aria-label={`Hide ${api.title}`}
-          title={`Hide ${api.title}`}
-          className="cd-tab-close"
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => {
-            event.stopPropagation()
-            if (close) close(api.id as ScmPaneId)
-            else api.close()
-          }}
-        >
-          <XIcon className="size-3" />
-        </button>
-      </div>
+    <div
+      ref={ref}
+      data-active={active || undefined}
+      className={cn(
+        "dock-tab relative flex h-full w-full min-w-0 items-center gap-2 px-3 text-xs leading-4 font-medium",
+        active ? "text-foreground" : "text-muted-foreground hover:text-foreground"
+      )}
+      onKeyDown={(event) => {
+        if (event.key === "Delete" || event.key === "Backspace") hide()
+      }}
+    >
+      {Icon && (
+        <span data-tab-mark aria-hidden className="flex shrink-0 items-center">
+          <Icon className="size-3.5" />
+        </span>
+      )}
+      <span data-tab-title className="flex min-w-0 flex-1 flex-col justify-center">
+        <span className="min-w-0 truncate">{api.title}</span>
+      </span>
+      <span data-tab-controls className="absolute inset-y-0 right-(--frame-p) flex items-center">
+        <TabControl data-tab-action="close" label={`Hide ${api.title}`} icon={XIcon} onClick={hide} />
+      </span>
     </div>
   )
 }
 
 export interface ScmDockControls {
   openIds: ScmPaneId[]
-  /** Show or hide a pane. It grows out of the Panes key, since the menu row
-      that asked is gone by the time it opens (lib/morph.ts). */
+  /** Show or hide a pane. */
   toggle: (id: ScmPaneId) => void
   reset: () => void
 }
@@ -271,6 +274,7 @@ export function ScmDock({ panes, onControls }: { panes: Record<ScmPaneId, React.
         }
       },
       reset: () => {
+        saveScmLayout(null)
         if (narrowRef.current) stack(api)
         else buildDefault(api)
       },
@@ -340,7 +344,7 @@ export function ScmDock({ panes, onControls }: { panes: Record<ScmPaneId, React.
             door reaches them through context. */}
         <CloseContext.Provider value={closeTab}>
           <DockviewReact
-            className="dock-nested pane-dock card-dock h-full min-h-0 flex-1"
+            className="dock-nested thread-dock h-full min-h-0 flex-1"
             components={components}
             defaultRenderer="always"
             defaultTabComponent={ScmTab}
@@ -353,35 +357,6 @@ export function ScmDock({ panes, onControls }: { panes: Record<ScmPaneId, React.
             }}
           />
         </CloseContext.Provider>
-        {/* Over the top-right card's strip: the card's inset (8px) plus its 1px border, centred on the 2.5rem strip. */}
-        <div className="absolute top-[calc(0.5rem+1px)] right-[calc(0.5rem+0.375rem+1px)] z-30 flex h-10 items-center">
-          <Panel>
-            <PanelTrigger
-              render={
-                <Button size="icon-xs" variant="ghost" aria-label="Show or hide panes" title="Show or hide panes" className="text-muted-foreground">
-                  <LayoutPanelLeftIcon className="size-3.5" />
-                </Button>
-              }
-            />
-            <PanelContent align="end" className={MENU_WIDTH}>
-              {SCM_PANES.map((pane) => (
-                <PanelCheckboxItem
-                  key={pane.id}
-                  checked={openIds.includes(pane.id)}
-                  onCheckedChange={(on) => {
-                    if (!api) return
-                    if (on) open(api, pane.id)
-                    else close(api, pane.id)
-                  }}
-                >
-                  {pane.title}
-                </PanelCheckboxItem>
-              ))}
-              <PanelSeparator />
-              <PanelItem onClick={() => { if (api) { saveScmLayout(null); buildDefault(api) } }}>Reset layout</PanelItem>
-            </PanelContent>
-          </Panel>
-        </div>
       </div>
     </PanesContext.Provider>
   )

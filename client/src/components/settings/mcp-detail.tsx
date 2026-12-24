@@ -19,7 +19,7 @@
 import * as React from "react"
 import { Navigate, useNavigate, useParams } from "react-router"
 import { useQueryClient } from "@tanstack/react-query"
-import { BracesIcon, FileTextIcon, MessageSquareTextIcon, SearchCheckIcon, WrenchIcon } from "lucide-react"
+import { BracesIcon, ChevronRightIcon, FileTextIcon, MessageSquareTextIcon, SearchCheckIcon, WrenchIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/busy-button"
@@ -37,6 +37,7 @@ import { GroupRowsSkeleton } from "@/components/ui/skeletons"
 import { mcpCatalogKey } from "@/lib/queries/keys"
 import { mcpDetailPath, mcpEntryPath, settingsPath } from "@/lib/router"
 import { api, mcpSubtitle, type McpCheckEntry, type McpCheckResult, type McpServerDef } from "@/lib/settings"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
 import { FormPageHeader, Group, INSET, ROW_CONTROL, Row, Section, TabBar } from "./primitives"
 import { useSettingsPage } from "./layout"
@@ -551,10 +552,15 @@ function Fields({
         </ul>
       )}
       {schema != null && (
-        <details className="mt-2">
-          <summary className="cursor-pointer text-sm text-muted-foreground">Schema</summary>
-          <Pane text={JSON.stringify(schema, null, 2)} />
-        </details>
+        <Collapsible className="mt-2">
+          <CollapsibleTrigger className="group flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+            <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 transition-transform group-data-[panel-open]:rotate-90" />
+            Schema
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <Pane text={JSON.stringify(schema, null, 2)} />
+          </CollapsibleContent>
+        </Collapsible>
       )}
     </Section>
   )

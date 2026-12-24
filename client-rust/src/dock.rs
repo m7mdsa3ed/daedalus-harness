@@ -14,6 +14,7 @@ use crate::{
     terminal::{Spec, Terminal, TerminalEvent},
     theme::{Colors, px},
     thread::ThreadView,
+    ide::Goal,
     thread_dock::{Kind, ThreadDock},
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
@@ -141,15 +142,19 @@ pub(crate) struct Full {
     pub sidebar: bool,
 }
 
-/// A finger's way along the list of every tab.
+/// A finger's way from the top of a phone's page: down for the list of every tab, across for the tab beside.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Pull {
     /// The list was open when it began.
     pub open: bool,
     /// How far it has gone, across and down.
     pub gone: (f32, f32),
-    /// It has turned out to be up or down, so it is ours.
+    /// It has turned out to be up or down, or across, so it is ours.
     pub ours: bool,
+    /// It goes across.
+    pub across: bool,
+    /// It went across and was let go of. What still glides on from it is for no page.
+    pub spent: bool,
     /// How fast it goes down, in pixels a millisecond, and when that was last seen.
     pub speed: f32,
     pub when: web_time::Instant,
@@ -160,12 +165,14 @@ impl Pull {
     const LOCK: f32 = 10.;
     /// What takes the list from shut to open.
     const WHOLE: f32 = 220.;
+    /// How far across is another tab.
+    const TURN: f32 = 48.;
 
     pub fn new(open: bool) -> Self {
-        Self { open, gone: (0., 0.), ours: false, speed: 0., when: web_time::Instant::now() }
+        Self { open, gone: (0., 0.), ours: false, across: false, spent: false, speed: 0., when: web_time::Instant::now() }
     }
 
-    /// One more piece of the way. False once it is somebody else's: across, or away from the list.
+    /// One more piece of the way. False once it is somebody else's: away from the list, or across it while it is open.
     pub fn go(&mut self, x: f32, y: f32) -> bool {
         self.gone = (self.gone.0 + x, self.gone.1 + y);
         let past = self.when.elapsed().as_secs_f32() * 1_000.;
@@ -175,7 +182,9 @@ impl Pull {
         }
         let (across, down) = (self.gone.0.abs(), self.gone.1);
         if !self.ours && across.max(down.abs()) >= Self::LOCK {
-            if across > down.abs() || (down > 0.) == self.open {
+            self.across = across > down.abs();
+            let away = (down > 0.) == self.open;
+            if (self.across && self.open) || (!self.across && away) {
                 return false;
             }
             self.ours = true;
@@ -185,8 +194,16 @@ impl Pull {
 
     /// How far open the list is under the finger.
     pub fn at(&self) -> f32 {
+        if self.across {
+            return 0.;
+        }
         let past = (self.gone.1.abs() - Self::LOCK).max(0.) / Self::WHOLE;
         (if self.open { 1. - past } else { past }).clamp(0., 1.)
+    }
+
+    /// Let go of here, which way is the tab it leads to? To the left is the next one.
+    pub fn turns(&self) -> Option<isize> {
+        (self.across && self.gone.0.abs() >= Self::TURN).then(|| if self.gone.0 < 0. { 1 } else { -1 })
     }
 
     /// Let go of here, does it end up open? A flick says so whatever the distance.
@@ -663,7 +680,7 @@ impl Dock {
     }
 
     /// The panels of the thread in front.
-    fn inner(&self) -> Option<Entity<ThreadDock>> {
+    pub(crate) fn inner(&self) -> Option<Entity<ThreadDock>> {
         self.front()?.downcast().ok()
     }
 
@@ -722,10 +739,10 @@ impl Dock {
         let (Some(Route::Thread(id)), Some(inner)) = (self.route().cloned(), self.inner()) else { return false };
         let project = self.project_of(&Route::Thread(id.clone()), cx).unwrap_or_default();
         let (kind, reuse) = match route {
-            Route::Changes(of) if *of == id => (Kind::Changes, true),
+            Route::Changes(of) if *of == id => (Kind::Ide(Some(Goal::Changes)), true),
             Route::Calls(of) if *of == id => (Kind::Trace, true),
             Route::Turn(of, turn) if *of == id => (Kind::Turn(turn.clone()), true),
-            Route::Files(of, file) if *of == project && (beside || (file.is_some() && inner.read(cx).holds(&Kind::Files(None)))) => (Kind::Files(file.clone()), true),
+            Route::Files(of, file) if *of == project && (beside || (file.is_some() && inner.read(cx).holds(&Kind::Ide(None)))) => (Kind::Ide(Some(file.clone().map_or(Goal::Files, Goal::File))), true),
             Route::Terminal(of) if beside && *of == project => (Kind::Terminal(None), false),
             Route::Browser(of) if beside && *of == project => (Kind::Browser(None), true),
             _ => return false,
@@ -871,12 +888,12 @@ impl Dock {
         (session.draft && tab.thread.as_ref().is_some_and(|t| !t.read(cx).composer.read(cx).is_empty(cx))).then_some(Risk::Draft)
     }
 
-    /// A thread somebody clicked was open already, so its tab came forward.
+    /// A thread somebody clicked was open already, so its tab came forward. Which one is not said:
+    /// they have just picked it, and it is in front of them.
     fn hint(&mut self, from: u64, route: Route, cx: &mut Context<Self>) {
-        let name = self.pane().front().map(|t| self.name(t, cx)).unwrap_or_default();
-        let (title, detail) = (format!("Switched to \u{201c}{name}\u{201d}"), "It was already open in a tab.");
+        let title = "Already open in a tab";
         if self.tab(from).is_none_or(|t| !t.travels() || t.pinned) {
-            return store(cx).update(cx, |s, cx| s.toast(Tone::Info, &title, detail, cx));
+            return crate::toast::passing(title, None, cx);
         }
         let this = cx.entity().downgrade();
         let here = move |window: &mut Window, cx: &mut App| {
@@ -887,7 +904,7 @@ impl Dock {
                 }
             });
         };
-        crate::toast::offer(Tone::Info, title, detail, "Open here too", here, cx);
+        crate::toast::passing(title, Some(("Open here too".into(), Rc::new(here))), cx);
     }
 
     /// This tab, or a new one? Asked where the pointer is, for the tab that is in front now.
@@ -1551,7 +1568,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pull_down_opens_the_list_and_one_across_is_not_a_pull() {
+    fn a_pull_down_opens_the_list_and_one_across_turns_to_the_tab_beside() {
         let mut pull = Pull::new(false);
         assert!(pull.go(1., 6.) && !pull.ours && pull.at() == 0.);
         assert!(pull.go(1., 114.) && pull.ours);
@@ -1560,7 +1577,16 @@ mod tests {
         assert!(pull.opens());
         pull.speed = -0.9;
         assert!(!pull.opens());
-        assert!(!Pull::new(false).go(20., 6.));
+        assert_eq!(pull.turns(), None);
+        let mut swipe = Pull::new(false);
+        assert!(swipe.go(-20., 6.) && swipe.ours && swipe.at() == 0. && swipe.turns().is_none());
+        assert!(swipe.go(-40., 90.) && swipe.at() == 0.);
+        assert_eq!(swipe.turns(), Some(1));
+        // Taken back, it changes nothing.
+        assert!(swipe.go(50., 0.) && swipe.turns().is_none());
+        assert!(swipe.go(80., 0.));
+        assert_eq!(swipe.turns(), Some(-1));
+        assert!(!Pull::new(true).go(20., 6.));
         // Open already, it only goes up.
         assert!(!Pull::new(true).go(0., 20.));
         let mut back = Pull::new(true);

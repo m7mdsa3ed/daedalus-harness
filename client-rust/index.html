@@ -19,6 +19,7 @@
     <link data-trunk rel="copy-file" href="../client/public/icon-512.png" />
     <link data-trunk rel="copy-file" href="../client/public/icon-512-maskable.png" />
     <link data-trunk rel="copy-file" href="../client/public/apple-touch-icon.png" />
+    <link data-trunk rel="copy-file" href="assets/fonts/Figtree-Medium.ttf" />
     <link data-trunk rel="rust" data-bin="daedalus-client" data-initializer="web/boot.js" data-wasm-opt="s" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue" />
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #ffffff; overscroll-behavior: none; }
@@ -26,41 +27,208 @@
       html { -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
       canvas { display: block; outline: none; touch-action: none; user-select: none; -webkit-user-select: none; }
       canvas::selection, body::selection { background: transparent; }
-      #boot { position: fixed; inset: 0; display: grid; place-items: center; color: #008388; }
-      #boot svg { width: 40px; height: 40px; }
-      #boot .ink { stroke-dasharray: 1; animation: draw 1.4s cubic-bezier(0.2, 0, 0, 1) infinite alternate; }
-      #boot .track { opacity: 0.18; }
-      #boot.counted .ink { animation: none; stroke-dashoffset: calc(1 - var(--part, 0)); transition: stroke-dashoffset 0.2s linear; }
-      #boot p { font: 14px/1.5 system-ui, sans-serif; max-width: 34ch; text-align: center; }
-      /* Under the logo without moving it, and only once there has been something to wait for. */
-      #boot .says { position: absolute; top: calc(50% + 36px); left: 0; right: 0; max-width: none; margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; color: #55696d; opacity: 0; transition: opacity 0.2s; }
-      #boot.slow .says { opacity: 1; }
-      @keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
-      @media (prefers-color-scheme: dark) { html, body { background: #0a0a0a; } #boot { color: #65d2d2; } #boot .says { color: #93a7ab; } }
-      @media (prefers-reduced-motion: reduce) { #boot .ink { animation: none; } #boot.counted .ink { transition: none; } }
+      /* The page the app is about to draw, in its own places and colours, so nothing jumps when it does. Lengths are
+         in ems of the reader's text size (one em is a pixel at 100%), and only opacity moves: the app takes the page's
+         own thread while it starts, and that is the one thing that goes on without it. */
+      @font-face { font-family: "Figtree"; src: url("/Figtree-Medium.ttf") format("truetype"); font-weight: 500; font-display: swap; }
+      #boot { --background: #ffffff; --chrome: #f0f0f0; --foreground: #0a0a0a; --muted: #737373; --border: #e5e5e5; --tint: #171717; --composer: #ffffff; --side: 256px; --wide: 748em; --head: 38em; --row: 32em; --foot: 44em; color-scheme: light; }
+      @media (prefers-color-scheme: dark) { html, body { background: #0a0a0a; } #boot { --background: #0a0a0a; --chrome: #111111; --foreground: #fafafa; --muted: #a1a1a1; --border: #222222; --tint: #e5e5e5; --composer: #1d1d1d; color-scheme: dark; } }
+      #boot { position: fixed; inset: 0; z-index: 1; box-sizing: border-box; display: flex; overflow: hidden; padding-top: env(safe-area-inset-top); font-size: 1px; background: var(--chrome); color: var(--foreground); transition: opacity 0.2s; }
+      #boot *, #boot *::before { box-sizing: border-box; }
+      #boot.gone { opacity: 0; pointer-events: none; }
+      #boot.roomy { --head: 40em; --row: 36em; --foot: 48em; }
+      #boot i { display: block; flex: none; height: 10em; border-radius: 5em; background: var(--foreground); opacity: 0.09; animation: breathe 1.8s ease-in-out infinite alternate; }
+      #boot i.key { width: 16em; height: 16em; }
+      #boot .grow { flex: 1; }
+
+      #boot aside { flex: none; width: var(--side); display: flex; flex-direction: column; border-right: 1px solid var(--border); }
+      #boot .line { flex: none; display: flex; align-items: center; gap: 10em; height: var(--row); padding: 0 18em; }
+      #boot .brand { height: var(--head); padding: 0 16em; gap: 8em; }
+      #boot .brand svg { width: 17em; height: 17em; color: var(--tint); }
+      #boot .find { height: 33em; margin: 2em 8em 8em; border-radius: 99em; opacity: 0.05; }
+      #boot .list { flex: 1; min-height: 0; overflow: hidden; padding-top: 16em; -webkit-mask: linear-gradient(#000, transparent 90%); mask: linear-gradient(#000, transparent 90%); }
+      #boot .foot { height: var(--foot); }
+
+      #boot main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+      #boot header { flex: none; display: flex; align-items: center; gap: 16em; height: var(--head); padding: 0 12em; }
+      #boot .tab { display: flex; align-items: center; gap: 8em; width: 228em; min-width: 0; height: 32em; padding: 0 11em; border: 1px solid var(--border); border-radius: 10em; background: var(--background); }
+      #boot .pill { display: none; width: 36em; height: 36em; border-radius: 18em; } #boot .pill.long { width: 110em; margin-left: auto; }
+      #boot .page { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: 0 16em; border-top: 1px solid var(--border); background: var(--background); }
+      #boot .said { width: 100%; max-width: calc(var(--wide) - 32em); padding-top: 32em; display: none; flex-direction: column; gap: 16em; }
+      #boot .said i { height: 16em; max-width: 100%; border-radius: 6em; }
+      #boot .box { display: none; flex-direction: column; justify-content: space-between; width: 100%; max-width: calc(var(--wide) - 32em); height: 92em; margin-bottom: 12em; padding: 14em 12em 10em; border: 1px solid var(--border); border-radius: 18em; background: var(--composer); }
+      #boot .box div { display: flex; align-items: center; gap: 12em; }
+      #boot .field { display: none; }
+
+      #boot .now { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+      #boot .mark { position: relative; display: grid; place-items: center; width: 56em; height: 56em; border-radius: 17em; overflow: hidden; color: var(--tint); }
+      #boot .mark::before { content: ""; position: absolute; inset: 0; background: currentColor; opacity: 0.12; }
+      #boot .mark svg { position: relative; width: 30em; height: 30em; }
+      #boot .track { opacity: 0.22; }
+      #boot .ink { stroke-dasharray: 1; stroke-dashoffset: calc(1 - var(--part, 0)); transition: stroke-dashoffset 0.2s linear; }
+      #boot.waits .mark svg { animation: wait 0.9s ease-in-out infinite alternate; }
+      #boot p { margin: 0; font-family: Figtree, system-ui, sans-serif; font-weight: 500; overflow-wrap: anywhere; }
+      #boot .title { margin-top: 20em; } #boot .title span { font-size: 20em; line-height: 1.3; }
+      #boot .says { margin-top: 4em; max-width: 420em; color: var(--muted); } #boot .says span { font-size: 14em; line-height: 1.5; font-variant-numeric: tabular-nums; }
+      /* A start that is over at once is not worth reading about. */
+      #boot .title, #boot .says { animation: come 0.3s 0.4s backwards; }
+      #boot button { display: none; margin-top: 20em; height: 36em; padding: 0 16em; border: 0; border-radius: 10em; background: var(--tint); color: var(--background); font-size: inherit; cursor: pointer; }
+      #boot button span { font: 500 14em/1 Figtree, system-ui, sans-serif; }
+      #boot button:hover { opacity: 0.9; }
+      #boot button:focus-visible { outline: 2px solid var(--tint); outline-offset: 2px; }
+
+      /* What the address opens: a thread, a new tab, or anything else. */
+      #boot.thread .said, #boot.page-list .said, #boot.thread .box, #boot.fresh .box { display: flex; }
+      #boot.page-list .said i { height: 40em; width: 100% !important; border-radius: 10em; opacity: 0.05; }
+      #boot.page-list .said i:first-child { height: 20em; width: 180em !important; border-radius: 6em; opacity: 0.09; }
+      #boot.fresh .page { justify-content: center; padding-bottom: 48em; }
+      #boot.fresh .now { flex: none; margin-bottom: 28em; }
+      #boot.closed aside { display: none; }
+      #boot.floating aside { border: 0; }
+      #boot.floating main { padding: 0 8em 8em 0; }
+      #boot.floating.closed main { padding-left: 8em; }
+      #boot.floating header, #boot.floating .brand { height: calc(var(--head) + 12em); padding-top: 8em; padding-bottom: 4em; }
+      #boot.floating .page { border: 1px solid var(--border); border-radius: 14em; }
+      /* No server yet: the card that asks for one. */
+      #boot.connect aside, #boot.connect header { display: none; }
+      #boot.connect main { padding: 0; align-items: center; justify-content: center; }
+      #boot.connect .page { flex: none; width: 432em; max-width: 92%; height: auto; align-items: stretch; gap: 18em; padding: 28em; border: 1px solid var(--border); border-radius: 22em; }
+      #boot.connect .now { flex: none; }
+      #boot.connect .field { display: flex; flex-direction: column; gap: 9em; }
+      #boot.connect .field i:last-child { width: 100%; height: 36em; border-radius: 9em; opacity: 0.06; }
+
+      #boot.failed i { animation: none; }
+      #boot.failed button { display: block; }
+      #boot.failed .field { display: none; }
+      #boot.failed .ink { stroke-dashoffset: 1; }
+      @keyframes breathe { to { opacity: 0.04; } }
+      @keyframes wait { to { opacity: 0.45; } }
+      @keyframes come { from { opacity: 0; } }
+      @media (max-width: 719.98px) {
+        /* A phone has two pills over the page and no strip, and its new tab is the box at the foot. */
+        #boot, #boot.roomy { --head: 48em; background: var(--background); }
+        #boot aside, #boot header > :not(.pill) { display: none; }
+        #boot header { padding: 0 16em; }
+        #boot .pill { display: block; }
+        #boot .page { border-top: 0; }
+        #boot.fresh .page { justify-content: flex-start; padding-bottom: 0; }
+        #boot.fresh .now { flex: 1; margin-bottom: 0; }
+        #boot.floating main { padding: 0; }
+        #boot.floating header { height: var(--head); padding-top: 0; padding-bottom: 0; }
+        #boot.floating:not(.connect) .page { border-width: 0; border-radius: 0; }
+      }
+      #boot.calm i, #boot.calm svg { animation: none; }
+      @media (prefers-reduced-motion: reduce) { #boot i, #boot.waits .mark svg, #boot .title, #boot .says { animation: none; } #boot, #boot .ink { transition: none; } }
     </style>
   </head>
   <body>
-    <div id="boot" role="progressbar" aria-label="Loading Daedalus" aria-valuemin="0" aria-valuemax="100">
-      <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path class="track" d="M38 8H46A10 10 0 0 1 56 18V46A10 10 0 0 1 46 56H18A10 10 0 0 1 8 46V18A10 10 0 0 1 18 8H26M28 45H25A6 6 0 0 1 19 39V25A6 6 0 0 1 25 19H39A6 6 0 0 1 45 25V39A6 6 0 0 1 39 45H36M32 31V33" />
-        <path class="ink" pathLength="1" d="M38 8H46A10 10 0 0 1 56 18V46A10 10 0 0 1 46 56H18A10 10 0 0 1 8 46V18A10 10 0 0 1 18 8H26" />
-        <path class="ink" pathLength="1" d="M28 45H25A6 6 0 0 1 19 39V25A6 6 0 0 1 25 19H39A6 6 0 0 1 45 25V39A6 6 0 0 1 39 45H36" />
-        <path class="ink" pathLength="1" d="M32 31V33" />
-      </svg>
-      <p class="says"></p>
+    <div id="boot" class="waits" role="progressbar" aria-label="Loading Daedalus" aria-valuemin="0" aria-valuemax="100">
+      <aside aria-hidden="true">
+        <div class="line brand"><svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M38 8H46A10 10 0 0 1 56 18V46A10 10 0 0 1 46 56H18A10 10 0 0 1 8 46V18A10 10 0 0 1 18 8H26M28 45H25A6 6 0 0 1 19 39V25A6 6 0 0 1 25 19H39A6 6 0 0 1 45 25V39A6 6 0 0 1 39 45H36M32 31V33" /></svg><i style="width: 72em"></i></div>
+        <i class="find"></i>
+        <div class="line"><i class="key"></i><i style="width: 74em"></i></div>
+        <div class="line place"><i class="key"></i><i style="width: 38em"></i></div>
+        <div class="line place"><i class="key"></i><i style="width: 82em"></i></div>
+        <div class="line"><i class="key"></i><i style="width: 40em"></i></div>
+        <div class="list">
+          <div class="line"><i style="width: 46em"></i></div>
+          <div class="line"><i class="key"></i><i style="width: 150em"></i></div>
+          <div class="line"><i class="key"></i><i style="width: 118em"></i></div>
+          <div class="line"><i class="key"></i><i style="width: 164em"></i></div>
+          <div class="line"><i class="key"></i><i style="width: 96em"></i></div>
+          <div class="line"><i class="key"></i><i style="width: 138em"></i></div>
+          <div class="line"><i class="key"></i><i style="width: 122em"></i></div>
+        </div>
+        <div class="line foot"><i style="width: 88em"></i><span class="grow"></span><i class="key"></i><i class="key"></i><i class="key"></i></div>
+      </aside>
+      <main>
+        <header aria-hidden="true"><i class="pill"></i><i class="pill long"></i><i class="key"></i><i class="key"></i><i class="key wide"></i><div class="tab"><i class="key"></i><i style="width: 64em"></i></div><i class="key"></i></header>
+        <div class="page">
+          <div class="said" aria-hidden="true"><i style="width: 420em"></i><i style="width: 560em"></i><i style="width: 300em"></i><i style="width: 500em"></i></div>
+          <div class="now">
+            <div class="mark" aria-hidden="true">
+              <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+                <path class="track" d="M38 8H46A10 10 0 0 1 56 18V46A10 10 0 0 1 46 56H18A10 10 0 0 1 8 46V18A10 10 0 0 1 18 8H26M28 45H25A6 6 0 0 1 19 39V25A6 6 0 0 1 25 19H39A6 6 0 0 1 45 25V39A6 6 0 0 1 39 45H36M32 31V33" />
+                <path class="ink" pathLength="1" d="M38 8H46A10 10 0 0 1 56 18V46A10 10 0 0 1 46 56H18A10 10 0 0 1 8 46V18A10 10 0 0 1 18 8H26" />
+                <path class="ink" pathLength="1" d="M28 45H25A6 6 0 0 1 19 39V25A6 6 0 0 1 25 19H39A6 6 0 0 1 45 25V39A6 6 0 0 1 39 45H36" />
+                <path class="ink" pathLength="1" d="M32 31V33" />
+              </svg>
+            </div>
+            <p class="title"><span>Daedalus</span></p>
+            <p class="says"><span>Loading</span></p>
+            <button type="button" onclick="location.reload()"><span>Try again</span></button>
+          </div>
+          <div class="field" aria-hidden="true"><i style="width: 44em"></i><i></i></div>
+          <div class="field" aria-hidden="true"><i style="width: 38em"></i><i></i></div>
+          <div class="box" aria-hidden="true"><i style="width: 180em"></i><div><i class="key"></i><i class="key"></i><i style="width: 96em"></i><span class="grow"></span><i style="width: 52em; height: 24em; border-radius: 8em"></i></div></div>
+        </div>
+      </main>
     </div>
     <script>
-      // The splash goes when the app has a canvas to put in its place.
-      new MutationObserver((_, seen) => {
-        if (!document.querySelector("canvas")) return
-        document.getElementById("boot")?.remove()
-        seen.disconnect()
-      }).observe(document.body, { childList: true, subtree: true })
-      addEventListener("unhandledrejection", (event) => {
+      {
         const boot = document.getElementById("boot")
-        if (boot) boot.setAttribute("role", "alert"), (boot.innerHTML = "<p></p>"), (boot.firstChild.textContent = "Daedalus could not start: " + (event.reason?.message ?? event.reason))
-      })
+        // What the app kept on this device about how it looks: src/prefs.rs, src/store.rs and web::keep_look.
+        const kept = (key) => {
+          try {
+            return JSON.parse(localStorage.getItem(key)) ?? {}
+          } catch {
+            return {}
+          }
+        }
+        const prefs = kept("daedalus.prefs"), asked = new URLSearchParams(location.search)
+        const dark = prefs.theme === "dark" || (prefs.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches)
+        const colors = kept("daedalus.look")[dark ? "dark" : "light"]
+        for (const [name, color] of Object.entries(colors ?? {})) boot.style.setProperty("--" + name, color)
+        boot.style.fontSize = Math.min(Math.max(prefs.textSize ?? 100, 80), 140) / 100 + "px"
+        if (prefs.sidebarWidth) boot.style.setProperty("--side", prefs.sidebarWidth + "px")
+        if (prefs.chatWidth) boot.style.setProperty("--wide", prefs.chatWidth + "em")
+        const known = kept("daedalus.servers").servers?.length || (asked.has("server") && asked.has("token"))
+        const turn = (name, on) => boot.classList.toggle(name, !!on)
+        turn("connect", !known)
+        turn("fresh", known && location.pathname === "/")
+        turn("thread", known && /^\/t\/[^/]+\/?$/.test(location.pathname))
+        turn("page-list", known && !boot.matches(".fresh, .thread"))
+        turn("closed", prefs.sidebarOpen === false)
+        turn("floating", prefs.floating)
+        turn("roomy", prefs.compact === false)
+        turn("calm", prefs.calmMotion)
+        if (prefs.sidebarPlaces === false) for (const line of boot.querySelectorAll(".place")) line.remove()
+        if (prefs.hideTabs) boot.querySelector(".tab").remove()
+        if (colors) {
+          const ground = innerWidth < 720 ? colors.background : colors.chrome
+          document.body.style.background = ground
+          for (const bar of document.querySelectorAll("meta[name=theme-color]")) bar.content = ground
+        }
+
+        // The app says so once its first frame is on the screen. Its canvas is there long before that, with nothing in it.
+        addEventListener("daedalus:drawn", () => {
+          boot.classList.add("gone")
+          setTimeout(() => boot.remove(), 220)
+        }, { once: true })
+        // In the Android app a new build is on trial until it has started, and gives way to the last one if it cannot.
+        const fell = (reason) => globalThis.DaedalusPhone?.failed?.(String(reason?.message ?? reason))
+        const failed = (reason) => {
+          if (!boot.isConnected || boot.matches(".gone, .failed")) return
+          fell(reason)
+          boot.classList.remove("waits")
+          boot.classList.add("failed")
+          for (const name of ["role", "aria-label", "aria-valuemin", "aria-valuemax", "aria-valuenow"]) boot.removeAttribute(name)
+          boot.querySelector(".now").setAttribute("role", "alert")
+          boot.querySelector(".title span").textContent = "Daedalus could not start"
+          boot.querySelector(".says span").textContent = reason?.message ?? reason
+        }
+        // Drawn or not, the app does not go on after one of these.
+        const ends = (reason) => reason instanceof WebAssembly.RuntimeError
+        addEventListener("unhandledrejection", ({ reason }) => {
+          if (ends(reason)) fell(reason)
+          failed(reason)
+        })
+        addEventListener("error", ({ error }) => {
+          if (!ends(error)) return
+          fell(error)
+          failed(error)
+        })
+      }
       if ("serviceWorker" in navigator && !["localhost", "127.0.0.1"].includes(location.hostname)) navigator.serviceWorker.register("/sw.js")
     </script>
   </body>

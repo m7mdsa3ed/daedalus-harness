@@ -41,7 +41,9 @@ import {
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import type { JsonSchema } from "./meta"
 import { fieldClass } from "./styles"
 import { WfSelect } from "./wf-select"
@@ -258,7 +260,7 @@ function FieldsEditor({ schema, onChange, readOnly, crumbs, onBack }: { schema: 
                         </span>
                       ) : null}
                     </div>
-                    {on ? <div className="border-t border-[var(--wf-line)] bg-[var(--wf-panel-2)]/30 p-1.5 @2xl:hidden">{inspector("inline")}</div> : null}
+                    <Fold open={on}>{on ? <div className="border-t border-[var(--wf-line)] bg-[var(--wf-panel-2)]/30 p-1.5 @2xl:hidden">{inspector("inline")}</div> : null}</Fold>
                   </li>
                 )
               })}
@@ -316,13 +318,13 @@ function Section({ title, children, fold, open }: { title: string; children: Rea
   const head = "text-[10.5px] font-semibold tracking-wider text-[var(--wf-ink-3)] uppercase"
   if (fold)
     return (
-      <details open={open} className="group/sec border-t border-[var(--wf-line)]">
-        <summary className={cn(head, "flex cursor-pointer list-none items-center gap-1 px-3 py-2.5 select-none hover:text-[var(--wf-ink-2)] [&::-webkit-details-marker]:hidden")}>
-          <ChevronRightIcon aria-hidden className="size-3 transition-transform group-open/sec:rotate-90" />
+      <Collapsible defaultOpen={open} className="border-t border-[var(--wf-line)]">
+        <CollapsibleTrigger className={cn(head, "group/sec flex w-full items-center gap-1 px-3 py-2.5 text-start select-none hover:text-[var(--wf-ink-2)]")}>
+          <ChevronRightIcon aria-hidden className="size-3 transition-transform group-data-[panel-open]/sec:rotate-90" />
           {title}
-        </summary>
-        <div className="grid gap-2.5 px-3 pb-3">{children}</div>
-      </details>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="grid gap-2.5 px-3 pb-3">{children}</CollapsibleContent>
+      </Collapsible>
     )
   return (
     <section className="grid gap-2.5 border-t border-[var(--wf-line)] px-3 py-3">

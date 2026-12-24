@@ -178,13 +178,7 @@ impl Composer {
             let way = list.card.as_ref().and_then(|card| todos::way(card, cx));
             menu.title(list.title(), format!("{}/{}", list.done(), list.todos.len()))
                 .width(400.)
-                .body(move |_, cx| {
-                    let c = colors(cx);
-                    let notes = list.notes.clone().map(|text| {
-                        div().id("todo-notes").max_h(px(128.)).overflow_y_scroll().mb(px(8.)).p(px(9.)).rounded(px(10.)).bg(c.lift).child(crate::transcript::prose("todo-notes-prose", text, false, cx).text_size(px(12.5)).line_height(px(18.)))
-                    });
-                    col().px(px(8.)).py(px(4.)).children(notes).child(todos::whole(&list, &c)).into_any_element()
-                })
+                .body(move |window, cx| todos::panel(&list, window, cx))
                 .when_some(way, |m, to| m.separator().item(Item::new("Open on board").glyph(i!("square-kanban")).on_click(move |e, window, cx| dock::go(to.clone(), e, window, cx))))
         });
         Some(Reading { id: "todos", name: list.title(), mark: Rc::new(move |cx| dial(part, 14., 2., colors(cx).muted_fg).into_any_element()), says: format!("{done}/{whole}"), tip: format!("{done} of {whole} done{now}"), build })
@@ -213,16 +207,16 @@ impl Composer {
 
     /// What the last turn that wrote anything did to the files.
     fn changes(&self, s: &Session, cx: &App) -> Option<Reading> {
-        let files = changed(s, &self.live.read(cx).data, cx);
-        if files.is_empty() {
+        let sum = |files: &[Value], k: &str| files.iter().filter_map(|f| f[k].as_i64()).sum::<i64>();
+        let (count, added, removed) = changed(s, &self.live.read(cx).data, cx, |files| (files.len(), sum(files, "additions"), sum(files, "deletions")));
+        if count == 0 {
             return None;
         }
-        let sum = |files: &[Value], k: &str| files.iter().filter_map(|f| f[k].as_i64()).sum::<i64>();
-        let label = ui::plural(files.len(), "file");
-        let tip = format!("{label} changed: +{} -{}", sum(&files, "additions"), sum(&files, "deletions"));
+        let label = ui::plural(count, "file");
+        let tip = format!("{label} changed: +{added} -{removed}");
         let (live, id, s) = (self.live.clone(), self.id.clone(), s.clone());
         let build: Build = Rc::new(move |menu, _, cx| {
-            let files = changed(&s, &live.read(cx).data, cx);
+            let files = changed(&s, &live.read(cx).data, cx, <[Value]>::to_vec);
             let (added, removed, id) = (sum(&files, "additions"), sum(&files, "deletions"), id.clone());
             menu.title(ui::plural(files.len(), "file"), format!("+{added} -{removed}"))
                 .width(360.)
@@ -374,9 +368,13 @@ impl Composer {
 
 /// The files of the newest turn that changed any. What came while the page was open is said by the
 /// turn; before that, the server knows.
-fn changed(s: &Session, d: &fold::Thread, cx: &App) -> Vec<Value> {
-    let files = |id: &str| d.turn_facts.get(id)?.changes.as_ref()?["files"].as_array().filter(|f| !f.is_empty()).cloned();
-    turns(d).into_iter().find_map(files).or_else(|| if s.draft { None } else { fetch(&format!("/api/sessions/{}/changes/files", s.id), cx)?["files"].as_array().cloned() }).unwrap_or_default()
+fn changed<R>(s: &Session, d: &fold::Thread, cx: &App, read: impl FnOnce(&[Value]) -> R) -> R {
+    let files = |id: &str| d.turn_facts.get(id)?.changes.as_ref()?["files"].as_array().filter(|f| !f.is_empty());
+    if let Some(files) = turns(d).into_iter().find_map(files) {
+        return read(files);
+    }
+    let known = if s.draft { None } else { fetch(&format!("/api/sessions/{}/changes/files", s.id), cx) };
+    read(known.as_ref().and_then(|v| v["files"].as_array()).map_or(&[], Vec::as_slice))
 }
 
 /// The turns there are, newest first. The ones of this visit are only in the conversation.

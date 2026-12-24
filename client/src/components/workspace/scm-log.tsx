@@ -15,8 +15,6 @@
    inventing a client-side one would mean shipping a second, worse `git show`. */
 import * as React from "react"
 import {
-  ArrowDown01Icon,
-  ArrowRight01Icon,
   Delete02Icon,
   GitCommitVerticalIcon,
   InboxDownloadIcon,
@@ -25,8 +23,10 @@ import {
   RefreshIcon,
 } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
+import { ArchiveIcon } from "lucide-react"
 
 import { CommitGraph } from "@/components/workspace/scm/commit-graph"
+import { revealed, rowClass, ROWS, SectionHead } from "@/components/workspace/scm/shared"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -34,7 +34,6 @@ import { Panel, PanelContent, PanelContextTrigger, PanelItem, PanelSeparator } f
 import { PanelRowsSkeleton } from "@/components/ui/skeletons"
 import { Empty } from "@/components/empty"
 import { Notice } from "@/components/notice"
-import { Count } from "@/components/settings/primitives"
 import { useConfirm } from "@/components/confirm-dialog"
 import { describeError } from "@/lib/errors"
 import { idePrefs, setIdePref } from "@/lib/ide/prefs"
@@ -43,6 +42,7 @@ import { writeClipboard } from "@/lib/clipboard"
 import { shortAge } from "@/lib/time"
 import { toast } from "@/lib/toast"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import {
   gitLog,
   stashAct,
@@ -65,6 +65,7 @@ const LOG_MAX = 200
    watch stream: a commit is not something that lands while you are reading. */
 function Section({
   title,
+  icon,
   count,
   open,
   onToggle,
@@ -80,6 +81,8 @@ function Section({
   /** Drawn as a tab's heading rather than a disclosure — always open. */
   fixed?: boolean
   title: string
+  /** Where the chevron would be, for a `fixed` one. */
+  icon?: React.ReactNode
   count: number | null
   open: boolean
   onToggle: () => void
@@ -92,49 +95,38 @@ function Section({
 }) {
   return (
     <div className={cn(!fixed && "border-t")}>
-      <div
-        className={cn(
-          "group flex items-center gap-1 px-1 text-xs font-medium text-muted-foreground",
-          coarse ? "min-h-10" : "min-h-7"
-        )}
-      >
-        <button
-          type="button"
-          onClick={fixed ? undefined : onToggle}
-          aria-expanded={fixed ? undefined : open}
-          className={cn("flex min-w-0 flex-1 items-center gap-1 py-1 text-left", fixed && "pl-1.5 cursor-default")}
-        >
-          {!fixed && (
-            <HugeiconsIcon
-              icon={open ? ArrowDown01Icon : ArrowRight01Icon}
-              strokeWidth={2}
-              className="size-3.5 shrink-0"
-            />
-          )}
-          <span className="min-w-0 truncate">{title}</span>
-          {count !== null && count > 0 && (
-            <Count>{count}</Count>
-          )}
-        </button>
-        {open && actions}
+      <SectionHead
+        title={title}
+        icon={icon}
+        count={count}
+        open={open}
+        onToggle={fixed ? undefined : onToggle}
+        coarse={coarse}
+        actions={
+          open && (
+            <>
+              {actions}
+              <SmallAction label={`Refresh ${title.toLowerCase()}`} icon={RefreshIcon} disabled={busy} onClick={onRefresh} coarse={coarse} className="text-muted-foreground" />
+            </>
+          )
+        }
+      />
+      <Fold open={open}>
         {open && (
-          <SmallAction label={`Refresh ${title.toLowerCase()}`} icon={RefreshIcon} disabled={busy} onClick={onRefresh} coarse={coarse} />
+          <div className="pb-1">
+            {error ? (
+              /* A git failure is the one error in this panel worth a clipboard:
+                 it is usually the porcelain's own multi-line complaint, and the
+                 next thing anyone does with it is paste it somewhere. */
+              <Notice tone="error" className="m-1" copy={error}>
+                <p className="text-xs [overflow-wrap:anywhere]">{error}</p>
+              </Notice>
+            ) : (
+              children
+            )}
+          </div>
         )}
-      </div>
-      {open && (
-        <div className="pb-1">
-          {error ? (
-            /* A git failure is the one error in this panel worth a clipboard:
-               it is usually the porcelain's own multi-line complaint, and the
-               next thing anyone does with it is paste it somewhere. */
-            <Notice tone="error" className="m-1" copy={error}>
-              <p className="text-xs [overflow-wrap:anywhere]">{error}</p>
-            </Notice>
-          ) : (
-            children
-          )}
-        </div>
-      )}
+      </Fold>
     </div>
   )
 }
@@ -280,6 +272,7 @@ export function StashSection({
     <Section
       fixed={fixed}
       title="Stashes"
+      icon={<ArchiveIcon />}
       count={list.items?.length ?? null}
       open={open}
       onToggle={onToggle}
@@ -293,14 +286,12 @@ export function StashSection({
       ) : list.items.length === 0 ? (
         <Empty className="m-1">Nothing is stashed.</Empty>
       ) : (
-        list.items.map((entry) => (
+        <div className={ROWS}>
+        {list.items.map((entry) => (
           <Panel key={entry.ref}>
           <PanelContextTrigger
             render={<div
-            className={cn(
-              "group flex items-center gap-1 rounded-md pr-1 pl-2 text-sm hover:bg-muted",
-              coarse ? "min-h-11" : "min-h-7"
-            )}
+            className={cn(rowClass({ coarse }), "pr-1")}
           />}
           >
             <span className="min-w-0 flex-1 truncate" title={`${entry.ref} — ${entry.message}`}>
@@ -313,8 +304,9 @@ export function StashSection({
             )}
             <div
               className={cn(
-                "flex shrink-0 items-center transition-opacity",
-                !coarse && "opacity-0 group-hover:opacity-100 has-focus-visible:opacity-100"
+                "flex shrink-0 items-center",
+                !coarse && "w-0 overflow-hidden group-hover:w-auto has-focus-visible:w-auto",
+                revealed(coarse)
               )}
             >
               <SmallAction
@@ -348,7 +340,8 @@ export function StashSection({
             <PanelItem variant="destructive" disabled={writing} onClick={() => void act("drop", entry)}>Drop…</PanelItem>
           </PanelContent>
           </Panel>
-        ))
+        ))}
+        </div>
       )}
     </Section>
   )

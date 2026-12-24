@@ -5,6 +5,30 @@ use crate::fold::{Tool, text, vendor};
 pub use crate::fold::Tool as ToolRef;
 use serde_json::Value;
 
+mod brought;
+mod browser;
+mod describe;
+mod handed;
+pub mod harness;
+mod plan;
+mod questions;
+mod reply;
+mod web;
+pub use describe::describe;
+pub use handed::{agent_label, launch, message};
+pub use brought::{findings, is_tool_search, skill, skill_body, tool_search};
+pub use plan::{plan_call, plan_heading, plan_refused, plan_todos};
+pub use browser::{Browser, browser, element, is_browser};
+pub use questions::{asks, questions};
+pub use reply::{Reply, media, reply};
+
+/// Everything a step's words are looked through with, to be made ready while nobody waits: the first
+/// row of steps would make them all at once.
+pub fn patterns() -> impl Iterator<Item = &'static fn()> {
+    describe::PATTERNS.iter().chain(web::PATTERNS).chain(browser::PATTERNS)
+}
+pub use web::{Hit, Web, display_url, is_error, is_search, read_web, site, web};
+
 fn is_name(title: &str) -> bool {
     let rest = title.strip_prefix("mcp__").unwrap_or(title);
     let mut chars = rest.chars();
@@ -198,6 +222,8 @@ pub fn diff_stats(edits: &[Edit]) -> (usize, usize) {
 }
 
 fn blocks_text(blocks: &[Value]) -> Option<String> {
+    // A picture is drawn beside the words, and its bytes are not some of them.
+    let blocks: Vec<&Value> = blocks.iter().filter(|b| ![&b["type"], &b["content"]["type"]].iter().any(|t| matches!(t.as_str(), Some("image" | "audio")))).collect();
     let parts: Vec<String> = blocks
         .iter()
         .filter_map(|b| b.as_str().map(str::to_string).or_else(|| text(&b["content"]["text"])).or_else(|| text(&b["text"])))
@@ -242,41 +268,76 @@ pub fn pretty(value: &Value) -> String {
 
 const MAX_OUTPUT: usize = 20_000;
 
-/// What the call answered, cut at a size a row can draw.
-pub fn output(tool: &Tool) -> String {
+/// All of what the call answered.
+fn answer(tool: &Tool) -> String {
     let full = match &tool.terminal {
         Some(t) if !t.data.is_empty() => t.data.clone(),
         _ if !tool.raw_output.is_null() => stringify(&tool.raw_output),
         _ => tool.content.iter().filter_map(|b| text(&b["content"]["text"])).collect::<Vec<_>>().join("\n"),
     };
-    let full = strip_ansi(&full);
+    strip_ansi(&full)
+}
+
+/// What the call answered, cut at a size a row can draw.
+pub fn output(tool: &Tool) -> String {
+    let full = answer(tool);
     match full.char_indices().nth(MAX_OUTPUT) {
         Some((cut, _)) => format!("{}\n... output cut here", &full[..cut]),
         None => full,
     }
 }
 
+/// What a search answered. A match is a line, so what is cut off is not said in one.
+pub fn found(tool: &Tool) -> String {
+    web::cut(&answer(tool), 60_000).0
+}
+
+/// Whether the call answered anything to read. A row asks each time it is drawn, so this stops at the
+/// first word instead of going through all of the answer.
+pub fn answered(tool: &Tool) -> bool {
+    let says = |text: &str| plain(text).any(|c| !c.is_whitespace());
+    match &tool.terminal {
+        Some(t) if !t.data.is_empty() => says(&t.data),
+        _ => match &tool.raw_output {
+            Value::Null => tool.content.iter().any(|b| b["content"]["text"].as_str().is_some_and(says)),
+            Value::String(text) => says(text),
+            other => says(&stringify(other)),
+        },
+    }
+}
+
+/// The letters of what a terminal was sent, without what only it understands.
+fn plain(text: &str) -> impl Iterator<Item = char> + '_ {
+    let mut chars = text.chars();
+    std::iter::from_fn(move || loop {
+        match chars.next()? {
+            '\u{1b}' => match chars.next() {
+                Some('[') => while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {},
+                Some(']') => while chars.next().is_some_and(|c| c != '\u{7}') {},
+                _ => {}
+            },
+            '\r' => {}
+            c => return Some(c),
+        }
+    })
+}
+
 pub fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            if c != '\r' {
-                out.push(c);
-            }
-            continue;
-        }
-        match chars.next() {
-            Some('[') => while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {},
-            Some(']') => while chars.next().is_some_and(|c| c != '\u{7}') {},
-            _ => {}
-        }
-    }
+    out.extend(plain(text));
     out
 }
 
 pub fn exit_code(tool: &Tool) -> Option<i64> {
     tool.terminal.as_ref().and_then(|t| t.exit_code).or_else(|| ["exitCode", "exit_code"].iter().find_map(|k| tool.raw_output[*k].as_i64()))
+}
+
+/// The first so many letters of something.
+pub fn clip(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((cut, _)) => format!("{}\u{2026}", &text[..cut]),
+        None => text.into(),
+    }
 }
 
 pub fn first_line(value: &str) -> String {
@@ -298,29 +359,6 @@ pub fn short_path(path: &str, max: usize) -> String {
         out = next;
     }
     format!("\u{2026}/{out}")
-}
-
-pub fn display_url(url: &str) -> String {
-    let bare = url.split("://").last().unwrap_or(url).trim_start_matches("www.").split(['?', '#']).next().unwrap_or(url);
-    bare.trim_end_matches('/').chars().take(60).collect()
-}
-
-/// A search's words, or the page a fetch read.
-pub fn web(tool: &Tool) -> Option<(Option<String>, Option<String>)> {
-    let input = if tool.raw_input["arguments"].is_object() && tool.raw_input["tool"].is_string() { &tool.raw_input["arguments"] } else { &tool.raw_input };
-    let action = &input["action"];
-    let name = bare(tool);
-    let searches = input["type"] == "webSearch"
-        || action.is_object()
-        || matches!(
-            name.as_str(),
-            "websearch" | "web_search" | "search_web" | "web-search" | "exa_search" | "brave_web_search" | "brave_search" | "tavily_search" | "google_search"
-        );
-    let url = text(&action["url"]).or_else(|| text(&input["url"]));
-    if searches {
-        return Some((text(&action["query"]).or_else(|| text(&input["query"])), url));
-    }
-    url.filter(|u| u.starts_with("http") && kind(tool) == "fetch").map(|u| (None, Some(u)))
 }
 
 pub fn mcp(tool: &Tool) -> Option<(String, String, Value)> {
@@ -350,6 +388,18 @@ pub struct Heading {
 
 pub fn heading(tool: &Tool) -> Heading {
     let input = &tool.raw_input;
+    if let Some(found) = tool_search(tool) {
+        let detail = found.query.clone().or_else(|| Some(found.selected.iter().map(|n| words(&leaf(n))).collect::<Vec<_>>().join(", ")).filter(|d| !d.is_empty()));
+        return Heading { title: if found.query.is_some() { "Search tools" } else { "Load tools" }.into(), detail, ..Default::default() };
+    }
+    if let Some(sent) = message(tool) {
+        return Heading { title: if sent.to.is_empty() { "Message agent".into() } else { format!("Message {}", agent_label(&sent.to)) }, detail: sent.summary, ..Default::default() };
+    }
+    let handed = |tool: &Tool| launch(tool).and_then(|l| Some((l.description.clone().or_else(|| l.prompt.as_deref().map(|p| clip(&first_line(p), 80))).or_else(|| l.agent.clone())?, [l.agent, l.model].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")))).map(|(title, who)| (title, Some(who).filter(|w| !w.is_empty())));
+    let said = plan_heading(tool).or_else(|| harness::harness(tool).map(|h| h.heading())).or_else(|| browser(tool).map(|b| b.heading())).or_else(|| skill(tool).map(|s| (format!("Load skill: {}", s.name), s.args))).or_else(|| handed(tool));
+    if let Some((title, detail)) = said {
+        return Heading { title, detail, ..Default::default() };
+    }
     if let Some((query, url)) = web(tool) {
         if let Some(query) = query {
             return Heading { title: format!("Search the web for \u{201c}{}\u{201d}", first_line(&query)), ..Default::default() };
@@ -365,15 +415,18 @@ pub fn heading(tool: &Tool) -> Heading {
         let label = label.strip_prefix(&format!("{server} ")).unwrap_or(&label).to_string();
         return Heading { title: label, detail, server: Some(server), file: None };
     }
-    if let Some(skill) = text(&input["skill"]).filter(|_| bare(tool) == "skill") {
-        return Heading { title: format!("Load skill: {skill}"), detail: text(&input["args"]), ..Default::default() };
-    }
     let kind = kind(tool);
     let title = tool.title.trim();
     let said = text(&vendor(&tool.meta, "air")["commandTitle"])
         .or_else(|| text(&vendor(&tool.meta, "claudeCode")["title"]))
         .or_else(|| text(&input["description"]))
         .or_else(|| (!title.is_empty() && !is_name(title)).then(|| title.to_string()));
+    // What the agent called it is often only the command again.
+    if let Some(command) = text(&input["command"]).filter(|command| said.as_deref().is_none_or(|s| describe::echoes(s, command))) {
+        if let Some(title) = describe(&command) {
+            return Heading { title, detail: Some(first_line(&command)), ..Default::default() };
+        }
+    }
     let verb = match kind {
         "read" => "Read",
         "edit" => "Edit",
@@ -536,5 +589,13 @@ mod tests {
     #[test]
     fn output_drops_terminal_escapes() {
         assert_eq!(strip_ansi("\u{1b}[31mred\u{1b}[0m\r\n"), "red\n");
+    }
+
+    #[test]
+    fn colours_and_blanks_are_not_an_answer() {
+        let of = |said: &str| Tool { raw_output: said.into(), ..Default::default() };
+        assert!(answered(&of("\u{1b}[31m x")));
+        assert!(!answered(&of("\u{1b}[31m\u{1b}[0m \r\n")));
+        assert!(!answered(&Tool::default()));
     }
 }

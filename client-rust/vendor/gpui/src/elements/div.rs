@@ -1597,6 +1597,14 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Thin out what is in it at a side with more past the edge. A box with
+    /// `overflow_x_scroll` does so anyway; this is for one that clips, and is moved
+    /// through its handle.
+    fn fade_sides(mut self) -> Self {
+        self.interactivity().fades_sides = true;
+        self
+    }
+
     /// Track the scroll state of this element with the given handle.
     fn anchor_scroll(mut self, scroll_anchor: Option<ScrollAnchor>) -> Self {
         self.interactivity().scroll_anchor = scroll_anchor;
@@ -2235,6 +2243,9 @@ pub struct Interactivity {
     pub(crate) tracked_scroll_handle: Option<ScrollHandle>,
     pub(crate) scroll_anchor: Option<ScrollAnchor>,
     pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
+    /// How far it can go sideways, as of this frame's prepaint.
+    pub(crate) scroll_max_x: Cell<Pixels>,
+    pub(crate) fades_sides: bool,
     pub(crate) ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
     pub(crate) group: Option<SharedString>,
     /// The base style of the element, before any modifications are applied
@@ -2498,8 +2509,11 @@ impl Interactivity {
 
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
-                            let result = window.with_element_opacity(style.opacity, |window| {
-                                f(&style, scroll_offset, hitbox, window, cx)
+                            let fade = self.side_fade(bounds, &style, window);
+                            let result = window.with_side_fade(fade, |window| {
+                                window.with_element_opacity(style.opacity, |window| {
+                                    f(&style, scroll_offset, hitbox, window, cx)
+                                })
                             });
                             (result, element_state)
                         },
@@ -2590,6 +2604,7 @@ impl Interactivity {
                 .max(&Default::default());
             // Clamp scroll offset in case scroll max is smaller now (e.g., if children
             // were removed or the bounds became larger).
+            self.scroll_max_x.set(scroll_max.x);
             let mut scroll_offset = scroll_offset.borrow_mut();
 
             scroll_offset.x = scroll_offset.x.clamp(-scroll_max.x, px(0.));
@@ -2608,6 +2623,24 @@ impl Interactivity {
         } else {
             Point::default()
         }
+    }
+
+    /// The fade at the sides of a box that scrolls sideways, while it hides something there.
+    fn side_fade(
+        &self,
+        bounds: Bounds<Pixels>,
+        style: &Style,
+        window: &Window,
+    ) -> Option<crate::SideFade> {
+        if style.overflow.x != Overflow::Scroll && !self.fades_sides {
+            return None;
+        }
+        let before = -self.scroll_offset.as_ref()?.borrow().x;
+        let after = self.scroll_max_x.get() - before;
+        let bounds = style
+            .overflow_mask(bounds, window.rem_size())
+            .map_or(bounds, |mask| mask.bounds);
+        window.side_fade(bounds, before, after)
     }
 
     /// Paint this element according to this interactivity state's configured styles
@@ -2726,7 +2759,10 @@ impl Interactivity {
                                             }
                                         }
 
-                                        f(&style, window, cx);
+                                        let fade = self.side_fade(bounds, &style, window);
+                                        window.with_side_fade(fade, |window| {
+                                            f(&style, window, cx)
+                                        });
 
                                         if let Some(_hitbox) = hitbox {
                                             #[cfg(any(feature = "inspector", debug_assertions))]

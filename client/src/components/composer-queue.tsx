@@ -37,6 +37,7 @@ import { Button } from "@/components/ui/busy-button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 import { useLayoutOptionsContext } from "@/lib/layout-options"
 import { useNow } from "@/components/composer/agents-indicator"
 import { dominantTextDir } from "@/lib/text-direction"
@@ -464,45 +465,47 @@ function QueuedMessageRow({
           string draws nothing — so the collapsed line would have been blank
           with the tiles hidden above it. A row with no text at all says how
           many pictures it is instead of clipping nothing. */}
-      <div
-        dir={dominantTextDir(item.text)}
-        className={cn("min-w-0 break-words px-1 text-sm text-muted-foreground", !open && !task && "truncate")}
-      >
-        {task ? (
-          <QueuedTaskNotification task={task} open={open} />
-        ) : open ? (
-          <>
-            {item.text.trim() === "" && item.attachments && item.attachments.length > 0 && (
-              <p className="mb-1 truncate">{attachmentLine(item)}</p>
-            )}
-            {item.attachments && item.attachments.length > 0 && (
-              <QueuedAttachments
-                attachments={item.attachments}
-                removable={canEdit && !busy}
-                onRemove={(id) =>
-                  run(
-                    "remove",
-                    actions.queueUpdate(
-                      sessionId,
-                      item.id,
-                      item.text,
-                      (item.attachments ?? []).filter((ref) => ref.id !== id).map((ref) => ref.id)
+      <Fold open swap={open}>
+        <div
+          dir={dominantTextDir(item.text)}
+          className={cn("min-w-0 break-words px-1 text-sm text-muted-foreground", !open && !task && "truncate")}
+        >
+          {task ? (
+            <QueuedTaskNotification task={task} open={open} />
+          ) : open ? (
+            <>
+              {item.text.trim() === "" && item.attachments && item.attachments.length > 0 && (
+                <p className="mb-1 truncate">{attachmentLine(item)}</p>
+              )}
+              {item.attachments && item.attachments.length > 0 && (
+                <QueuedAttachments
+                  attachments={item.attachments}
+                  removable={canEdit && !busy}
+                  onRemove={(id) =>
+                    run(
+                      "remove",
+                      actions.queueUpdate(
+                        sessionId,
+                        item.id,
+                        item.text,
+                        (item.attachments ?? []).filter((ref) => ref.id !== id).map((ref) => ref.id)
+                      )
                     )
-                  )
-                }
-              />
-            )}
-            <UserMessageText text={item.text} />
-          </>
-        ) : (
-          <>
-            <span className="block truncate">{item.text.trim() ? <UserMessageText text={item.text} /> : attachmentLine(item)}</span>
-            {item.attachments && item.attachments.length > 0 && item.text.trim() && (
-              <span className="sr-only">{attachmentLine(item)}</span>
-            )}
-          </>
-        )}
-      </div>
+                  }
+                />
+              )}
+              <UserMessageText text={item.text} />
+            </>
+          ) : (
+            <>
+              <span className="block truncate">{item.text.trim() ? <UserMessageText text={item.text} /> : attachmentLine(item)}</span>
+              {item.attachments && item.attachments.length > 0 && item.text.trim() && (
+                <span className="sr-only">{attachmentLine(item)}</span>
+              )}
+            </>
+          )}
+        </div>
+      </Fold>
     </li>
   )
 }

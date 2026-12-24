@@ -1818,6 +1818,7 @@ export const ThreadItemView = React.memo(function ThreadItemView({
            reading is said as it was sent. */
         return (
           <ConfigChangeRow
+            id={item.id}
             change={item.configChange}
             text={item.text}
             at={item.at}

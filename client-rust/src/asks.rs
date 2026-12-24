@@ -12,12 +12,12 @@ use crate::{
 };
 use crate::ui::Input;
 use gpui_kit::{
-    component::input::InputState,
+    component::input::{InputEvent, InputState},
     prelude::FluentBuilder as _,
     *,
 };
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FieldKind {
@@ -33,6 +33,8 @@ pub struct Choice {
     pub value: String,
     pub label: String,
     pub description: Option<String>,
+    /// A mockup or a snippet to compare with the other choices'.
+    pub preview: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,10 +67,10 @@ pub fn fields(schema: &Value) -> Vec<Field> {
             .into_iter()
             .flatten()
             .filter_map(|o| match o {
-                Value::String(s) => Some(Choice { value: s.clone(), label: s.clone(), description: None }),
+                Value::String(s) => Some(Choice { value: s.clone(), label: s.clone(), description: None, preview: None }),
                 o => {
                     let value = o["const"].as_str()?.to_string();
-                    Some(Choice { label: text(&o["title"]).unwrap_or_else(|| value.clone()), description: text(&o["description"]), value })
+                    Some(Choice { label: text(&o["title"]).unwrap_or_else(|| value.clone()), description: text(&o["description"]), preview: text(&o["_meta"]["_claude/askUserQuestionOption"]["preview"]), value })
                 }
             })
             .collect()
@@ -84,7 +86,7 @@ pub fn fields(schema: &Value) -> Vec<Field> {
                     (if list.is_empty() { FieldKind::Text } else { FieldKind::Multi }, list)
                 }
                 Some("boolean") => {
-                    let yes = |v: &str, l: &str| Choice { value: v.into(), label: l.into(), description: None };
+                    let yes = |v: &str, l: &str| Choice { value: v.into(), label: l.into(), description: None, preview: None };
                     (FieldKind::Boolean, vec![yes("true", "Yes"), yes("false", "No")])
                 }
                 Some("number" | "integer") => (FieldKind::Number, Vec::new()),
@@ -156,6 +158,15 @@ pub fn answers(fields: &[Field], picked: &HashMap<String, Vec<String>>, typed: &
     out
 }
 
+fn answered(field: &Field, content: &Map<String, Value>) -> bool {
+    content.contains_key(&field.key) || field.custom_key.as_ref().is_some_and(|k| content.contains_key(k))
+}
+
+/// The first question still owed an answer. One that may be skipped has to be skipped on purpose.
+fn owed(fields: &[Field], content: &Map<String, Value>, skipped: &HashSet<String>) -> Option<usize> {
+    fields.iter().position(|f| !answered(f, content) && (f.required || !skipped.contains(&f.key)))
+}
+
 pub struct AskCard {
     live: LiveHandle,
     pub ask: Ask,
@@ -163,6 +174,11 @@ pub struct AskCard {
     fields: Vec<Field>,
     inputs: HashMap<String, Entity<InputState>>,
     picked: HashMap<String, Vec<String>>,
+    /// The questions whose written answer counts: a choice made after it takes its place.
+    written: HashSet<String>,
+    skipped: HashSet<String>,
+    /// Going on was refused, because the question in front has no answer.
+    refused: bool,
     step: usize,
     details: bool,
     pub focus: FocusHandle,
@@ -177,10 +193,21 @@ impl AskCard {
         for field in &fields {
             if field.choices.is_empty() || field.custom_key.is_some() {
                 let hint = if field.choices.is_empty() { "Type your answer..." } else { "Or type your own answer..." };
-                inputs.insert(field.key.clone(), cx.new(|cx| InputState::new(window, cx).placeholder(hint)));
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+                let key = field.key.clone();
+                cx.subscribe_in(&input, window, move |this: &mut Self, input, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        let some = !input.read(cx).value().trim().is_empty();
+                        this.wrote(&key, some, cx);
+                    }
+                    InputEvent::PressEnter { .. } if this.written.contains(&key) => this.forward(window, cx),
+                    _ => {}
+                })
+                .detach();
+                inputs.insert(field.key.clone(), input);
             }
         }
-        Self { live, ask, permission, fields, inputs, picked: HashMap::new(), step: 0, details: false, focus: cx.focus_handle() }
+        Self { live, ask, permission, fields, inputs, picked: HashMap::new(), written: HashSet::new(), skipped: HashSet::new(), refused: false, step: 0, details: false, focus: cx.focus_handle() }
     }
 
     fn answer(&self, response: Value, cx: &mut Context<Self>) {
@@ -192,11 +219,11 @@ impl AskCard {
         self.answer(json!({"outcome": {"outcome": "selected", "optionId": option}}), cx);
     }
 
+    /// Marks a choice. Nothing is sent and nothing moves on: that is the button's, or Enter.
     fn pick(&mut self, value: &str, cx: &mut Context<Self>) {
         let Some(field) = self.fields.get(self.step) else { return };
-        let multi = field.kind == FieldKind::Multi;
         let held = self.picked.entry(field.key.clone()).or_default();
-        if multi {
+        if field.kind == FieldKind::Multi {
             match held.iter().position(|v| v == value) {
                 Some(at) => {
                     held.remove(at);
@@ -205,24 +232,64 @@ impl AskCard {
             }
         } else {
             *held = vec![value.into()];
-            if self.fields.len() == 1 {
-                return self.submit(cx);
+            self.written.remove(&field.key);
+        }
+        self.skipped.remove(&field.key);
+        self.refused = false;
+        cx.notify();
+    }
+
+    fn wrote(&mut self, key: &str, some: bool, cx: &mut Context<Self>) {
+        if some {
+            self.written.insert(key.into());
+            self.skipped.remove(key);
+            self.refused = false;
+            if self.fields.iter().any(|f| f.key == key && f.kind != FieldKind::Multi) {
+                self.picked.remove(key);
             }
-            self.step = (self.step + 1).min(self.fields.len() - 1);
+        } else {
+            self.written.remove(key);
         }
         cx.notify();
     }
 
-    fn typed(&self, cx: &App) -> HashMap<String, String> {
-        self.inputs.iter().map(|(k, input)| (k.clone(), input.read(cx).value().to_string())).collect()
+    fn content(&self, cx: &App) -> Map<String, Value> {
+        let typed = self.inputs.iter().filter(|(k, _)| self.written.contains(*k)).map(|(k, input)| (k.clone(), input.read(cx).value().to_string())).collect();
+        answers(&self.fields, &self.picked, &typed)
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) {
-        let content = answers(&self.fields, &self.picked, &self.typed(cx));
-        let missing = self.fields.iter().position(|f| f.required && !content.contains_key(&f.key) && !f.custom_key.as_ref().is_some_and(|k| content.contains_key(k)));
-        if let Some(step) = missing {
-            self.step = step;
+    /// The keys come back to the card, for the box that had them may be gone with its question.
+    fn go(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.step = step;
+        self.refused = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// On to the next question, or off with the answers from the last one.
+    fn forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self.fields.get(self.step) else { return };
+        if owed(std::slice::from_ref(field), &self.content(cx), &self.skipped).is_some() {
+            self.refused = true;
             return cx.notify();
+        }
+        if self.step + 1 < self.fields.len() { self.go(self.step + 1, window, cx) } else { self.submit(window, cx) }
+    }
+
+    fn skip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.fields.get(self.step).filter(|f| !f.required).map(|f| f.key.clone()) else { return };
+        self.picked.remove(&key);
+        self.written.remove(&key);
+        self.skipped.insert(key);
+        self.forward(window, cx);
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let content = self.content(cx);
+        if let Some(step) = owed(&self.fields, &content, &self.skipped) {
+            self.go(step, window, cx);
+            self.refused = true;
+            return;
         }
         self.answer(json!({"action": "accept", "content": content}), cx);
     }
@@ -245,7 +312,7 @@ impl AskCard {
         } else if key == "escape" {
             self.answer(json!({"action": "decline"}), cx);
         } else if key == "enter" {
-            self.submit(cx);
+            self.forward(window, cx);
         }
     }
 
@@ -422,49 +489,94 @@ impl AskCard {
             })).into_any_element()
         });
         let prompt = if single { message.clone() } else { field.description.clone().or(field.title.clone()).unwrap_or_else(|| field.key.clone()) };
+        // The short name of a question, unless it is the question.
+        let chip = field.title.clone().filter(|t| *t != prompt);
         let held = self.picked.get(&field.key).cloned().unwrap_or_default();
         let multi = field.kind == FieldKind::Multi;
-        let choices = field.choices.iter().enumerate().map(|(n, choice)| {
+        // Not to be selected as text: a press anywhere on a choice is the choice.
+        let words = |part: String, text: String| prose(SharedString::from(format!("ask-{step}-{part}")), text, false, cx).selectable(false).text_size(px(14.)).line_height(px(20.));
+        let texts: Vec<(AnyElement, Option<AnyElement>, Option<AnyElement>)> = field
+            .choices
+            .iter()
+            .enumerate()
+            .map(|(n, choice)| {
+                let label = words(format!("label-{n}"), choice.label.clone()).font_weight(FontWeight::MEDIUM).into_any_element();
+                let about = choice.description.clone().map(|t| words(format!("about-{n}"), t).text_color(c.muted_fg).into_any_element());
+                let preview = choice.preview.clone().map(|t| {
+                    // The spaces of a mockup are its layout; only one that fences its code is markdown.
+                    if t.contains("```") { words(format!("preview-{n}"), t).into_any_element() } else { code_pane(SharedString::from(format!("ask-{step}-preview-{n}")), t, &c).into_any_element() }
+                });
+                (label, about, preview)
+            })
+            .collect();
+        let choices = field.choices.iter().zip(texts).enumerate().map(|(n, (choice, (label, about, preview)))| {
             let on = held.contains(&choice.value);
             let value = choice.value.clone();
             let lit = crate::motion::follow(("choice-lit", step * 100 + n), if on { 1. } else { 0. }, crate::motion::QUICK, window, cx).clamp(0., 1.);
+            let mark = if multi {
+                ui::tick(("choice-mark", n), on, &c).into_any_element()
+            } else {
+                row()
+                    .justify_center()
+                    .size(px(16.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(ui::blend(c.input, c.primary, lit))
+                    .bg(c.primary.opacity(lit))
+                    .child(div().size(px(8. * lit)).rounded_full().bg(c.primary_fg))
+                    .into_any_element()
+            };
             row()
                 .id(("choice", n))
+                .w_full()
                 .items_start()
-                .gap(px(10.))
+                .gap(px(12.))
                 .p(px(12.))
-                .rounded(px(12.))
+                .rounded(px(14.))
                 .border_1()
-                .border_color(ui::blend(c.border, c.tint, lit))
-                .bg(c.tint.opacity(0.08 * lit))
+                .border_color(ui::blend(c.border, c.tint.opacity(0.4), lit))
+                .bg(c.tint.opacity(0.1 * lit))
                 .cursor_pointer()
-                .hover(|s| s.bg(c.hover))
-                .child(ui::kbd((n + 1).to_string(), &c))
-                .child(
-                    col().flex_1().min_w_0().gap(px(2.)).child(div().font_weight(FontWeight::MEDIUM).child(choice.label.clone())).when_some(choice.description.clone(), |d, t| d.child(div().text_size(px(13.)).text_color(c.muted_fg).child(t))),
-                )
-                .when(on, |d| d.child(icon(i!("check"), 16., c.tint)))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick(&value, cx)))
+                .when(!on, |d| d.hover(|s| s.bg(c.hover)))
+                .child(row().h(px(20.)).flex_shrink_0().child(mark))
+                .child(col().flex_1().min_w_0().gap(px(4.)).child(label).children(about).children(preview.map(|p| div().w_full().pt(px(4.)).child(p))))
+                .when(n < 9, |d| d.child(row().h(px(20.)).flex_shrink_0().child(ui::kbd((n + 1).to_string(), &c))))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // The words took the keys with the press, and Enter is the card's.
+                    window.focus(&this.focus, cx);
+                    this.pick(&value, cx);
+                }))
         }).collect::<Vec<_>>();
+        let title = prose(SharedString::from(format!("ask-q-{step}")), prompt, false, cx).font_weight(FontWeight::MEDIUM);
+        let title = if single { title.text_size(px(16.)).line_height(px(22.)) } else { title.text_size(px(14.)).line_height(px(20.)) };
         let body = col()
             .gap(px(12.))
             .child(self.header(i!("message-circle-question-mark"), label, dots, &c))
-            .when(!single && !message.is_empty(), |d| d.child(div().text_color(c.muted_fg).child(message)))
-            .child(prose(SharedString::from(format!("ask-q-{step}")), prompt, false, cx).font_weight(FontWeight::MEDIUM))
+            .when(!single && !message.is_empty(), |d| d.child(div().mt(px(-6.)).text_size(px(16.)).line_height(px(22.)).font_weight(FontWeight::MEDIUM).child(message)))
+            .child(row().items_start().gap(px(12.)).child(div().flex_1().min_w_0().child(title)).children(chip.map(|t| ui::badge(t, c.lift, c.muted_fg))))
             .when(multi || field.required, |d| d.child(div().text_size(px(13.)).text_color(c.muted_fg).child(if multi { "Choose as many as apply." } else { "Required." })))
             .children(choices)
-            .when_some(self.inputs.get(&field.key), |d, input| d.child(Input::new(input)));
+            .when_some(self.inputs.get(&field.key), |d, input| d.child(Input::new(input)))
+            .when(self.refused, |d| d.child(div().text_size(px(13.)).text_color(c.destructive).child(if field.required { "Choose an answer to continue." } else { "Choose an answer or skip this question." })));
         let last = step + 1 == total;
         let actions = vec![
             row()
-                .gap(px(4.))
-                .when(step > 0, |d| d.child(ghost("back", "Back").on_click(cx.listener(|this, _, _, cx| { this.step -= 1; cx.notify(); }))))
+                .gap(px(8.))
+                .when(step > 0, |d| d.child(ghost("back", "Previous").on_click(cx.listener(move |this, _, window, cx| this.go(step - 1, window, cx)))))
                 .child(ghost("decline", if single { "Don't answer" } else { "Dismiss" }).on_click(cx.listener(|this, _, _, cx| this.answer(json!({"action": "decline"}), cx))))
                 .into_any_element(),
             div().flex_1().into_any_element(),
-            button("next", if last { "Answer" } else { "Next" }).look(Look::Primary).dim(ui::Dim::Md).on_click(cx.listener(move |this, _, _, cx| {
-                if last { this.submit(cx) } else { this.step += 1; cx.notify() }
-            })).into_any_element(),
+            row()
+                .gap(px(8.))
+                .when(!field.required, |d| d.child(ghost("skip", "Skip this").on_click(cx.listener(|this, _, window, cx| this.skip(window, cx)))))
+                .child(
+                    button("next", if !last { "Next" } else if single { "Answer" } else { "Submit" })
+                        .look(Look::Primary)
+                        .dim(ui::Dim::Md)
+                        .when(last, |b| b.glyph(i!("check")))
+                        .on_click(cx.listener(|this, _, window, cx| this.forward(window, cx))),
+                )
+                .into_any_element(),
         ];
         (body, actions)
     }
@@ -529,5 +641,15 @@ mod tests {
         let typed = HashMap::from([("q".into(), " my own ".into()), ("n".into(), "4".into())]);
         assert_eq!(Value::Object(answers(&f, &picked, &typed)), json!({"q_other": "my own", "many": ["x"], "n": 4, "ok": false}));
         assert_eq!(Value::Object(answers(&f, &picked, &HashMap::new()))["q"], "a");
+    }
+
+    #[test]
+    fn a_question_is_owed_until_it_is_answered_or_skipped() {
+        let f = fields(&schema());
+        let skipped = |keys: &[&str]| keys.iter().map(|k| k.to_string()).collect::<HashSet<_>>();
+        let typed = answers(&f, &HashMap::new(), &HashMap::from([("q".into(), "mine".into())]));
+        assert_eq!(owed(&f, &Map::new(), &skipped(&["q", "many", "n", "ok"])), Some(0), "a required one can't be skipped");
+        assert_eq!(owed(&f, &typed, &skipped(&[])), Some(1), "what was typed is an answer");
+        assert_eq!(owed(&f, &typed, &skipped(&["many", "n", "ok"])), None);
     }
 }

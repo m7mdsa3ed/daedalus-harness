@@ -31,10 +31,10 @@ import { HugeiconsIcon } from "@hugeicons/react"
 
 import { Button } from "@/components/ui/busy-button"
 import { ActionIcon, actionClass, type ActionPhase } from "@/components/ui/action-state"
-import { Input } from "@/components/ui/input"
-import { Textarea } from "@/components/ui/textarea"
+import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupTextarea } from "@/components/ui/input-group"
 import { CommitPlanDialog } from "@/components/workspace/scm/commit-plan-dialog"
 import { IconAction } from "@/components/workspace/scm/shared"
+import { useCoarsePointer } from "@/hooks/use-device"
 import { canUseAi, gitPick } from "@/lib/ai-picks"
 import { describeError } from "@/lib/errors"
 import { useProfiles } from "@/lib/queries/catalog"
@@ -85,6 +85,7 @@ export function CommitBox({
   onError: (message: string | null) => void
 }) {
   const settings = useServer()
+  const coarse = useCoarsePointer()
   const [message, setMessage] = React.useState("")
   const [drafting, setDrafting] = React.useState(false)
   const [planning, setPlanning] = React.useState(false)
@@ -228,19 +229,19 @@ export function CommitBox({
 
   return (
     <form
-      className="flex flex-col gap-1.5 border-t p-2"
+      className="border-t p-2"
       onSubmit={(event) => {
         event.preventDefault()
         void submit()
       }}
     >
-      <div className="flex items-center gap-1">
-        <Input
+      <InputGroup>
+        <InputGroupInput
           value={summary}
           onChange={(event) => setMessage(join(event.target.value.replace(/\n/g, " "), description))}
-          placeholder={amend ? "Amended summary" : named ? `Commit to ${repoName}` : "Commit summary"}
+          placeholder={amend ? "Amended summary" : `Commit to ${branch}${named ? ` in ${repoName}` : ""}`}
           aria-label="Commit summary"
-          className="h-8 min-w-0 flex-1"
+          className="w-full flex-none px-3 font-medium"
           onKeyDown={(event) => {
             sendOnShortcut(event)
             if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
@@ -249,83 +250,91 @@ export function CommitBox({
             }
           }}
         />
-        <span className={cn("w-6 shrink-0 text-right font-mono text-xs tabular-nums text-muted-foreground", summary.length > 72 && "text-warning")} title="Summary length - 72 or fewer reads well in a log">
-          {summary.length}
-        </span>
-        {canAmend && (
-          <IconAction
-            label={amend ? "Stop amending" : "Amend the last commit"}
-            icon={PencilEdit02Icon}
-            disabled={busy}
-            variant={amend ? "secondary" : "ghost"}
-            className={cn(amend && "text-primary")}
-            onClick={() => void toggleAmend()}
-          />
-        )}
-        {/* Offered only where there is a profile that can do it: a disabled
-            wand nobody can enable is worse than no wand. The label is the only
-            thing that changes between the two questions - one control, because
-            to the reader it is one gesture applied to whatever is in the box. */}
-        {draftProfile && (
-          <IconAction
-            label={
-              drafting
-                ? typed
-                  ? "Rewriting the message…"
-                  : "Drafting the message…"
-                : typed
-                  ? `Rewrite this message with ${draftProfile.name}`
-                  : `Draft the message with ${draftProfile.name}`
-            }
-            icon={SparklesIcon}
-            loading={drafting}
-            disabled={busy || planning || changeCount === 0}
-            onClick={() => void ask()}
-          />
-        )}
-        {draftProfile && (
-          <IconAction
-            label={planning ? "Splitting into commits…" : `Split into logical commits with ${draftProfile.name}`}
-            icon={Layers01Icon}
-            loading={planning}
-            disabled={busy || drafting || amend || changeCount === 0}
-            onClick={() => void askPlan()}
-          />
-        )}
-      </div>
-      <Textarea
-        ref={descriptionRef}
-        value={description}
-        onChange={(event) => setMessage(join(summary, event.target.value))}
-        placeholder="Description"
-        aria-label="Commit description"
-        rows={3}
-        className="min-h-0 resize-y"
-        onKeyDown={sendOnShortcut}
-      />
-      {/* The button says what it will commit, because "commit" with nothing
-          staged silently means "stage everything first" and that is not
-          something a button should imply. */}
-      <Button
-        type="submit"
-        size="sm"
-        className={cn("w-full", actionClass(commitPhase))}
-        disabled={busy || !summary.trim() || (changeCount === 0 && !amend)}
-        title={`${amend ? "Amend the last commit" : "Commit"} on ${branch} (⌘Enter)`}
-      >
-        <ActionIcon phase={commitPhase}><HugeiconsIcon icon={Tick02Icon} strokeWidth={2} /></ActionIcon>
-        <span className="truncate">
-          {amend
-            ? stagedCount > 0
-              ? `Amend with ${stagedCount} ${stagedCount === 1 ? "file" : "files"}`
-              : "Amend message"
-            : stagedCount > 0
-              ? `Commit ${stagedCount} ${stagedCount === 1 ? "file" : "files"} to ${branch}`
-              : unstagedCount > 0
-                ? `Stage all & commit ${unstagedCount} to ${branch}`
-                : `Commit to ${branch}`}
-        </span>
-      </Button>
+        <InputGroupTextarea
+          ref={descriptionRef}
+          value={description}
+          onChange={(event) => setMessage(join(summary, event.target.value))}
+          placeholder="Description"
+          aria-label="Commit description"
+          rows={2}
+          className="max-h-40 min-h-14 w-full flex-none px-3 pt-0"
+          onKeyDown={sendOnShortcut}
+        />
+        <InputGroupAddon align="block-end" className="flex-wrap gap-y-1 px-1.5 pb-1.5">
+          <div className="flex items-center">
+            {canAmend && (
+              <IconAction
+                label={amend ? "Stop amending" : "Amend the last commit"}
+                icon={PencilEdit02Icon}
+                disabled={busy}
+                variant={amend ? "secondary" : "ghost"}
+                className={cn(amend && "text-primary")}
+                onClick={() => void toggleAmend()}
+              />
+            )}
+            {/* Offered only where there is a profile that can do it: a disabled
+                wand nobody can enable is worse than no wand. The label is the only
+                thing that changes between the two questions - one control, because
+                to the reader it is one gesture applied to whatever is in the box. */}
+            {draftProfile && (
+              <IconAction
+                label={
+                  drafting
+                    ? typed
+                      ? "Rewriting the message…"
+                      : "Drafting the message…"
+                    : typed
+                      ? `Rewrite this message with ${draftProfile.name}`
+                      : `Draft the message with ${draftProfile.name}`
+                }
+                icon={SparklesIcon}
+                loading={drafting}
+                disabled={busy || planning || changeCount === 0}
+                onClick={() => void ask()}
+              />
+            )}
+            {draftProfile && (
+              <IconAction
+                label={planning ? "Splitting into commits…" : `Split into logical commits with ${draftProfile.name}`}
+                icon={Layers01Icon}
+                loading={planning}
+                disabled={busy || drafting || amend || changeCount === 0}
+                onClick={() => void askPlan()}
+              />
+            )}
+          </div>
+          <div className="ml-auto flex min-w-0 items-center gap-2">
+            {summary && (
+              <span className={cn("shrink-0 font-mono text-xs tabular-nums", summary.length > 72 && "text-warning")} title="Summary length - 72 or fewer reads well in a log">
+                {summary.length}
+              </span>
+            )}
+            {/* The button says what it will commit, because "commit" with nothing
+                staged silently means "stage everything first" and that is not
+                something a button should imply. */}
+            <Button
+              type="submit"
+              size="xs"
+              className={cn("min-w-0 shrink", coarse && "min-h-11", actionClass(commitPhase))}
+              disabled={busy || !summary.trim() || (changeCount === 0 && !amend)}
+              title={`${amend ? "Amend the last commit" : "Commit"} on ${branch} (⌘Enter)`}
+            >
+              <ActionIcon phase={commitPhase}><HugeiconsIcon icon={Tick02Icon} strokeWidth={2} /></ActionIcon>
+              <span className="truncate">
+                {amend
+                  ? stagedCount > 0
+                    ? `Amend with ${stagedCount} ${stagedCount === 1 ? "file" : "files"}`
+                    : "Amend message"
+                  : stagedCount > 0
+                    ? `Commit ${stagedCount} ${stagedCount === 1 ? "file" : "files"}`
+                    : unstagedCount > 0
+                      ? `Stage all & commit ${unstagedCount}`
+                      : "Commit"}
+              </span>
+            </Button>
+          </div>
+        </InputGroupAddon>
+      </InputGroup>
       <CommitPlanDialog
         plan={plan}
         branch={branch}

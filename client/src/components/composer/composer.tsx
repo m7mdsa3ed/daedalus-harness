@@ -223,6 +223,7 @@ export const Composer = React.memo(function Composer({
      in one tree would be two subscriptions to the same absolute state. */
   delivery,
   changes,
+  stopArmed = false,
   onSend,
   beforeSend,
   placeholder,
@@ -244,6 +245,9 @@ export const Composer = React.memo(function Composer({
       transcript (`withTurnChanges`) — the composer holds no opinion about
       which turn qualifies, only about where the reading is drawn. */
   changes?: TurnChanges
+  /** Escape was pressed once and a second press stops the turn (`useThreadKeys`);
+      the Stop key asks for it. */
+  stopArmed?: boolean
   /** Fired as a message goes out — the transcript uses it to follow to the end. */
   onSend?: () => void
   /** Awaited between "the words have been taken" and the send itself; `false`
@@ -1525,10 +1529,13 @@ export const Composer = React.memo(function Composer({
           {thread.turnActive && (
             <Button
               variant="ghost"
-              size={iconSize}
-              className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-              /* Stop and Escape are the same gesture, so they answer the same
-                 way: a message the user has not seen land comes back into the
+              size={stopArmed ? (coarse ? "sm" : "xs") : iconSize}
+              className={cn(
+                "hover:bg-destructive/10 hover:text-destructive",
+                stopArmed ? "bg-destructive/10 text-destructive" : "text-muted-foreground"
+              )}
+              /* A click stops at once, where Escape asks for a second press, but
+                 the stop is the same one, so they answer the same way: a message the user has not seen land comes back into the
                  box rather than staying parked in a queue nothing will drain.
                  Only into an empty one — see `ComposerHandle.isEmpty`. */
               onClick={() =>
@@ -1544,7 +1551,17 @@ export const Composer = React.memo(function Composer({
               aria-label="Stop"
             >
               <Square className={KEY_MARK} />
+              {stopArmed && (
+                <span>
+                  Esc again<span className="hidden @panel-sm:inline"> to stop</span>
+                </span>
+              )}
             </Button>
+          )}
+          {thread.turnActive && (
+            <span role="status" className="sr-only">
+              {stopArmed ? "Press Escape again to stop" : ""}
+            </span>
           )}
           </div>
           )}

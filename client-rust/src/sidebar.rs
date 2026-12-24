@@ -6,7 +6,7 @@ use crate::{
     dock::{self, Side, go},
     float::{self, Contextual as _, From, Item, Menu},
     i,
-    pages::{Tag, tags_of},
+    pages::{Tag, home_tag, tags_of},
     prefs::{self, Filter, GroupBy, Sort, Subs},
     route::Route,
     store::{Activity, Connection, store},
@@ -28,6 +28,9 @@ pub struct Sidebar {
     searching: bool,
     list: ListState,
     entries: Vec<Entry>,
+    /// What the list is made of has changed since it was made. A frame of scrolling has not.
+    stale: bool,
+    counts: Counts,
     /// The place that is open, and the one under the pointer. Both travel between every row there is.
     on: Glider,
     over: Glider,
@@ -38,6 +41,14 @@ pub struct Sidebar {
     section: Option<String>,
     /// Where the search box is, which the palette comes out of.
     search_at: Rc<std::cell::Cell<Bounds<Pixels>>>,
+}
+
+/// How many of the threads listed want something.
+#[derive(Clone, Copy, Default)]
+struct Counts {
+    needs: usize,
+    unread: usize,
+    running: usize,
 }
 
 #[derive(Clone, PartialEq)]
@@ -54,21 +65,40 @@ enum Entry {
 impl Sidebar {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by title, project or agent"));
-        cx.subscribe(&query, |_, _, event: &InputEvent, cx| {
+        cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                cx.notify();
+                this.changed(cx);
             }
         })
         .detach();
-        cx.observe(&store(cx), |_, _, cx| cx.notify()).detach();
+        cx.observe(&store(cx), |this, _, cx| this.changed(cx)).detach();
+        cx.observe_global::<prefs::Held>(Self::changed).detach();
         // Ages move on their own.
         cx.spawn(async move |this, cx| {
-            while this.update(cx, |_, cx| cx.notify()).is_ok() {
+            while this.update(cx, Self::changed).is_ok() {
                 crate::platform::sleep(30_000, cx).await;
             }
         })
         .detach();
-        Self { query, searching: false, list: ListState::new(0, ListAlignment::Top, px(200.)), entries: Vec::new(), on: Glider::default(), over: Glider::default(), under: None, settings: false, section: None, search_at: Default::default() }
+        Self { query, searching: false, list: ListState::new(0, ListAlignment::Top, px(200.)), entries: Vec::new(), stale: true, counts: Counts::default(), on: Glider::default(), over: Glider::default(), under: None, settings: false, section: None, search_at: Default::default() }
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.stale = true;
+        cx.notify();
+    }
+
+    fn count(cx: &App) -> Counts {
+        let shared = store(cx);
+        let s = shared.read(cx);
+        let mut counts = Counts::default();
+        for t in s.sessions.iter().filter(|s| s.is_listed() && s.deleted_at.is_none() && s.closed_at.is_none()) {
+            let activity = s.activity(t, cx);
+            counts.needs += matches!(activity, Activity::Waiting | Activity::Failed) as usize;
+            counts.running += matches!(activity, Activity::Running | Activity::Waiting) as usize;
+            counts.unread += s.unread(t, cx) as usize;
+        }
+        counts
     }
 
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -173,6 +203,17 @@ impl Sidebar {
             if !lost.is_empty() {
                 out.push(Entry::Heading("Other".into(), None));
                 lost.iter().for_each(|s| family(s, &mut out));
+            }
+        } else if p.sidebar_group == GroupBy::Tag {
+            let known = crate::pages::fetch("/api/thread-tags", cx).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+            let mut groups: Vec<Vec<&Session>> = vec![Vec::new(); known.len() + 1];
+            for s in &rest {
+                groups[home_tag(&s.tag_ids, &known).unwrap_or(known.len())].push(s);
+            }
+            for (n, own) in groups.iter().enumerate().filter(|(_, own)| !own.is_empty()) {
+                let title = known.get(n).map_or("Untagged", |t| t["title"].as_str().unwrap_or_default());
+                out.push(Entry::Heading(title.into(), None));
+                own.iter().for_each(|s| family(s, &mut out));
             }
         } else {
             let mut last = String::new();
@@ -694,8 +735,9 @@ fn view_menu(menu: Menu, cx: &App) -> Menu {
         menu = menu.item(Item::new(label).glyph(glyph).checked(p.sidebar_filter == value).on_click(move |_, _, cx| prefs::update(cx, |p| p.sidebar_filter = value)));
     }
     let sorts = [Sort::Recent, Sort::Created, Sort::Title];
+    let groups = [GroupBy::Date, GroupBy::Project, GroupBy::Tag];
     menu.separator()
-        .choice(Some(i!("layers")), "Group", vec!["Date".into(), "Project".into()], Some((p.sidebar_group == GroupBy::Project) as usize), |n, _, cx| prefs::update(cx, |p| p.sidebar_group = if n == 0 { GroupBy::Date } else { GroupBy::Project }))
+        .choice(Some(i!("layers")), "Group", vec!["Date".into(), "Project".into(), "Tag".into()], groups.iter().position(|g| *g == p.sidebar_group), move |n, _, cx| prefs::update(cx, |p| p.sidebar_group = groups[n]))
         .choice(Some(i!("sort-descending")), "Sort", vec!["Recent".into(), "New".into(), "A-Z".into()], sorts.iter().position(|s| *s == p.sidebar_sort), move |n, _, cx| prefs::update(cx, |p| p.sidebar_sort = sorts[n]))
         .separator()
         .item(Item::new("Ages").glyph(i!("clock")).switch(p.sidebar_ages).on_click(|_, _, cx| prefs::update(cx, |p| p.sidebar_ages = !p.sidebar_ages)))
@@ -829,19 +871,19 @@ impl Sidebar {
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
-        let next = self.derive(cx);
-        if next != self.entries {
-            // Only what moved is measured again, so the list holds its place under a refresh.
-            let same = next.iter().zip(&self.entries).take_while(|(a, b)| a == b).count();
-            self.list.splice(same..self.entries.len(), next.len() - same);
-            self.entries = next;
+        if std::mem::take(&mut self.stale) {
+            let next = self.derive(cx);
+            if next != self.entries {
+                // Only what moved is measured again, so the list holds its place under a refresh.
+                let same = next.iter().zip(&self.entries).take_while(|(a, b)| a == b).count();
+                self.list.splice(same..self.entries.len(), next.len() - same);
+                self.entries = next;
+            }
+            self.counts = Self::count(cx);
         }
+        let Counts { needs, unread, running } = self.counts;
         let shared = store(cx);
         let s = shared.read(cx);
-        let listed = || s.sessions.iter().filter(|s| s.is_listed() && s.deleted_at.is_none() && s.closed_at.is_none());
-        let needs = listed().filter(|t| matches!(s.activity(t, cx), Activity::Waiting | Activity::Failed)).count();
-        let unread = listed().filter(|t| s.unread(t, cx)).count();
-        let running = listed().filter(|t| matches!(s.activity(t, cx), Activity::Running | Activity::Waiting)).count();
         let signals = s.has("signals");
         let version = s.version.clone();
         let servers: Vec<(String, String, bool)> = s.servers.iter().map(|x| (x.id.clone(), x.name.clone(), s.server().is_some_and(|a| a.id == x.id))).collect();
@@ -945,7 +987,7 @@ impl Render for Sidebar {
                         if this.searching {
                             this.searching = false;
                             this.query.update(cx, |q, cx| q.set_value("", window, cx));
-                            cx.notify();
+                            this.changed(cx);
                         } else {
                             this.search(window, cx);
                         }

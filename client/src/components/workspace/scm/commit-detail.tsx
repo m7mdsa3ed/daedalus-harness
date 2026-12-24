@@ -13,21 +13,12 @@ import { CopyButton } from "@/components/ui/copy-button"
 import { PanelRowsSkeleton } from "@/components/ui/skeletons"
 import { Notice } from "@/components/notice"
 import { PanelToolbar } from "@/components/workspace/primitives"
-import { LineCounts } from "@/components/workspace/scm/shared"
+import { ChangedFile, LineCounts, rowClass, ROWS } from "@/components/workspace/scm/shared"
 import { describeError } from "@/lib/errors"
 import { useServer } from "@/lib/server-context"
 import { shortAge } from "@/lib/time"
 import { cn } from "@/lib/utils"
-import { basename } from "@/lib/workspace/fs-api"
 import { gitCommit, type CommitDetail, type CommitFile, type GitCommit } from "@/lib/workspace/git-api"
-
-const STATUS_CLASS: Record<string, string> = {
-  A: "text-success",
-  M: "text-warning",
-  D: "text-destructive",
-  R: "text-primary",
-  C: "text-primary",
-}
 
 export function CommitDetailView({
   projectId,
@@ -151,42 +142,20 @@ export function CommitDetailView({
         ) : !detail ? (
           <PanelRowsSkeleton rows={Math.min(6, commit.filesChanged || 3)} className="space-y-1.5 p-2" />
         ) : (
-          <ul className="px-1 pb-2">
-            {detail.files.map((file) => {
-              const dir = file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : ""
-              return (
-                <li key={file.path}>
-                  <button
-                    type="button"
-                    onClick={() => onOpenFile(file, detail)}
-                    title={file.from ? `${file.from} → ${file.path}` : file.path}
-                    className={cn(
-                      "flex w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-muted",
-                      file.path === selected && "bg-muted",
-                      coarse ? "min-h-11" : "min-h-7"
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "w-3 shrink-0 text-center font-mono text-xs font-medium",
-                        STATUS_CLASS[file.status] ?? "text-muted-foreground"
-                      )}
-                    >
-                      {file.status}
-                    </span>
-                    <span className={cn("min-w-0 shrink-0 truncate", file.status === "D" && "line-through opacity-70")}>
-                      {basename(file.path)}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{dir}</span>
-                    {file.insertions === null ? (
-                      <span className="shrink-0 text-xs text-muted-foreground">binary</span>
-                    ) : (
-                      <LineCounts insertions={file.insertions} deletions={file.deletions} />
-                    )}
-                  </button>
-                </li>
-              )
-            })}
+          <ul className={ROWS}>
+            {detail.files.map((file) => (
+              <li key={file.path}>
+                <button
+                  type="button"
+                  onClick={() => onOpenFile(file, detail)}
+                  aria-current={file.path === selected || undefined}
+                  title={file.from ? `${file.from} → ${file.path}` : file.path}
+                  className={cn(rowClass({ coarse, active: file.path === selected }), "outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset")}
+                >
+                  <ChangedFile mark={file.status} path={file.path} from={file.from} insertions={file.insertions} deletions={file.deletions} binary={file.insertions === null} />
+                </button>
+              </li>
+            ))}
           </ul>
         )}
       </div>

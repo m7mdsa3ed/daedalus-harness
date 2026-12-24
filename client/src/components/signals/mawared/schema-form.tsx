@@ -72,6 +72,7 @@ import { ExpressionInput, JsonEditor, ModeToggle, Tip, Warnings } from "./value-
 import { fieldClass } from "./styles"
 import { WfSelect } from "./wf-select"
 import { cn } from "@/lib/utils"
+import { Fold } from "@/components/ui/fold"
 
 /**
  * JSON values edited as forms built from a JSON schema (with the builder hints
@@ -1046,11 +1047,13 @@ function ObjectEditor({ schema, value, onChange, ctx, fixed, bare, heading }: Ed
               </span>
               <ChevronRightIcon aria-hidden className={cn("size-3.5 shrink-0 text-[var(--wf-ink-3)] transition-transform @2xl:hidden", on && "rotate-90")} />
             </button>
-            {on ? (
-              <div className="min-w-0 border-t border-[var(--wf-line)] bg-[var(--wf-panel-2)]/30 p-1 @md:p-1.5 @2xl:hidden">
-                <PropertyInspector key={k} {...rowProps(k)} />
-              </div>
-            ) : null}
+            <Fold open={on}>
+              {on ? (
+                <div className="min-w-0 border-t border-[var(--wf-line)] bg-[var(--wf-panel-2)]/30 p-1 @md:p-1.5 @2xl:hidden">
+                  <PropertyInspector key={k} {...rowProps(k)} />
+                </div>
+              ) : null}
+            </Fold>
           </li>
         )
       })}
@@ -1072,14 +1075,14 @@ function ObjectEditor({ schema, value, onChange, ctx, fixed, bare, heading }: Ed
             // Advanced starts folded unless something in it is set or required, so a value is never hidden.
             const startOpen = section !== ADVANCED || keys.some((k) => obj[k] !== undefined || required.has(k))
             return (
-              <Collapsible key={section} defaultOpen={startOpen} className="grid min-w-0 gap-1.5">
+              <Collapsible key={section} defaultOpen={startOpen} className="grid min-w-0">
                 <CollapsibleTrigger asChild>
                   <button type="button" className="group grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-0.5 rounded-md pt-1 text-left hover:bg-[var(--wf-panel-2)]/40 focus-visible:outline-2 focus-visible:outline-[var(--wf-accent)]">
                     <ChevronRightIcon className="mt-0.5 ml-1 size-3 text-[var(--wf-ink-3)] transition-transform group-data-[panel-open]:rotate-90 group-data-[state=open]:rotate-90" />
                     <GroupHeading title={section} count={keys.length} description={SECTION_HINTS[section]} />
                   </button>
                 </CollapsibleTrigger>
-                <CollapsibleContent className="grid min-w-0">{list(keys)}</CollapsibleContent>
+                <CollapsibleContent className="grid min-w-0 pt-1.5">{list(keys)}</CollapsibleContent>
               </Collapsible>
             )
           })}

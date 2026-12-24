@@ -4,7 +4,7 @@ use crate::theme::px;
 use crate::{
     i,
     pages::fetch,
-    prefs::{self, Align, Corner, Density, Effect, Elevation, Opening, Prefs, Scope, SendLabel, Subs, ThemeChoice},
+    prefs::{self, Align, ComposerLook, Corner, Density, Detail, Effect, Elevation, Hues, Layout, Opening, Pace, Prefs, Rule, Scope, SendLabel, Sign, Strength, Subs, ThemeChoice},
     settings::{segments, toggle},
     store::store,
     theme::{self, Colors, colors, oklch},
@@ -35,6 +35,10 @@ pub struct Appearance {
     making: Option<Making>,
     /// Which of its three pages is open.
     tab: usize,
+    /// The saved themes as this device last kept them, and every theme there is as it looks: neither is
+    /// worked out again for a frame of scrolling.
+    kept: Option<Vec<Value>>,
+    looks: std::cell::RefCell<std::collections::HashMap<(String, bool), Colors>>,
 }
 
 fn hex(color: Hsla) -> String {
@@ -79,7 +83,7 @@ pub fn ramp(hue: f32, tint: f32, brand: f32) -> (Value, Value) {
 impl Appearance {
     pub fn new(cx: &mut Context<Self>) -> Self {
         cx.observe(&store(cx), |_, _, cx| cx.notify()).detach();
-        Self { making: None, tab: 0 }
+        Self { making: None, tab: 0, kept: None, looks: Default::default() }
     }
 
     fn make(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -109,11 +113,46 @@ impl Appearance {
         cx.notify();
     }
 
+    /// The app in small, wearing these colours. It rounds itself: what it stands in only clips square.
+    fn window_in(look: &Colors, round: f32) -> Div {
+        let bar = |w: f32, color: Hsla| div().h(px(5.)).w(px(w)).max_w_full().rounded_full().bg(color);
+        div().flex().size_full().rounded(px(round)).bg(look.background)
+            .child(col().w(px(40.)).flex_shrink_0().h_full().p(px(7.)).gap(px(5.)).rounded_l(px(round)).bg(look.chrome).child(bar(22., look.foreground.opacity(0.5))).child(bar(26., look.muted_fg.opacity(0.4))).child(bar(18., look.muted_fg.opacity(0.4))))
+            .child(col().flex_1().min_w_0().h_full().p(px(6.)).gap(px(5.)).justify_end().child(row().justify_end().child(div().h(px(12.)).w(px(38.)).max_w_full().rounded_full().bg(look.muted))).child(bar(58., look.foreground.opacity(0.75))).child(bar(40., look.muted_fg.opacity(0.6))).child(row().h(px(14.)).px(px(4.)).rounded(px(5.)).bg(look.composer).shadow(ui::shadow_edge()).justify_end().child(div().h(px(7.)).w(px(14.)).rounded_full().bg(look.primary))))
+    }
+
+    /// Light, dark, or the device's own, each as the theme that is worn would have it.
+    fn modes(light: Colors, dark: Colors, p: &Prefs, c: &Colors) -> AnyElement {
+        // All three on one line of a phone.
+        let wide = if ui::narrow() { 96. } else { tile_width() };
+        // One window, dark from its middle on.
+        let both = div()
+            .relative()
+            .size_full()
+            .child(Self::window_in(&light, 8.))
+            .child(div().absolute().top_0().bottom_0().right_0().w(relative(0.5)).overflow_hidden().child(div().absolute().top_0().bottom_0().right_0().w(px(wide - 10.)).child(Self::window_in(&dark, 8.))));
+        ui::card(c)
+            .p(px(10.))
+            .child(
+                row().id("mode").role(Role::RadioGroup).aria_label("Mode").flex_wrap().items_start().gap(px(8.)).children([
+                    tile_of(wide, "mode-system".into(), "System", p.theme == ThemeChoice::System, both, c, |p| p.theme = ThemeChoice::System),
+                    tile_of(wide, "mode-light".into(), "Light", p.theme == ThemeChoice::Light, Self::window_in(&light, 8.), c, |p| p.theme = ThemeChoice::Light),
+                    tile_of(wide, "mode-dark".into(), "Dark", p.theme == ThemeChoice::Dark, Self::window_in(&dark, 8.), c, |p| p.theme = ThemeChoice::Dark),
+                ]),
+            )
+            .into_any_element()
+    }
+
     fn swatch(id: String, name: String, note: String, look: Colors, on: bool, c: &Colors, extra: Option<AnyElement>) -> AnyElement {
-        let bar = |w: f32, color: Hsla| div().h(px(5.)).w(px(w)).rounded_full().bg(color);
         let wear = id.clone();
+        let ring = ui::ring(c);
         col()
             .id(SharedString::from(format!("theme-{id}")))
+            .role(Role::RadioButton)
+            .aria_label(name.clone())
+            .aria_selected(on)
+            .tab_index(0)
+            .focus_visible(move |s| s.shadow(ring))
             .group("swatch")
             .relative()
             .w(px(150.))
@@ -126,9 +165,7 @@ impl Appearance {
             .cursor_pointer()
             .when(!on, |d| d.hover(|s| s.bg(c.hover)))
             .child(
-                div().flex().h(px(74.)).w_full().rounded(px(10.)).overflow_hidden().bg(look.background)
-                    .child(col().w(px(40.)).h_full().p(px(7.)).gap(px(5.)).bg(look.chrome).child(bar(22., look.foreground.opacity(0.5))).child(bar(26., look.muted_fg.opacity(0.4))).child(bar(18., look.muted_fg.opacity(0.4))))
-                    .child(col().flex_1().h_full().p(px(8.)).gap(px(6.)).justify_end().child(row().justify_end().child(div().h(px(12.)).w(px(38.)).rounded_full().bg(look.muted))).child(bar(58., look.foreground.opacity(0.75))).child(bar(40., look.muted_fg.opacity(0.6))).child(row().h(px(14.)).px(px(4.)).rounded(px(5.)).bg(look.composer).shadow(ui::shadow_edge()).justify_end().child(div().h(px(7.)).w(px(14.)).rounded_full().bg(look.primary)))),
+                div().h(px(74.)).w_full().rounded(px(10.)).overflow_hidden().child(Self::window_in(&look, 10.)),
             )
             .child(col().px(px(6.)).pb(px(4.)).child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(name)).child(div().truncate().text_size(px(11.5)).text_color(c.muted_fg).child(note)))
             .children(extra.map(|e| div().absolute().top(px(8.)).right(px(8.)).opacity(ui::resting()).group_hover("swatch", |s| s.opacity(1.)).child(e)))
@@ -179,13 +216,25 @@ fn step(id: &'static str, value: String, down: fn(&mut Prefs), up: fn(&mut Prefs
         .into_any_element()
 }
 
+fn tile_width() -> f32 {
+    if ui::narrow() { 132. } else { 148. }
+}
+
 /// One of a few looks to pick from, by a picture of it.
 fn tile(id: String, name: &'static str, on: bool, picture: impl IntoElement, c: &Colors, set: impl Fn(&mut Prefs) + Copy + 'static) -> AnyElement {
+    tile_of(tile_width(), id, name, on, picture, c, set)
+}
+
+fn tile_of(wide: f32, id: String, name: &'static str, on: bool, picture: impl IntoElement, c: &Colors, set: impl Fn(&mut Prefs) + Copy + 'static) -> AnyElement {
+    let ring = ui::ring(c);
     col()
         .id(SharedString::from(id))
         .role(Role::RadioButton)
         .aria_label(name)
-        .w(px(if ui::narrow() { 132. } else { 148. }))
+        .aria_selected(on)
+        .tab_index(0)
+        .focus_visible(move |s| s.shadow(ring))
+        .w(px(wide))
         .p(px(4.))
         .gap(px(5.))
         .rounded(px(13.))
@@ -209,75 +258,155 @@ fn pictured(title: &'static str, says: String, tiles: Vec<AnyElement>, c: &Color
         .into_any_element()
 }
 
-/// The box in small: a line of words over a row of controls, with a strip on it or without.
-fn small_box(strip: bool, c: &Colors) -> Div {
-    let bar = |w: f32, tone: Hsla| div().h(px(4.)).w(px(w)).rounded_full().bg(tone);
-    let quiet = c.muted_fg.opacity(0.45);
-    col()
-        .absolute()
-        .left(px(12.))
-        .right(px(12.))
-        .bottom(px(8.))
-        .when(strip, |d| d.child(row().h(px(12.)).px(px(6.)).gap(px(4.)).rounded_t(px(6.)).bg(c.shelf).border_1().border_b_0().border_color(c.rim).child(bar(18., quiet)).child(div().flex_1()).child(bar(8., quiet)).child(bar(8., quiet))))
-        .child(
-            col()
-                .relative()
-                .p(px(6.))
-                .gap(px(8.))
-                .rounded(px(8.))
-                .when(strip, |d| d.rounded_t(px(0.)))
-                .bg(c.composer)
-                .border_1()
-                .border_color(c.rim)
-                .child(bar(52., c.foreground.opacity(0.5)))
-                .child(row().gap(px(4.)).child(bar(6., quiet)).child(bar(24., quiet)).child(div().flex_1()).child(div().size(px(9.)).rounded_full().bg(c.primary))),
-        )
+/// A layout in small: the same words, keys and Send, each where that layout has them.
+fn small_box(layout: Layout, c: &Colors) -> Div {
+    let bar = |w: f32, tone: Hsla| div().h(px(4.)).w(px(w)).flex_shrink_0().rounded_full().bg(tone);
+    let faint = c.muted_fg.opacity(0.45);
+    let said = |w: f32| bar(w, c.foreground.opacity(0.5));
+    let send = || div().size(px(9.)).flex_shrink_0().rounded_full().bg(c.primary);
+    let gap = || div().flex_1();
+    let line = || row().gap(px(4.));
+    let frame = || col().relative().bg(c.composer).border_1().border_color(c.rim);
+    let whole = col().absolute().left(px(12.)).right(px(12.)).bottom(px(8.));
+    let controls = || line().child(bar(6., faint)).child(bar(24., faint)).child(gap());
+    match layout {
+        Layout::Card => whole.child(frame().p(px(6.)).gap(px(8.)).rounded(px(8.)).child(said(52.)).child(controls().child(send()))),
+        Layout::Strip => whole
+            .child(line().h(px(12.)).px(px(6.)).rounded_t(px(6.)).bg(c.shelf).border_1().border_b_0().border_color(c.rim).child(bar(18., faint)).child(gap()).child(bar(8., faint)).child(bar(8., faint)))
+            .child(frame().p(px(6.)).gap(px(8.)).rounded_b(px(8.)).child(said(52.)).child(controls().child(send()))),
+        Layout::Line => whole.gap(px(5.)).child(frame().rounded_full().child(line().h(px(18.)).px(px(6.)).child(bar(5., faint)).child(said(40.)).child(gap()).child(send()))).child(line().px(px(7.)).child(bar(24., faint)).child(gap()).child(bar(8., faint))),
+        Layout::Page => whole.gap(px(9.)).pt(px(8.)).border_t_1().border_color(c.foreground.opacity(0.35)).child(said(64.)).child(said(38.)).child(controls().child(send())),
+        Layout::Terminal => whole.child(
+            frame()
+                .rounded(px(5.))
+                .child(line().h(px(22.)).px(px(6.)).font_family(theme::MONO).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(c.tint).child(">").child(said(44.)).child(gap()).child(send()))
+                .child(line().h(px(12.)).px(px(6.)).rounded_b(px(4.)).bg(c.shelf).border_t_1().border_color(c.rim).child(bar(6., faint)).child(bar(24., faint)).child(gap()).child(bar(8., faint))),
+        ),
+        Layout::Dock => {
+            let piece = || line().h(px(13.)).px(px(4.)).rounded_full().bg(c.composer).border_1().border_color(c.rim);
+            whole.gap(px(4.)).child(frame().h(px(26.)).p(px(6.)).rounded(px(8.)).child(said(52.))).child(line().gap(px(3.)).child(piece().child(bar(9., faint))).child(piece().flex_1().child(bar(24., faint))).child(div().size(px(13.)).flex_shrink_0().rounded_full().bg(c.primary)))
+        }
+        Layout::Desk => whole.child(
+            frame().rounded(px(8.)).child(
+                div()
+                    .flex()
+                    .h(px(46.))
+                    .child(col().flex_1().p(px(6.)).gap(px(5.)).child(said(46.)).child(said(30.)))
+                    .child(col().w(px(38.)).p(px(5.)).gap(px(4.)).rounded_r(px(7.)).bg(c.shelf).border_l_1().border_color(c.rim).child(bar(22., faint)).child(bar(16., faint)).child(gap()).child(div().w_full().h(px(8.)).rounded_full().bg(c.primary))),
+            ),
+        ),
+    }
 }
 
-/// How the box that is written in is laid out, and what it wears while a turn runs.
+const LAYOUTS: [(Layout, &str, &str); 7] = [
+    (Layout::Card, "Card", "The text on top and a row of controls under it. Every control is always in view."),
+    (Layout::Strip, "Strip", "The card with a strip of the project and every reading kept on it after the first message, above the card or below it."),
+    (Layout::Line, "Line", "One slim row: add, write, send. The settings and readings stand on a quiet line of their own, or only show while you write."),
+    (Layout::Page, "Page", "No box. You write on the page itself, with a rule to say where the words begin."),
+    (Layout::Terminal, "Terminal", "A prompt sign in front of the words, and a status bar with the project, branch, model and readings."),
+    (Layout::Dock, "Dock", "The words in a box by themselves, and the controls in capsules that float beside it."),
+    (Layout::Desk, "Desk", "A tall place to write, and a column beside it that names everything about the thread. In a narrow panel it is drawn as Card."),
+];
+
+/// How the box that is written in is laid out: which way, and what that way can be asked.
 fn composer(p: &Prefs, c: &Colors) -> AnyElement {
-    use crate::composer::run;
     let look = &p.composer;
-    let layouts = [("Card", false), ("Strip", true)].map(|(name, strip)| tile(format!("layout-{name}"), name, look.strip == strip, small_box(strip, c), c, move |p| p.composer.strip = strip));
-    let says = if look.strip { "The card with a strip of the project and every reading kept on it after the first message, above the card or below it." } else { "The text on top and a row of controls under it. Every control is always in view." };
-    let mut rows = vec![
-        pictured("Composer layout", says.into(), layouts.into(), c),
-        ui::setting("Density", "How much room the box gives the text and controls.", c, segments("box-density", look.density, &[("Compact", Density::Compact), ("Default", Density::Default), ("Roomy", Density::Roomy)], c, |p, v| p.composer.density = v)).into_any_element(),
-        ui::setting("Corners", "Square, the theme's own corner, or a full round.", c, segments("box-corner", look.corner, &[("Square", Corner::Square), ("Theme", Corner::Theme), ("Round", Corner::Round)], c, |p, v| p.composer.corner = v)).into_any_element(),
-        ui::setting("Divider", "A hairline between what you type and the controls under it.", c, toggle("box-divider", look.divider, |p, on| p.composer.divider = on)).into_any_element(),
-        ui::setting("Tools side", "Which end of the row + and Enhance sit at.", c, segments("box-tools", look.tools_end, &[("Start", false), ("End", true)], c, |p, v| p.composer.tools_end = v)).into_any_element(),
-        ui::setting("Send label", "Name what Send does (Send, Queue, Steer) beside the arrow. Auto shows it where the composer has room.", c, segments("box-send", look.send_label, &[("Auto", SendLabel::Auto), ("Always", SendLabel::Always), ("Never", SendLabel::Never)], c, |p, v| p.composer.send_label = v)).into_any_element(),
-        ui::setting("Elevation", "How far the box stands off the page.", c, segments("box-elevation", look.elevation, &[("Flat", Elevation::Flat), ("Raised", Elevation::Raised), ("Lifted", Elevation::Lifted)], c, |p, v| p.composer.elevation = v)).into_any_element(),
-        ui::setting("Accent while typing", "The edge takes the accent colour while the box has the caret.", c, toggle("box-accent", look.accent, |p, on| p.composer.accent = on)).into_any_element(),
-    ];
-    if look.strip {
-        rows.extend([
-            ui::setting("Strip position", "Above the card, where the draft's scope row is, or in a quiet line under it.", c, segments("strip-at", look.strip_below, &[("Above", false), ("Below", true)], c, |p, v| p.composer.strip_below = v)).into_any_element(),
-            ui::setting("Join strip to card", "Draw the strip and the card as one object. Off, the strip is a separate band with a gap.", c, toggle("strip-joined", look.strip_joined, |p, on| p.composer.strip_joined = on)).into_any_element(),
-            ui::setting("Name the readings", "Write each reading's words in the strip. Off, they are marks only.", c, toggle("strip-labels", look.strip_labels, |p, on| p.composer.strip_labels = on)).into_any_element(),
-            ui::setting("Strip alignment", "Project at the start and readings at the end, or everything at one side.", c, segments("strip-align", look.strip_align, &[("Split", Align::Split), ("Start", Align::Start), ("End", Align::End)], c, |p, v| p.composer.strip_align = v)).into_any_element(),
-        ]);
+    let (layout, frame) = (look.layout(), look.frame());
+    let tiles = LAYOUTS.iter().map(|(layout_, name, _)| { let own = *layout_; tile(format!("layout-{name}"), name, layout == own, small_box(own, c), c, move |p| p.composer.layout = Some(own)) }).collect();
+    let (_, name, says) = LAYOUTS.iter().find(|l| l.0 == layout).unwrap_or(&LAYOUTS[0]);
+    let mut rows = vec![pictured("Layout", format!("{says} {name} keeps the settings below for itself."), tiles, c)];
+    rows.extend(match layout {
+        Layout::Card => Vec::new(),
+        Layout::Strip => vec![
+            ui::setting("Strip position", "Above the card, where the draft's scope row is, or in a quiet line under it.", c, segments("strip-at", look.strip_below, &[("Above", false), ("Below", true)], c, |p, v| p.composer.strip_below = v)),
+            ui::setting("Join strip to card", "Draw the strip and the card as one object. Off, the strip is a separate band with a gap.", c, toggle("strip-joined", look.strip_joined, |p, on| p.composer.strip_joined = on)),
+            ui::setting("Name the readings", "Write each reading's words in the strip. Off, they are marks only.", c, toggle("strip-labels", look.strip_labels, |p, on| p.composer.strip_labels = on)),
+            ui::setting("Strip alignment", "Project at the start and readings at the end, or everything at one side.", c, segments("strip-align", look.strip_align, &[("Split", Align::Split), ("Start", Align::Start), ("End", Align::End)], c, |p, v| p.composer.strip_align = v)),
+        ],
+        Layout::Line => vec![ui::setting("Settings line", "Where the project, model and readings stand. While writing, it shows when you write, point at the box or a turn runs.", c, segments("line-detail", look.line.detail, &[("Below", Detail::Below), ("Above", Detail::Above), ("While writing", Detail::Typing)], c, |p, v| p.composer.line.detail = v))],
+        Layout::Page => vec![
+            ui::setting("Rule", "A line over the words, one down their side, or none.", c, segments("page-rule", look.page.rule, &[("Top", Rule::Top), ("Side", Rule::Side), ("None", Rule::None)], c, |p, v| p.composer.page.rule = v)),
+            ui::setting("Large text", "Write in bigger letters than the conversation is read in.", c, toggle("page-large", look.page.large, |p, on| p.composer.page.large = on)),
+            ui::setting("Controls only when wanted", "Put the controls away until you write, point at the box or a turn runs.", c, toggle("page-quiet", look.page.quiet, |p, on| p.composer.page.quiet = on)),
+        ],
+        Layout::Terminal => vec![
+            ui::setting("Prompt sign", "What stands in front of the words.", c, segments("term-sign", look.terminal.sign, &[(">", Sign::Angle), ("$", Sign::Dollar), ("%", Sign::Percent)], c, |p, v| p.composer.terminal.sign = v)),
+            ui::setting("Status bar", "Over the words or under them.", c, segments("term-bar", look.terminal.bar_top, &[("Top", true), ("Bottom", false)], c, |p, v| p.composer.terminal.bar_top = v)),
+            ui::setting("Monospace text", "Write in the face code is shown in.", c, toggle("term-mono", look.terminal.mono, |p, on| p.composer.terminal.mono = on)),
+        ],
+        Layout::Dock => vec![
+            ui::setting("Controls", "Under the box or over it.", c, segments("dock-at", look.dock.over, &[("Under", false), ("Over", true)], c, |p, v| p.composer.dock.over = v)),
+            ui::setting("One bar", "Draw the controls as one bar instead of a capsule for each. A phone always does.", c, toggle("dock-joined", look.dock.joined, |p, on| p.composer.dock.joined = on)),
+            ui::setting("Gap", "How far apart the pieces float.", c, segments("dock-gap", look.dock.apart, &[("Near", false), ("Apart", true)], c, |p, v| p.composer.dock.apart = v)),
+        ],
+        Layout::Desk => vec![
+            ui::setting("Column side", "Which side of the words the column is on.", c, segments("desk-side", look.desk.side_left, &[("Left", true), ("Right", false)], c, |p, v| p.composer.desk.side_left = v)),
+            ui::setting("Column width", "Wide leaves long model and branch names whole.", c, segments("desk-width", look.desk.side_wide, &[("Narrow", false), ("Wide", true)], c, |p, v| p.composer.desk.side_wide = v)),
+            ui::setting("Name the readings", "Write each reading's words in the column. Off, they are marks only.", c, toggle("desk-names", look.desk.names, |p, on| p.composer.desk.names = on)),
+        ],
+    });
+    // The rest is asked of every layout it means something to, and kept for each.
+    let boxed = matches!(layout, Layout::Card | Layout::Strip);
+    rows.push(ui::setting("Density", if layout == Layout::Desk { "How much room the words have, and how many lines there are before you write any." } else { "How much room the box gives the text and controls." }, c, segments("box-density", frame.density, &[("Compact", Density::Compact), ("Default", Density::Default), ("Roomy", Density::Roomy)], c, |p, v| p.composer.frame_mut().density = v)));
+    if layout != Layout::Page {
+        rows.push(ui::setting("Corners", "Square, the theme's own corner, or a full round.", c, segments("box-corner", frame.corner, &[("Square", Corner::Square), ("Theme", Corner::Theme), ("Round", Corner::Round)], c, |p, v| p.composer.frame_mut().corner = v)));
+        rows.push(ui::setting("Elevation", "How far the box stands off the page.", c, segments("box-elevation", frame.elevation, &[("Flat", Elevation::Flat), ("Raised", Elevation::Raised), ("Lifted", Elevation::Lifted)], c, |p, v| p.composer.frame_mut().elevation = v)));
     }
-    const EFFECTS: [(Effect, &str, &str); 7] = [
-        (Effect::Smoke, "Smoke", "Blurred puffs of the accent drifting along the top edge."),
-        (Effect::Orbit, "Orbit", "The chart colours chase each other round the outline."),
-        (Effect::Aurora, "Aurora", "Slow coloured light drifts across the ground under the text."),
-        (Effect::Spectrum, "Spectrum", "An equaliser of coloured bars dances along the bottom edge."),
-        (Effect::Embers, "Embers", "Sparks lift off the bottom edge and drift up through the box."),
-        (Effect::Sonar, "Sonar", "Rings ripple out from the send key across the card."),
-        (Effect::None, "None", "Nothing; the Stop key and the transcript say a turn is running."),
-    ];
-    // Only the one that is on moves: seven at once would be a page of nothing else.
-    let small = |effect: Effect, moves: bool| div().absolute().left(px(10.)).right(px(10.)).top(px(18.)).bottom(px(8.)).rounded(px(9.)).bg(c.composer).border_1().border_color(c.rim).child(run::on_box(effect, !moves, 9.));
-    let effects = EFFECTS.iter().map(|(effect, name, _)| { let effect = *effect; tile(format!("effect-{name}"), name, look.effect == effect, small(effect, look.effect == effect), c, move |p| p.composer.effect = effect) }).collect();
+    if boxed {
+        rows.push(ui::setting("Divider", "A hairline between what you type and the controls under it.", c, toggle("box-divider", frame.divider, |p, on| p.composer.frame_mut().divider = on)));
+    }
+    if boxed || layout == Layout::Page {
+        rows.push(ui::setting("Tools side", "Which end of the row + and Enhance sit at.", c, segments("box-tools", frame.tools_end, &[("Start", false), ("End", true)], c, |p, v| p.composer.frame_mut().tools_end = v)));
+    }
+    if layout != Layout::Desk {
+        rows.push(ui::setting("Send label", "Name what Send does (Send, Queue, Steer) beside the arrow. Auto shows it where the composer has room.", c, segments("box-send", frame.send_label, &[("Auto", SendLabel::Auto), ("Always", SendLabel::Always), ("Never", SendLabel::Never)], c, |p, v| p.composer.frame_mut().send_label = v)));
+    }
+    rows.push(ui::setting("Accent while typing", if layout == Layout::Page { "The rule takes the accent colour while the words have the caret." } else { "The edge takes the accent colour while the box has the caret." }, c, toggle("box-accent", frame.accent, |p, on| p.composer.frame_mut().accent = on)));
+    ui::block("Composer", "How the box you type into is arranged. Each layout remembers its own settings.", c, ui::rows(c, rows)).into_any_element()
+}
+
+const EFFECTS: [(Effect, &str, &str); 14] = [
+    (Effect::Smoke, "Smoke", "Blurred puffs of the accent drifting along the top edge."),
+    (Effect::Aurora, "Aurora", "Curtains of coloured light drift across the ground under the text."),
+    (Effect::Tide, "Tide", "Three swells roll along the bottom, one behind the other."),
+    (Effect::Stars, "Stars", "Points of light drift about, joined by a line where they come near each other."),
+    (Effect::Embers, "Embers", "Glowing sparks lift off the bottom edge, flicker and cool."),
+    (Effect::Rain, "Rain", "Fine drops fall through the box and spread where they land."),
+    (Effect::Spectrum, "Spectrum", "An equaliser of coloured bars dances along the bottom edge."),
+    (Effect::Pulse, "Pulse", "A heartbeat's trace runs along the top edge."),
+    (Effect::Shimmer, "Shimmer", "A band of light passes from side to side."),
+    (Effect::Orbit, "Orbit", "The chart colours chase each other round the outline."),
+    (Effect::Comet, "Comet", "Two bright heads race round the outline, each with a long tail."),
+    (Effect::Halo, "Halo", "A soft glow round the outside of the box breathes in and out."),
+    (Effect::Sonar, "Sonar", "Rings ripple out from the corner Send is in."),
+    (Effect::None, "None", "Nothing; the Stop key and the transcript say a turn is running."),
+];
+
+/// What the box wears while a turn runs.
+fn running(p: &Prefs, c: &Colors) -> AnyElement {
+    let look = &p.composer;
+    // Only the one that is on moves: all of them at once would be a page of nothing else.
+    let tiles = EFFECTS
+        .iter()
+        .map(|(effect, name, _)| {
+            let (effect, on) = (*effect, look.effect == *effect);
+            let small = div().absolute().left(px(12.)).right(px(12.)).top(px(20.)).bottom(px(10.)).rounded(px(9.)).bg(c.composer).border_1().border_color(c.rim).child(crate::composer::run::on_box(&ComposerLook { effect, ..look.clone() }, !on, 9.));
+            tile(format!("effect-{name}"), name, on, small, c, move |p| p.composer.effect = effect)
+        })
+        .collect();
     let hint = EFFECTS.iter().find(|e| e.0 == look.effect).map_or("", |e| e.2);
     let calm = if p.calm_motion { "Calm motion is on, so the effect is drawn but held still. " } else { "" };
-    rows.push(pictured("While a turn runs", format!("{calm}{hint}"), effects, c));
+    let mut rows = vec![pictured("Effect", format!("{calm}{hint}"), tiles, c)];
     if look.effect != Effect::None {
-        let says = if matches!(look.effect, Effect::Orbit | Effect::Sonar) { "Orbit and Sonar are shapes of the card itself, so on the screen they stay on the card." } else { "Composer keeps it on the card. Screen draws it along the bottom of the page instead, behind the work. Both draws it in both places." };
-        rows.push(ui::setting("Where it is drawn", says, c, segments("effect-scope", look.scope, &[("Composer", Scope::Composer), ("Screen", Scope::Screen), ("Both", Scope::Both)], c, |p, v| p.composer.scope = v)).into_any_element());
+        let says = if look.roams() { "Composer keeps it on the box. Screen draws it along the bottom of the page instead, behind the work. Both draws it in both places." } else { "This one is a shape of the box itself, so it stays on the box whichever you pick." };
+        rows.extend([
+            ui::setting("Where it is drawn", says, c, segments("effect-scope", look.scope, &[("Composer", Scope::Composer), ("Screen", Scope::Screen), ("Both", Scope::Both)], c, |p, v| p.composer.scope = v)),
+            ui::setting("Colours", "The effect's own, only the theme's accent, or all of the chart colours.", c, segments("effect-hues", look.hues, &[("Its own", Hues::Own), ("Accent", Hues::Accent), ("All", Hues::Many)], c, |p, v| p.composer.hues = v)),
+            ui::setting("Strength", "How much of it there is to see.", c, segments("effect-strength", look.strength, &[("Soft", Strength::Soft), ("Normal", Strength::Normal), ("Strong", Strength::Strong)], c, |p, v| p.composer.strength = v)),
+            ui::setting("Speed", "How fast it moves.", c, segments("effect-pace", look.pace, &[("Slow", Pace::Slow), ("Normal", Pace::Normal), ("Fast", Pace::Fast)], c, |p, v| p.composer.pace = v)),
+        ]);
     }
-    ui::hinted("Composer", "How the box you type into is arranged.", c).child(ui::rows(c, rows)).into_any_element()
+    ui::block("While a turn runs", "What the composer wears until the agent is done.", c, ui::rows(c, rows)).into_any_element()
 }
 
 impl Render for Appearance {
@@ -287,12 +416,17 @@ impl Render for Appearance {
         let saved = fetch("/api/themes", cx).and_then(|v| v.as_array().cloned());
         if let Some(rows) = &saved {
             // Kept here so the first frame of the next launch already wears it.
-            if crate::platform::load_json::<Vec<Value>>("daedalus.themes").as_ref() != Some(rows) && !rows.is_empty() {
-                crate::platform::save_json("daedalus.themes", rows);
+            if self.kept.as_ref() != Some(rows) {
+                if !rows.is_empty() {
+                    crate::platform::save_json("daedalus.themes", rows);
+                }
+                self.kept = Some(rows.clone());
+                self.looks.borrow_mut().clear();
             }
         }
         let own = json!({"light": {}, "dark": {}});
-        let look = |t: &Value| theme::preview(t, c.dark);
+        let shown = |t: &Value, dark: bool| *self.looks.borrow_mut().entry((t["id"].as_str().unwrap_or_default().to_string(), dark)).or_insert_with(|| theme::preview(t, dark));
+        let look = |t: &Value| shown(t, c.dark);
         let mut cards = vec![Self::swatch("default".into(), "Default".into(), "Black on white, and greys".into(), look(&own), p.color_theme == "default", &c, None)];
         cards.extend(saved.iter().flatten().map(|t| {
             let id = t["id"].as_str().unwrap_or_default().to_string();
@@ -310,6 +444,7 @@ impl Render for Appearance {
             let id = t["id"].as_str().unwrap_or_default().to_string();
             Self::swatch(id.clone(), t["name"].as_str().unwrap_or_default().into(), t["note"].as_str().unwrap_or_default().into(), look(t), p.color_theme == id, &c, None)
         }));
+        let worn = saved.iter().flatten().chain(theme::BUILTIN.iter()).find(|t| t["id"] == *p.color_theme).unwrap_or(&own);
         let (_, title, lead) = crate::settings::sections().find(|s| s.0 == "appearance").unwrap_or_default();
         let this = cx.entity();
         let head = col().w_full().child(ui::Head::new(title).glyph(i!("palette")).lead(lead).open().draw(&c)).child(ui::tabs("appearance-tabs", [(i!("palette"), "Theme"), (i!("sliders-horizontal"), "Interface"), (i!("messages-square"), "Transcript")], self.tab, &c, window, cx, move |n, _, cx| {
@@ -320,17 +455,18 @@ impl Render for Appearance {
         }));
         let page = || col().gap(px(32.));
         let theme = page()
-            .child(ui::section("Mode", &c).child(ui::rows(&c, vec![
-                ui::setting("Light or dark", "System follows this device as it changes.", &c, segments("theme", p.theme, &[("System", ThemeChoice::System), ("Light", ThemeChoice::Light), ("Dark", ThemeChoice::Dark)], &c, |p, v| p.theme = v)).into_any_element(),
-            ])))
-            .child(
+            .child(ui::block("Mode", "System follows this device as it changes.", &c, Self::modes(shown(worn, false), shown(worn, true), &p, &c)))
+            .child(ui::block_with(
+                "Colour theme",
+                "Worn on this device. The ones you make are kept on the server.",
+                Some(button("make", "Make one").look(Look::Outline).glyph(i!("plus")).on_click(cx.listener(|this, _, window, cx| this.make(window, cx))).into_any_element()),
+                &c,
                 col()
                     .gap(px(12.))
-                    .child(row().px(px(4.)).child(div().flex_1().text_size(px(16.)).line_height(px(22.)).font_weight(FontWeight::MEDIUM).child("Colour theme")).child(button("make", "Make one").look(Look::Outline).glyph(i!("plus")).on_click(cx.listener(|this, _, window, cx| this.make(window, cx)))))
                     .children(self.making.as_ref().map(|m| self.studio(m, &c, cx)))
                     .child(ui::card(&c).p(px(10.)).child(row().flex_wrap().items_start().gap(px(8.)).children(cards))),
-            );
-        let tabs = ui::section("Tabs", &c).child(ui::rows(&c, {
+            ));
+        let tabs = ui::block("Tabs", "What opening something does, and what a tab says.", &c, ui::rows(&c, {
                 let says = match p.opening {
                     Opening::Replace => "A sidebar row, the palette or a link replaces the tab in front, even when another tab already shows that thread. Back in the tab returns to what it showed.",
                     Opening::NewTab => "A sidebar row, the palette or a link opens a new tab, unless a tab already shows that thread \u{2014} then it comes forward.",
@@ -346,47 +482,52 @@ impl Render for Appearance {
                     ui::setting("Open the browser when an agent uses it", "The first time a thread's agent drives the project browser, its Browser panel opens beside the transcript on the tab the agent is on. Off, the panel opens only when you ask for it.", &c, toggle("browser-open", p.browser_auto_open, |p, on| p.browser_auto_open = on)).into_any_element(),
                 ]
             }));
-        let sidebar = ui::section("Sidebar", &c).child(ui::rows(&c, vec![
+        let sidebar = ui::block("Sidebar", "What the thread list carries.", &c, ui::rows(&c, vec![
                 ui::setting("Sub threads", "The subagents, asks and workflow steps a thread started, under it in the list.", &c, segments("subs", p.sidebar_subs, &[("All", Subs::All), ("At work", Subs::Active), ("Hidden", Subs::Hidden)], &c, |p, v| p.sidebar_subs = v)).into_any_element(),
                 ui::setting("Show ages", "How long ago each thread moved.", &c, toggle("ages", p.sidebar_ages, |p, on| p.sidebar_ages = on)).into_any_element(),
                 ui::setting("Show places", "Tasks, signals and the graph above the threads.", &c, toggle("places", p.sidebar_places, |p, on| p.sidebar_places = on)).into_any_element(),
             ]));
         let interface = page()
-            .child(ui::section("Size and layout", &c).child(ui::rows(&c, vec![
+            .child(ui::block("Size and layout", "How large and how close together everything is.", &c, ui::rows(&c, vec![
                 ui::setting("Text size", "Everything scales with it.", &c, step("text-size", format!("{}%", p.text_size), |p| p.text_size = (p.text_size - 5).max(80), |p| p.text_size = (p.text_size + 5).min(140), |p| p.text_size = 100, &c)).into_any_element(),
                 ui::setting("Spacing", "How close together rows and controls sit.", &c, segments("density", p.compact, &[("Compact", true), ("Roomy", false)], &c, |p, v| p.compact = v)).into_any_element(),
-                ui::setting("Page", "Meeting the sidebar and the tabs at a line, or floating as a card.", &c, segments("floating", p.floating, &[("Flush", false), ("Card", true)], &c, |p, v| p.floating = v)).into_any_element(),
+                ui::setting("Page", "Meeting the sidebar and the tabs at a line, or floating as a card. A thread's panels follow it.", &c, segments("floating", p.floating, &[("Flush", false), ("Card", true)], &c, |p, v| p.floating = v)).into_any_element(),
                 ui::setting("Thread width", "The column a conversation is read in.", &c, segments("width", p.chat_width, &[("Narrow", 640), ("Normal", 748), ("Wide", 920), ("Full", 1300)], &c, |p, v| p.chat_width = v)).into_any_element(),
                 ui::setting("Calm motion", "Things appear in place instead of moving there.", &c, toggle("calm", p.calm_motion, |p, on| p.calm_motion = on)).into_any_element(),
+                ui::setting("Blur", "What is behind bars, menus and panels goes out of focus. Off, scrolling is lighter work, which a phone feels most.", &c, toggle("blur", p.blur, |p, on| p.blur = on)).into_any_element(),
             ])))
             .child(composer(&p, &c))
+            .child(running(&p, &c))
             .child(tabs)
             .child(sidebar)
-            .child(ui::section("Diagnostics", &c).child(ui::rows(&c, vec![
-                ui::setting("Frame times", "A live count over the page: how often the screen asks for a frame, how many the app draws, and how long each takes.", &c, toggle("frame-times", p.frame_times, |p, on| p.frame_times = on)).into_any_element(),
-            ])));
+            .child(ui::block("Diagnostics", "For finding out why something is slow.", &c, ui::rows(&c, [
+                Some(ui::setting("Frame times", "A live count over the page: how often the screen asks for a frame, how many the app draws, and how long each takes.", &c, toggle("frame-times", p.frame_times, |p, on| p.frame_times = on)).into_any_element()),
+                crate::store::store(cx).read(cx).has("perfTests").then(|| ui::setting("Performance testing", "Let an agent play tests on this device: scrolling, streaming, panels, switching and typing, on sample threads, while the app is open. It sends back how long frames took. A test shows a Stop button and takes the page while it runs.", &c, toggle("perf-tests", p.perf_tests, |p, on| p.perf_tests = on)).into_any_element()),
+            ].into_iter().flatten().collect())));
         let transcript = page()
-            .child(ui::section("Messages", &c).child(ui::rows(&c, vec![
+            .child(ui::block("Messages", "What stands beside the answers.", &c, ui::rows(&c, vec![
                 ui::setting("Answers only", "Fold the work into a line you can open: thinking, tool steps, plans and subagents are grouped away, leaving your messages and the agent's replies. Errors stay, and nothing is deleted.", &c, toggle("answers", p.answers_only, |p, on| p.answers_only = on)).into_any_element(),
                 ui::setting("Timestamps", "Wall-clock time beside each message and step.", &c, toggle("times", p.show_timestamps, |p, on| p.show_timestamps = on)).into_any_element(),
                 ui::setting("Turn rail", "A mark for each turn along the edge of the conversation. Point at one to see what was asked, click it to go there.", &c, toggle("turn-rail", p.turn_rail, |p, on| p.turn_rail = on)).into_any_element(),
                 ui::setting("What turns cost", "Time, tokens and speed under each finished turn.", &c, toggle("costs", p.show_costs, |p, on| p.show_costs = on)).into_any_element(),
-                ui::setting("Fold queued messages", "Draw each message waiting above the composer as its head and one line of its words. The queue's own Open all and Fold all do the same for the whole list either way.", &c, toggle("queue", p.queue_collapsed, |p, on| p.queue_collapsed = on)).into_any_element(),
+                ui::setting("Fold queued messages", "Draw each message waiting above the composer as one line. Click a message to read all of it, or the head of the list to hide the list.", &c, toggle("queue", p.queue_collapsed, |p, on| p.queue_collapsed = on)).into_any_element(),
                 ui::setting("Setting changes", "The rows marking a mode, model, effort, profile or agent change. Off, the change still takes effect; only the row is silent.", &c, toggle("notices", p.show_config_notices, |p, on| p.show_config_notices = on)).into_any_element(),
                 ui::setting("Suggestions", "Follow-ups an answer offers at its end.", &c, toggle("suggest", p.show_suggestions, |p, on| p.show_suggestions = on)).into_any_element(),
             ])))
-            .child(ui::section("Thinking", &c).child(ui::rows(&c, vec![
+            .child(ui::block("Thinking", "How the agent's reasoning is drawn.", &c, ui::rows(&c, vec![
                 ui::setting("Thinking as a step", "Draw a thought the way a tool call is drawn: its own mark, the clock as the title, the reasoning one click behind it. It also groups with the calls around it. Off, thinking keeps its block.", &c, toggle("thought-step", p.thought_step, |p, on| p.thought_step = on)).into_any_element(),
                 ui::setting("Lines shown", "How much of the reasoning stands under a closed thought's clock.", &c, segments("thought-peek", p.thought_peek, &[("None", 0u32), ("One line", 1), ("Three lines", 3)], &c, |p, v| p.thought_peek = v)).into_any_element(),
                 ui::setting("Open while streaming", "Show the reasoning as it is written. It folds away the moment the step finishes.", &c, toggle("thinking", p.show_thinking, |p, on| p.show_thinking = on)).into_any_element(),
                 ui::setting("Full height thinking", "Let an open thought run as tall as it is, with the transcript scrolling instead of the box.", &c, toggle("thought-full", p.thought_full, |p, on| p.thought_full = on)).into_any_element(),
             ])))
-            .child(ui::section("Tool steps", &c).child(ui::rows(&c, vec![
+            .child(ui::block("Tool steps", "What a step shows before you open it.", &c, ui::rows(&c, vec![
                 ui::setting("Show the command", "The command, path or pattern a step ran, under the sentence describing it. It is still in the step's own body.", &c, toggle("command", p.show_tool_command, |p, on| p.show_tool_command = on)).into_any_element(),
                 ui::setting("Expand tool output", "Open every tool call's input and output by default, not just edits and diffs.", &c, toggle("tool-details", p.show_tool_details, |p, on| p.show_tool_details = on)).into_any_element(),
                 ui::setting("Raw tool data", "The call exactly as the agent sent it, as JSON at the foot of every tool step.", &c, toggle("raw", p.show_raw, |p, on| p.show_raw = on)).into_any_element(),
+                ui::setting("Sources", "The icons of the sites a web search found or a fetch read, on the step.", &c, toggle("sources", p.show_sources, |p, on| p.show_sources = on)).into_any_element(),
+                ui::setting("Sources beside the title", "Put those icons on the step's first line instead of under it.", &c, toggle("sources-beside", p.sources_beside, |p, on| p.sources_beside = on)).into_any_element(),
             ])))
-            .child(ui::section("Grouping", &c).child(ui::rows(&c, vec![
+            .child(ui::block("Grouping", "How runs of steps fold together.", &c, ui::rows(&c, vec![
                 ui::setting("Group similar steps", "Consecutive steps of one kind fold into one row you can open: reading several files, a few searches, calls to one integration.", &c, toggle("similar", p.group_similar, |p, on| p.group_similar = on)).into_any_element(),
                 ui::setting("Group the agent's steps", "Fold consecutive tool calls into one expandable group, so a run of calls reads as one line you can open. The answer always stands outside.", &c, toggle("group-tools", p.group_tools, |p, on| p.group_tools = on)).into_any_element(),
                 ui::setting("Notes inside groups", "A sentence the agent writes between two calls stays in their group, in its place. Off, every note ends the group.", &c, toggle("group-notes", p.group_notes, |p, on| p.group_notes = on)).into_any_element(),
@@ -394,12 +535,12 @@ impl Render for Appearance {
                 ui::setting("Group parallel calls", "The calls the agent made in one response fold into a marked group of their own inside the run.", &c, toggle("parallel", p.parallel_groups, |p, on| p.parallel_groups = on)).into_any_element(),
                 ui::setting("Parallel call window", "Calls from an agent that does not name the request they came from count as parallel when they start this close together.", &c, segments("burst", p.batch_burst, &[("100 ms", 100i64), ("250 ms", 250), ("1 s", 1_000)], &c, |p, v| p.batch_burst = v)).into_any_element(),
             ])))
-            .child(ui::section("Code and diffs", &c).child(ui::rows(&c, vec![
+            .child(ui::block("Code and diffs", "How an edit is drawn.", &c, ui::rows(&c, vec![
                 ui::setting("Expand edits by default", "Open file diffs automatically. Off, edits stay folded and join grouped tool calls.", &c, toggle("edits", p.expand_edits, |p, on| p.expand_edits = on)).into_any_element(),
                 ui::setting("Split diffs", "Show file edits side by side (old and new) instead of as a unified list.", &c, toggle("split", p.split_diffs, |p, on| p.split_diffs = on)).into_any_element(),
                 ui::setting("Wrap code", "Wrap long lines of code and diffs instead of scrolling them sideways.", &c, toggle("wrap", p.wrap_code, |p, on| p.wrap_code = on)).into_any_element(),
             ])))
-            .child(ui::section("Following", &c).child(ui::rows(&c, vec![
+            .child(ui::block("Following", "What the page does while an answer arrives.", &c, ui::rows(&c, vec![
                 ui::setting("Follow the stream", "Keep the newest content in view while the agent is responding. Scroll up to read freely; following resumes when you come back to the bottom.", &c, toggle("follow", p.follow_stream, |p, on| p.follow_stream = on)).into_any_element(),
             ])));
         col().w_full().child(head).child(match self.tab {

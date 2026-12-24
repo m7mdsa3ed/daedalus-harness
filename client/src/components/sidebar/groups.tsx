@@ -357,12 +357,12 @@ export function FoldableGroup({
           </CollapsibleTrigger>
         </div>
         {!flush && (
-          <CollapsibleContent className="harness-collapse">
+          <CollapsibleContent>
             <SidebarGroupContent>{children}</SidebarGroupContent>
           </CollapsibleContent>
         )}
       </SidebarGroup>
-      {flush && <CollapsibleContent className="harness-collapse">{children}</CollapsibleContent>}
+      {flush && <CollapsibleContent>{children}</CollapsibleContent>}
     </Collapsible>
   )
 }

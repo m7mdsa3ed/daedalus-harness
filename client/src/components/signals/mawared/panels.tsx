@@ -311,12 +311,14 @@ export function VersionsPanel({ data, onRestore }: { data: WorkflowDetail; onRes
 /** A labelled JSON value, folded unless `open`; the editor scrolls rather than cutting it. */
 function PayloadFold({ label, value, open }: { label: string; value: unknown; open?: boolean }) {
   return (
-    <details open={open} className="group rounded-md border border-[var(--wf-line)] px-2 py-1">
-      <summary className="flex cursor-pointer list-none items-center gap-1 text-xs text-[var(--wf-ink-2)]">
-        <ChevronRightIcon className="size-3 transition-transform group-open:rotate-90" /> {label}
-      </summary>
-      <CodeEditor value={JSON.stringify(value ?? null, null, 2)} readOnly wrap minLines={1} maxHeight={420} className="mt-1" />
-    </details>
+    <Collapsible defaultOpen={open} className="rounded-md border border-[var(--wf-line)] px-2 py-1">
+      <CollapsibleTrigger className="group flex w-full items-center gap-1 text-start text-xs text-[var(--wf-ink-2)]">
+        <ChevronRightIcon className="size-3 transition-transform group-data-[panel-open]:rotate-90" /> {label}
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <CodeEditor value={JSON.stringify(value ?? null, null, 2)} readOnly wrap minLines={1} maxHeight={420} className="mt-1" />
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
 
@@ -505,13 +507,13 @@ export function RunsPanel({
                   {e.data == null ? (
                     <div className="grid grid-cols-[64px_1fr] gap-2">{head}</div>
                   ) : (
-                    <details className="group">
-                      <summary className="grid cursor-pointer list-none grid-cols-[64px_1fr] gap-2">{head}</summary>
-                      <div className="mt-1.5">
+                    <Collapsible>
+                      <CollapsibleTrigger className="grid w-full grid-cols-[64px_1fr] gap-2 text-start">{head}</CollapsibleTrigger>
+                      <CollapsibleContent className="pt-1.5">
                         <span className="mb-1 block text-[11px] text-[var(--wf-ink-3)]">{new Date(e.at).toLocaleString()}</span>
                         <CodeEditor value={JSON.stringify(e.data, null, 2)} readOnly wrap minLines={1} maxHeight={360} />
-                      </div>
-                    </details>
+                      </CollapsibleContent>
+                    </Collapsible>
                   )}
                 </li>
               )
@@ -846,16 +848,18 @@ function SchedulePanel({ instanceId, live }: { instanceId: string; live: boolean
         <p className="text-xs text-[var(--wf-ink-3)]">Nothing pending.</p>
       ) : null}
       {past.length ? (
-        <details className="group">
-          <summary className="flex cursor-pointer list-none items-center gap-1 text-xs text-[var(--wf-ink-2)]">
-            <ChevronRightIcon className="size-3 transition-transform group-open:rotate-90" /> Past jobs · {past.length}
-          </summary>
-          <ol className="mt-1 grid gap-0">
-            {past.map((j) => (
-              <ScheduleRow key={j.id} job={j} instanceId={instanceId} live={live} />
-            ))}
-          </ol>
-        </details>
+        <Collapsible>
+          <CollapsibleTrigger className="group flex w-full items-center gap-1 text-start text-xs text-[var(--wf-ink-2)]">
+            <ChevronRightIcon className="size-3 transition-transform group-data-[panel-open]:rotate-90" /> Past jobs · {past.length}
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <ol className="mt-1 grid gap-0">
+              {past.map((j) => (
+                <ScheduleRow key={j.id} job={j} instanceId={instanceId} live={live} />
+              ))}
+            </ol>
+          </CollapsibleContent>
+        </Collapsible>
       ) : null}
     </PanelSection>
   )

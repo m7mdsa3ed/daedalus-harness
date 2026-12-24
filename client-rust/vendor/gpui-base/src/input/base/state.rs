@@ -6054,8 +6054,8 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
 
         let auto_closed_pairs_before = self.mode.auto_closed_pairs().clone();
         let old_text = self.text.clone();
-        // Marked text does not emit `InputEvent::Change`, so no edit belongs to
-        // the most recent change after it.
+        // Marked text emits `InputEvent::Change` without its edits: those are
+        // reported once, by the change that ends the composition.
         self.last_input_edits.clear();
         self.mode.adjust_auto_closed_pair(&range, new_text.len());
         self.text.replace(range.clone(), new_text);
@@ -6140,6 +6140,11 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         }
         if new_text.is_empty() {
             self.undo_manager.commit_transaction();
+        }
+        // Android keyboards compose every word, so a listener that waited for
+        // the commit would not hear of a word until the space after it.
+        if self.emit_events && self.text != old_text {
+            cx.emit(InputEvent::Change);
         }
         cx.notify();
     }
@@ -11940,6 +11945,53 @@ mod tests {
                 assert_eq!(state.selected_range(), 0..0);
             });
         });
+    }
+
+    /// A word is reported while it is being composed, and its edits once.
+    #[gpui::test]
+    fn test_composing_text_emits_change(cx: &mut TestAppContext) {
+        let input_view = InputView::build_textarea(cx, |state| state.default_value(""));
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        let heard = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let edits = Rc::new(Cell::new(0usize));
+        let (seen, counted) = (heard.clone(), edits.clone());
+        let _subscriptions = cx.update(|_, cx| {
+            (
+                cx.subscribe(&input, move |input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        seen.borrow_mut().push(input.read(cx).value().to_string());
+                    }
+                }),
+                cx.subscribe(&input, move |_, _: &InputEditsEvent, _| {
+                    counted.set(counted.get() + 1);
+                }),
+            )
+        });
+
+        for text in ["h", "hi", "hi", ""] {
+            cx.update(|window, cx| {
+                input.update(cx, |state, cx| {
+                    state.replace_and_mark_text_in_range(None, text, None, window, cx);
+                });
+            });
+        }
+        assert_eq!(*heard.borrow(), ["h", "hi", ""]);
+        assert_eq!(edits.get(), 0);
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.replace_and_mark_text_in_range(None, "yo", None, window, cx);
+            });
+        });
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.replace_text_in_range(None, "yo", window, cx);
+            });
+        });
+        assert_eq!(*heard.borrow(), ["h", "hi", "", "yo", "yo"]);
+        assert_eq!(edits.get(), 1);
     }
 
     #[gpui::test]
