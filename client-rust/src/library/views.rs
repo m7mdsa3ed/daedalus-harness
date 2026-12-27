@@ -541,7 +541,7 @@ impl Library {
             return page.child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(c.muted_fg).child("No matches")).child(div().text_size(px(13.)).text_color(c.muted_fg).child(format!("Nothing is named like \u{201c}{}\u{201d}.", self.needle))).into_any_element();
         }
         // A page is told no more of a dropped file than its name.
-        let words = if crate::platform::IS_WEB { "Upload files to keep them here, ready to attach." } else { "Drop files or folders here, or upload them." };
+        let words = if crate::platform::IS_WEB || cfg!(target_os = "android") { "Upload files to keep them here, ready to attach." } else { "Drop files or folders here, or upload them." };
         page.child(div().mb(px(8.)).child(folder(84., c)))
             .child(div().text_size(px(17.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(if self.way.here.is_none() { "Your library is empty" } else { "This folder is empty" }))
             .child(div().text_size(px(13.)).text_color(c.muted_fg).child(words))

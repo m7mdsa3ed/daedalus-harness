@@ -6,7 +6,7 @@ download, and how each of them is updated afterwards. Commands run from `client-
 | | Web | Desktop | Android |
 | --- | --- | --- | --- |
 | Build | `trunk build --release` | `node scripts/release-windows.mjs`, or `cargo build --release` on Linux | `node scripts/release-android.mjs` |
-| What comes out | Static files in `dist/` | A Windows installer, or one program on Linux | An APK, and its web files as a zip |
+| What comes out | Static files in `dist/` | A Windows installer, or one program on Linux | An APK, and its library as a zip |
 | Where it goes | Any https host, at the root of its own domain | The update address, which is also where people download it | The update address |
 | How an update arrives | By itself: the open page offers **Reload** | Windows: by itself, the app offers **Restart**. Linux: by hand | By itself: the app offers **Restart**, or **Install** when the wrapper has changed |
 
@@ -335,34 +335,38 @@ do not read each other's files.
 
 ## Android
 
-Once per machine: JDK 21, an SDK with platform 36, `zip`, and `pnpm install` in `client/`. The update address and the signing key
-are the Windows app's. There is one more thing to keep a copy of, `~/.android/debug.keystore`: Android installs an APK over
-the app only when both are signed with the same certificate, and the release script refuses any other.
+Once per machine: what [the README](../client-rust/README.md#the-android-app) lists for the build, and `zip`. The update
+address and the signing key are the Windows app's. There is one more thing to keep a copy of, `~/.android/debug.keystore`:
+Android installs an APK over the app only when both are signed with the same certificate, and the release script refuses any
+other.
 
 ```bash
 node scripts/release-android.mjs             # target/android-release/Daedalus-Rust-<version>.apk
 node scripts/release-android.mjs --publish
 ```
 
-A release is three files: the web files as a zip, the APK, and `client-rust-android.json`, which names both and is signed.
+A release is three files: the app's library as a zip, the APK, and `client-rust-android.json`, which names both and is signed.
 People download the first APK from `<update address>/Daedalus-Rust-<version>.apk` and allow their browser to install it.
+Only arm64 phones are built for, on Android 8 or newer.
 
 **Updates.** The app looks 5 seconds after it is opened, every 6 hours while it is, and from Settings, About. With Android's
 Data Saver on it only looks when asked.
 
-1. When the installed wrapper can run the new web files it downloads the zip, checks it and says **Version x is ready**, with
-   **Restart**. That opens the new files in place. Someone who does not press it gets them the next time the app starts.
+1. When the installed wrapper can run the new library it downloads the zip, checks it and says **Version x is ready**, with
+   **Restart**. That starts the app again on the new library. Someone who does not press it gets it the next time the app starts.
 2. When it cannot, it downloads the APK and offers **Install**, and Android asks. Servers and settings are kept either way.
 
-**When a new version does not start.** It is on trial until it has drawn and gone on for 5 seconds. If it reports an error,
-takes over 30 seconds or fails to get there in 3 starts, the last version that worked is back and says so. That version is not
-offered again by itself, but **Check for updates** gives it another try. Release the fix under a higher version.
+**When a new version does not start.** It is on trial until it has drawn and gone on for 5 seconds. If it crashes, takes over
+30 seconds or fails to get there in 3 starts, the last version that worked is back and says so. That version is not offered
+again by itself, but **Check for updates** gives it another try. Release the fix under a higher version.
 
-**The wrapper's number.** After a change to anything in `android/` outside the web files, to Capacitor or to `update.pub`, the
-release script stops until you run it with `--new-wrapper`, which raises the number in `android/wrapper.json`. Commit that file.
-Installed apps with a lower number are then given the APK.
+**The wrapper's number.** It is the APK's `versionCode`. After a change to `android/`, to gpui-mobile's Java or to
+`update.pub`, the release script stops until you run it with `--new-wrapper`, which raises the number in
+`android/wrapper.json`. Commit that file. Installed apps with a lower number are then given the APK.
 
-An APK installed by hand always opens on the version inside it. The first app with an updater has to be installed that way.
+**From the WebView app.** It reads the same manifest and has wrapper `10` or lower, so it takes the native APK as any new
+wrapper, once the release has a higher version than the one it runs. The first release from here needs
+`--new-wrapper` once. The new app takes over the old one's servers and settings on its first start.
 
 ## When the server changes too
 

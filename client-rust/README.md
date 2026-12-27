@@ -1,7 +1,7 @@
 # client-rust
 
 The Daedalus client on [GPUI](https://gpui.rs), Zed's UI framework. One crate, two targets: a desktop app and an
-installable web page. It speaks the same routes and sockets as the React `client/`, which is deprecated: work on the
+installable web page. The Android app is the same crate, drawn natively (`scripts/android.sh`, below). It speaks the same routes and sockets as the React `client/`, which is deprecated: work on the
 interface is done here only. `client/` and [`docs/client.md`](../docs/client.md) are read for how something behaves that
 this one [does not have yet](#not-here-yet). How it looks and moves is its own.
 
@@ -30,6 +30,7 @@ Without the flags it opens on the connect screen. The web build also takes the R
 | Web | `rustup target add wasm32-unknown-unknown`, [Trunk](https://trunkrs.dev). WebGPU, with WebGL2 as the fallback |
 | Windows | From WSL: `scripts/windows.sh`, below. On Windows: Rust with the MSVC toolchain and `cargo build --release` |
 | Linux | Wayland. X11 is `--features x11` and needs `libxkbcommon-x11-dev` and `libx11-xcb-dev` to link |
+| Android | `rustup target add aarch64-linux-android`, an NDK r25 or newer in `ANDROID_NDK_HOME`, an SDK with platform 36, JDK 21 |
 
 `.cargo/config.toml` links with `gcc` by name on Linux, because the first `cc` on PATH is not a compiler on every machine.
 Builds are large: about 2.5 GB for a desktop debug build and 15 GB with every target and profile. `cargo clean` gives it
@@ -56,16 +57,24 @@ in `%LOCALAPPDATA%\daedalus-client-rust\browser`, a profile for each project. An
 ### The Android app
 
 ```bash
-scripts/android.sh             # android/app/build/outputs/apk/debug/app-debug.apk
-scripts/android.sh --install   # and onto the phone adb sees
-node scripts/release-android.mjs   # the signed release, in target/android-release/; needs `zip` and the signing key
+scripts/android.sh                        # the test build, com.daedalus.rust.gpui
+DAEDALUS_APP_SUFFIX= scripts/android.sh   # the app under its real id
+node scripts/release-android.mjs          # the signed release, in target/android-release/; needs `zip` and the signing key
 ```
 
-It is the web build inside a WebView (`android/`), which draws as often as the screen does: Chrome on Android holds a page
-to 60 frames a second unless a finger is down. It asks for the phone's highest refresh rate; a phone set to 60 may still
-refuse. `Frame times` has one more line there, `Phone`: how often Android lets the app draw, and the mode the screen is in. When
-`Phone` is at 60 the phone is what holds it; when only `Screen` is, the WebView is. It needs JDK 21, an SDK with platform 36 and `client/node_modules`, whose Capacitor it shares.
-Its server address is typed in, since `localhost` is the phone. It is a debug build.
+The app is the crate itself, built as a library for arm64 and drawn by GPUI through `gpui-mobile` (`vendor/gpui-mobile`).
+`android/` is the Java around it: `MainActivity` gives the library a surface, touches, keys and the keyboard, and each other
+class is one thing only Android can do. The library loads from there, not from Android, so that a downloaded one can take
+its place. Its server address is typed in, since `localhost` is the phone. It is signed with the debug key.
+
+Rust calls a `static String method(Activity, String, byte[])` in Java and Java answers with one native message, both in
+`src/droid/bridge.rs` and `Bridge.java`. A feature hears of the activity's life by listening from its `attach`, so
+`MainActivity` is left alone. Android can build a second activity before it has ended the first: whatever an old one says
+on its way out must not be applied to the new one.
+
+A WebView is still used where a page draws better than the app can: previews of files, and playing and cutting a screen
+recording. The first start over the old WebView app takes over what that one kept (`Takeover.java`): servers, tabs,
+drafts and settings. Cached threads are not carried over.
 
 A phone that is somewhere else is reached over Tailscale, with `Wireless debugging` on in its Developer options:
 
@@ -74,22 +83,21 @@ adb pair <tailscale ip>:<pairing port> <code>   # once for each computer; the wi
 adb connect <tailscale ip>:<port>               # the port under "IP address & Port", which is another one
 adb devices -l                                  # it has to say "device"; after "offline", disconnect and connect again
 export ANDROID_SERIAL=<tailscale ip>:<port>     # when adb sees more than one
-adb install -r target/android-release/Daedalus-Rust-<version>.apk   # one that is built already
-scripts/android.sh --install                    # or build it first
+adb install -r target/android-release/Daedalus-Rust-<version>.apk
 ```
 
 The pairing is kept, but the port can change whenever Wireless debugging is turned on again, so look at it each time. Turn it
 off afterwards. `install -r` keeps the app's data as long as the APK is signed with the same key; if Android refuses the
 signature, do not uninstall to get past it, because that deletes the data.
 
-A released one keeps itself up to date (`Updates.java`): it swaps in newer web files, and asks for a new APK only when the
-wrapper has changed. The wrapper is everything in `android/` but the web files. After changing it run
-`node scripts/release-android.mjs --new-wrapper`, which raises the number in `android/wrapper.json`; a release refuses without it.
-A page that calls something new on `DaedalusPhone` is such a change too, because an older wrapper does not have it.
+A released one keeps itself up to date (`Updates.java`): it brings in a newer library, and asks for a new APK only when what
+is around the library has changed. After changing that (`android/`, gpui-mobile's Java or `update.pub`) run
+`node scripts/release-android.mjs --new-wrapper`, which raises the number in `android/wrapper.json`; a release refuses
+without it. The test build never updates itself.
 
 It shows notifications while it is closed, once the server has a Firebase app for it (`fcm.android`, in the README of the
-repository): `src/push.rs` here, `Notices.java`, `Notice.java` and `Messages.java` there. How it works is in
-`docs/pwa-and-notifications.md`.
+repository): `src/push.rs` and `src/droid/notices.rs` here, `Notices.java`, `Notice.java` and `Messages.java` there. How it
+works is in `docs/pwa-and-notifications.md`.
 
 `dist/` is static files: serve it over https with every unknown path answered by `index.html`. The service worker is
 registered everywhere but `localhost` and `127.0.0.1`; `http://app.localhost:<port>` is how to try it locally.
@@ -98,7 +106,7 @@ by the `integrity` hashes Trunk writes into `index.html`, so leave those on.
 
 Back, the phone's or the browser's, goes through `Shell::back`: what lies over the page first (a menu, a sheet, the assistant,
 the drawer, the list of tabs, a panel over a conversation), then back in the tab, then to the tab that was in front before.
-Only then does it leave the app. `web::backs` hears it; in the Android app `MainActivity.java` asks the page.
+Only then does it leave the app. `web::backs` hears it, which in the Android app is `src/droid/web.rs`.
 
 Hosting the web app, publishing the desktop one and updating both: [`docs/client-rust-release.md`](../docs/client-rust-release.md).
 
@@ -157,14 +165,15 @@ after three minutes.
 | `settings` `appearance` `server_settings` `records` `mcp` | Settings. `records` is the one list-and-form page behind every library; `parts` in it says how each form is laid out |
 | `model_list` | The models in a profile's form: one line each with its logo and specs, the fields of the one that is open grouped under it, a models.dev search that adds or matches a model, and `LogoInput` — the previewing, searchable models.dev provider logo picker |
 | `folder` | A path on the server, completed as it is typed. The React client's `PathInput` |
-| `update` | How the installed apps are updated: all of it on Windows, and what the page shows of it on Android, where `android/`'s `Updates`, `Release` and `Builds` do it. `scripts/release-*.mjs` and `scripts/windows-setup.nsi` are the other half |
+| `update` | How the installed apps are updated: all of it on Windows, and what the app shows of it on Android, where `android/`'s `Updates`, `Release` and `Builds` do it. `scripts/release-*.mjs` and `scripts/windows-setup.nsi` are the other half |
+| `droid` `droid/` | What only the Android app has: the calls to and from Java, and a phone's version of `web` (`droid/web.rs`) |
 | `push` | Notifications of the Android app: gives each server this phone's address, and opens what a tap leads to |
 | `lang` `openui` | Generated views: the language and its components |
 | `suggest` | What an answer offers next, under its turn: follow-ups, project commands, replies, files and other agents to ask |
 | `flow` | The one flowchart: the thread graph and drawn charts, on the canvas, wires and cards of the signal builder. `flow/live` is the cards and bays of what is going on, whose light the window moves by itself |
 | `wheel` | A push of the wheel or a finger, kept to one direction and started without a jump |
 | `refresh` | A page that a finger pulls down to have it read again: how far it comes along, and the gap over it with the mark. `Store::refresh_all` and `LiveThread::refresh` do the asking |
-| `recorder` `recorder/` | What records the screen, plays it and cuts it: `screen.js` in a browser, which is the page itself on the web (`page`) and a page of the app's own in WebView2 on Windows (`edge`). In the Android app the wrapper records (`Screen.java`), and the page takes over from there |
+| `recorder` `recorder/` | What records the screen, plays it and cuts it: `screen.js` in a browser, which is the page itself on the web (`page`) and a page of the app's own in WebView2 on Windows (`edge`). On Android `Screen.java` records, and the same script plays and cuts it in a WebView (`droid`) |
 | `voice` `gesture` | The microphone, which one of us has at a time, and the motions of a phone that ask for the assistant. Only the web build listens |
 | `assistant` | The assistant, an island at the foot of the window, and the page tools it is given. It is dark over a light page too: `theme::dark` draws what is in it in the dark side of the theme |
 
@@ -242,7 +251,9 @@ Rules that are easy to break:
   `COMMON_CODE` and `views::sample`.
 - A browser page has only the fonts in `assets/fonts`. `scripts/fonts.py` cuts the terminal's: a character none of them has
   is an empty box.
-- `vendor/` holds five GPUI crates with changes of ours, which a GPUI upgrade has to carry along (`diff -r` against the registry shows them):
+- `vendor/gpui-mobile` is the Android platform, with changes of ours: Back is its own key, the app's host loop, insets,
+  keyboard traits, mouse and hardware keys. It is upstream's at `a6d4262`.
+- `vendor/` also holds five GPUI crates with changes of ours, which a GPUI upgrade has to carry along (`diff -r` against the registry shows them):
   - the two renderers have a `backdrop` module, because GPUI cannot blur what stands behind a box. `ui::frost` and `ui::haze`
     ask for it, and both have to answer it the same way. The wgpu one also keeps punctuation in the font of its word;
   - the d3d11 renderer can cut a hole in the window's picture (`hole.rs`), and `Window::paint_native_hole` in `gpui` asks for one. What
@@ -321,7 +332,7 @@ notifications would be gone:
 3. **Push notifications of the web app while it is closed.** The Android app has them.
 4. **What a new install opens.** `setup.sh`, `build.sh` and Docker build and serve `client/`.
 5. **The prompt for generated views.** It is written from `client/src/lib/openui/library.tsx`.
-6. **Files taken from `client/`.** The icons, Capacitor and Gradle for Android, the folder behind the update address, and
+6. **Files taken from `client/`.** The icons, the folder behind the update address, and
    code that four of the server's tests import.
 
 **Would be missed, though work goes on without it.** Another way is named where there is one:

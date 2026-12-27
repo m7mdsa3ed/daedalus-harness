@@ -26,6 +26,8 @@ public class BuildsTest {
         return app("one");
     }
 
+    private static final String LIBRARY = Builds.LIBRARY;
+
     private File zip(String... names) throws IOException {
         File zip = folder.newFile();
         try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
@@ -38,19 +40,21 @@ public class BuildsTest {
     }
 
     private void bring(Builds builds, String version) throws IOException {
-        builds.unpack(zip("index.html", "snippets/a/inline0.js"), version);
+        builds.unpack(zip(LIBRARY), version);
         builds.next(version);
     }
 
     @Test
     public void aNewOneIsOpenedAndKeptOnceItStarts() throws IOException {
         Builds builds = app();
-        assertNull(builds.folder());
+        assertNull(builds.library());
         bring(builds, "0.2.0");
         assertEquals("0.1.0", builds.version());
-        builds.take();
+        builds = app();
         assertEquals("0.2.0", builds.version());
-        assertTrue(new File(builds.folder(), "snippets/a/inline0.js").isFile());
+        assertTrue(builds.library().isFile());
+        // Newer Androids load nothing that can still be written to.
+        assertFalse(builds.library().canWrite());
         assertTrue(builds.onTrial());
         builds.started();
         for (int n = 0; n < 5; n++) builds = app();
@@ -70,10 +74,10 @@ public class BuildsTest {
     public void oneThatFailsGivesWayToTheLastThatStarted() throws IOException {
         Builds builds = app();
         bring(builds, "0.2.0");
-        builds.take();
+        builds = app();
         builds.started();
         bring(builds, "0.3.0");
-        builds.take();
+        builds = app();
         builds.failed();
         assertEquals("0.2.0", builds.version());
         assertEquals("0.3.0", builds.refused());
@@ -84,20 +88,33 @@ public class BuildsTest {
         builds.failed();
         assertEquals("0.2.0", builds.version());
         bring(builds, "0.3.1");
-        builds.take();
+        builds = app();
         builds.started();
         assertEquals("", builds.refused());
+    }
+
+    @Test
+    public void oneThatNoLongerLoadsIsNotGoneBackTo() throws IOException {
+        bring(app(), "0.2.0");
+        Builds builds = app();
+        builds.started();
+        builds.broken();
+        assertEquals("0.1.0", builds.version());
+        assertEquals("0.2.0", builds.refused());
+        bring(builds, "0.3.0");
+        builds = app();
+        builds.failed();
+        assertEquals("0.1.0", builds.version());
     }
 
     @Test
     public void oneThatTakesTheAppDownIsGivenUpAfterAFewStarts() throws IOException {
         Builds builds = app();
         bring(builds, "0.2.0");
-        builds.take();
-        for (int n = 1; n < Builds.TRIES; n++) assertEquals("0.2.0", app().version());
+        for (int n = 0; n < Builds.TRIES; n++) assertEquals("0.2.0", app().version());
         builds = app();
         assertEquals("0.1.0", builds.version());
-        assertNull(builds.folder());
+        assertNull(builds.library());
         assertEquals("0.2.0", builds.refused());
         assertFalse(builds.onTrial());
     }
@@ -106,9 +123,9 @@ public class BuildsTest {
     public void anInstalledApkBringsItsOwn() throws IOException {
         Builds builds = app();
         bring(builds, "0.2.0");
-        builds.take();
+        builds = app();
         builds.started();
-        assertNull(app("two").folder());
+        assertNull(app("two").library());
         assertFalse(new File(folder.getRoot(), "builds/0.2.0").exists());
     }
 
@@ -116,18 +133,28 @@ public class BuildsTest {
     public void oneThatIsGoneIsNotOpened() throws IOException {
         Builds builds = app();
         bring(builds, "0.2.0");
-        builds.take();
+        builds = app();
         builds.started();
-        Builds.delete(builds.folder());
-        assertNull(app().folder());
+        Builds.delete(builds.library());
+        assertNull(app().library());
+    }
+
+    @Test
+    public void oneStillComingIsNotPrunedByTheStartOfTheOneBeforeIt() throws IOException {
+        bring(app(), "0.2.0");
+        Builds builds = app();
+        builds.unpack(zip(LIBRARY), "0.3.0");
+        builds.started();
+        builds.next("0.3.0");
+        assertEquals("0.3.0", app().version());
     }
 
     @Test
     public void nothingIsHalfUnpacked() throws IOException {
         Builds builds = app();
-        assertThrows(IOException.class, () -> builds.unpack(zip("index.html", "../../out.js"), "0.2.0"));
-        assertThrows(IOException.class, () -> builds.unpack(zip("other.html"), "0.2.0"));
+        assertThrows(IOException.class, () -> builds.unpack(zip("../" + LIBRARY), "0.2.0"));
+        assertThrows(IOException.class, () -> builds.unpack(zip("index.html"), "0.2.0"));
         assertFalse(new File(folder.getRoot(), "builds/0.2.0").exists());
-        assertFalse(new File(folder.getRoot(), "out.js").exists());
+        assertFalse(new File(folder.getRoot(), "builds/" + LIBRARY).exists());
     }
 }

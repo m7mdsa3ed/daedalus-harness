@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The ground and the mark of the page's own splash (index.html), which comes after this one. -->
+<!-- The ground and the mark of the splash. -->
 <resources>
     <color name="splash_ground">#f0f0f0</color>
     <color name="splash_mark">#171717</color>

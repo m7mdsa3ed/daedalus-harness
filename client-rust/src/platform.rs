@@ -151,13 +151,25 @@ mod imp {
     }
 
     /// How much of the window's top and foot something else lies over: nothing, in a window of its own.
+    #[cfg(not(target_os = "android"))]
     pub fn covered(_: &gpui_kit::Window) -> (f32, f32) {
         (0., 0.)
     }
 
+    /// The phone's bars, and its keyboard at the foot.
+    #[cfg(target_os = "android")]
+    pub fn covered(window: &gpui_kit::Window) -> (f32, f32) {
+        let (whole, seen) = (window.viewport_size(), window.fully_visible_bounds());
+        if seen.size.height < gpui_kit::px(80.) {
+            return (0., 0.);
+        }
+        let under = f32::from(whole.height - seen.bottom()).max(0.);
+        (f32::from(seen.top()).max(0.), under.max(crate::web::keyboard().unwrap_or(0.)))
+    }
+
     /// Whether `covered` is where the keyboard is, and not only where it is going.
     pub fn follows_keyboard() -> bool {
-        false
+        cfg!(target_os = "android")
     }
 
     /// How wide the page is.
@@ -167,7 +179,7 @@ mod imp {
 
     /// Whether this is worked with a finger.
     pub fn coarse() -> bool {
-        false
+        cfg!(target_os = "android")
     }
 
     pub const IS_WEB: bool = false;

@@ -1,5 +1,5 @@
 //! The installed apps keep themselves up to date. On Windows this reads a small file beside the published installer,
-//! brings a newer one in, and runs it when the reader says so. In the Android app all of that is the wrapper's
+//! brings a newer one in, and runs it when the reader says so. In the Android app all of that is Java's
 //! (`Updates.java`), and this only draws it. The address may be plain http and the host somebody else's, so nothing is
 //! believed that is not signed with the key whose public half is in `update.pub`.
 
@@ -261,7 +261,7 @@ mod imp {
 }
 
 /// In the Android app. A page in a browser is brought up to date by its service worker, and has none of this.
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "android"))]
 mod imp {
     use crate::{platform, store::Tone, toast, ui::{self, Look, button}, web};
     use futures::StreamExt;
@@ -278,7 +278,7 @@ mod imp {
         Newest,
         Looking,
         Fetching,
-        /// New web files, which only have to be opened.
+        /// A new library (web files in the WebView app), which only has to be opened.
         Ready,
         /// A new APK, which Android asks about.
         Install,
@@ -362,7 +362,7 @@ mod imp {
 }
 
 /// Elsewhere the program is replaced by hand.
-#[cfg(not(any(windows, target_family = "wasm")))]
+#[cfg(not(any(windows, target_family = "wasm", target_os = "android")))]
 mod imp {
     use gpui_kit::App;
 

@@ -1,5 +1,5 @@
 // Recording the screen, and watching, cutting and muting what was recorded. The web app runs this in its own page,
-// and the Windows app in a page of its own (`edge.rs`), so it asks for nothing but a browser.
+// and the Windows and Android apps in pages of their own (`edge.rs`, `droid.rs`), so it asks for nothing but a browser.
 
 const once = (node, type) => new Promise((done, fail) => {
   const off = () => { node.removeEventListener(type, good); node.removeEventListener("error", bad) }

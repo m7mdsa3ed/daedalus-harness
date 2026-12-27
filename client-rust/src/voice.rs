@@ -92,11 +92,11 @@ impl Pause {
     }
 }
 
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "android"))]
 pub use crate::web::{buzz, can, chirp, cue, heard, hush, let_go, level, listen, motion_ask, motion_can, over, silent};
 
 /// A desktop build has no recorder yet.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 mod none {
     pub fn can() -> bool {
         false
@@ -130,7 +130,7 @@ mod none {
         false
     }
 }
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub use none::*;
 
 #[cfg(test)]

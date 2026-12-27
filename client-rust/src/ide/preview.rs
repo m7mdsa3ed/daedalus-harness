@@ -121,6 +121,9 @@ pub struct Preview {
     drafts: Entity<Drafts>,
     rolls: Rolls,
     reading: Option<Task<()>>,
+    /// It stands in a sheet, and not on the page.
+    #[cfg(target_os = "android")]
+    lifted: bool,
     _watch: Option<Entity<Watch>>,
 }
 
@@ -148,8 +151,8 @@ impl Preview {
             watch
         });
         let kind = kind(&path);
-        let mut this = Self { project, path, kind, own: None, source: false, shown: Shown::Reading, words: None, formulas: false, drafts, rolls: Rolls::new(cx), reading: None, _watch: watch };
-        #[cfg(target_family = "wasm")]
+        let mut this = Self { project, path, kind, own: None, source: false, shown: Shown::Reading, words: None, formulas: false, drafts, rolls: Rolls::new(cx), reading: None, _watch: watch, #[cfg(target_os = "android")] lifted: false };
+        #[cfg(any(target_family = "wasm", target_os = "android"))]
         this.step_aside(cx);
         this.read(0, window, cx);
         this
@@ -158,15 +161,15 @@ impl Preview {
     /// A file that is not a project's: its bytes are at this route, and nobody edits it here.
     pub fn of(route: String, name: String, kind: Kind, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let drafts = drafts(cx);
-        let mut this = Self { project: String::new(), path: name, kind, own: Some(route), source: false, shown: Shown::Reading, words: None, formulas: false, drafts, rolls: Rolls::new(cx), reading: None, _watch: None };
-        #[cfg(target_family = "wasm")]
+        let mut this = Self { project: String::new(), path: name, kind, own: Some(route), source: false, shown: Shown::Reading, words: None, formulas: false, drafts, rolls: Rolls::new(cx), reading: None, _watch: None, #[cfg(target_os = "android")] lifted: true };
+        #[cfg(any(target_family = "wasm", target_os = "android"))]
         this.step_aside(cx);
         this.read(0, window, cx);
         this
     }
 
     /// What the browser draws lies over the canvas, so it steps aside for a menu.
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
     fn step_aside(&self, cx: &mut Context<Self>) {
         if let Some(host) = crate::float::host(cx) {
             cx.observe(&host, |this, _, cx| {
@@ -295,7 +298,7 @@ impl Preview {
                 let widths = (0..wide).map(|n| rows.iter().take(400).filter_map(|r| r.get(n)).flat_map(|c| c.lines()).map(|l| l.chars().count()).max().unwrap_or(0) as f32 * 7.6 + 18.).map(|w| w.clamp(44., 380.)).collect();
                 self.shown = Shown::Table(Rc::new(Table { list: ListState::new(rows.len() + more as usize, ListAlignment::Top, gpui_kit::px(400.)), rows, widths, more }));
             }
-            Kind::Html if crate::platform::IS_WEB => self.shown = Shown::Handed { kind: "html", mime: "text/html", bytes: Rc::new(words.into_bytes()) },
+            Kind::Html if crate::platform::IS_WEB || cfg!(target_os = "android") => self.shown = Shown::Handed { kind: "html", mime: "text/html", bytes: Rc::new(words.into_bytes()) },
             _ => match &self.shown {
                 Shown::Text(editor) => {
                     if editor.read(cx).value() != words {
@@ -312,15 +315,24 @@ impl Preview {
     }
 
     fn handed(&self, kind: &'static str, mime: &'static str, bytes: &Rc<Vec<u8>>, _c: &Colors, window: &mut Window, cx: &mut App) -> AnyElement {
-        #[cfg(target_family = "wasm")]
+        #[cfg(any(target_family = "wasm", target_os = "android"))]
         {
             let bytes = bytes.clone();
             // It goes with the element, so another tab in front takes it off the page.
             let id = SharedString::from(format!("frame-{}-{:p}", self.path, Rc::as_ptr(&bytes)));
-            let held = window.use_keyed_state(id, cx, |_, _| crate::web::Frame::open(kind, &bytes, mime));
+            #[cfg(target_os = "android")]
+            let lifted = self.lifted;
+            let held = window.use_keyed_state(id, cx, move |_, _| {
+                let frame = crate::web::Frame::open(kind, &bytes, mime);
+                #[cfg(target_os = "android")]
+                if lifted {
+                    frame.lift();
+                }
+                frame
+            });
             return canvas(move |bounds, _, cx| held.read(cx).place(bounds, !crate::float::busy()), |_, _, _, _| {}).size_full().into_any_element();
         }
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         {
             let _ = (window, mime, cx);
             let (bytes, name) = (bytes.clone(), nav::name(&self.path).to_string());

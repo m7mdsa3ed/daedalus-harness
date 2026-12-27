@@ -61,7 +61,7 @@ impl Tab {
 }
 
 /// The newest tab of a trail that is still there. It and those after it are taken off.
-#[cfg(any(test, target_family = "wasm"))]
+#[cfg(any(test, target_family = "wasm", target_os = "android"))]
 fn earlier(trail: &mut Vec<u64>, there: impl Fn(u64) -> bool) -> Option<u64> {
     std::iter::from_fn(|| trail.pop()).find(|id| there(*id))
 }
@@ -1168,7 +1168,7 @@ impl Dock {
 
     /// A phone's Back: out of the list of tabs, to the conversation from a panel over it, to where this
     /// tab was, and then to the tab that was in front before it. False when there is nothing left.
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if std::mem::take(&mut self.overview) {
             cx.notify();

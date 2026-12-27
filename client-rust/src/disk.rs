@@ -8,7 +8,7 @@ pub struct Picked {
     pub bytes: Vec<u8>,
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub fn pick(many: bool, cx: &mut App) -> Task<Vec<Picked>> {
     let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: many, prompt: None });
     cx.background_executor().spawn(async move {
@@ -23,14 +23,14 @@ pub fn pick(many: bool, cx: &mut App) -> Task<Vec<Picked>> {
     })
 }
 
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "android"))]
 pub fn pick(_: bool, cx: &mut App) -> Task<Vec<Picked>> {
     let picked = crate::web::pick_files();
     cx.spawn(async move |_| picked.await.into_iter().map(|(name, mime, bytes)| Picked { name, mime, bytes }).collect())
 }
 
 /// Hand a file to the reader. The answer is why it did not work, when it did not.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub fn save(name: &str, bytes: Vec<u8>, cx: &mut App) -> Task<Result<(), String>> {
     let folder = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
     let place = cx.prompt_for_new_path(&folder, Some(name));
@@ -43,9 +43,9 @@ pub fn save(name: &str, bytes: Vec<u8>, cx: &mut App) -> Task<Result<(), String>
     })
 }
 
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "android"))]
 pub fn save(name: &str, bytes: Vec<u8>, _: &mut App) -> Task<Result<(), String>> {
-    Task::ready(crate::web::download(name, &bytes).ok_or_else(|| "The browser would not save it.".to_string()))
+    Task::ready(crate::web::download(name, &bytes).ok_or_else(|| if cfg!(target_os = "android") { "The phone would not save it." } else { "The browser would not save it." }.to_string()))
 }
 
 /// What a file is, by its ending: a desktop is not told the way a browser is.
@@ -99,13 +99,13 @@ pub fn gather(roots: &[std::path::PathBuf]) -> Vec<Filed> {
 }
 
 /// A folder and what is in it.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub fn pick_folder(cx: &mut App) -> Task<Vec<Filed>> {
     let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
     cx.background_executor().spawn(async move { if let Ok(Ok(Some(paths))) = picked.await { gather(&paths) } else { Vec::new() } })
 }
 
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "android"))]
 pub fn pick_folder(cx: &mut App) -> Task<Vec<Filed>> {
     let picked = crate::web::pick_from(true);
     cx.spawn(async move |_| {
@@ -119,7 +119,7 @@ pub fn pick_folder(cx: &mut App) -> Task<Vec<Filed>> {
 }
 
 /// Look at a file outside the app: in the program this computer opens it with, or in a tab.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub fn show(name: &str, _: &str, bytes: &[u8], cx: &mut App) {
     let place = std::env::temp_dir().join(format!("daedalus-{}", std::process::id()));
     let path = place.join(name.replace(['/', '\\'], "_"));
@@ -135,5 +135,13 @@ pub fn show(_: &str, mime: &str, bytes: &[u8], cx: &mut App) {
     let inert = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "application/pdf"].contains(&mime) || ["video/", "audio/"].iter().any(|f| mime.starts_with(f));
     if crate::web::show(bytes, if inert { mime } else { "text/plain;charset=utf-8" }).is_none() {
         crate::store::store(cx).update(cx, |s, cx| s.toast(crate::store::Tone::Error, "Couldn't open it", "The browser would not open a tab.", cx));
+    }
+}
+
+/// Look at it in whatever the phone opens such a file with.
+#[cfg(target_os = "android")]
+pub fn show(name: &str, mime: &str, bytes: &[u8], cx: &mut App) {
+    if crate::droid::files::open(name, mime, bytes).is_none() {
+        crate::store::store(cx).update(cx, |s, cx| s.toast(crate::store::Tone::Error, "Couldn't open it", "The phone would not open it.", cx));
     }
 }

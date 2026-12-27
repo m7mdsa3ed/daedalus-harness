@@ -93,7 +93,7 @@ impl Frames {
             let count = count(self.beats, seconds, &window.take_frames());
             log::debug!("{count:?}");
             self.last = Some(count);
-            #[cfg(target_family = "wasm")]
+            #[cfg(any(target_family = "wasm", target_os = "android"))]
             {
                 self.phone = crate::web::phone();
             }

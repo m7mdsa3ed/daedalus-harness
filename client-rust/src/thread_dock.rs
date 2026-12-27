@@ -747,7 +747,7 @@ impl ThreadDock {
     }
 
     /// From a panel that covers the conversation back to it. False when none does.
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((pane, index)) = self.find(|p| p.kind == Kind::Transcript).filter(|_| self.stacked) else { return false };
         if self.pane(pane).is_some_and(|p| p.active == index) {

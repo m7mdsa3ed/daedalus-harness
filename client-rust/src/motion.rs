@@ -98,7 +98,7 @@ impl Moving {
 /// How long a movement that never ends stands still between two of its steps. Each step draws the
 /// whole of the view it is in, so on a page it takes half of the frames and leaves the rest to what
 /// the reader is doing.
-const BEAT: u64 = if crate::platform::IS_WEB { 33 } else { 16 };
+const BEAT: u64 = if crate::platform::IS_WEB || cfg!(target_os = "android") { 33 } else { 16 };
 
 /// The same, for what is painted again by itself (`Window::paint_moving`).
 pub const EVERY: Duration = Duration::from_millis(BEAT);

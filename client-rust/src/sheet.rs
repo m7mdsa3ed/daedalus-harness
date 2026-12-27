@@ -86,7 +86,7 @@ pub fn close(id: u64, window: &mut Window, cx: &mut App) {
 }
 
 /// Whether there is one that is not on its way out.
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "android"))]
 pub fn open_now(cx: &App) -> bool {
     cx.try_global::<Host>().is_some_and(|host| host.0.read(cx).open.iter().any(|s| !s.closing))
 }
@@ -140,6 +140,8 @@ impl Render for Sheets {
         let bar = crate::platform::covered(window).0;
         let edge = if ui::narrow() { 8. } else { 16. };
         self.open.retain(|s| !(s.closing && s.veil.at < 0.02 && s.dim.at < 0.02));
+        #[cfg(target_os = "android")]
+        crate::droid::panels::cover(crate::droid::panels::Over::Sheet, !self.open.is_empty());
         let mut layers: Vec<AnyElement> = Vec::new();
         for sheet in &mut self.open {
             let width = (sheet.width * crate::theme::scale()).min(vw - edge * 2.);

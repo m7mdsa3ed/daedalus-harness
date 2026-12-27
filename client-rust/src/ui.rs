@@ -1024,10 +1024,10 @@ pub fn image_of(kind: &str, bytes: Vec<u8>) -> Option<std::sync::Arc<Image>> {
     Some(std::sync::Arc::new(Image::from_bytes(format, bytes)))
 }
 
-/// A picture as something to draw, no longer than `most` on its longer side. In a page the browser
-/// decodes it, away from the thread that draws.
+/// A picture as something to draw, no longer than `most` on its longer side. In a page and on a phone
+/// it is decoded to that size, away from the thread that draws.
 async fn drawn(kind: &str, bytes: Vec<u8>, most: u32) -> Option<ImageSource> {
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
     {
         // One that moves or has no size of its own is left to GPUI.
         let still = bytes.starts_with(&[0x89, b'P', b'N', b'G']) || bytes.starts_with(&[0xff, 0xd8, 0xff]) || (bytes.starts_with(b"RIFF") && !bytes.windows(4).take(64).any(|w| w == b"ANIM"));

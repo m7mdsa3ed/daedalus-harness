@@ -176,7 +176,7 @@ impl Stage {
     }
 
     fn words(&mut self, kind: Kind, preview: Entity<Preview>, text: &str, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
-        let drawn = matches!(kind, Kind::Markdown | Kind::Csv) || kind == Kind::Html && crate::platform::IS_WEB;
+        let drawn = matches!(kind, Kind::Markdown | Kind::Csv) || kind == Kind::Html && (crate::platform::IS_WEB || cfg!(target_os = "android"));
         let (source, wrap, this) = (self.source || !drawn, self.wrap, cx.entity().downgrade());
         let count = text.split('\n').count();
         let end = crate::ide::preview::ending(&self.record.name);
@@ -213,7 +213,7 @@ impl Render for Stage {
         match (picture, text) {
             (Some(image), _) => self.picture(image, &c, window, cx),
             (_, Some(text)) => self.words(kind, preview, &text, &c, cx),
-            _ if kind == Kind::Audio && crate::platform::IS_WEB => col().size_full().items_center().justify_center().gap(px(24.)).p(px(24.)).child(icon(self.record.glyph(), 64., c.muted_fg)).child(div().text_size(px(14.)).text_color(c.muted_fg).child(self.record.name.clone())).child(div().w_full().max_w(px(576.)).h(px(54.)).child(preview)).into_any_element(),
+            _ if kind == Kind::Audio && (crate::platform::IS_WEB || cfg!(target_os = "android")) => col().size_full().items_center().justify_center().gap(px(24.)).p(px(24.)).child(icon(self.record.glyph(), 64., c.muted_fg)).child(div().text_size(px(14.)).text_color(c.muted_fg).child(self.record.name.clone())).child(div().w_full().max_w(px(576.)).h(px(54.)).child(preview)).into_any_element(),
             _ => div().size_full().child(preview).into_any_element(),
         }
     }

@@ -105,7 +105,7 @@ pub struct Composer {
     /// A rewrite of the draft is on its way.
     sharpening: bool,
     voice: Voice,
-    #[cfg(any(windows, target_family = "wasm"))]
+    #[cfg(any(windows, target_family = "wasm", target_os = "android"))]
     recording: Option<screen::Recording>,
     /// How a completion model would finish the sentence, and the question that is out for it.
     ending: Option<String>,
@@ -115,7 +115,7 @@ pub struct Composer {
     config: crate::config::Config,
     /// Whether the caret is in the box, for a paste that has to be answered at once.
     typing: std::rc::Rc<std::cell::Cell<bool>>,
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
     _pasting: crate::web::Pasting,
     /// How wide the box is, which decides what the settings line has room to say.
     room: std::rc::Rc<std::cell::Cell<f32>>,
@@ -249,7 +249,7 @@ impl Composer {
         input.update(cx, |input, cx| input.focus(window, cx));
         let config = crate::config::Config::new(id.clone(), live.clone());
         let typing = std::rc::Rc::new(std::cell::Cell::new(false));
-        #[cfg(target_family = "wasm")]
+        #[cfg(any(target_family = "wasm", target_os = "android"))]
         let _pasting = {
             use futures::StreamExt as _;
             let here = typing.clone();
@@ -266,7 +266,7 @@ impl Composer {
             pasting
         };
         let (parked, last) = (std::sync::Arc::new(parked), saved);
-        Self { parked, last, unfolding: false, typing, #[cfg(target_family = "wasm")] _pasting, config, room: std::rc::Rc::new(std::cell::Cell::new(f32::MAX)), slot: std::rc::Rc::new(std::cell::Cell::new(400.)), lead: Default::default(), began: false, tall: Default::default(), stands: Default::default(), opened: false, applying: None, counting: None, queue: Default::default(), docks: Default::default(), near: false, id, live, input, files: Vec::new(), trigger: None, found: Vec::new(), selected: 0, picks: ScrollHandle::new(), kinds: ScrollHandle::new(), failed: false, dismissed: None, search: None, finding: false, slow: None, history: None, warmed: false, sending: false, sharpening: false, voice: Voice::Off, #[cfg(any(windows, target_family = "wasm"))] recording: None, ending: None, asking: None, stop_armed: None, glider: Default::default() }
+        Self { parked, last, unfolding: false, typing, #[cfg(any(target_family = "wasm", target_os = "android"))] _pasting, config, room: std::rc::Rc::new(std::cell::Cell::new(f32::MAX)), slot: std::rc::Rc::new(std::cell::Cell::new(400.)), lead: Default::default(), began: false, tall: Default::default(), stands: Default::default(), opened: false, applying: None, counting: None, queue: Default::default(), docks: Default::default(), near: false, id, live, input, files: Vec::new(), trigger: None, found: Vec::new(), selected: 0, picks: ScrollHandle::new(), kinds: ScrollHandle::new(), failed: false, dismissed: None, search: None, finding: false, slow: None, history: None, warmed: false, sending: false, sharpening: false, voice: Voice::Off, #[cfg(any(windows, target_family = "wasm", target_os = "android"))] recording: None, ending: None, asking: None, stop_armed: None, glider: Default::default() }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -796,6 +796,11 @@ impl Composer {
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A phone's files come by way of `pasting`.
+        #[cfg(target_os = "android")]
+        if crate::droid::files::paste() {
+            return cx.stop_propagation();
+        }
         if let Some(item) = cx.read_from_clipboard() {
             if self.take(&item, cx) {
                 cx.stop_propagation();
@@ -857,7 +862,7 @@ impl Composer {
     #[cfg(target_family = "wasm")]
     fn take_paths(&mut self, _: &[std::path::PathBuf], _: &mut Context<Self>) {}
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     pub fn pick_files(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
         cx.spawn(async move |this, cx| {
@@ -868,10 +873,10 @@ impl Composer {
         .detach();
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     fn take_photo(&mut self, _: &mut Context<Self>) {}
 
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
     fn take_photo(&mut self, cx: &mut Context<Self>) {
         let taken = crate::web::take_photo();
         cx.spawn(async move |this, cx| {
@@ -882,7 +887,7 @@ impl Composer {
         .detach();
     }
 
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
     pub fn pick_files(&mut self, cx: &mut Context<Self>) {
         let picked = crate::web::pick_files();
         cx.spawn(async move |this, cx| {
@@ -1118,7 +1123,7 @@ impl Composer {
     }
 
     /// Start a voice note, or end it and put its words after what is written. Never sends.
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
     fn talk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::voice;
         let model = crate::pages::fetch("/api/transcription", cx).is_some_and(|v| v["default"].is_object());
@@ -1180,12 +1185,12 @@ impl Composer {
 
     fn voice_key(&self, c: &Colors, cx: &Context<Self>) -> Option<AnyElement> {
         // A desktop build has no recorder yet, and a key that does nothing is worse than none.
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         {
             let _ = (c, cx, self.voice == Voice::Off, Voice::On(0), Voice::Reading);
             None
         }
-        #[cfg(target_family = "wasm")]
+        #[cfg(any(target_family = "wasm", target_os = "android"))]
         Some(match self.voice {
             Voice::On(since) => button("voice", ui::elapsed((crate::platform::now_ms() - since) / 1000 * 1000)).look(Look::Danger).dim(Dim::Xs).glyph(i!("square")).tip("End the voice note").on_click(cx.listener(|this, _, window, cx| this.talk(window, cx))).into_any_element(),
             _ => key("voice", i!("mic"), "Voice note").dim(Dim::Xs).tint(c.muted_fg).busy(self.voice == Voice::Reading).on_click(cx.listener(|this, _, window, cx| this.talk(window, cx))).into_any_element(),
@@ -1479,7 +1484,7 @@ impl Render for Composer {
         let settings = self.config(slot - said, drafted, ground, window, cx).into_any_element();
         let length = self.length(cx).filter(|_| worded);
         let stacked = shape.is(Layout::Line) && {
-            let voice = match self.voice { Voice::On(_) => 64., _ if cfg!(target_family = "wasm") => 28., _ => 0. };
+            let voice = match self.voice { Voice::On(_) => 64., _ if cfg!(any(target_family = "wasm", target_os = "android")) => 28., _ => 0. };
             let turn = if running { 28. } else { 0. } + if can_pause && (running || paused) { 28. } else { 0. };
             self.opened || !self.files.is_empty() || !layout::beside(&self.text(cx), &shape, wide, voice + turn, verbed, window)
         };

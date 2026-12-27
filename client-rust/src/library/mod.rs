@@ -925,7 +925,7 @@ impl Render for Library {
             cx.notify();
         }
         self.settle(answer.as_deref(), window, cx);
-        if self.full && !window.is_fullscreen() && !crate::platform::IS_WEB {
+        if self.full && !window.is_fullscreen() && !crate::platform::IS_WEB && !cfg!(target_os = "android") {
             self.full = false;
         }
         // One height whatever is in it, so going from folder to folder moves nothing.
@@ -934,7 +934,7 @@ impl Render for Library {
         let page = page
             .capture_action(cx.listener(|this, _: &Back, window, cx| this.instead(cx, |this, cx| this.walk(false, window, cx))))
             .capture_action(cx.listener(|this, _: &Forward, window, cx| this.instead(cx, |this, cx| this.walk(true, window, cx))))
-            .capture_action(cx.listener(|this, _: &PreviousTab, window, cx| this.instead(cx, |this, cx| if crate::platform::IS_WEB { this.up(window, cx) })))
+            .capture_action(cx.listener(|this, _: &PreviousTab, window, cx| this.instead(cx, |this, cx| if crate::platform::IS_WEB || cfg!(target_os = "android") { this.up(window, cx) })))
             .capture_action(cx.listener(|this, _: &NextTab, _, cx| this.instead(cx, |_, _| {})));
         if !self.wide {
             let steps = self.steps(cx);
