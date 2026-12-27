@@ -1,4 +1,4 @@
-//! The recorder of the web app and the Android app: this page's own browser.
+//! The recorder of the web app: this page's own browser.
 
 use gpui_kit::*;
 use std::rc::Rc;
@@ -20,7 +20,6 @@ extern "C" {
     fn clip_cancel();
     fn clip_edit(blob: &web_sys::Blob, from: f32, to: f32, mute: bool, bits: u32) -> js_sys::Promise;
     fn screen_can() -> bool;
-    fn screen_phone() -> bool;
     fn screen_shot() -> js_sys::Promise;
     fn screen_record(bits: u32, fps: u32, audio: bool, most: u32) -> js_sys::Promise;
     fn screen_halt();
@@ -39,7 +38,7 @@ pub fn can_share() -> bool {
 
 /// Whether the Android app records, which has the microphone for a sound and picks its own frames.
 pub fn by_phone() -> bool {
-    screen_phone()
+    false
 }
 
 /// A picture of what the reader picks, as a PNG. Nothing when they pick nothing.

@@ -261,7 +261,7 @@ mod imp {
 }
 
 /// In the Android app. A page in a browser is brought up to date by its service worker, and has none of this.
-#[cfg(any(target_family = "wasm", target_os = "android"))]
+#[cfg(target_os = "android")]
 mod imp {
     use crate::{platform, store::Tone, toast, ui::{self, Look, button}, web};
     use futures::StreamExt;
@@ -278,7 +278,7 @@ mod imp {
         Newest,
         Looking,
         Fetching,
-        /// A new library (web files in the WebView app), which only has to be opened.
+        /// A new library, which only has to be opened.
         Ready,
         /// A new APK, which Android asks about.
         Install,
@@ -362,7 +362,7 @@ mod imp {
 }
 
 /// Elsewhere the program is replaced by hand.
-#[cfg(not(any(windows, target_family = "wasm", target_os = "android")))]
+#[cfg(not(any(windows, target_os = "android")))]
 mod imp {
     use gpui_kit::App;
 

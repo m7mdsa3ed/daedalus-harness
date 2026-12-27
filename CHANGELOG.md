@@ -15,6 +15,7 @@ line: keep each bullet on a single line.
 
 ### 2026-12-27
 
+- **The web build of `client-rust/` no longer carries the old Android wrapper's hooks, which are removed.** The page and the wasm no longer look for `DaedalusPhone` or `Capacitor` (system bars, updates, notifications, keyboard following, frame rates, Back, start-up trial and screen capture), and the code those names fed is built for the native Android app only.
 - **A skill that is added, edited or deleted reaches threads that are already running.** The server rewrites the linked skill folders in the working directory of every live thread, one write per directory at a time and without touching commands (`refreshSkillWorkspaces`, `materializeSkillsUnion`), and the Rust Daedalus agent reads its skill list again on every turn, so a change made straight in the folder shows on the next one too (`refresh_skills` in `session.rs`).
 - **A project's default skills can be picked on its page in `client-rust/`.** `Skills` among the defaults lists the library's skills with a search past 8 of them and `Clear default skills`, and new threads in the project start with the ones that are ticked (`project.rs`).
 - **The profile form in `client-rust/` also sets plan usage and how the profile is offered.** It now has the usage provider with its host and API key, `Hidden`, `Disabled`, the switch that quiets Codex's model-metadata notice, and the response timeout in seconds (`records.rs`).

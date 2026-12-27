@@ -240,19 +240,22 @@ impl Shell {
                 }
             })
             .detach();
-            let mut moves = crate::web::keyboard_moves();
-            cx.spawn_in(window, async move |_, cx| {
-                while let Some(closed) = moves.next().await {
-                    let _ = cx.update(|window, _| {
-                        // Put away by the phone, it comes back for a tap only if GPUI knows it went.
-                        if closed {
-                            window.dismiss_virtual_keyboard();
-                        }
-                        window.refresh();
-                    });
-                }
-            })
-            .detach();
+            #[cfg(target_os = "android")]
+            {
+                let mut moves = crate::web::keyboard_moves();
+                cx.spawn_in(window, async move |_, cx| {
+                    while let Some(closed) = moves.next().await {
+                        let _ = cx.update(|window, _| {
+                            // Put away by the phone, it comes back for a tap only if GPUI knows it went.
+                            if closed {
+                                window.dismiss_virtual_keyboard();
+                            }
+                            window.refresh();
+                        });
+                    }
+                })
+                .detach();
+            }
         }
         cx.observe_window_appearance(window, |_, window, cx| theme::apply(Some(window), cx)).detach();
         let sidebar = cx.new(|cx| Sidebar::new(window, cx));

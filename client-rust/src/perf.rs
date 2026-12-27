@@ -50,7 +50,7 @@ pub fn introduction(cx: &App) -> Vec<(&'static str, String)> {
         id
     });
     #[cfg(target_family = "wasm")]
-    let name = if crate::web::phone().is_some() { "Android app" } else { "Web app" }.to_string();
+    let name = "Web app".to_string();
     #[cfg(target_os = "android")]
     let name = "Android app".to_string();
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
@@ -447,12 +447,12 @@ impl Lab {
         let period = period(&run.quiet, &run.parts);
         let p = prefs::get(cx);
         let view = window.viewport_size();
-        #[cfg_attr(not(any(target_family = "wasm", target_os = "android")), allow(unused_mut))]
+        #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
         let mut settings = json!({
             "width": round(view.width.into()), "height": round(view.height.into()), "scale": round(window.scale_factor()),
             "touch": platform::coarse(), "blur": p.blur, "calmMotion": p.calm_motion, "textSize": p.text_size,
         });
-        #[cfg(any(target_family = "wasm", target_os = "android"))]
+        #[cfg(target_os = "android")]
         if let Some((app, screen)) = crate::web::phone() {
             settings["phoneAppHz"] = json!(round(app));
             settings["phoneScreenHz"] = json!(round(screen));

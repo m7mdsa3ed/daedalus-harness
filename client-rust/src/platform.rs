@@ -278,13 +278,12 @@ mod imp {
         if seen.size.height < gpui_kit::px(80.) {
             return (0., 0.);
         }
-        let under = f32::from(whole.height - seen.bottom()).max(0.);
-        (f32::from(seen.top()).max(0.), under.max(crate::web::keyboard().unwrap_or(0.)))
+        (f32::from(seen.top()).max(0.), f32::from(whole.height - seen.bottom()).max(0.))
     }
 
-    /// Whether `covered` is where the keyboard is, and not only where it is going.
+    /// Whether `covered` is where the keyboard is, and not only where it is going. A browser only says the latter.
     pub fn follows_keyboard() -> bool {
-        crate::web::keyboard().is_some()
+        false
     }
 
     /// How wide the page is. The canvas has no size of its own until it has been drawn once.

@@ -1,4 +1,4 @@
-//! What `src/web.rs` names and a phone has too, under the same names, so a call site is one for both.
+//! What `src/web.rs` does in a browser, under the same names so a call site is one for both, and what only a phone is asked for.
 
 pub use super::files::{Pasting, decode_within, download, pasting, pick_files, pick_from, take_photo};
 pub use super::notices::{phone_ask_notices, phone_live, phone_look, phone_notices, phone_opened, phone_take, phone_try_notice, phone_update, phone_updates, phone_want_notices, push_token};

@@ -2,7 +2,7 @@
 //! project, and this gives each server this phone's address there. Showing one is Java's (`Notices.java`), and so is
 //! leaving out the kinds the reader does not want, since by then there may be no app.
 
-#[cfg(any(target_family = "wasm", target_os = "android"))]
+#[cfg(target_os = "android")]
 mod imp {
     use crate::{
         dock,
@@ -233,7 +233,7 @@ mod imp {
 }
 
 /// Elsewhere the app only speaks for itself, while it is open (`shell::notify`).
-#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+#[cfg(not(target_os = "android"))]
 mod imp {
     use crate::{net::Server, ui};
     use gpui_kit::{App, Window};

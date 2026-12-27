@@ -186,10 +186,6 @@
         const prefs = kept("daedalus.prefs"), asked = new URLSearchParams(location.search)
         const dark = prefs.theme === "dark" || (prefs.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches)
         const colors = kept("daedalus.look")[dark ? "dark" : "light"]
-        // In the Android app: light signs in the system's bars over a dark page, dark ones over a light page. Left alone
-        // they follow the phone's own setting, which need not be the app's. web::ground says it again for each theme.
-        globalThis.daedalusBars = (dark) => { globalThis.Capacitor?.nativePromise?.("SystemBars", "setStyle", { style: dark ? "DARK" : "LIGHT" })?.catch(() => {}) }
-        daedalusBars(dark)
         for (const [name, color] of Object.entries(colors ?? {})) boot.style.setProperty("--" + name, color)
         boot.style.fontSize = Math.min(Math.max(prefs.textSize ?? 100, 80), 140) / 100 + "px"
         if (prefs.sidebarWidth) boot.style.setProperty("--side", prefs.sidebarWidth + "px")
@@ -226,11 +222,8 @@
           boot.classList.add("gone")
           setTimeout(() => boot.remove(), 220)
         }, { once: true })
-        // In the Android app a new build is on trial until it has started, and gives way to the last one if it cannot.
-        const fell = (reason) => globalThis.DaedalusPhone?.failed?.(String(reason?.message ?? reason))
         const failed = (reason) => {
           if (!boot.isConnected || boot.matches(".gone, .failed")) return
-          fell(reason)
           boot.classList.remove("waits")
           boot.classList.add("failed")
           for (const name of ["role", "aria-label", "aria-valuemin", "aria-valuemax", "aria-valuenow"]) boot.removeAttribute(name)
@@ -240,14 +233,9 @@
         }
         // Drawn or not, the app does not go on after one of these.
         const ends = (reason) => reason instanceof WebAssembly.RuntimeError
-        addEventListener("unhandledrejection", ({ reason }) => {
-          if (ends(reason)) fell(reason)
-          failed(reason)
-        })
+        addEventListener("unhandledrejection", ({ reason }) => failed(reason))
         addEventListener("error", ({ error }) => {
-          if (!ends(error)) return
-          fell(error)
-          failed(error)
+          if (ends(error)) failed(error)
         })
       }
       if ("serviceWorker" in navigator && !["localhost", "127.0.0.1"].includes(location.hostname)) navigator.serviceWorker.register("/sw.js")
