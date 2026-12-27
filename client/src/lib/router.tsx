@@ -55,6 +55,8 @@ export const boardPath = (boardId?: string, taskId?: string) =>
    whole history, and it is not a settings screen — Settings › Notifications is
    where push is *configured*, which is a different question. */
 export const notificationsPath = () => `/notifications`
+/* One signal notice, read on its own (`components/notifications/notice-page`). */
+export const noticePath = (id: string) => `/notifications/${encodeURIComponent(id)}`
 /* Every running thread as one graph — a place to watch, not a setting. */
 export const graphPath = () => `/graph`
 /* Signals: durable, per-subject flows. A top-level place, not a settings

@@ -1,5 +1,5 @@
 import * as React from "react"
-import { CodeBlock, JsonView, LABEL, PANE, SmartBlock } from "@/components/tool-parts"
+import { CodeBlock, JsonView, LABEL, PANE, SmartBlock, TOOL_TABLE } from "@/components/tool-parts"
 import { Prose } from "@/components/prose"
 import { Badge } from "@/components/ui/badge"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -112,7 +112,7 @@ function ReportObject({ value, depth, item = false }: { value: Record<string, un
       {(shape.title || shape.badges.length > 0) && (
         <div className="flex flex-wrap items-start gap-x-2 gap-y-1">
           {shape.title && (
-            <span className="min-w-0 flex-1 basis-48 text-sm font-medium leading-relaxed text-foreground">
+            <span className="min-w-0 flex-1 basis-48 text-sm font-medium leading-5 text-foreground">
               {shape.title}
             </span>
           )}
@@ -125,7 +125,7 @@ function ReportObject({ value, depth, item = false }: { value: Record<string, un
       )}
       {shape.location && <p className="break-all font-mono text-xs text-muted-foreground">{shape.location}</p>}
       {shape.facts.length > 0 && (
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs leading-5">
           {shape.facts.map((fact) => (
             <React.Fragment key={fact.key}>
               <dt className="text-muted-foreground">{fact.label}</dt>
@@ -159,7 +159,7 @@ function ReportTable({ rows }: { rows: Record<string, unknown>[] }) {
   const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))]
   return (
     <div className={PANE}>
-      <Table>
+      <Table className={TOOL_TABLE}>
         <TableHeader>
           <TableRow>
             {columns.map((column) => (

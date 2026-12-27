@@ -13,6 +13,7 @@ import {
   Favicon,
   PANE,
   PANE_MAX_H,
+  SUBJECT,
   ShowAll,
   SmartBlock,
   ToolProse,
@@ -86,7 +87,7 @@ export function WebSearchDetail({ item, active }: { item: ToolItem; active: bool
 
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm leading-5">
+      <div className={SUBJECT}>
         <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
         {call.query && <span className="text-foreground">“{call.query}”</span>}
         {call.pattern && <code className="font-mono text-foreground">{call.pattern}</code>}
@@ -306,7 +307,7 @@ export function WebFetchDetail({ item, active }: { item: ToolItem; active: boole
   const failed = item.status === "failed" || /^error:/i.test(call.text.trim())
   return (
     <div className="space-y-2">
-      <div className="flex min-w-0 items-center gap-2 text-sm leading-5">
+      <div className={cn(SUBJECT, "flex-nowrap")}>
         <Favicon url={call.url} />
         <span className="shrink-0 text-muted-foreground">{hostOf(call.url)}</span>
         <a

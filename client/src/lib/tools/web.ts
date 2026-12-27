@@ -258,7 +258,8 @@ export function parseWebResults(text: string): WebResult[] {
 
   return lines.flatMap((raw) => {
     const line = raw.trim()
-    const hit = HIT_RE.exec(line) ?? MD_LINK_RE.exec(line)
+    // The link first: `- [Title](url)` also reads as a plain title, brackets and all.
+    const hit = MD_LINK_RE.exec(line) ?? HIT_RE.exec(line)
     return hit && hit[1] ? [{ title: hit[1].trim(), url: hit[2] }] : []
   })
 }

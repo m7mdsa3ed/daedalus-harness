@@ -27,7 +27,7 @@
  * ack waits until some watcher can take a frame, so a slow link drops frames
  * at the source instead of queueing seconds of them in the socket.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { WebSocket } from "ws";
@@ -65,10 +65,25 @@ const CLOSE_TIMEOUT_MS = 3_000;
 const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
 /** Frames a viewer that acks may have unacked before the newest waits for it. */
 const FRAME_WINDOW = 2;
-/** Chrome screencast settings: every second compositor frame (~30 fps) at a
-    quality that keeps text sharp. Every frame at 70 measured ~65 Mbit/s and
-    a CPU core of software rendering while scrolling. */
-const SCREENCAST = { format: "jpeg", quality: 60, everyNthFrame: 2 } as const;
+/** Chrome screencast settings: every compositor frame (~60 fps) at a quality
+    that keeps text readable. A 400x700 page scrolling measured ~18 Mbit/s, and
+    twice the frames of every second one; a viewer that cannot keep up gets
+    fewer, because Chrome waits for its acks (`releaseCast`). */
+const SCREENCAST = { format: "jpeg", quality: 60, everyNthFrame: 1 } as const;
+/** Chrome casts at one picture pixel for each CSS pixel, whatever the page's own
+    density. So a page that stands still for this long is shot once at its full
+    density, and that is sent in place of the soft frame (`sharpen`). Shorter
+    than a caret's half second, or a focused field would never be sharp. */
+const STILL_MS = 200;
+/** The same after input: somebody who types or scrolls is likely to go on, and
+    a shot takes 50-150 ms the next key would wait for. */
+const IDLE_INPUT_MS = 400;
+/** How long the frames a shot itself causes may keep coming after it. */
+const SHOT_SETTLE_MS = 100;
+const SHOT_QUALITY = 80;
+/** Sharp pictures kept for each tab, by the frame each stands for: a blinking
+    caret goes back and forth between two. */
+const SHARP_KEPT = 4;
 /** Quiet time before the panel that last had input takes the viewport. */
 const VIEWPORT_DEBOUNCE_MS = 150;
 const TABS_WRITE_DEBOUNCE_MS = 500;
@@ -145,6 +160,16 @@ export interface BrowserTabState {
     /** A frame's CDP `sessionId` whose ack is held because no watcher could
         take another frame; Chrome sends nothing more until it is acked. */
     pendingAck: number | null;
+    /** The newest frame that was shown, and what it is recognised by. */
+    shown: CastFrame | null;
+    /** JPEGs at full density, by the `key` of the frame each stands for. */
+    sharp: Map<string, Uint8Array>;
+    stillTimer: ReturnType<typeof setTimeout> | null;
+    /** Epoch ms of the last input to the page. */
+    inputAt: number;
+    /** A shot is under way. Its frames are kept from the viewers: taking one
+        makes Chrome draw the page at another size for a moment. */
+    shot: { key: string; newest: CastFrame | null; back: (() => void) | null } | null;
   };
   viewportTimer: ReturnType<typeof setTimeout> | null;
   /** The pending `viewportTimer` is a person's resize, not just input. */
@@ -167,6 +192,12 @@ interface Viewer {
   unacked: number;
   /** The newest frame this viewer had no room for, sent on its next ack. */
   held: Uint8Array | null;
+  /** The last `seq` of a command of its that was carried out. */
+  seq: number;
+  /** A `field` reading is under way, and whether another is wanted after it. */
+  reading: "no" | "yes" | "again";
+  /** The tab it has fingers on. They are lifted for it when it goes. */
+  touching: BrowserTabId | null;
 }
 
 export interface BrowserHost {
@@ -590,7 +621,18 @@ function newTab(host: BrowserHost, page: Page, cdp: CDPSession, id: string): Bro
     dialogWaiters: new Set(),
     agent: null,
     viewport: null,
-    cast: { running: null, op: Promise.resolve(), seq: 0, lastFrame: null, pendingAck: null },
+    cast: {
+      running: null,
+      op: Promise.resolve(),
+      seq: 0,
+      lastFrame: null,
+      pendingAck: null,
+      shown: null,
+      sharp: new Map(),
+      stillTimer: null,
+      inputAt: 0,
+      shot: null,
+    },
     viewportTimer: null,
     viewportForced: false,
     closed: false,
@@ -655,6 +697,7 @@ function removeTab(host: BrowserHost, tab: BrowserTabState): void {
   tab.closed = true;
   host.adopting.delete(tab.page);
   if (tab.viewportTimer) clearTimeout(tab.viewportTimer);
+  if (tab.cast.stillTimer) clearTimeout(tab.cast.stillTimer);
   const order = [...host.tabs.keys()];
   const index = order.indexOf(tab.id);
   host.tabs.delete(tab.id);
@@ -1059,6 +1102,7 @@ function viewportMessage(tab: BrowserTabState): BrowserViewportMessage | null {
 function setFront(host: BrowserHost, viewer: Viewer, tabId: BrowserTabId | null): void {
   const previous = viewer.front;
   viewer.front = tabId && host.tabs.has(tabId) ? tabId : null;
+  if (viewer.touching !== viewer.front) liftFingers(host, viewer);
   sendJson(viewer, { type: "front", tabId: viewer.front });
   if (previous && previous !== viewer.front) {
     // A frame held for the old tab is not one this viewer will draw.
@@ -1083,7 +1127,7 @@ function setFront(host: BrowserHost, viewer: Viewer, tabId: BrowserTabId | null)
  * the socket with the contract's code and the reason as the close text.
  */
 export async function attachBrowserViewer(projectId: string, sessionId: string | null, ws: WebSocket): Promise<void> {
-  const viewer: Viewer = { id: randomUUID(), ws, sessionId, front: null, viewport: null, acking: false, unacked: 0, held: null };
+  const viewer: Viewer = { id: randomUUID(), ws, sessionId, front: null, viewport: null, acking: false, unacked: 0, held: null, seq: 0, reading: "no", touching: null };
   let host: BrowserHost;
   // Commands that arrive while Chrome launches wait for it, in order.
   const pending: unknown[] = [];
@@ -1106,6 +1150,7 @@ export async function attachBrowserViewer(projectId: string, sessionId: string |
     const live = hosts.get(projectId);
     if (!live || !live.viewers.delete(viewer)) return;
     touch(live);
+    liftFingers(live, viewer);
     const tab = viewer.front ? live.tabs.get(viewer.front) : undefined;
     if (tab) {
       // It may have been the watcher Chrome's held ack was waiting on.
@@ -1161,7 +1206,7 @@ export async function attachBrowserViewer(projectId: string, sessionId: string |
   touch(host);
   attached = true;
 
-  sendJson(viewer, { type: "hello", version: BROWSER_PROTOCOL_VERSION, viewerId: viewer.id, browserVersion: host.version, frameAcks: true });
+  sendJson(viewer, { type: "hello", version: BROWSER_PROTOCOL_VERSION, viewerId: viewer.id, browserVersion: host.version, frameAcks: true, typing: true, touch: true });
   sendJson(viewer, { type: "tabs", tabs: [...host.tabs.values()].map(describeTab) });
   const front =
     (sessionId && host.sessionTabs.get(sessionId)) || (host.front && host.tabs.has(host.front) ? host.front : null) || (host.tabs.keys().next().value ?? null);
@@ -1188,6 +1233,8 @@ export async function attachBrowserViewer(projectId: string, sessionId: string |
 const tabIdField = z.string().min(1).max(200);
 const finite = z.number().finite();
 const modifiers = z.number().int().min(0).max(15);
+const seq = z.number().int().min(0).optional();
+const textRange = z.object({ start: z.number().int().min(0), end: z.number().int().min(0) }).refine((r) => r.start <= r.end, "a range ends before it starts");
 
 const CommandSchema = z.union([
   z.object({ type: z.literal("frameAck") }),
@@ -1219,8 +1266,19 @@ const CommandSchema = z.union([
     keyCode: z.number().int().optional(),
     location: z.number().int().min(0).max(3).optional(),
     repeat: z.boolean().optional(),
+    seq,
   }),
-  z.object({ type: z.literal("text"), tabId: tabIdField, text: z.string().max(100_000) }),
+  z.object({ type: z.literal("text"), tabId: tabIdField, text: z.string().max(100_000), seq }),
+  z.object({ type: z.literal("compose"), tabId: tabIdField, text: z.string().max(10_000), range: textRange.optional(), seq }),
+  z.object({ type: z.literal("replace"), tabId: tabIdField, text: z.string().max(100_000), range: textRange, seq }),
+  z.object({
+    type: z.literal("touch"),
+    tabId: tabIdField,
+    event: z.enum(["start", "move", "end", "cancel"]),
+    points: z.array(z.object({ id: z.number().int().min(0).max(15), x: finite, y: finite })).max(10),
+    seq,
+  }),
+  z.object({ type: z.literal("grip"), tabId: tabIdField, x: finite, y: finite, ask: z.number().int().min(0) }),
   z.object({ type: z.literal("dialog"), tabId: tabIdField, accept: z.boolean(), promptText: z.string().max(100_000).optional() }),
   z.object({ type: z.literal("watch"), tabId: tabIdField.nullable() }),
 ]);
@@ -1328,11 +1386,35 @@ async function run(host: BrowserHost, viewer: Viewer, command: ParsedCommand): P
     case "mouse":
     case "wheel":
     case "key":
-    case "text": {
+    case "text":
+    case "compose":
+    case "replace":
+    case "touch": {
       const tab = requireTab(projectId, command.tabId);
+      if (command.type === "touch") viewer.touching = command.points.length > 0 ? tab.id : null;
+      tab.cast.inputAt = Date.now();
       followInput(host, tab, viewer);
       // A click that opens an alert must not hold the queue the answer needs.
-      await runExclusive(projectId, tab.id, (t) => untilDialog(t, dispatchInput(t.cdp, command)));
+      await runExclusive(projectId, tab.id, (t) => untilDialog(t, command.type === "touch" ? dispatchTouch(t, command) : dispatchInput(t.cdp, command)));
+      if ("seq" in command && command.seq !== undefined) viewer.seq = command.seq;
+      const moves =
+        command.type === "wheel" ||
+        (command.type === "mouse" && command.event !== "mouseReleased") ||
+        (command.type === "touch" && command.event !== "end");
+      if (!moves) sayField(viewer, tab);
+      return;
+    }
+    case "grip": {
+      const tab = requireTab(projectId, command.tabId);
+      const { ask } = command;
+      const scale = await zoomOf(tab);
+      const expression = `(${READ_GRIP})(${command.x / scale}, ${command.y / scale})`;
+      const read = await untilDialog(
+        tab,
+        tab.cdp.send("Runtime.evaluate", { expression, returnByValue: true, includeCommandLineAPI: true }),
+      );
+      const takes = GripSchema.safeParse(read.dialog ? null : read.value.result.value);
+      sendJson(viewer, { type: "grip", tabId: tab.id, ask, takes: takes.success ? takes.data : null });
       return;
     }
   }
@@ -1367,10 +1449,127 @@ async function frontOpened(host: BrowserHost, opener: Target, tab: BrowserTabSta
   if (moved) await tab.page.bringToFront();
 }
 
-type InputCommand = Extract<ParsedCommand, { type: "mouse" | "wheel" | "key" | "text" }>;
+/** UTF-16 units of a field's text said on each side of the selection. */
+const FIELD_CONTEXT = 1024;
+
+/** Runs in the page: what its focus is in, through same-origin frames and open
+    shadow roots. Never the text of a password. */
+const READ_FIELD = `(() => {
+  let e = document.activeElement;
+  for (;;) {
+    let inner = e && e.shadowRoot && e.shadowRoot.activeElement;
+    if (!inner && e && e.tagName === "IFRAME") { try { inner = e.contentDocument && e.contentDocument.activeElement; } catch {} }
+    if (!inner) break;
+    e = inner;
+  }
+  if (!e || e.disabled || e.readOnly) return null;
+  const part = (text, start, end, password, multiline) => {
+    const offset = Math.max(0, start - ${FIELD_CONTEXT});
+    return { text: password ? "" : text.slice(offset, end + ${FIELD_CONTEXT}), offset: password ? 0 : offset, start: password ? 0 : start, end: password ? 0 : end, password, multiline };
+  };
+  if (e.tagName === "TEXTAREA" || (e.tagName === "INPUT" && !/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit|date|datetime-local|month|time|week)$/.test(e.type))) {
+    const text = String(e.value), start = e.selectionStart ?? text.length;
+    return part(text, start, e.selectionEnd ?? start, e.type === "password", e.tagName === "TEXTAREA");
+  }
+  if (!e.isContentEditable) return null;
+  const s = e.ownerDocument.getSelection();
+  if (!s || !s.rangeCount || !e.contains(s.anchorNode)) return part("", 0, 0, false, true);
+  const range = s.getRangeAt(0), before = range.cloneRange();
+  before.selectNodeContents(e);
+  before.setEnd(range.startContainer, range.startOffset);
+  const start = before.toString().length;
+  return part(e.textContent, start, start + range.toString().length, false, true);
+})()`;
+
+const FieldSchema = z
+  .object({
+    text: z.string().max(200_000),
+    offset: z.number().int().min(0),
+    start: z.number().int().min(0),
+    end: z.number().int().min(0),
+    password: z.boolean(),
+    multiline: z.boolean(),
+  })
+  .nullable();
+
+/** Runs in the page with DevTools' own `getEventListeners`: whether a finger at
+    this place is for the page to follow, and which way. A slider is; so is what
+    says so with `touch-action`, or listens to moves it may refuse (`passive`
+    is false). Listeners of the whole document are not a sign of it. */
+const READ_GRIP = `(x, y) => {
+  const view = visualViewport;
+  x += view.offsetLeft; y += view.offsetTop;
+  let e = document.elementFromPoint(x, y);
+  for (;;) {
+    let inner = null;
+    if (e && e.shadowRoot) inner = e.shadowRoot.elementFromPoint(x, y);
+    else if (e && e.tagName === "IFRAME") {
+      const box = e.getBoundingClientRect();
+      try { inner = e.contentDocument && e.contentDocument.elementFromPoint(x - box.left - e.clientLeft, y - box.top - e.clientTop); } catch {}
+      if (inner) { x -= box.left + e.clientLeft; y -= box.top + e.clientTop; }
+    }
+    if (!inner || inner === e) break;
+    e = inner;
+  }
+  for (; e && e !== e.ownerDocument.body && e !== e.ownerDocument.documentElement; e = e.parentElement || (e.getRootNode().host ?? null)) {
+    if (e.tagName === "INPUT" && e.type === "range") return "all";
+    const action = getComputedStyle(e).touchAction;
+    if (action === "none" || action === "pinch-zoom") return "all";
+    if ((getEventListeners(e).touchmove || []).some((l) => !l.passive)) return "all";
+    if (/pan-(y|up|down)/.test(action) && !/pan-(x|left|right)/.test(action)) return "x";
+    if (/pan-(x|left|right)/.test(action) && !/pan-(y|up|down)/.test(action)) return "y";
+  }
+  return null;
+}`;
+const GripSchema = z.enum(["all", "x", "y"]).nullable();
+
+/** How far the reader has pinched into the page. */
+async function zoomOf(tab: BrowserTabState): Promise<number> {
+  const metrics = await tab.cdp.send("Page.getLayoutMetrics");
+  return metrics.cssVisualViewport.scale || 1;
+}
+
+/** A viewer that goes, or turns to another tab, leaves no finger on the page. */
+function liftFingers(host: BrowserHost, viewer: Viewer): void {
+  const tab = viewer.touching ? host.tabs.get(viewer.touching) : undefined;
+  viewer.touching = null;
+  if (tab && !tab.closed) void tab.cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] }).catch(() => {});
+}
+
+/** Tell a viewer what the focus is in after what it did. One reading at a time:
+    what comes meanwhile is answered by one more after it. */
+function sayField(viewer: Viewer, tab: BrowserTabState): void {
+  if (viewer.reading !== "no") {
+    viewer.reading = "again";
+    return;
+  }
+  // The page answers nothing while it is stopped on a dialog.
+  if (tab.dialog || tab.closed) return;
+  viewer.reading = "yes";
+  const { seq } = viewer;
+  void untilDialog(tab, tab.cdp.send("Runtime.evaluate", { expression: READ_FIELD, returnByValue: true }))
+    .then((answer) => {
+      if (answer.dialog) return;
+      const read = FieldSchema.safeParse(answer.value.result.value);
+      if (read.success && viewer.front === tab.id) sendJson(viewer, { type: "field", tabId: tab.id, seq, field: read.data });
+    })
+    .catch(() => {
+      /* the page went away under the reading; the next input asks again */
+    })
+    .finally(() => {
+      const again = viewer.reading === "again";
+      viewer.reading = "no";
+      const front = viewer.front ? tabOf(tab.projectId, viewer.front) : undefined;
+      if (again && front) sayField(viewer, front);
+    });
+}
+
+const tabOf = (projectId: string, tabId: BrowserTabId) => hosts.get(projectId)?.tabs.get(tabId);
+
+type InputCommand = Extract<ParsedCommand, { type: "mouse" | "wheel" | "key" | "text" | "compose" | "replace" | "touch" }>;
 
 /** The panel's input as CDP `Input.*`, CSS pixels unchanged. */
-async function dispatchInput(cdp: CDPSession, command: InputCommand): Promise<void> {
+async function dispatchInput(cdp: CDPSession, command: Exclude<InputCommand, { type: "touch" }>): Promise<void> {
   switch (command.type) {
     case "mouse":
       await cdp.send("Input.dispatchMouseEvent", {
@@ -1410,7 +1609,29 @@ async function dispatchInput(cdp: CDPSession, command: InputCommand): Promise<vo
     case "text":
       await cdp.send("Input.insertText", { text: command.text });
       return;
+    case "compose":
+    case "replace": {
+      const { text, range } = command;
+      const at = range ? { replacementStart: range.start, replacementEnd: range.end } : {};
+      await cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length, ...at });
+      // Committed at once: nobody is composing.
+      if (command.type === "replace" && text) await cdp.send("Input.insertText", { text });
+      return;
+    }
   }
+}
+
+const TOUCH = { start: "touchStart", move: "touchMove", end: "touchEnd", cancel: "touchCancel" } as const;
+
+/** Chrome multiplies what it is given by the page's zoom. A pinch changes that
+    as it goes, and one measured with the zoom of a frame ago feeds on itself:
+    fingers 2.2 times as far apart made it 3.8. So it is asked each time (~1 ms). */
+async function dispatchTouch(tab: BrowserTabState, command: Extract<InputCommand, { type: "touch" }>): Promise<void> {
+  const scale = command.points.length > 0 ? await zoomOf(tab) : 1;
+  await tab.cdp.send("Input.dispatchTouchEvent", {
+    type: TOUCH[command.event],
+    touchPoints: command.points.map(({ id, x, y }) => ({ id, x: x / scale, y: y / scale })),
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1468,6 +1689,7 @@ async function applyViewport(host: BrowserHost, tab: BrowserTabState, next: TabV
     JSON.stringify(current.owner) === JSON.stringify(next.owner);
   if (same) return;
   tab.viewport = next;
+  tab.cast.sharp.clear();
   const size = next ?? { ...DEFAULT_VIEWPORT };
   await tab.page.setViewport({ width: size.width, height: size.height, deviceScaleFactor: size.dpr });
   const message = viewportMessage(tab);
@@ -1544,8 +1766,34 @@ function updateCast(host: BrowserHost, tab: BrowserTabState): void {
     });
 }
 
+interface CastFrame {
+  frame: ScreencastFrame;
+  /** The picture's digest: the same page drawn again is the same bytes. */
+  key: string;
+}
+
 function onFrame(host: BrowserHost, tab: BrowserTabState, frame: ScreencastFrame): void {
-  const { metadata } = frame;
+  const cast: CastFrame = { frame, key: createHash("sha1").update(frame.data).digest("base64") };
+  // Chrome sends nothing more until this is acked: ack now if anyone can take
+  // the next frame, else when one of them acks (`releaseCast`).
+  tab.cast.pendingAck = frame.sessionId;
+  const { shot } = tab.cast;
+  if (shot) {
+    shot.newest = cast;
+    if (cast.key === shot.key) shot.back?.();
+  } else {
+    showFrame(host, tab, cast);
+    if (!tab.cast.sharp.has(cast.key)) awaitStill(host, tab);
+  }
+  releaseCast(host, tab);
+}
+
+/** Send a frame to whoever watches, sharp where a shot of the same picture is held. */
+function showFrame(host: BrowserHost, tab: BrowserTabState, cast: CastFrame): void {
+  const { metadata, data } = cast.frame;
+  if (tab.cast.stillTimer) clearTimeout(tab.cast.stillTimer);
+  tab.cast.stillTimer = null;
+  tab.cast.shown = cast;
   tab.cast.seq = (tab.cast.seq + 1) >>> 0;
   const encoded = encodeBrowserFrame(
     {
@@ -1559,14 +1807,73 @@ function onFrame(host: BrowserHost, tab: BrowserTabState, frame: ScreencastFrame
       scrollOffsetX: metadata.scrollOffsetX,
       scrollOffsetY: metadata.scrollOffsetY,
     },
-    Buffer.from(frame.data, "base64"),
+    tab.cast.sharp.get(cast.key) ?? Buffer.from(data, "base64"),
   );
   tab.cast.lastFrame = encoded;
   for (const viewer of watchers(host, tab)) sendFrame(viewer, encoded);
-  // Chrome sends nothing more until this is acked: ack now if anyone can take
-  // the next frame, else when one of them acks (`releaseCast`).
-  tab.cast.pendingAck = frame.sessionId;
-  releaseCast(host, tab);
+}
+
+/** Shoot the page once it has stood still. Not one an agent has sized: its
+    emulation and its own screenshots are left alone. */
+function awaitStill(host: BrowserHost, tab: BrowserTabState): void {
+  if (tab.cast.stillTimer) clearTimeout(tab.cast.stillTimer);
+  tab.cast.stillTimer = null;
+  if (!tab.viewport || tab.viewport.dpr <= 1 || tab.viewport.owner.kind === "agent") return;
+  const delay = Math.max(STILL_MS, tab.cast.inputAt + IDLE_INPUT_MS - Date.now());
+  tab.cast.stillTimer = setTimeout(() => {
+    tab.cast.stillTimer = null;
+    if (tab.closed || host.closing || tab.dialog || watchers(host, tab).length === 0) return;
+    // Input came meanwhile, an operation runs, or a slow link still owes an ack.
+    const early = tab.cast.inputAt + IDLE_INPUT_MS > Date.now();
+    if (early || tab.busy > 0 || tab.agent || tab.cast.pendingAck !== null) return awaitStill(host, tab);
+    void sharpen(host, tab);
+  }, delay);
+  tab.cast.stillTimer.unref?.();
+}
+
+/**
+ * Take the page at its own density and send that for the frame on screen.
+ *
+ * Through puppeteer's page and never `tab.cdp`: the size and density are
+ * emulated on the page's own session, and a shot from any other one puts the
+ * page back to a density of 1 and undoes its pinch zoom.
+ *
+ * The frames the shot causes end on the one from before it, byte for byte. One
+ * that ends on another picture means the page changed under it: the shot is
+ * dropped and that picture shown instead.
+ */
+async function sharpen(host: BrowserHost, tab: BrowserTabState): Promise<void> {
+  const from = tab.cast.shown;
+  if (!from || tab.cast.shot) return;
+  const shot: NonNullable<BrowserTabState["cast"]["shot"]> = { key: from.key, newest: null, back: null };
+  tab.cast.shot = shot;
+  let picture: Uint8Array | null = null;
+  try {
+    const taken = await untilDialog(
+      tab,
+      tab.page.screenshot({ type: "jpeg", quality: SHOT_QUALITY, optimizeForSpeed: true, captureBeyondViewport: false }),
+    );
+    if (!taken.dialog) picture = taken.value;
+    await new Promise<void>((resolve) => {
+      shot.back = resolve;
+      setTimeout(resolve, SHOT_SETTLE_MS);
+    });
+  } catch (error) {
+    if (!tab.closed) console.warn(`[browser ${host.projectId}] sharp picture:`, error instanceof Error ? error.message : error);
+  } finally {
+    tab.cast.shot = null;
+  }
+  if (tab.closed || host.closing) return;
+  const newest = shot.newest ?? from;
+  if (newest.key !== from.key) {
+    showFrame(host, tab, newest);
+    awaitStill(host, tab);
+  } else if (picture) {
+    const { sharp } = tab.cast;
+    sharp.set(from.key, picture);
+    if (sharp.size > SHARP_KEPT) sharp.delete(sharp.keys().next().value!);
+    showFrame(host, tab, newest);
+  }
 }
 
 /** A viewer can take a frame now. One that never acks always can. */

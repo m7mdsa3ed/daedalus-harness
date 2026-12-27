@@ -35,7 +35,7 @@ final class Notice {
         if (!Arrays.asList(wanted.split(" ")).contains(kind)) return null;
         Channel channel = kind.equals("done") ? Channel.DONE : kind.equals("other") ? Channel.OTHER : Channel.NEEDS;
         String title = data.getOrDefault("title", "Daedalus");
-        String path = path(data.get("sessionId"), data.get("path"));
+        String path = path(data.get("sessionId"), data.get("path"), data.get("notificationId"));
         return new Notice(channel, title, data.getOrDefault("body", ""), (path == null ? "" : path) + ":" + title, path);
     }
 
@@ -53,8 +53,10 @@ final class Notice {
         }
     }
 
-    private static String path(String thread, String path) {
+    private static String path(String thread, String path, String id) {
         if (thread != null && thread.matches("[A-Za-z0-9_-]+")) return "/t/" + thread;
+        // The server names the run, and the page has a place for what it said.
+        if (path != null && path.startsWith("/signals/") && id != null && id.matches("[A-Za-z0-9_-]+")) return "/notifications/" + id;
         return path != null && path.startsWith("/") && !path.startsWith("//") ? path : null;
     }
 }

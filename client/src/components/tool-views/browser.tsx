@@ -9,7 +9,7 @@
 import * as React from "react"
 import { GlobeIcon } from "lucide-react"
 import { ToolCallSkeleton } from "@/components/ui/skeletons"
-import { CodeBlock, DetailSection, PANE_PAD, SmartBlock } from "@/components/tool-parts"
+import { CodeBlock, DetailSection, PANE_PAD, SUBJECT, SmartBlock } from "@/components/tool-parts"
 import {
   browserElementName,
   browserInput,
@@ -65,7 +65,7 @@ function ActLine({ item, call }: { item: ToolItem; call: BrowserCall }) {
   const input = browserInput(call)
   const asked = typeof call.args.url === "string" ? call.args.url : null
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-sm leading-5">
+    <div className={SUBJECT}>
       <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
       <span className="text-foreground">{browserVerb(call)}</span>
       {(element ?? uid) && <span className="min-w-0 truncate font-mono text-foreground">{element ?? `[${uid}]`}</span>}
@@ -88,7 +88,7 @@ function ActLine({ item, call }: { item: ToolItem; call: BrowserCall }) {
 function PageLine({ call }: { call: BrowserCall }) {
   if (!call.page) return null
   return (
-    <div className="flex min-w-0 items-center gap-1.5 text-sm leading-5">
+    <div className={cn(SUBJECT, "flex-nowrap")}>
       <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
       <PageLink url={call.page.url} title={call.page.title} />
       {call.page.title && <span className="min-w-0 truncate text-muted-foreground">{call.page.title}</span>}

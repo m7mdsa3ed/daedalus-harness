@@ -64,9 +64,16 @@ const IN_TAB: Record<Shared, (tab: Element) => Element | null | undefined> = {
   mark: (tab) => tab.querySelector("[data-tab-mark]")?.lastElementChild,
   title: (tab) => tab.querySelector("[data-tab-text]"),
 }
-const IN_ROW: Record<Shared, (row: Element) => Element | null | undefined> = {
-  /* A thread's mark is a pair here (its agent and its project) and the agent alone in a tab. */
-  mark: (row) => row.querySelector('[data-overview-mark="chat"] > * > :first-child, [data-overview-mark="panel"] > :first-child'),
+const IN_ROW: Record<Shared, (row: Element, tab: Element) => Element | null | undefined> = {
+  /* A thread's mark is a pair here (its agent and its project). In a tab it is the
+     agent alone, or the same pair where the reader asks for it (`tabProjectIcon`),
+     and then the pair travels whole. */
+  mark: (row, tab) =>
+    row.querySelector(
+      IN_TAB.mark(tab)?.matches("[data-mark-pair]")
+        ? '[data-overview-mark="chat"] > :first-child'
+        : '[data-overview-mark="chat"] > * > :first-child, [data-overview-mark="panel"] > :first-child'
+    ),
   title: (row) => row.querySelector("[data-overview-title]"),
 }
 
@@ -98,7 +105,7 @@ function groundOf(tab: HTMLElement): string {
 }
 
 function carry(what: Shared, tab: HTMLElement, row: HTMLElement): Carried | null {
-  const [a, b] = [IN_TAB[what](tab), IN_ROW[what](row)]
+  const [a, b] = [IN_TAB[what](tab), IN_ROW[what](row, tab)]
   if (!a || !b) return null
   const from = boxOf(a, tab.getBoundingClientRect())
   const to = boxOf(b, row.getBoundingClientRect())
@@ -233,7 +240,7 @@ export function TabOverview({
         }
         carried = (["mark", "title"] as const).flatMap((what) => carry(what, pill, row) ?? [])
         for (const { what } of carried)
-          for (const twin of [IN_TAB[what](tabCopy), IN_ROW[what](rowCopy)])
+          for (const twin of [IN_TAB[what](tabCopy), IN_ROW[what](rowCopy, tabCopy)])
             (twin as HTMLElement | SVGElement | null | undefined)?.style.setProperty("visibility", "hidden")
         /* Both stand on the ghost's ground, not on their own. */
         tabCopy.style.backgroundColor = "transparent"

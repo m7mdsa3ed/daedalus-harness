@@ -1,33 +1,38 @@
-//! The file library as a file explorer: a tree of folders, the folder being looked at as a list or a
-//! grid, and what is selected beside it. It answers the keys and the pointer the way a desktop's
-//! own does. The state is here; `list` draws the folder, `side` what stands beside it.
+//! The file library, opened over the page from the composer and laid out as the Finder is: a sidebar of
+//! folders, a toolbar, one folder as icons, a list, columns or a gallery, and Quick Look on one file.
+//! Files are uploaded, sorted out and attached here, and nowhere else. It answers the keys and the
+//! pointer the way a desktop's own explorer does. The state is here; `frame` draws what stands round
+//! the folder, `views` the folder itself, `side` the look at one file.
 
-mod list;
+mod frame;
 pub mod shelf;
 mod side;
 mod stage;
+mod views;
 
 use crate::{
     disk,
-    float::{From, Item, Menu},
+    float::{self, Item, Menu},
     i,
     ide::parts::{Room, confirm},
+    keys::{Back, Forward, NextTab, PreviousTab},
     net::encode,
     pages::{failed, fetch},
+    sheet,
     store::{Tone, store},
-    theme::{Colors, colors, px, scale},
-    ui::{self, Dim, Input, Look as Face, button, col, icon, key, row, segmented},
+    theme::{colors, px},
+    ui::{self, col},
 };
 use gpui_kit::{
     component::{
         input::{InputEvent, InputState},
-        slider::{Slider, SliderEvent, SliderState},
+        slider::{SliderEvent, SliderState},
     },
     prelude::FluentBuilder as _,
     *,
 };
 use serde_json::{Value, json};
-use shelf::{Column, Folder, INFO, Look, Record, SORTS, TILE_STEP, TILES, TREE, Way, sorted};
+use shelf::{ICON_STEP, ICONS, Look, Record, View, Way, sorted};
 use stage::Stage;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -38,9 +43,8 @@ use std::{
 use web_time::Instant;
 
 const FILES: &str = "/api/files";
-/// Narrower than these, what stands beside the listing is not drawn, whatever was asked for.
-const TREE_ROOM: f32 = 640.;
-const INFO_ROOM: f32 = 820.;
+/// What a search found is scrolled as if it were a folder of this name.
+const FOUND: &str = "?";
 
 /// Rows on their way to another folder.
 #[derive(Clone)]
@@ -53,17 +57,11 @@ impl Render for Carried {
     }
 }
 
-/// The edge between two panes: the tree's, or the details'.
+/// What a file shows of itself on its icon.
 #[derive(Clone)]
-struct Edge(bool);
-/// The edge of a column of the list.
-#[derive(Clone)]
-struct Rule(Column);
-struct Nothing;
-impl Render for Nothing {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
+enum Peek {
+    Picture(Arc<Image>),
+    Words(SharedString),
 }
 
 struct Clip {
@@ -78,7 +76,12 @@ struct Naming {
     _heard: Subscription,
 }
 
+type Attach = Rc<dyn Fn(Vec<Record>, &mut Window, &mut App)>;
+
 pub struct Library {
+    /// What is done with the files that are chosen, and the sheet this stands in.
+    done: Attach,
+    sheet: u64,
     look: Look,
     way: Way,
     query: Entity<InputState>,
@@ -93,35 +96,60 @@ pub struct Library {
     naming: Option<Naming>,
     clip: Option<Clip>,
     uploading: Option<(usize, usize)>,
-    /// The look at a file takes the whole explorer, or the whole window.
+    /// Quick Look is open, or fills the whole window.
     wide: bool,
     full: bool,
-    facts: Option<bool>,
-    thumbs: HashMap<String, Option<Arc<Image>>>,
-    open: HashSet<String>,
-    /// The folder whose place in the tree was last shown.
-    shown_in_tree: Option<String>,
+    facts: bool,
+    peeks: HashMap<String, Option<Peek>>,
     stage: Option<Entity<Stage>>,
     focus: FocusHandle,
     stage_focus: FocusHandle,
+    /// The keyboard is on what is in the folder, so the thing it is on is shown even where nothing is selected.
+    keyed: bool,
+    /// Where that thing was drawn, for its menu.
+    seat: ui::Seat,
+    /// The folders of the sidebar have the keys, on this one, or on the one that is open.
+    tree_focus: FocusHandle,
+    tree_at: Option<Option<String>>,
+    tree_scroll: ScrollHandle,
     room: Room,
     list_room: Room,
-    scroll: UniformListScrollHandle,
+    /// How far each folder is scrolled.
+    scrolls: HashMap<Option<String>, UniformListScrollHandle>,
     strip: ScrollHandle,
+    columns_at: ScrollHandle,
+    columns_drawn: usize,
+    /// The folders of the sidebar that are open, and the one whose place in it was last shown.
+    open: HashSet<String>,
+    shown_in_tree: Option<String>,
     letters: (String, Instant),
-    /// A column being widened: where the pointer took hold, and how wide it was.
-    grip: Option<(f32, f32)>,
     slider: Entity<SliderState>,
 }
 
 /// One file or folder to change, and how.
 type Write = (&'static str, String, Option<Value>);
 
+/// Open the explorer over the page. `done` is given the files that are chosen.
+pub fn open(done: impl Fn(Vec<Record>, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
+    let library = cx.new(|cx| Library::new(done, window, cx));
+    let own = library.clone();
+    let id = sheet::open(1160., library.clone().into(), move |window, cx| {
+        // The whole window is given back before the sheet goes.
+        if !own.update(cx, |l, cx| l.full && l.step_out(window, cx)) {
+            sheet::close(own.read(cx).sheet, window, cx)
+        }
+    }, window, cx);
+    library.update(cx, |l, cx| {
+        l.sheet = id;
+        window.focus(&l.focus, cx);
+    });
+}
+
 impl Library {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(done: impl Fn(Vec<Record>, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&store(cx), |_, _, cx| cx.notify()).detach();
         let look = Look::load();
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search the library"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         cx.subscribe(&query, |this, query, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let typed = query.read(cx).value().trim().to_string();
@@ -129,6 +157,7 @@ impl Library {
                     cx.background_executor().timer(Duration::from_millis(if typed.is_empty() { 0 } else { 200 })).await;
                     let _ = this.update(cx, |this, cx| {
                         this.needle = typed;
+                        this.scrolls.remove(&Some(FOUND.into()));
                         cx.notify();
                     });
                 }));
@@ -136,15 +165,17 @@ impl Library {
             }
         })
         .detach();
-        let slider = cx.new(|_| SliderState::new().min(*TILES.start()).max(*TILES.end()).step(TILE_STEP).default_value(look.grid_size));
+        let slider = cx.new(|_| SliderState::new().min(*ICONS.start()).max(*ICONS.end()).step(ICON_STEP).default_value(look.size));
         cx.subscribe(&slider, |this, _, event: &SliderEvent, cx| {
             if let SliderEvent::Change(value) = event {
                 let to = value.end();
-                this.set_look(cx, |l| l.grid_size = to);
+                this.set_look(cx, |l| l.size = to);
             }
         })
         .detach();
         Self {
+            done: Rc::new(done),
+            sheet: 0,
             look,
             way: Way::default(),
             query,
@@ -159,19 +190,25 @@ impl Library {
             uploading: None,
             wide: false,
             full: false,
-            facts: None,
-            thumbs: HashMap::new(),
-            open: HashSet::new(),
-            shown_in_tree: None,
+            facts: false,
+            peeks: HashMap::new(),
             stage: None,
-            focus: cx.focus_handle(),
-            stage_focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
+            stage_focus: cx.focus_handle().tab_stop(true),
+            keyed: false,
+            seat: Default::default(),
+            tree_focus: cx.focus_handle().tab_stop(true),
+            tree_at: None,
+            tree_scroll: ScrollHandle::new(),
             room: Room::default(),
             list_room: Room::default(),
-            scroll: UniformListScrollHandle::new(),
+            scrolls: HashMap::new(),
             strip: ScrollHandle::new(),
+            columns_at: ScrollHandle::new(),
+            columns_drawn: 0,
+            open: HashSet::new(),
+            shown_in_tree: None,
             letters: (String::new(), Instant::now()),
-            grip: None,
             slider,
         }
     }
@@ -187,9 +224,9 @@ impl Library {
         }
     }
 
-    fn resize_tiles(&mut self, by: f32, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_look(cx, |l| l.grid_size += by);
-        let to = self.look.grid_size;
+    fn resize_icons(&mut self, by: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_look(cx, |l| l.size += by);
+        let to = self.look.size;
         self.slider.update(cx, |s, cx| s.set_value(to, window, cx));
     }
 
@@ -201,29 +238,78 @@ impl Library {
         if self.searching() { format!("{FILES}/search?q={}", encode(&self.needle)) } else { format!("{FILES}?parent={}", self.way.here.as_deref().unwrap_or("root")) }
     }
 
+    /// What is in a folder, in the reader's order, once the server has said.
+    fn listing(&self, folder: Option<&str>, cx: &App) -> Option<Vec<Record>> {
+        let answer = fetch(&format!("{FILES}?parent={}", folder.unwrap_or("root")), cx)?;
+        Some(sorted(answer["items"].as_array().into_iter().flatten().map(Record::read).collect(), &self.look))
+    }
+
+    /// To the folder something stands in, when it is in another column than the reader is.
+    fn bring(&mut self, record: &Record, window: &mut Window, cx: &mut Context<Self>) {
+        if self.searching() || record.parent == self.way.here {
+            return;
+        }
+        if let Some(list) = self.listing(record.parent.as_deref(), cx) {
+            self.go(record.parent.clone(), None, window, cx);
+            self.items = Rc::new(list);
+        }
+    }
+
     fn picked(&self) -> Vec<Record> {
         self.items.iter().filter(|r| self.selected.contains(&r.id)).cloned().collect()
+    }
+
+    /// The files among what is selected: a folder is not attached.
+    fn chosen(&self) -> Vec<Record> {
+        self.picked().into_iter().filter(|r| !r.folder).collect()
+    }
+
+    fn attach(&mut self, files: Vec<Record>, window: &mut Window, cx: &mut Context<Self>) {
+        if files.is_empty() {
+            return;
+        }
+        let (sheet, done) = (self.sheet, self.done.clone());
+        window.defer(cx, move |window, cx| {
+            sheet::close(sheet, window, cx);
+            done(files, window, cx);
+        });
+    }
+
+    /// Into a folder, or a file attached with whatever is selected beside it.
+    fn choose(&mut self, record: &Record, window: &mut Window, cx: &mut Context<Self>) {
+        if record.folder {
+            return self.open_one(record, window, cx);
+        }
+        let files = if self.selected.contains(&record.id) { self.chosen() } else { vec![record.clone()] };
+        self.attach(files, window, cx);
     }
 
     fn place(&self, id: Option<&str>) -> Option<usize> {
         self.items.iter().position(|r| Some(r.id.as_str()) == id)
     }
 
-    /// A picture's own pixels, asked for once it is drawn.
-    fn thumb(&mut self, record: &Record, cx: &mut Context<Self>) -> Option<Arc<Image>> {
-        if !record.has_thumb() {
+    /// What is in a file, asked for once its icon is drawn.
+    fn peek(&mut self, record: &Record, cx: &mut Context<Self>) -> Option<Peek> {
+        let words = record.has_words();
+        if !words && !record.has_thumb() {
             return None;
         }
-        if let Some(held) = self.thumbs.get(&record.id) {
+        if let Some(held) = self.peeks.get(&record.id) {
             return held.clone();
         }
-        self.thumbs.insert(record.id.clone(), None);
+        self.peeks.insert(record.id.clone(), None);
         let server = store(cx).read(cx).server().cloned()?;
         let (id, name) = (record.id.clone(), record.name.clone());
         cx.spawn(async move |this, cx| {
             let Ok(bytes) = crate::net::raw(&server, &format!("{FILES}/{id}/content")).await else { return };
+            let seen = if words {
+                let text: Vec<String> = String::from_utf8_lossy(&bytes).lines().take(18).map(|l| l.chars().take(90).collect()).collect();
+                Some(Peek::Words(text.join("\n").into()))
+            } else {
+                crate::ide::preview::sniff(&bytes, &name).map(|f| Peek::Picture(Arc::new(Image::from_bytes(f, bytes))))
+            };
             let _ = this.update(cx, |this, cx| {
-                this.thumbs.insert(id, crate::ide::preview::sniff(&bytes, &name).map(|f| Arc::new(Image::from_bytes(f, bytes))));
+                this.peeks.insert(id, seen);
                 cx.notify();
             });
         })
@@ -244,14 +330,17 @@ impl Library {
         self.clear_search(window, cx);
         self.naming = None;
         self.way.go(to);
+        self.tree_at = None;
         self.selected = reveal.iter().cloned().collect();
         self.anchor = reveal.clone();
         self.at = reveal;
+        window.focus(&self.focus, cx);
     }
 
     fn walk(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_search(window, cx);
         self.way.step(forward);
+        self.tree_at = None;
         self.selected.clear();
         cx.notify();
     }
@@ -284,6 +373,18 @@ impl Library {
         cx.notify();
     }
 
+    /// One step back from the look at a file. Whether there was one to take.
+    fn step_out(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.full {
+            self.fill_window(window, cx);
+        } else if self.wide {
+            self.widen(false, window, cx);
+        } else {
+            return false;
+        }
+        true
+    }
+
     // ---- what is selected ----
 
     fn only(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -300,24 +401,35 @@ impl Library {
         cx.notify();
     }
 
-    fn press(&mut self, n: usize, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(record) = self.items.get(n).cloned() else { return };
+    fn press(&mut self, record: &Record, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(n) = self.place(Some(&record.id)) else { return };
+        if self.wide {
+            return self.only(&record.id, cx);
+        }
         window.focus(&self.focus, cx);
         let m = event.modifiers();
-        // A finger has no double click and no keys: it opens a folder and looks at a file.
-        if ui::narrow() || event.click_count() == 2 {
-            return self.open_one(&record, window, cx);
+        // A finger has no double click and no keys: it opens a folder, and selects files one by one.
+        let finger = ui::narrow();
+        let opens = if finger { record.folder } else { event.click_count() == 2 };
+        if opens {
+            return self.choose(record, window, cx);
         }
         if m.shift {
             return self.range(n, cx);
         }
-        if !(m.control || m.platform) {
+        if !(m.control || m.platform || finger) {
             return self.only(&record.id, cx);
         }
-        if !self.selected.remove(&record.id) {
-            self.selected.insert(record.id.clone());
+        self.turn(n, cx);
+    }
+
+    /// Into the selection, or out of it, and the others stay as they are.
+    fn turn(&mut self, n: usize, cx: &mut Context<Self>) {
+        let Some(id) = self.items.get(n).map(|r| r.id.clone()) else { return };
+        if !self.selected.remove(&id) {
+            self.selected.insert(id.clone());
         }
-        (self.anchor, self.at) = (Some(record.id.clone()), Some(record.id));
+        (self.anchor, self.at) = (Some(id.clone()), Some(id));
         cx.notify();
     }
 
@@ -333,21 +445,22 @@ impl Library {
 
     // ---- changing it ----
 
-    fn trouble(title: &str, error: &str, cx: &mut Context<Self>) {
+    fn trouble(title: &str, error: &str, cx: &mut App) {
         store(cx).update(cx, |s, cx| s.toast(Tone::Error, title, error, cx));
     }
 
-    /// Every one is tried, the first that was refused is said, and the library is read again once.
+    /// Every one is tried, the first that was refused is said, and the library is read again once. It
+    /// goes on after the explorer is closed.
     fn each(&mut self, writes: Vec<Write>, failure: &'static str, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             let mut refused = None;
             for (method, path, body) in writes {
-                let Ok(call) = this.update(cx, |_, cx| store(cx).update(cx, |s, cx| s.call(method, &path, body, cx))) else { return };
+                let call = cx.update(|cx| store(cx).update(cx, |s, cx| s.call(method, &path, body, cx)));
                 if let Err(error) = call.await {
                     refused.get_or_insert(error);
                 }
             }
-            let _ = this.update(cx, |_, cx| {
+            cx.update(|cx| {
                 store(cx).update(cx, |s, cx| {
                     if let Some(error) = &refused {
                         s.failed(failure, error, cx);
@@ -487,13 +600,16 @@ impl Library {
             }
             let _ = this.update(cx, |this, cx| {
                 this.uploading = None;
+                cx.notify();
+            });
+            // The explorer may have been closed since.
+            cx.update(|cx| {
                 store(cx).update(cx, |s, cx| {
                     if let Some(error) = &refused {
                         s.failed("Couldn't upload everything", error, cx);
                     }
                     s.invalidate(&[FILES], cx);
                 });
-                cx.notify();
             });
         })
         .detach();
@@ -532,9 +648,9 @@ impl Library {
     fn fetched(&mut self, record: &Record, failure: &'static str, cx: &mut Context<Self>, then: impl FnOnce(Vec<u8>, &mut App) + 'static) {
         let Some(server) = store(cx).read(cx).server().cloned() else { return };
         let path = format!("{FILES}/{}/content", record.id);
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             let read = crate::net::raw(&server, &path).await;
-            let _ = this.update(cx, |_, cx| match read {
+            cx.update(|cx| match read {
                 Ok(bytes) => then(bytes, cx),
                 Err(error) => Self::trouble(failure, &error.to_string(), cx),
             });
@@ -567,29 +683,37 @@ impl Library {
         }
         let at = self.place(self.at.as_deref());
         let here = at.map(|n| self.items[n].clone());
-        let across = if self.look.grid() { self.across() } else { 1 };
-        let last = self.items.len().saturating_sub(1);
-        let back = |by: usize| at.map_or(0, |n| n.saturating_sub(by));
-        let on = |by: usize| at.map_or(0, |n| n + by);
+        if float::menu_key(&event.keystroke)
+            && let Some(record) = &here
+        {
+            cx.stop_propagation();
+            self.point_at(&record.id, cx);
+            let (this, seat) = (cx.entity().downgrade(), self.seat.get());
+            // It reads what is selected, which this is still at work on.
+            return window.defer(cx, move |window, cx| float::menu_by_key(seat, Rc::new(move |menu, _, cx| Self::menu(&this, menu, cx)), window, cx));
+        }
+        let columns = self.view() == View::Columns;
         let to = match key {
             "up" if m.alt => return self.answered(cx, |this, cx| this.up(window, cx)),
             "left" if m.alt => return self.answered(cx, |this, cx| this.walk(false, window, cx)),
             "right" if m.alt => return self.answered(cx, |this, cx| this.walk(true, window, cx)),
-            "down" => Some(on(across)),
-            "up" => Some(back(across)),
-            "right" if across > 1 => Some(on(1)),
-            "left" if across > 1 => Some(back(1)),
-            "home" => Some(0),
-            "end" => Some(last),
-            "pagedown" => Some(on(across * 10)),
-            "pageup" => Some(back(across * 10)),
-            _ => None,
+            // From column to column.
+            "left" if columns => return self.answered(cx, |this, cx| this.up(window, cx)),
+            "right" if columns => {
+                return self.answered(cx, |this, cx| {
+                    let Some(folder) = here.filter(|r| r.folder) else { return };
+                    let first = this.listing(Some(&folder.id), cx).and_then(|l| l.first().map(|r| r.id.clone()));
+                    this.go(Some(folder.id), first, window, cx)
+                });
+            }
+            // One thing under another has nothing beside it.
+            "left" | "right" if self.view() == View::List => None,
+            _ => views::beside(at, self.items.len(), self.across(), key),
         };
         if let Some(to) = to {
             cx.stop_propagation();
-            let to = to.min(last);
             let Some(id) = self.items.get(to).map(|r| r.id.clone()) else { return };
-            self.scroll.scroll_to_item(to / across, ScrollStrategy::Nearest);
+            self.reveal(to);
             if m.shift {
                 self.range(to, cx);
             } else if held {
@@ -602,9 +726,10 @@ impl Library {
         }
         let picked = self.picked();
         let about = if picked.is_empty() { here.iter().cloned().collect() } else { picked };
-        let step = TILE_STEP * 2.;
         match (key, here) {
-            ("enter", Some(record)) => self.open_one(&record, window, cx),
+            ("enter", Some(record)) => self.choose(&record, window, cx),
+            // With the arrows that only go there, one thing after another comes into the selection.
+            ("space", Some(_)) if held => at.into_iter().for_each(|n| self.turn(n, cx)),
             ("space", Some(record)) => {
                 self.only(&record.id, cx);
                 if !record.folder {
@@ -618,8 +743,8 @@ impl Library {
             ("c", _) if held && !about.is_empty() => self.hold(false, about, cx),
             ("x", _) if held && !about.is_empty() => self.hold(true, about, cx),
             ("v", _) if held && !self.searching() => self.paste(self.way.here.clone(), cx),
-            ("=" | "+", _) if held && self.look.grid() => self.resize_tiles(step, window, cx),
-            ("-", _) if held && self.look.grid() => self.resize_tiles(-step, window, cx),
+            ("=" | "+", _) if held => self.resize_icons(ICON_STEP * 2., window, cx),
+            ("-", _) if held => self.resize_icons(-ICON_STEP * 2., window, cx),
             ("f", _) if held => self.query.update(cx, |q, cx| q.focus(window, cx)),
             ("escape", _) => {
                 if self.clip.take().is_none() {
@@ -640,7 +765,7 @@ impl Library {
                 self.letters = (word.clone(), Instant::now());
                 let names: Vec<String> = self.items.iter().map(|r| r.name.clone()).collect();
                 let Some(found) = shelf::typed(&names, at, &word) else { return };
-                self.scroll.scroll_to_item(found / across, ScrollStrategy::Nearest);
+                self.reveal(found);
                 let id = self.items[found].id.clone();
                 self.only(&id, cx);
             }
@@ -651,6 +776,14 @@ impl Library {
     fn answered(&mut self, cx: &mut Context<Self>, act: impl FnOnce(&mut Self, &mut Context<Self>)) {
         cx.stop_propagation();
         act(self, cx);
+    }
+
+    /// What one of the app's own chords does here. Under Quick Look, or while a name is written, nothing.
+    fn instead(&mut self, cx: &mut Context<Self>, act: impl FnOnce(&mut Self, &mut Context<Self>)) {
+        cx.stop_propagation();
+        if !self.wide && self.naming.is_none() {
+            act(self, cx);
+        }
     }
 
     fn all(&mut self, cx: &mut Context<Self>) {
@@ -682,14 +815,14 @@ impl Library {
                 .item(act(paste.into(), i!("clipboard-paste"), |t, _, cx| t.paste(t.way.here.clone(), cx)).keys("secondary-v").disabled(away || lib.clip.is_none()))
                 .separator()
                 .item(act("Select all".into(), i!("square-check"), |t, _, cx| t.all(cx)).keys("secondary-a").disabled(none))
-                .item(if lib.look.grid() { act("Show as list".into(), i!("list"), |t, _, cx| t.set_look(cx, |l| l.view = "list".into())) } else { act("Show as grid".into(), i!("layout-grid"), |t, _, cx| t.set_look(cx, |l| l.view = "grid".into())) })
                 .item(act("Refresh".into(), i!("refresh-cw"), |_, _, cx| store(cx).update(cx, |s, cx| s.invalidate(&[FILES], cx))));
         }
         let one = (picked.len() == 1).then(|| picked[0].clone());
         let folder = one.as_ref().is_some_and(|r| r.folder);
-        menu.when(one.is_some(), |menu| {
+        let files = picked.iter().filter(|r| !r.folder).count();
+        menu.when(files > 0, |menu| menu.item(act(attach_words(files).into(), i!("paperclip"), |t, w, cx| t.attach(t.chosen(), w, cx)).keys("enter")).separator()).when(one.is_some(), |menu| {
             menu.item(
-                act(if folder { "Open" } else { "Preview" }.into(), i!("folder-open"), |t, w, cx| {
+                act(if folder { "Open" } else { "Quick Look" }.into(), if folder { i!("folder-open") } else { i!("eye") }, |t, w, cx| {
                     if let Some(r) = t.picked().first().cloned() {
                         t.open_one(&r, w, cx)
                     }
@@ -704,7 +837,7 @@ impl Library {
                 }
             }))
         })
-        .when(picked.iter().any(|r| !r.folder), |menu| {
+        .when(files > 0, |menu| {
             menu.item(act("Download".into(), i!("download"), |t, _, cx| {
                 let picked = t.picked();
                 t.download(&picked, cx)
@@ -734,211 +867,6 @@ impl Library {
         }
     }
 
-    fn view_menu(this: &WeakEntity<Self>, menu: Menu, cx: &App) -> Menu {
-        let Some(held) = this.upgrade() else { return menu };
-        let look = held.read(cx).look.clone();
-        let turn = |label: SharedString, on: bool, f: Rc<dyn Fn(&mut Look)>| {
-            let this = this.clone();
-            Item::new(label).checked(on).stays().on_click(move |_, _, cx| {
-                let _ = this.update(cx, |this, cx| this.set_look(cx, |l| f(l)));
-            })
-        };
-        let mut menu = menu.width(224.).label("Sort by");
-        for (sort, label) in SORTS {
-            menu = menu.item(turn(label.into(), look.sort == sort, Rc::new(move |l| l.sort = sort)));
-        }
-        menu = menu
-            .item(turn("Descending".into(), look.desc, Rc::new(|l| l.desc = !l.desc)))
-            .item(turn("Folders first".into(), look.folders_first, Rc::new(|l| l.folders_first = !l.folders_first)))
-            .separator()
-            .label("Panes")
-            .item(turn("Folder tree".into(), look.tree, Rc::new(|l| l.tree = !l.tree)))
-            .item(turn("Details".into(), look.info, Rc::new(|l| l.info = !l.info)))
-            .separator();
-        if !look.grid() {
-            menu = menu.label("List").item(turn("Image thumbnails".into(), look.list_thumbs, Rc::new(|l| l.list_thumbs = !l.list_thumbs)));
-            for column in [Column::Modified, Column::Kind, Column::Size] {
-                menu = menu.item(turn(format!("{} column", column.label()).into(), look.columns.has(column), Rc::new(move |l| l.columns.turn(column))));
-            }
-            let this = this.clone();
-            return menu.item(Item::new("Reset column widths").on_click(move |_, _, cx| {
-                let _ = this.update(cx, |this, cx| this.set_look(cx, |l| l.column_widths = Default::default()));
-            }));
-        }
-        menu = menu
-            .label("Grid")
-            .item(turn("Names under tiles".into(), look.grid_labels, Rc::new(|l| l.grid_labels = !l.grid_labels)))
-            .item(turn("Fill tiles (crop images)".into(), look.crop_thumbs, Rc::new(|l| l.crop_thumbs = !l.crop_thumbs)));
-        for (size, label) in [(88., "Small tiles"), (120., "Medium tiles"), (176., "Large tiles"), (256., "Extra large tiles")] {
-            menu = menu.item(turn(label.into(), look.grid_size == size, Rc::new(move |l| l.grid_size = size)));
-        }
-        menu
-    }
-
-    // ---- the frame round it ----
-
-    fn toolbar(&mut self, room: f32, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.entity().downgrade();
-        let away = self.searching();
-        let roomy = room >= 544.;
-        let typed = !self.query.read(cx).value().is_empty();
-        let search = row()
-            .h(px(30.))
-            .px(px(8.))
-            .gap(px(6.))
-            .rounded(px(9.))
-            .bg(c.well)
-            .map(|d| if roomy { d.w(px(224.)) } else { d.w_full() })
-            .child(icon(i!("search"), 14., c.muted_fg))
-            .child(div().flex_1().min_w_0().text_size(px(13.)).child(Input::new(&self.query).appearance(false)))
-            .when(typed, |d| d.child(key("clear-search", i!("x"), "Clear search").dim(Dim::Xs).size(px(20.)).on_click(cx.listener(|this, _, window, cx| this.clear_search(window, cx)))))
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| match e.keystroke.key.as_str() {
-                "escape" if !this.query.read(cx).value().is_empty() => {
-                    cx.stop_propagation();
-                    this.clear_search(window, cx);
-                }
-                "down" => {
-                    cx.stop_propagation();
-                    window.focus(&this.focus, cx);
-                }
-                _ => {}
-            }));
-        let (menu_of, view_of, uploads) = (this.clone(), this.clone(), this.clone());
-        let side = |id: &'static str, glyph, on: bool, tip: &'static str| key(id, glyph, tip).look(if on { Face::Secondary } else { Face::Ghost });
-        let bar = row()
-            .flex_wrap()
-            .p(px(4.))
-            .gap(px(4.))
-            .border_b_1()
-            .border_color(c.border)
-            .child(key("back", i!("arrow-left"), "Back (Alt+Left)").disabled(self.way.back.is_empty()).on_click(cx.listener(|this, _, window, cx| this.walk(false, window, cx))))
-            .child(key("forward", i!("arrow-right"), "Forward (Alt+Right)").disabled(self.way.on.is_empty()).on_click(cx.listener(|this, _, window, cx| this.walk(true, window, cx))))
-            .child(key("up", i!("arrow-up"), "Up a folder (Alt+Up)").disabled(self.way.here.is_none()).on_click(cx.listener(|this, _, window, cx| this.up(window, cx))))
-            .child(div().mx(px(4.)).h(px(20.)).w(gpui_kit::px(1.)).bg(c.border))
-            .child(if room >= 384. { button("new-folder", "New folder") } else { key("new-folder", i!("folder-plus"), "New folder") }.glyph(i!("folder-plus")).look(Face::Ghost).disabled(away).on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))))
-            .child(button("upload", "Upload").glyph(i!("upload")).look(Face::Primary).disabled(away).menu_from(From::TopLeft, move |menu, _, _| {
-                let item = |label: &'static str, glyph, folder: bool| {
-                    let this = uploads.clone();
-                    Item::new(label).glyph(glyph).on_click(move |_, _, cx| {
-                        let _ = this.update(cx, |this, cx| this.pick_files(folder, cx));
-                    })
-                };
-                menu.width(180.).item(item("Files\u{2026}", i!("upload"), false)).item(item("A folder\u{2026}", i!("folder-up"), true))
-            }))
-            .child(div().flex_1());
-        // Where there is no room beside the keys it has a line of its own under them.
-        let (beside, under) = if roomy { (Some(search), None) } else { (None, Some(search)) };
-        bar.children(beside).child(segmented("view", ["List", "Grid"], self.look.grid() as usize, move |n, _, cx| {
-            let _ = view_of.update(cx, |this, cx| this.set_look(cx, |l| l.view = if n == 0 { "list" } else { "grid" }.into()));
-        }))
-        .when(self.look.grid() && room >= 800., |d| {
-            d.child(
-                row()
-                    .gap(px(4.))
-                    .px(px(4.))
-                    .child(key("smaller-tiles", i!("zoom-out"), "Smaller tiles").dim(Dim::Xs).on_click(cx.listener(|this, _, window, cx| this.resize_tiles(-TILE_STEP * 2., window, cx))))
-                    .child(div().w(px(96.)).child(Slider::new(&self.slider)))
-                    .child(key("larger-tiles", i!("zoom-in"), "Larger tiles").dim(Dim::Xs).on_click(cx.listener(|this, _, window, cx| this.resize_tiles(TILE_STEP * 2., window, cx)))),
-            )
-        })
-        .child(key("view-options", i!("sliders-horizontal"), "View options").menu_from(From::TopRight, move |menu, _, cx| Self::view_menu(&menu_of, menu, cx)))
-        .when(room >= TREE_ROOM, |d| d.child(side("tree", i!("panel-left"), self.look.tree, if self.look.tree { "Hide the folder tree" } else { "Show the folder tree" }).on_click(cx.listener(|this, _, _, cx| this.set_look(cx, |l| l.tree = !l.tree)))))
-        .when(room >= INFO_ROOM, |d| d.child(side("info", i!("panel-right"), self.look.info, if self.look.info { "Hide details" } else { "Show details" }).on_click(cx.listener(|this, _, _, cx| this.set_look(cx, |l| l.info = !l.info)))))
-        .children(under)
-        .into_any_element()
-    }
-
-    fn address(&mut self, steps: Vec<(Option<String>, String)>, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
-        let bar = row().w_full().min_w_0().h(px(32.)).px(px(8.)).gap(px(4.)).border_b_1().border_color(c.border).bg(c.muted.opacity(0.5)).text_size(px(13.5)).text_color(c.muted_fg);
-        if self.searching() {
-            return bar.child(div().px(px(4.)).truncate().child(format!("Search results for \u{201c}{}\u{201d} across the library", self.needle))).into_any_element();
-        }
-        let last = steps.len() - 1;
-        let lit = c.primary.opacity(0.1);
-        bar.children(steps.into_iter().enumerate().flat_map(|(n, (id, name))| {
-            let (to, into, paths_to) = (id.clone(), id.clone(), id);
-            let step = row()
-                .id(("step", n))
-                .min_w_0()
-                .gap(px(4.))
-                .px(px(4.))
-                .py(px(2.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .hover(|s| s.bg(c.hover))
-                .when(n == last, |d| d.font_weight(FontWeight::MEDIUM).text_color(c.foreground))
-                .when(n == 0, |d| d.child(icon(i!("library"), 14., c.muted_fg)))
-                .child(div().truncate().child(name))
-                .drag_over::<Carried>(move |s, _, _, _| s.bg(lit))
-                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(lit))
-                .on_drop(cx.listener(move |this, carried: &Carried, window, cx| this.dropped(carried, into.clone(), window, cx)))
-                .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| this.landed(paths, paths_to.clone(), cx)))
-                .on_click(cx.listener(move |this, _, window, cx| this.go(to.clone(), None, window, cx)));
-            [(n > 0).then(|| icon(i!("chevron-right"), 14., c.muted_fg).into_any_element()), Some(step.into_any_element())]
-        }).flatten())
-        .into_any_element()
-    }
-
-    fn status(&mut self, picked: &[Record], c: &Colors, cx: &mut Context<Self>) -> AnyElement {
-        let size: i64 = picked.iter().filter(|r| !r.folder).map(|r| r.size).sum();
-        let mut words = ui::plural(self.items.len(), "item");
-        if !picked.is_empty() {
-            words += &format!(" \u{b7} {} selected", picked.len());
-            if size > 0 {
-                words += &format!(" ({})", shelf::bytes(size));
-            }
-        }
-        row()
-            .flex_wrap()
-            .w_full()
-            .min_h(px(32.))
-            .px(px(12.))
-            .py(px(4.))
-            .gap(px(12.))
-            .border_t_1()
-            .border_color(c.border)
-            .bg(c.muted.opacity(0.5))
-            .text_size(px(12.))
-            .text_color(c.muted_fg)
-            .child(words)
-            .when_some(self.uploading, |d, (done, total)| d.child(row().gap(px(4.)).text_color(c.foreground).child(ui::spinner(12., c.foreground)).child(format!("Uploading {} of {total}\u{2026}", (done + 1).min(total)))))
-            .when_some(self.clip.as_ref().map(|clip| (clip.items.len(), clip.cut)), |d, (count, cut)| {
-                d.child(
-                    row().gap(px(4.)).child(format!("{count} {} \u{2014} paste with {}", if cut { "cut" } else { "copied" }, ui::chord("secondary-v"))).child(key("clear-clip", i!("x"), "Clear the clipboard").dim(Dim::Xs).size(px(20.)).on_click(cx.listener(|this, _, _, cx| {
-                        this.clip = None;
-                        cx.notify();
-                    }))),
-                )
-            })
-            .into_any_element()
-    }
-
-    /// The edge between two panes, to take hold of.
-    fn edge(tree: bool, c: &Colors) -> AnyElement {
-        let name = if tree { "tree-edge" } else { "info-edge" };
-        div()
-            .id(name)
-            .group(name)
-            .relative()
-            .flex_shrink_0()
-            .h_full()
-            .w(gpui_kit::px(1.))
-            .bg(c.border)
-            .child(
-                div()
-                    .id("hold")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(-4.))
-                    .w(px(9.))
-                    .cursor_col_resize()
-                    .child(div().absolute().top_0().bottom_0().left(px(3.)).w(px(2.)).bg(c.tint).opacity(0.).group_hover(name, |s| s.opacity(0.6)))
-                    .on_drag(Edge(tree), |_, _, _, cx| cx.new(|_| Nothing)),
-            )
-            .into_any_element()
-    }
-
     /// Bring what is held in step with what the server last said.
     fn settle(&mut self, answer: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(answer) = answer else { return };
@@ -950,8 +878,15 @@ impl Library {
         if self.at.as_ref().is_some_and(|id| !here(id)) {
             self.at = None;
         }
+        // A gallery always has something large in it.
+        let gallery = self.view() == View::Gallery;
+        if gallery && self.selected.is_empty() {
+            let first = self.items.first().map(|r| r.id.clone());
+            self.selected.extend(first.clone());
+            (self.anchor, self.at) = (first.clone(), first);
+        }
         let picked = self.picked();
-        let one = if let [one] = picked.as_slice() { Some(one).filter(|r| !r.folder) } else { None };
+        let one = if let [one] = picked.as_slice() { Some(one).filter(|r| (self.wide || gallery) && !r.folder) } else { None };
         match one {
             Some(record) => {
                 let held = self.stage.as_ref().is_some_and(|s| s.read(cx).record.id == record.id);
@@ -973,12 +908,17 @@ impl Library {
     }
 }
 
+fn attach_words(files: usize) -> String {
+    if files > 1 { format!("Attach {files} files") } else { "Attach".into() }
+}
+
 impl Render for Library {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
         let route = self.route();
         let answer = fetch(&route, cx);
         let error = failed(&route, cx).filter(|_| answer.is_none());
+        let reading = answer.is_none() && error.is_none();
         // A folder that went while it was open sends the reader home.
         if error.is_some() && self.way.here.is_some() && !self.searching() {
             (self.way.here, self.way.back) = (None, Vec::new());
@@ -988,49 +928,70 @@ impl Render for Library {
         if self.full && !window.is_fullscreen() && !crate::platform::IS_WEB {
             self.full = false;
         }
-        let steps = self.steps(cx);
-        let name = steps.last().map_or("Library".to_string(), |s| s.1.clone());
-        let picked = self.picked();
-        let room = if self.room.width() == 0. { 800. } else { self.room.width() };
-        let folders: Rc<Vec<Folder>> = Rc::new(fetch(&format!("{FILES}/folders"), cx).map(|a| shelf::folders(&a)).unwrap_or_default());
-        let (tree, info) = (self.look.tree && room >= TREE_ROOM, self.look.info && room >= INFO_ROOM);
-        let toolbar = self.toolbar(room, &c, cx);
-        let address = self.address(steps, &c, cx);
-        let body = if self.wide && self.stage.is_some() {
-            div().size_full().child(self.panel(true, &c, window, cx)).into_any_element()
-        } else {
-            let wide_tree = self.look.tree_width.min(room * 0.4);
-            let left = room - if tree { wide_tree } else { 0. } - 240.;
-            let wide_info = self.look.info_width.min(left).min(room * 0.75).max(*INFO.start());
-            div()
-                .size_full()
-                .flex()
-                .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Edge>, _, cx| {
-                    let (from, till) = ((e.event.position.x - e.bounds.left()), (e.bounds.right() - e.event.position.x));
-                    if e.drag(cx).0 {
-                        let to = f32::from(from) / scale();
-                        this.set_look(cx, |l| l.tree_width = to.min(*TREE.end()));
-                    } else {
-                        let to = f32::from(till) / scale();
-                        this.set_look(cx, |l| l.info_width = to.min(left.max(*INFO.start())));
-                    }
-                }))
-                .when(tree, |d| d.child(div().id("folders").flex_shrink_0().w(px(wide_tree)).h_full().overflow_y_scroll().p(px(6.)).child(self.tree(&folders, &c, window, cx))).child(Self::edge(true, &c)))
-                .child(div().relative().flex_1().min_w(px(200.)).h_full().child(self.list_room.measure(cx)).child(self.listing(answer.is_some(), error, &name, &c, window, cx)))
-                .when(info, |d| {
-                    let side = if self.stage.is_some() { self.panel(false, &c, window, cx) } else { self.details(&picked, &name, &c, cx) };
-                    d.child(Self::edge(false, &c)).child(div().flex_shrink_0().w(px(wide_info)).h_full().child(side))
-                })
-                .into_any_element()
-        };
-        let status = self.status(&picked, &c, cx);
-        // As tall as the page has room for under its title.
-        let tall = (f32::from(window.viewport_size().height) / scale() - 210.).max(384.);
-        let page = col().relative().w_full().h(px(tall)).overflow_hidden().rounded(px(16.)).bg(c.well).child(self.room.measure(cx)).child(toolbar).child(address).child(div().flex_1().min_h_0().w_full().child(body)).child(status);
-        if !(self.full && self.stage.is_some()) {
-            return page.into_any_element();
+        // One height whatever is in it, so going from folder to folder moves nothing.
+        let page = div().relative().w_full().h(sheet::cap(true, window).min(px(760.))).overflow_hidden().child(self.room.measure(cx));
+        // These chords are the tabs' too, which would move about under the sheet.
+        let page = page
+            .capture_action(cx.listener(|this, _: &Back, window, cx| this.instead(cx, |this, cx| this.walk(false, window, cx))))
+            .capture_action(cx.listener(|this, _: &Forward, window, cx| this.instead(cx, |this, cx| this.walk(true, window, cx))))
+            .capture_action(cx.listener(|this, _: &PreviousTab, window, cx| this.instead(cx, |this, cx| if crate::platform::IS_WEB { this.up(window, cx) })))
+            .capture_action(cx.listener(|this, _: &NextTab, _, cx| this.instead(cx, |_, _| {})));
+        if !self.wide {
+            let steps = self.steps(cx);
+            let name = steps.last().map_or("Library".to_string(), |s| s.1.clone());
+            let picked = self.picked();
+            let room = if self.room.width() == 0. { 1100. } else { self.room.width() };
+            let shown = self.look.sidebar && room >= frame::SIDEBAR_ROOM && !ui::narrow();
+            let sidebar = shown.then(|| self.sidebar(&c, window, cx));
+            let toolbar = self.toolbar(&name, reading, room, shown, &c, cx);
+            let contents = self.contents(answer.is_some(), error, &name, window, cx);
+            let foot = self.foot(steps, &picked, reading, &c, cx);
+            let main = col().flex_1().min_w_0().h_full().child(toolbar).child(div().relative().flex_1().min_h_0().w_full().child(self.list_room.measure(cx)).child(contents)).child(foot);
+            return page.child(div().flex().size_full().children(sidebar).child(main)).into_any_element();
+        }
+        let panel = self.panel(&c, window, cx);
+        if !self.full {
+            return page.child(panel).into_any_element();
         }
         let view = window.viewport_size();
-        page.child(deferred(anchored().position(point(gpui_kit::px(0.), gpui_kit::px(0.))).child(div().occlude().w(view.width).h(view.height).font_family(crate::theme::FONT).text_color(c.foreground).bg(c.background).child(self.panel(true, &c, window, cx)))).with_priority(1)).into_any_element()
+        page.child(deferred(anchored().position(point(gpui_kit::px(0.), gpui_kit::px(0.))).child(div().occlude().w(view.width).h(view.height).font_family(crate::theme::FONT).text_color(c.foreground).bg(c.background).child(panel))).with_priority(1)).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use std::cell::RefCell;
+
+    #[gpui_kit::test]
+    fn what_is_attached_is_the_files_selected_and_never_a_folder(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::prefs::init(cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+        });
+        let cx = cx.add_empty_window();
+        let given: Rc<RefCell<Vec<String>>> = Rc::default();
+        let taken = given.clone();
+        let library = cx.update(|window, cx| cx.new(|cx| Library::new(move |files, _, _| taken.borrow_mut().extend(files.into_iter().map(|r| r.id)), window, cx)));
+        let items = [("folder", true), ("one", false), ("two", false), ("three", false)].map(|(id, folder)| Record { id: id.into(), name: id.into(), folder, ..Default::default() });
+        let mut choose = |n: usize| {
+            let items = items.clone();
+            cx.update(|window, cx| {
+                library.update(cx, |l, cx| {
+                    l.items = Rc::new(items.to_vec());
+                    l.selected = ["folder", "one", "two"].map(String::from).into();
+                    l.choose(&items[n], window, cx);
+                })
+            });
+            cx.run_until_parked();
+            given.take()
+        };
+        assert_eq!(choose(1), ["one", "two"]);
+        assert_eq!(choose(3), ["three"]);
+        assert!(choose(0).is_empty());
+        library.read_with(cx, |l, _| assert_eq!(l.way.here.as_deref(), Some("folder")));
     }
 }

@@ -93,7 +93,7 @@ impl Pause {
 }
 
 #[cfg(target_family = "wasm")]
-pub use crate::web::{buzz, can, chirp, heard, hush, let_go, level, listen, motion_ask, motion_can, over, silent};
+pub use crate::web::{buzz, can, chirp, cue, heard, hush, let_go, level, listen, motion_ask, motion_can, over, silent};
 
 /// A desktop build has no recorder yet.
 #[cfg(not(target_family = "wasm"))]
@@ -122,6 +122,7 @@ mod none {
     }
     pub fn buzz(_: &[u32]) {}
     pub fn chirp() {}
+    pub fn cue(_: &[f32]) {}
     pub fn motion_can() -> bool {
         false
     }

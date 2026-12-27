@@ -2,13 +2,13 @@
  * Write what src/builder/tests.rs holds the signal builder's logic to.
  *
  *   node client-rust/scripts/builder-snapshot.mjs           rewrite it
- *   node client-rust/scripts/builder-snapshot.mjs --check   fail when it is stale
+ *   node client-rust/scripts/builder-snapshot.mjs --check   fail when it differs
  *   node client-rust/scripts/builder-snapshot.mjs --all     every template, into /tmp, for a wider look
  *
  * The server's own templates are read by the React builder's own functions (client/src/components/
- * signals/mawared), so a sentence, a card's size or an outline that changes there fails here until
- * it is carried over. The layouts are ELK's: the Rust layout is measured against them, not held to
- * them to the pixel.
+ * signals/mawared). That client is deprecated: where src/builder has moved on, this writes the old
+ * answer back, so edit tests/builder/templates.json by hand instead. The layouts are ELK's: the Rust
+ * layout is measured against them, not held to them to the pixel.
  */
 import { createRequire } from "node:module"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -95,7 +95,7 @@ export { SIGNAL_TEMPLATES } from ${JSON.stringify(join(server, "src/signals/temp
   const target = all ? "/tmp/builder-all.json" : join(root, "tests/builder/templates.json")
   if (check) {
     if (readFileSync(target, "utf8") !== text) {
-      console.error("tests/builder/templates.json is stale: run node scripts/builder-snapshot.mjs")
+      console.error("tests/builder/templates.json is not what the React builder answers")
       process.exitCode = 1
     }
   } else {

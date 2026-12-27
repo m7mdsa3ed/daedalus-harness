@@ -10,6 +10,8 @@ use super::{
     values::{Ctx, Put, flag, flip, number_of},
 };
 use crate::{
+    chips::press,
+    float::{Contextual as _, Item},
     i,
     theme::{MONO, colors, px},
     ui::{self, Dim, Glyph, Switch, button, col, icon, row},
@@ -289,10 +291,33 @@ fn build(key: &str, root: Value, put: Put, ctx: &Ctx, window: &mut Window, cx: &
                 }
             }
         };
-        let small = |what: &str, glyph: Glyph, tip: String| ui::key(SharedString::from(format!("{where_}/{name}-{what}")), glyph, tip).dim(Dim::Xs).size(px(24.));
+        let small = |what: &str, glyph: Glyph, tip: String| ui::key(SharedString::from(format!("{where_}/{name}-{what}")), glyph, tip).skip().dim(Dim::Xs).size(px(24.));
         let (drop, pick, picked, place) = (f.clone(), change.clone(), name.clone(), where_.clone());
-        let line = row()
-            .id(id.clone())
+        let (above, below) = (step(n.saturating_sub(1)), step(n + 1));
+        let line = press::stop(row().id(id.clone()), &c)
+            .role(Role::Button)
+            .aria_label(title.clone())
+            // What the two keys that come with the pointer do.
+            .on_key_down(move |e, window, cx| {
+                let m = e.keystroke.modifiers;
+                if !m.shift || m.number_of_modifiers() != 1 {
+                    return;
+                }
+                match e.keystroke.key.as_str() {
+                    "up" if n > 0 => above(&ClickEvent::default(), window, cx),
+                    "down" if n + 1 < count => below(&ClickEvent::default(), window, cx),
+                    _ => {}
+                }
+            })
+            .context({
+                let (above, below) = (Rc::new(step(n.saturating_sub(1))), Rc::new(step(n + 1)));
+                move |menu, _, _| {
+                    let (above, below) = (above.clone(), below.clone());
+                    menu.width(184.)
+                        .item(Item::new("Move up").glyph(i!("arrow-up")).keys("shift-up").disabled(n == 0).on_click(move |e, window, cx| above(e, window, cx)))
+                        .item(Item::new("Move down").glyph(i!("arrow-down")).keys("shift-down").disabled(n + 1 == count).on_click(move |e, window, cx| below(e, window, cx)))
+                }
+            })
             .group(id.clone())
             .relative()
             .h(px(36.))
@@ -340,8 +365,7 @@ fn build(key: &str, root: Value, put: Put, ctx: &Ctx, window: &mut Window, cx: &
             .bg(c.well)
             .child(div().grid().grid_cols(across).gap(px(2.)).children(KINDS.iter().map(|(kind, label, says, glyph)| {
                 let (f, change) = (f.clone(), change.clone());
-                row()
-                    .id(SharedString::from(format!("{where_}-new-{kind}")))
+                press::stop(row().id(SharedString::from(format!("{where_}-new-{kind}"))), &c)
                     .role(Role::Button)
                     .min_w_0()
                     .gap(px(8.))
@@ -495,8 +519,7 @@ fn inspector(key: &str, name: &str, f: &Fields, needed: bool, goes: Goes, ctx: &
             section()
                 .child(part(if kind == "group" { "Fields in this group" } else { "Fields in each row" }, &ink))
                 .child(
-                    row()
-                        .id(SharedString::from(format!("{key}-into")))
+                    press::stop(row().id(SharedString::from(format!("{key}-into"))), &c)
                         .role(Role::Button)
                         .h(px(36.))
                         .px(px(10.))

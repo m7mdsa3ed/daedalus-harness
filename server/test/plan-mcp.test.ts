@@ -115,6 +115,11 @@ assert.equal(bad.isError, true);
 assert.match(textOf(bad), /no todo at position 7/);
 console.log("plan-mcp: plan_step ok");
 
+await call("plan_set", { todos: [{ text: "fix it", steps: [{ text: "one" }, { text: "two" }] }] });
+const sub = await call("plan_step", { index: 1, sub: 2, status: "completed" });
+assert.deepEqual(sub.structuredContent!.plan.todos[0].steps.map((s: any) => [s.text, s.status]), [["one", "pending"], ["two", "completed"]]);
+console.log("plan-mcp: sub-steps ok");
+
 const noted = await call("plan_note", { body: "summary" });
 assert.equal(noted.isError ?? false, false);
 const detail = (await getTaskDetail(session.taskId!))!;

@@ -1,7 +1,7 @@
 //! The system prompt, in named blocks.
 //!
-//! The words are `agent/`'s (`assets/core.md`, written by
-//! `scripts/assets.mjs`); what is decided here is which of them a turn gets.
+//! The words are in `assets/core.md` and `assets/core/`; what is decided here is
+//! which of them a turn gets.
 //! Every passage that names a tool is picked by whether the turn has it: a
 //! prompt that names one the loop did not offer is a failed call the model
 //! cannot see coming.
@@ -115,13 +115,18 @@ pub fn sections(session: &Session, env: &AgentEnv, s: &Situation) -> Vec<Section
     if let Some(persona) = session.persona.borrow().as_ref().filter(|p| !p.is_empty()) {
         add("Persona", persona.trim().into());
     }
-    if !session.skills.is_empty() && !s.subagent {
-        let lines: Vec<String> = session
-            .skills
-            .iter()
-            .map(|k| format!("- {}: {} — {}", k.name, if k.description.is_empty() { "(no description)" } else { &k.description }, k.path))
-            .collect();
-        add("Skills", format!("Skills available in this workspace (read the SKILL.md before relying on one):\n{}", lines.join("\n")));
+    /* Read every turn so changes made directly in the workspace's skill
+       directory are visible on the next turn without a respawn. */
+    if !s.subagent {
+        session.refresh_skills();
+        let skills = session.skills.borrow();
+        if !skills.is_empty() {
+            let lines: Vec<String> = skills
+                .iter()
+                .map(|k| format!("- {}: {} — {}", k.name, if k.description.is_empty() { "(no description)" } else { &k.description }, k.path))
+                .collect();
+            add("Skills", format!("Skills available in this workspace (read the SKILL.md before relying on one):\n{}", lines.join("\n")));
+        }
     }
     if let Some(mcp) = &*session.mcp.borrow() {
         for (server, text) in mcp.instructions() {

@@ -14,7 +14,7 @@ use super::{
     files::{BOTH, Files, Seat, held},
     nav::{folder, inside, moved, name, outside},
     panes::Pane,
-    parts::{copy, toolbar},
+    parts::{copy, grip, slid, stop, toolbar},
     preview::{Kind, kind, title},
     scm::{Place, Scm, ScmEvent},
     state::{look, set_look},
@@ -183,7 +183,7 @@ impl Render for Part {
         let body = self.scm.update(cx, |scm, cx| match &self.show {
             Show::Column => scm.column(&c, window, cx).into_any_element(),
             Show::Drawer(pane) => scm.drawer(*pane, &c, window, cx),
-            Show::Diff(Some(place)) => scm.diff_at(place, &c, cx),
+            Show::Diff(Some(place)) => scm.diff_at(place, &c, window, cx),
             Show::Diff(None) => Empty.into_any_element(),
         });
         div().size_full().child(body)
@@ -233,6 +233,12 @@ impl Render for Lift {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Empty
     }
+}
+
+/// What a key does, and the keys that do the same now.
+fn said(label: &str, id: &str, cx: &App) -> String {
+    let keys = keys::spoken(id, cx);
+    if keys.is_empty() { label.into() } else { format!("{label}\n{}", ui::chord(&keys)) }
 }
 
 const TALL: std::ops::RangeInclusive<f32> = 120. ..=640.;
@@ -331,6 +337,28 @@ impl Files {
         }
         self.keep();
         cx.notify();
+    }
+
+    /// Asked for from outside, by a key.
+    pub(super) fn reach(&mut self, goal: Option<Goal>, window: &mut Window, cx: &mut Context<Self>) {
+        match goal {
+            Some(Goal::Files) => self.go_to(Half::Files, window, cx),
+            Some(Goal::Changes) => self.go_to(Half::Changes, window, cx),
+            Some(file) => self.aim(file, window, cx),
+            None => self.find(window, cx),
+        }
+    }
+
+    /// The same for a shortcut, which takes the keyboard there.
+    fn go_to(&mut self, half: Half, window: &mut Window, cx: &mut Context<Self>) {
+        // It asks for a word by itself.
+        self.reveal(half, window, cx);
+        let Some((scm, focus)) = self.desk.as_ref().map(|d| (d.scm.clone(), d.focus.clone())) else { return };
+        match half {
+            Half::Files => self.tree.update(cx, |t, cx| t.take_focus(window, cx)),
+            Half::Changes if !scm.update(cx, |s, cx| s.take_focus(window, cx)) => focus.focus(window, cx),
+            _ => {}
+        }
     }
 
     /// Its sign was pressed: the one that stands there already goes away.
@@ -521,19 +549,9 @@ impl Files {
                 Some(tab) => this.close(tab, window, cx),
                 None => cx.propagate(),
             }))
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                let held = e.keystroke.modifiers;
-                if !held.secondary(cx) || held.alt {
-                    return;
-                }
-                match (e.keystroke.key.to_lowercase().as_str(), held.shift) {
-                    ("p", false) => this.find(window, cx),
-                    ("e", true) => this.reveal(Half::Files, window, cx),
-                    ("g", true) => this.reveal(Half::Changes, window, cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
+            .on_action(cx.listener(|this, _: &keys::GoToFile, window, cx| this.find(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::ShowExplorer, window, cx| this.go_to(Half::Files, window, cx)))
+            .on_action(cx.listener(|this, _: &keys::ShowSourceControl, window, cx| this.go_to(Half::Changes, window, cx)))
             .child(row().items_stretch().flex_1().min_h_0().w_full().child(self.signs(c, cx)).child(div().flex_1().min_w_0().h_full().child(page)))
             .child(self.status(c, window, cx))
             .into_any_element()
@@ -544,8 +562,8 @@ impl Files {
         let Some(desk) = &self.desk else { return div().into_any_element() };
         let shown = if self.one_screen() { self.front.is_none() } else { look(cx).explorer };
         let count = desk.scm.read(cx).counts(cx).total;
-        let signs: [(Half, Glyph, &str, &str); 3] = [(Half::Files, i!("folder-tree"), "Explorer", "secondary-shift-e"), (Half::Search, i!("search"), "Search in files", "secondary-shift-f"), (Half::Changes, i!("git-branch"), "Source Control", "secondary-shift-g")];
-        let signs = signs.map(|(half, glyph, label, chord)| {
+        let signs: [(Half, Glyph, &str, &str); 3] = [(Half::Files, i!("folder-tree"), "Explorer", "explorer"), (Half::Search, i!("search"), "Search in files", "filter"), (Half::Changes, i!("git-branch"), "Source Control", "source-control")];
+        let signs = signs.map(|(half, glyph, label, id)| {
             let on = shown && desk.side == half;
             let badge = (half == Half::Changes && count > 0).then(|| if count > 99 { "99+".to_string() } else { count.to_string() });
             div()
@@ -555,7 +573,7 @@ impl Files {
                 .w_full()
                 .py(px(3.))
                 .when(on, |d| d.child(div().absolute().left_0().top(px(5.)).bottom(px(5.)).w(px(2.)).bg(c.primary)))
-                .child(key(label, glyph, format!("{label}\n{}", ui::chord(chord))).dim(Dim::Md).tint(if on { c.foreground } else { c.muted_fg }).on_click(cx.listener(move |this, _, window, cx| this.press(half, window, cx))))
+                .child(key(label, glyph, said(label, id, cx)).dim(Dim::Md).tint(if on { c.foreground } else { c.muted_fg }).on_click(cx.listener(move |this, _, window, cx| this.press(half, window, cx))))
                 .children(badge.map(|n| div().absolute().right(px(2.)).bottom(px(1.)).px(px(4.)).rounded_full().bg(c.primary).text_color(c.primary_fg).text_size(px(9.)).line_height(px(13.)).font_weight(FontWeight::MEDIUM).child(n)))
         });
         col()
@@ -568,7 +586,7 @@ impl Files {
             .bg(c.muted.opacity(0.3))
             .children(signs)
             .child(div().flex_1())
-            .child(div().flex().justify_center().w_full().child(key("go-to-file", i!("scan-search"), format!("Go to file\n{}", ui::chord("secondary-p"))).dim(Dim::Md).on_click(cx.listener(|this, _, window, cx| this.find(window, cx)))))
+            .child(div().flex().justify_center().w_full().child(key("go-to-file", i!("scan-search"), said("Go to file", "go-to-file", cx)).dim(Dim::Md).on_click(cx.listener(|this, _, window, cx| this.find(window, cx)))))
             .into_any_element()
     }
 
@@ -644,6 +662,7 @@ impl Files {
                 .text_color(if on { c.foreground } else { c.muted_fg })
                 .hover(|s| s.text_color(c.foreground))
                 .child(name)
+                .map(|d| stop(d, c))
                 .on_click(cx.listener(move |this, _, _, cx| this.unfold(Some(pane), cx)))
         });
         Some(
@@ -688,6 +707,14 @@ impl Files {
                         .h(px(8.))
                         .cursor_row_resize()
                         .child(div().absolute().left_0().right_0().top(px(3.)).h(px(2.)).bg(c.tint).opacity(0.).group_hover("ide-lift", |s| s.opacity(0.6)))
+                        .map(|d| grip(d, c))
+                        .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                            let Some((by, desk)) = slid(&e.keystroke, false).zip(this.desk.as_mut()) else { return };
+                            desk.tall = (desk.tall - by * 24.).clamp(*TALL.start(), *TALL.end());
+                            cx.stop_propagation();
+                            this.keep_soon(cx);
+                            cx.notify();
+                        }))
                         .on_drag(Lift, |_, _, _, cx| cx.new(|_| Lift)),
                 )
                 .into_any_element(),
@@ -696,9 +723,11 @@ impl Files {
 
     /// Nothing is open.
     pub(super) fn welcome(&self, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
-        let line = |label: &'static str, chord: &str| {
-            row().id(label).h(px(28.)).px(px(10.)).gap(px(16.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(c.hover)).child(div().flex_1().child(label)).child(div().font_family(MONO).text_size(px(12.)).child(ui::chord(chord)))
+        let line = |label: &'static str, id: &str| {
+            let keys = keys::spoken(id, cx);
+            stop(row().id(label), c).role(Role::Button).aria_label(label).h(px(28.)).px(px(10.)).gap(px(16.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(c.hover)).child(div().flex_1().child(label)).child(div().font_family(MONO).text_size(px(12.)).child(ui::chord(&keys)))
         };
+        let (find, search, changes) = (line("Go to file", "go-to-file"), line("Search in files", "filter"), line("Source control", "source-control"));
         row()
             .size_full()
             .justify_center()
@@ -707,9 +736,9 @@ impl Files {
                     .w(px(260.))
                     .text_size(px(13.))
                     .text_color(c.muted_fg)
-                    .child(line("Go to file", "secondary-p").on_click(cx.listener(|this, _, window, cx| this.find(window, cx))))
-                    .child(line("Search in files", "secondary-shift-f").on_click(cx.listener(|this, _, window, cx| this.reveal(Half::Search, window, cx))))
-                    .child(line("Source control", "secondary-shift-g").on_click(cx.listener(|this, _, window, cx| this.reveal(Half::Changes, window, cx)))),
+                    .child(find.on_click(cx.listener(|this, _, window, cx| this.find(window, cx))))
+                    .child(search.on_click(cx.listener(|this, _, window, cx| this.reveal(Half::Search, window, cx))))
+                    .child(changes.on_click(cx.listener(|this, _, window, cx| this.reveal(Half::Changes, window, cx)))),
             )
             .into_any_element()
     }
@@ -847,6 +876,37 @@ mod tests {
             files.open("d.rs".into(), None, window, cx);
             assert_eq!(files.tabs, [file("b.rs"), file("d.rs")]);
         });
+    }
+
+    #[gpui_kit::test]
+    fn the_arrows_go_along_the_open_files_and_a_shortcut_leads_to_a_part(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::prefs::init(cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+        });
+        let (files, cx) = cx.add_window_view(|window, cx| Files::beside("walking", "project".into(), None, None, window, cx));
+        let file = |path: &str| Tab::File(path.into());
+        files.update_in(cx, |files, window, cx| {
+            files.tabs.clear();
+            files.open("a.png".into(), None, window, cx);
+            files.stay(&file("a.png"), cx);
+            files.open("b.png".into(), None, window, cx);
+            files.walk.focus.focus(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("left");
+        assert_eq!(files.read_with(cx, |f, _| f.front.clone()), Some(file("b.png")), "it is only gone to");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(files.read_with(cx, |f, _| f.front.clone()), Some(file("a.png")));
+        cx.simulate_keystrokes("delete");
+        assert_eq!(files.read_with(cx, |f, _| f.tabs.clone()), [file("b.png")]);
+        cx.dispatch_action(keys::ShowSourceControl);
+        assert_eq!(files.read_with(cx, |f, _| f.desk.as_ref().map(|d| d.side)), Some(Half::Changes));
+        // With nothing there yet that could have the keyboard, it is still in the workbench.
+        cx.dispatch_action(keys::ShowExplorer);
+        assert_eq!(files.read_with(cx, |f, _| f.desk.as_ref().map(|d| d.side)), Some(Half::Files));
     }
 
     #[test]

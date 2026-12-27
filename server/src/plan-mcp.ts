@@ -65,11 +65,16 @@ const failed = (error: unknown) => ({
 const STATUS = z.enum(["pending", "in_progress", "completed"]);
 const WHERE = "Writes to the task board, not to a file and not to the runtime's own todo list.";
 
+const TODO = z.object({
+  text: z.string().min(1).describe("The todo, in imperative form."),
+  status: STATUS.default("pending"),
+});
+
 server.registerTool(
   "plan_get",
   {
     title: "Read the plan",
-    description: `The plan of this thread: its todos (id, text, status), the plan's prose, the task card it lives on, and rev — the version to hand plan_set as expectedRev. Empty if no plan has been written. ${WHERE}`,
+    description: `The plan of this thread: its todos (id, text, status, and steps for one broken down), the plan's prose, the task card it lives on, and rev — the version to hand plan_set as expectedRev. Empty if no plan has been written. ${WHERE}`,
     inputSchema: {},
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -86,15 +91,10 @@ server.registerTool(
   "plan_set",
   {
     title: "Write the plan",
-    description: `Replace the whole plan, like a todo-list tool: pass every todo, each pending, in_progress or completed, with at most one in_progress. A todo you keep word for word keeps its identity. The first call gives the thread a task card to keep the plan on. markdown is the plan's prose (use ### for subheadings; level 1 and 2 headings are lowered). Pass expectedRev from plan_get/plan_set to refuse a write made over someone else's: the answer is then {applied: false, plan} and nothing was written — read it and write again. ${WHERE}`,
+    description: `Replace the whole plan, like a todo-list tool: pass every todo, each pending, in_progress or completed, with at most one in_progress. A big todo may be broken into steps (one level); while it is in_progress, at most one of its steps is too. A todo sent without steps loses the ones it had. A todo you keep word for word keeps its identity. The first call gives the thread a task card to keep the plan on. markdown is the plan's prose (use ### for subheadings; level 1 and 2 headings are lowered). Pass expectedRev from plan_get/plan_set to refuse a write made over someone else's: the answer is then {applied: false, plan} and nothing was written — read it and write again. ${WHERE}`,
     inputSchema: {
       todos: z
-        .array(
-          z.object({
-            text: z.string().min(1).describe("The todo, in imperative form."),
-            status: STATUS.default("pending"),
-          }),
-        )
+        .array(TODO.extend({ steps: z.array(TODO).optional().describe("Its sub-steps, in order.") }))
         .min(1)
         .describe("The whole list, in order."),
       markdown: z.string().optional().describe("The plan's prose. Omit to leave it as it is."),
@@ -116,10 +116,11 @@ server.registerTool(
   "plan_step",
   {
     title: "Move one todo",
-    description: `Set one todo's status — the cheap call for "step 3 is done". Name it by id or by its 1-based position. note is added as a comment on the plan's card. ${WHERE}`,
+    description: `Set one todo's status — the cheap call for "step 3 is done". Name it by id or by its 1-based position; a sub-step by its id, or by its todo's position as index and its own as sub. note is added as a comment on the plan's card. ${WHERE}`,
     inputSchema: {
       id: z.string().optional().describe("The todo's id, from plan_get."),
       index: z.number().int().min(1).optional().describe("Or its 1-based position in the list."),
+      sub: z.number().int().min(1).optional().describe("With index: the 1-based position of a sub-step in that todo."),
       status: STATUS,
       note: z.string().optional().describe("A short comment to leave on the card."),
     },

@@ -1,5 +1,9 @@
 # Shaping what the agent is told
 
+> This guide is for both runtimes. The one that is worked on is [`agent-rust/`](../../agent-rust/README.md); the
+> paths under `src/` here are those of `agent/`, the deprecated Node one. The prompt's text is in `agent-rust/assets/core.md` and `core/`, what picks from it in
+> `agent-rust/src/prompt.rs`, and the tools' descriptions in `agent-rust/assets/tools.json`.
+
 The agent's system prompt is not a constant — it is **assembled per turn** by
 `systemPrompt()` in `src/turn.ts`, from layers that each answer a different
 question. Knowing the layers is most of knowing where to put an instruction.
@@ -232,7 +236,7 @@ should reach for on its own.
 
 ## Lever 5 — the base prompt itself
 
-Layers 1 and 3 are string literals in `systemPrompt()` (`src/turn.ts`). If every
+Layers 1 and 3 are in `agent-rust/assets/core.md` and `agent-rust/src/prompt.rs`. If every
 thread on every install should be told something, that is where it goes — but
 prefer a persona for anything that is a preference rather than a fact about the
 runtime, because source edits are invisible from the UI and survive no upgrade
@@ -240,7 +244,7 @@ argument.
 
 The tool descriptions are the other half of the prompt in practice, and they are
 where behaviour is most cheaply corrected: they live on each tool's `description`
-in `src/tools/*.ts`, and the model reads them every turn. "Don't use `bash cat`
+in `agent-rust/assets/tools.json`, and the model reads them every turn. "Don't use `bash cat`
 to read files" belongs in `read_file`'s description, not in your persona.
 
 ## Writing content that actually lands

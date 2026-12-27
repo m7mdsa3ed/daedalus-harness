@@ -14,6 +14,7 @@ const { sql } = await import("drizzle-orm");
 const n = await import("../src/notifications.js");
 const { serverEvents } = await import("../src/server-events.js");
 const { PgStore } = await import("../src/signals/pgStore.js");
+const { pushLine } = await import("../src/push.js");
 
 class FakeSocket extends EventEmitter {
   readyState: number = WebSocket.OPEN;
@@ -35,6 +36,14 @@ const reset = async () => {
   await db.execute(sql`truncate notifications`);
   hinted();
 };
+
+test("a push says how a long notice opens, never the whole report or a fence", () => {
+  assert.equal(pushLine("3 bugs on you.\n\n```openui-lang\nroot = Stack([a])\n```"), "3 bugs on you.");
+  assert.equal(pushLine("Run `pnpm audit`\n\nnow"), "Run `pnpm audit` now");
+  const long = pushLine("word ".repeat(2000));
+  assert.equal(long.length, 300);
+  assert.ok(long.endsWith("..."));
+});
 
 test("thread and signal notices share the inbox and filter by source", async () => {
   await reset();

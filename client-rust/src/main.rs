@@ -15,11 +15,14 @@ mod browser_input;
 mod cache;
 mod caption;
 mod changes;
+mod cheatsheet;
 mod chips;
+mod coming;
 mod compat;
 mod composer;
 mod config;
 mod connect;
+mod cursor;
 mod details;
 mod disk;
 mod dock;
@@ -32,13 +35,16 @@ mod graph;
 mod ide;
 mod gesture;
 mod groups;
+mod hints;
 mod inbox;
 mod keys;
 mod landing;
 mod lang;
 mod library;
 mod live;
+mod look;
 mod mcp;
+mod model_list;
 mod motion;
 mod net;
 mod openui;
@@ -47,12 +53,18 @@ mod palette;
 mod panel;
 mod panes;
 mod perf;
+mod plan;
 mod platform;
 mod prefs;
 mod project;
+mod project_rail;
 mod push;
 mod rail;
+#[cfg(any(windows, target_family = "wasm"))]
+mod recorder;
 mod records;
+mod refresh;
+mod reported;
 mod route;
 mod server_settings;
 mod settings;
@@ -63,7 +75,9 @@ mod signals;
 mod steps;
 mod splits;
 mod store;
+mod stuck;
 mod suggest;
+mod tab_groups;
 mod tabs;
 mod terminal;
 mod terminal_keys;
@@ -83,8 +97,10 @@ mod views;
 mod voice;
 #[cfg(target_family = "wasm")]
 mod web;
+mod webview;
 mod wheel;
 mod wire;
+mod workflow;
 
 use gpui_kit::*;
 
@@ -125,6 +141,7 @@ fn main() {
         motion::set_calm(calm);
         ui::set_wraps(wraps);
         keys::init(cx);
+        hints::init(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(None, size(px(1360.), px(860.)), cx)),
             window_min_size: Some(size(px(360.), px(480.))),

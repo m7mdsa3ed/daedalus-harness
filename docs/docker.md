@@ -65,4 +65,5 @@ The Claude Code and Codex adapters are pinned (`AGENT_PACKAGES` in the `Dockerfi
 `server/scripts/patch-claude-acp.mjs` runs at build and anchors on the adapter's source: a
 newer adapter it no longer matches fails the build rather than shipping unpatched. An adapter
 installed or upgraded later from the app lands in `/home/node/.npm-global` and is **not**
-patched. OpenCode and headless Chrome (the browser tools) are not in the image.
+patched. OpenCode and headless Chrome (the browser tools) are not in the image. The Daedalus agent
+in it is the deprecated Node one (`agent/`); `agent-rust/README.md` says what has to change first.

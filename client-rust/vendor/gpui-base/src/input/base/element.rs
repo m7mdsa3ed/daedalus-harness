@@ -1291,7 +1291,7 @@ fn fit_content_height(
 /// `0` outside code-editor mode. Inside it, `None` is half the viewport
 /// (floored at [`BOTTOM_MARGIN_ROWS`] line-heights); `Some(n)` is exactly
 /// `n` line-heights.
-fn empty_bottom_height(
+pub(super) fn empty_bottom_height(
     is_code_editor: bool,
     override_rows: Option<usize>,
     viewport_height: Pixels,
@@ -2327,7 +2327,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         }
 
         let completion_text = &completion_item.insert_text;
-        let completion_color = state.editor_style.muted_foreground.opacity(0.5);
+        // A composer reads its ghost the way the words beside it read: the field's own ink, diluted.
+        // The editor keeps its muted tone, which highlighted code reads against.
+        let completion_color = if state.is_code_editor() {
+            state.editor_style.muted_foreground.opacity(0.5)
+        } else {
+            state.editor_style.foreground.opacity(0.45)
+        };
 
         let text_style = window.text_style();
         let font = text_style.font();
@@ -5135,6 +5141,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         } else {
             editor_style.background
         };
+        // A composer's box has the page's ground under it, not the editor's own colour: there is nothing
+        // opaque to lay under the ghost, and painting one would wash a hole in the field.
+        let ghost_ground = if self.state.read(cx).is_code_editor() {
+            editor_background
+        } else {
+            Hsla::transparent_black()
+        };
         let line_backgrounds = prepaint
             .line_decoration_layout
             .backgrounds
@@ -5335,7 +5348,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                             ghost_p,
                             size(prepaint.last_layout.text_width, line_height),
                         );
-                        window.paint_quad(fill(ghost_bounds, editor_background));
+                        window.paint_quad(fill(ghost_bounds, ghost_ground));
 
                         // Paint ghost line text
                         _ = ghost_line.paint(
@@ -5453,8 +5466,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             window.set_cursor_style(gpui::CursorStyle::PointingHand, &hitbox);
         }
 
-        // Paint inline completion first line suffix (after cursor on same line)
-        window.with_content_mask(text_mask, |window| {
+        // Paint inline completion first line suffix (after cursor on same line). A composer's field is
+        // narrower than its box's controls, so the ghost is clipped to the room the words have.
+        let ghost_mask = if self.state.read(cx).is_code_editor() {
+            text_mask
+        } else {
+            Some(ContentMask { bounds: prepaint.bounds })
+        };
+        window.with_content_mask(ghost_mask, |window| {
             if focused {
                 if let Some(first_line) = &prepaint.ghost_first_line {
                     let active_cursor = prepaint
@@ -5464,12 +5483,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     if let (Some(cursor_info), Some(cursor_row_y)) = (active_cursor, cursor_row_y) {
                         let cursor_bounds = cursor_info.bounds;
                         let first_line_x = cursor_bounds.origin.x + cursor_bounds.size.width;
-                        let p = point(first_line_x, cursor_row_y);
+                        // A wrapped row puts the caret lower than the line's own top: the ghost follows the caret.
+                        let caret_y = (cursor_bounds.origin.y - (line_height - cursor_bounds.size.height) / 2.).max(cursor_row_y);
+                        let p = point(first_line_x, caret_y);
 
                         // Paint background to cover any existing text
                         let bg_bounds =
                             Bounds::new(p, size(first_line.width + px(4.), line_height));
-                        window.paint_quad(fill(bg_bounds, editor_background));
+                        window.paint_quad(fill(bg_bounds, ghost_ground));
 
                         // Paint first line completion text
                         _ = first_line.paint(p, line_height, text_align, None, window, cx);

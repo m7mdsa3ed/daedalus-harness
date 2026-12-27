@@ -23,14 +23,21 @@ use gpui_kit::{
     *,
 };
 use mentions::{came, content};
+use picks::Suggestion;
 use serde_json::{Value, json};
 
 pub mod activity;
 mod mentions;
 mod layout;
+mod picks;
+mod picture;
 mod queue;
 mod readings;
 pub mod run;
+mod screen;
+
+/// How long the server may take to say what fits a word before the list says that it is being filled.
+const SLOW: u64 = 180;
 
 struct File {
     row: AttachmentRef,
@@ -38,14 +45,6 @@ struct File {
     done: Option<Result<(), String>>,
     /// What it looks like, if it is a picture.
     view: Option<std::sync::Arc<Image>>,
-}
-
-#[derive(Clone, PartialEq)]
-struct Suggestion {
-    glyph: Glyph,
-    label: String,
-    detail: String,
-    insert: String,
 }
 
 /// The word being completed: where it starts, and what is typed of it.
@@ -89,8 +88,16 @@ pub struct Composer {
     trigger: Option<Trigger>,
     found: Vec<Suggestion>,
     selected: usize,
+    /// Where the list is scrolled to, and the kinds at its foot.
+    picks: ScrollHandle,
+    kinds: ScrollHandle,
+    /// The last search did not come back.
+    failed: bool,
     dismissed: Option<Trigger>,
     search: Option<Task<()>>,
+    /// What fits the word is slow to come, so the list says that it is being filled.
+    finding: bool,
+    slow: Option<Task<()>>,
     /// Walking back through what was sent: how far, and what was being written.
     history: Option<(usize, String)>,
     warmed: bool,
@@ -98,6 +105,8 @@ pub struct Composer {
     /// A rewrite of the draft is on its way.
     sharpening: bool,
     voice: Voice,
+    #[cfg(any(windows, target_family = "wasm"))]
+    recording: Option<screen::Recording>,
     /// How a completion model would finish the sentence, and the question that is out for it.
     ending: Option<String>,
     asking: Option<Task<()>>,
@@ -112,6 +121,10 @@ pub struct Composer {
     room: std::rc::Rc<std::cell::Cell<f32>>,
     /// The same for the part of its row that says where the thread works and who answers.
     slot: std::rc::Rc<std::cell::Cell<f32>>,
+    /// How wide the project and its branch are in that row, which makes room for them as they change.
+    lead: std::rc::Rc<std::cell::Cell<f32>>,
+    /// It has been a draft's, so its thread starts here and they are seen changing.
+    began: bool,
     /// How tall it is, for the thread's page, which draws it from what it drew before.
     pub tall: std::rc::Rc<std::cell::Cell<Pixels>>,
     /// Its place is as tall as it was the last time, so it stands on the foot of that.
@@ -137,24 +150,6 @@ pub struct Composer {
 
 /// The prompts that were sent from anywhere, newest first.
 const SENT: &str = "/api/composer-history?limit=100";
-
-/// A folder of the library, to take a file from.
-fn kept_files(menu: crate::float::Menu, folder: Option<String>, to: &Entity<Composer>, cx: &App) -> crate::float::Menu {
-    use crate::library::shelf::Record;
-    let path = format!("/api/files?parent={}", folder.as_deref().map_or_else(|| "root".into(), net::encode));
-    let Some(answer) = crate::pages::fetch(&path, cx) else { return menu.note(None, "Reading the library...") };
-    let rows: Vec<Record> = answer.as_array().or(answer["files"].as_array()).or(answer["items"].as_array()).into_iter().flatten().map(Record::read).collect();
-    if rows.is_empty() {
-        return menu.note(None, if folder.is_none() { "Nothing in the library yet." } else { "This folder is empty." });
-    }
-    rows.into_iter().fold(menu.search("Find a file"), |menu, r| {
-        let to = to.clone();
-        if r.folder {
-            return menu.page(Item::new(r.name.clone()).known_as(r.id.clone()).glyph(i!("folder")), move |menu, _, cx| kept_files(menu, Some(r.id.clone()), &to, cx));
-        }
-        menu.item(Item::new(r.name.clone()).known_as(r.id.clone()).glyph(i!("file")).value(ui::bytes(r.size.max(0) as u64)).on_click(move |_, _, cx| to.update(cx, |this, cx| this.attach_kept(r.clone(), cx))))
-    })
-}
 
 /// What was sent before, to send again or go on from.
 fn earlier(menu: crate::float::Menu, to: &Entity<Composer>, cx: &App) -> crate::float::Menu {
@@ -219,6 +214,10 @@ impl Composer {
                 }
             }
             InputEvent::Focus | InputEvent::Blur => {
+                if matches!(event, InputEvent::Blur) {
+                    // The field drops its ghost on blur; the composer's own copy goes with it.
+                    this.ending = None;
+                }
                 this.typing.set(matches!(event, InputEvent::Focus));
                 cx.notify();
             }
@@ -239,7 +238,14 @@ impl Composer {
             }
         })
         .detach();
-        cx.observe(&store(cx), |_, _, cx| cx.notify()).detach();
+        cx.observe(&store(cx), |this, _, cx| {
+            // These are read off routes, and the list was made before one of them had answered.
+            if this.finding && this.trigger.as_ref().is_some_and(|t| t.sign == '!') {
+                this.complete(cx);
+            }
+            cx.notify()
+        })
+        .detach();
         input.update(cx, |input, cx| input.focus(window, cx));
         let config = crate::config::Config::new(id.clone(), live.clone());
         let typing = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -260,7 +266,7 @@ impl Composer {
             pasting
         };
         let (parked, last) = (std::sync::Arc::new(parked), saved);
-        Self { parked, last, unfolding: false, typing, #[cfg(target_family = "wasm")] _pasting, config, room: std::rc::Rc::new(std::cell::Cell::new(f32::MAX)), slot: std::rc::Rc::new(std::cell::Cell::new(400.)), tall: Default::default(), stands: Default::default(), opened: false, applying: None, counting: None, queue: Default::default(), docks: Default::default(), near: false, id, live, input, files: Vec::new(), trigger: None, found: Vec::new(), selected: 0, dismissed: None, search: None, history: None, warmed: false, sending: false, sharpening: false, voice: Voice::Off, ending: None, asking: None, stop_armed: None, glider: Default::default() }
+        Self { parked, last, unfolding: false, typing, #[cfg(target_family = "wasm")] _pasting, config, room: std::rc::Rc::new(std::cell::Cell::new(f32::MAX)), slot: std::rc::Rc::new(std::cell::Cell::new(400.)), lead: Default::default(), began: false, tall: Default::default(), stands: Default::default(), opened: false, applying: None, counting: None, queue: Default::default(), docks: Default::default(), near: false, id, live, input, files: Vec::new(), trigger: None, found: Vec::new(), selected: 0, picks: ScrollHandle::new(), kinds: ScrollHandle::new(), failed: false, dismissed: None, search: None, finding: false, slow: None, history: None, warmed: false, sending: false, sharpening: false, voice: Voice::Off, #[cfg(any(windows, target_family = "wasm"))] recording: None, ending: None, asking: None, stop_armed: None, glider: Default::default() }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -273,6 +279,11 @@ impl Composer {
 
     pub fn is_empty(&self, cx: &App) -> bool {
         self.input.read(cx).value().trim().is_empty()
+    }
+
+    /// Whether a message written here is on its way.
+    pub fn sending(&self) -> bool {
+        self.sending
     }
 
     /// Write this in the box. A message that was sent comes back as it was typed.
@@ -366,19 +377,34 @@ impl Composer {
             let _ = this.update(cx, |this, cx| {
                 let line = answer["text"].as_str().unwrap_or_default().lines().next().unwrap_or_default().to_string();
                 if !line.trim().is_empty() && this.text(cx) == text {
-                    this.ending = Some(line);
+                    let shown = line.clone();
+                    this.ending = Some(line.clone());
+                    // Drawn in place at the caret, as ghost text: never part of the message.
+                    this.input.update(cx, move |input, cx| input.set_inline_completion(Some(shown.into()), cx));
                     cx.notify();
                 }
             });
         }));
     }
 
+    /// Take the ghost into the message, as an ordinary edit. Tab accepts it.
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(ending) = self.ending.take() else { return false };
+        // A ghost the field already dropped (the caret moved, the box blurred) is no longer offered.
+        if !self.input.read(cx).has_inline_completion() {
+            return false;
+        }
+        self.input.update(cx, |input, cx| input.clear_inline_completion(cx));
         let text = self.text(cx);
         self.set_text(&format!("{text}{ending}"), window, cx);
         cx.notify();
         true
+    }
+
+    /// Drop the ghost, leaving the words as they were.
+    fn drop_ending(&mut self, cx: &mut Context<Self>) {
+        self.ending = None;
+        self.input.update(cx, |input, cx| input.clear_inline_completion(cx));
     }
 
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -389,6 +415,10 @@ impl Composer {
         self.remember(cx);
         self.warm(cx);
         let cursor = self.input.read(cx).cursor();
+        // Any edit retires the ghost it was drawn for: foretell asks again for the new text.
+        if self.ending.take().is_some() {
+            self.input.update(cx, |input, cx| input.clear_inline_completion(cx));
+        }
         // A chip is finished: there is nothing left to complete in it.
         let done = self.input.read(cx).tokens().iter().any(|t| t.range().end == cursor);
         let trigger = |text: &str, cursor: usize| trigger(text, cursor).filter(|_| !done);
@@ -399,6 +429,7 @@ impl Composer {
         if next != self.trigger {
             self.trigger = next;
             self.selected = 0;
+            self.picks.scroll_to_item(0);
             self.complete(cx);
         }
         self.foretell(cx);
@@ -429,18 +460,23 @@ impl Composer {
     }
 
     fn complete(&mut self, cx: &mut Context<Self>) {
-        self.search = None;
+        (self.search, self.slow, self.failed) = (None, None, false);
         let Some(trigger) = self.trigger.clone() else {
+            self.finding = false;
             self.found.clear();
             return;
         };
         let needle = trigger.needle.to_lowercase();
+        // What was said of the last word is not said of one that has only begun.
+        if trigger.sign == '/' || needle.is_empty() {
+            self.finding = false;
+        }
         if trigger.sign == '/' {
             let commands = &self.live.read(cx).data.commands;
             let mut found: Vec<Suggestion> = commands
                 .iter()
                 .filter(|c| c.name.to_lowercase().contains(&needle))
-                .map(|c| Suggestion { glyph: i!("slash"), label: c.name.clone(), detail: c.description.clone(), insert: format!("/{} ", c.name) })
+                .map(|c| Suggestion::new("Commands", i!("slash"), c.name.clone(), c.description.clone(), format!("/{} ", c.name)))
                 .collect();
             found.sort_by_key(|s| !s.label.to_lowercase().starts_with(&needle));
             found.truncate(40);
@@ -449,28 +485,47 @@ impl Composer {
         }
         let Some(project) = self.session(cx).map(|s| s.project_id) else { return };
         if trigger.sign == '!' {
-            self.found = self.lines(&project, &needle, cx);
+            (self.found, self.finding) = self.lines(&project, &trigger.needle, cx);
             return;
         }
         self.mention(project, trigger.needle, cx);
     }
 
-    /// Lines this project runs: the commands saved for it, what its manifests declare, what was run before.
-    fn lines(&self, project: &str, needle: &str, cx: &App) -> Vec<Suggestion> {
-        let ask = |what: &str| crate::pages::fetch(&format!("/api/projects/{project}/{what}"), cx).and_then(|v| v.as_array().cloned()).unwrap_or_default();
-        let mut found: Vec<Suggestion> = Vec::new();
-        for (what, glyph) in [("helpers", i!("play")), ("scripts", i!("file-code")), ("shell-history", i!("clock"))] {
+    /// Lines this project runs: the commands saved for it, what was run before, what its manifests declare. And
+    /// whether some of that is still being read.
+    fn lines(&self, project: &str, typed: &str, cx: &App) -> (Vec<Suggestion>, bool) {
+        let needle = typed.to_lowercase();
+        let at = |what: &str| format!("/api/projects/{project}/{what}");
+        let ask = |what: &str| crate::pages::fetch(&at(what), cx).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        let mut seen: Vec<String> = Vec::new();
+        let mut whole = false;
+        let mut group = |what: &str, section: &'static str, glyph: Glyph, most: usize| {
+            let mut rows: Vec<Suggestion> = Vec::new();
             for row in ask(what) {
                 let Some(line) = row["command"].as_str().or(row["line"].as_str()).or(row.as_str()) else { continue };
                 let label = row["name"].as_str().unwrap_or(line);
-                let hit = label.to_lowercase().contains(needle) || line.to_lowercase().contains(needle);
-                if hit && !found.iter().any(|f| f.insert[1..] == *line) {
-                    found.push(Suggestion { glyph, label: label.into(), detail: if label == line { String::new() } else { line.into() }, insert: format!("!{line}") });
+                let hit = label.to_lowercase().contains(&needle) || line.to_lowercase().contains(&needle);
+                whole |= line == typed;
+                if hit && !seen.iter().any(|s| s == line) {
+                    rows.push(Suggestion::new(section, glyph, label, if label == line { "" } else { line }, format!("!{line}")));
                 }
             }
+            rows.sort_by_key(|s| !s.label.to_lowercase().starts_with(&needle));
+            rows.truncate(most);
+            // One there was no room for can still be among those that were run.
+            seen.extend(rows.iter().map(|s| s.insert[1..].to_string()));
+            rows
+        };
+        // One that has a name is listed under it, so what was run before is read last.
+        let saved = group("helpers", "Saved commands", i!("play"), 12);
+        let scripts = group("scripts", "Project scripts", i!("file-code"), 20);
+        let recent = group("shell-history", "Recent", i!("clock"), 8);
+        // It is written out already, and Enter is to run it.
+        if whole {
+            return (Vec::new(), false);
         }
-        found.truncate(30);
-        found
+        let reading = ["helpers", "scripts", "shell-history"].iter().any(|what| crate::pages::fetch(&at(what), cx).is_none() && crate::pages::failed(&at(what), cx).is_none());
+        (saved.into_iter().chain(recent).chain(scripts).collect(), reading)
     }
 
     /// Run a line in the project's folder. The transcript draws it; a draft gets its output to write about.
@@ -500,8 +555,24 @@ impl Composer {
         .detach();
     }
 
-    fn suggesting(&self) -> bool {
-        self.trigger.is_some() && !self.found.is_empty()
+    /// Have the list say that it is being filled once the answer is slow to come. Said at once, a word that fits
+    /// nothing would open it for a blink at every letter. Until then it keeps what the last word found, and then
+    /// what of that fits this one.
+    fn expect(&mut self, own: String, word: String, cx: &mut Context<Self>) {
+        self.slow = Some(cx.spawn(async move |this, cx| {
+            platform::sleep(SLOW, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                this.found.retain(|s| s.fits(&own, &word));
+                this.selected = this.selected.min(this.found.len().saturating_sub(1));
+                this.finding = true;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The answer is here, or none is asked for.
+    fn answered(&mut self) {
+        (self.slow, self.finding) = (None, false);
     }
 
     fn accept(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -666,13 +737,18 @@ impl Composer {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.suggesting() {
+        if self.listing(cx) {
             self.dismissed = self.trigger.take();
+            self.answered();
             self.found.clear();
             cx.notify();
-        } else if self.ending.take().is_some() {
+        } else if self.input.read(cx).has_inline_completion() {
+            // The field's own ghost is what was on screen: once it dropped it (a caret move, a blur),
+            // Escape is nobody's and goes on to mean what it always meant.
+            self.drop_ending(cx);
             cx.notify();
         } else if self.live.read(cx).data.turn_active {
+            self.ending = None;
             match &self.stop_armed {
                 Some(armed) if armed.released => self.stop(window, cx),
                 Some(_) => {}
@@ -694,13 +770,29 @@ impl Composer {
     }
 
     pub fn attach(&mut self, name: String, mime: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        let Some(server) = store(cx).read(cx).server().cloned() else { return };
+        if let Some(file) = self.upload(name, mime, bytes, cx) {
+            self.files.push(file);
+            cx.notify();
+        }
+    }
+
+    /// What was made of a picture takes its place among the files.
+    fn replace(&mut self, id: &str, name: String, mime: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        let Some(at) = self.files.iter().position(|f| f.row.id == id) else { return };
+        if let Some(file) = self.upload(name, mime, bytes, cx) {
+            self.files[at] = file;
+            cx.notify();
+        }
+    }
+
+    /// A file on its way to the server. It hears how that went once it is among the others.
+    fn upload(&self, name: String, mime: String, bytes: Vec<u8>, cx: &mut Context<Self>) -> Option<File> {
+        let server = store(cx).read(cx).server().cloned()?;
         let row = AttachmentRef { id: new_id(), name: name.clone(), mime_type: mime.clone(), size: bytes.len() as u64 };
         let id = row.id.clone();
         let view = mime.starts_with("image/").then(|| ui::image_of(&mime, bytes.clone())).flatten();
-        self.files.push(File { row, done: None, view });
         self.arrives(id.clone(), async move { net::upload(&server, id, name, mime, bytes).await }, cx);
-        cx.notify();
+        Some(File { row, done: None, view })
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -805,44 +897,9 @@ impl Composer {
         self.live.update(cx, |live, cx| live.act(cmd, args, failure, cx));
     }
 
-    fn suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.suggesting() {
-            return None;
-        }
-        let c = colors(cx);
-        let sign = self.trigger.as_ref().map_or('/', |t| t.sign);
-        let rows = self.found.iter().enumerate().map(|(n, s)| {
-            row()
-                .id(("suggest", n))
-                .w_full()
-                .gap(px(8.))
-                .p(px(8.))
-                .relative()
-                .flex_shrink_0()
-                .cursor_pointer()
-                .when(n == self.selected, |d| d.child(self.glider.mark(n)))
-                .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
-                    if this.selected != n {
-                        this.selected = n;
-                        cx.notify();
-                    }
-                }))
-                .child(icon(s.glyph, 16., if n == self.selected { c.tint } else { c.muted_fg }))
-                .child(
-                    col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().font_family(crate::theme::MONO).text_size(px(13.)).child(format!("{}{}", if sign == '/' { "/" } else { "" }, s.label)))
-                        .when(!s.detail.is_empty(), |d| d.child(div().truncate().text_size(px(12.)).text_color(c.muted_fg).child(s.detail.clone()))),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| this.accept(n, window, cx)))
-        }).collect::<Vec<_>>();
-        Some(div().relative().overflow_hidden().child(self.glider.ground(crate::motion::Ground::new(c.lift, 10.))).child(div().id("suggestions").flex().flex_col().max_h(px(250.)).overflow_y_scroll().p(px(6.)).children(rows)).into_any_element())
-    }
-
     /// The model, the effort and the mode as one line, which turns into the panel that sets them.
-    fn config(&self, room: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (face, whole) = self.config.face(room - 12., window, cx).unwrap_or_else(|| (Empty.into_any_element(), String::new()));
+    fn config(&self, room: f32, drafted: f32, ground: Hsla, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (face, whole) = self.config.face(room - 12., drafted, ground, window, cx).unwrap_or_else(|| (Empty.into_any_element(), String::new()));
         let config = self.config.clone();
         ui::Button::new("config").look(Look::Ghost).dim(Dim::Xs).tip(whole).w_auto().max_w_full().px(px(6.)).text_size(px(12.)).content(face).menu_from(From::BottomLeft, move |menu, _, cx| config.menu(menu, cx))
     }
@@ -948,11 +1005,12 @@ impl Composer {
             let has = |what: &str| !project.is_empty() && crate::pages::fetch(&format!("/api/projects/{project}/{what}"), cx).is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()));
             let lines = has("helpers") || has("scripts");
             let sent = crate::pages::fetch(SENT, cx).is_some_and(|v| v["items"].as_array().is_some_and(|a| !a.is_empty()));
-            let (files, history) = (this.clone(), this.clone());
+            let history = this.clone();
             menu.width(270.)
                 .item(act("Attach files", i!("paperclip"), |this, _, cx| this.pick_files(cx)).keys("secondary-u"))
-                .page(Item::new("From library").glyph(i!("folder-open")), move |menu, _, cx| kept_files(menu, None, &files, cx))
+                .item(act("From library\u{2026}", i!("folder-open"), |this, window, cx| this.browse_library(window, cx)))
                 .when(platform::coarse(), |m| m.item(act("Take a photo", i!("camera"), |this, _, cx| this.take_photo(cx))))
+                .map(|m| screen::rows(m, &this, cx))
                 .separator()
                 .when(!project.is_empty(), |m| m.item(act("Mention a file", i!("at-sign"), |this, window, cx| this.type_sign("@", window, cx)).value("@")))
                 .when(commands, |m| m.item(act("Run a command", i!("slash"), |this, window, cx| this.type_sign("/", window, cx)).value("/")))
@@ -982,6 +1040,20 @@ impl Composer {
         self.put(next, caret, false, window, cx);
         self.input.update(cx, |input, cx| input.focus(window, cx));
         self.changed(window, cx);
+    }
+
+    fn browse_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        // Once the menu has given the focus back, which is where the sheet returns it.
+        window.defer(cx, move |window, cx| {
+            crate::library::open(
+                move |files, _, cx| {
+                    let _ = this.update(cx, |this, cx| files.into_iter().for_each(|file| this.attach_kept(file, cx)));
+                },
+                window,
+                cx,
+            )
+        });
     }
 
     /// A file the library has already. The server attaches it, so only its name crosses.
@@ -1136,14 +1208,16 @@ impl Composer {
         self.changed(window, cx);
     }
 
-    /// Where the thread works. A draft can still choose; after that it is only said.
-    fn place(&self, s: &Session, words: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// Where the thread works. Until its first message is sent that can be chosen (`picks`); after that it
+    /// is only said.
+    /// It looks the same both ways but for the arrow, so nothing moves when it stops being a choice.
+    fn place(&self, s: &Session, picks: bool, words: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = colors(cx);
         let shared = store(cx);
         let store = shared.read(cx);
         let known = store.project(&s.project_id).map(|p| (p.name.clone(), p.cwd.clone()));
-        let face = ui::project_face(&s.project_id, if s.draft { 16. } else { 14. }, cx);
-        if !s.draft {
+        let face = ui::project_face(&s.project_id, 14., cx);
+        if !picks {
             let Some((name, cwd)) = known else { return Empty.into_any_element() };
             return row()
                 .id("where")
@@ -1164,9 +1238,10 @@ impl Composer {
             .look(Look::Ghost)
             .dim(Dim::Xs)
             .w_auto()
-            .px(px(6.))
+            .px(px(4.))
             .text_size(px(12.))
-            .content(row().gap(px(7.)).child(face).child(div().text_color(c.foreground).child(project)).child(icon(i!("chevron-down"), 12., c.muted_fg)))
+            .tip(format!("Work in: {project}"))
+            .content(row().gap(px(5.)).text_color(c.muted_fg).child(face).when(words, |d| d.child(div().max_w(px(118.)).truncate().child(project))).child(icon(i!("chevron-down"), 12., c.muted_fg)))
             .menu(move |menu, _, _| {
                 let menu = menu.label("Work in");
                 projects.iter().fold(if projects.len() > 7 { menu.search("Find a project") } else { menu }, |menu, (pid, name, cwd)| {
@@ -1185,12 +1260,12 @@ impl Composer {
             .into_any_element()
     }
 
-    /// Where it works on one side and what is true of it on the other: over a draft's box, and on the
-    /// Strip layout's strip.
-    fn scope(&self, s: &Session, words: bool, align: Align, cx: &mut Context<Self>) -> Div {
+    /// Where it works on one side and what is true of it on the other, on the Strip layout's strip.
+    /// `drafted` is how much of the draft is left.
+    fn scope(&self, s: &Session, picks: bool, drafted: f32, words: bool, align: Align, cx: &mut Context<Self>) -> Div {
         let (others, window_) = self.readings(s, cx);
-        let branch = self.branch(s, cx).map(|r| Self::reading(r, true, cx).flex_shrink_1().min_w_0());
-        let place = self.place(s, true, cx);
+        let branch = self.branch(s, picks, cx).map(|r| Self::reading(r, true, cx).flex_shrink_1().min_w_0());
+        let place = self.place(s, picks, true, cx);
         let gap = || div().flex_1();
         row()
             .w_full()
@@ -1199,15 +1274,18 @@ impl Composer {
             .when(align == Align::End, |d| d.child(gap()))
             .child(place)
             .children(branch)
-            .when(s.draft, |d| d.child(self.isolate(s)))
+            // Of a strip it is all that goes, so there it fades by itself, and what follows it closes up.
+            .when(drafted > 0., |d| d.child(self.isolate(s, true, cx).when(!picks, |b| b.overflow_hidden().max_w(px(96. * drafted)).opacity(drafted))))
             .when(align == Align::Split, |d| d.child(gap()))
             .children(others.into_iter().chain(window_).map(|r| Self::reading(r, words, cx)))
             .when(align == Align::Start, |d| d.child(gap()))
     }
 
-    fn isolate(&self, s: &Session) -> ui::Button {
+    /// Without its words the mark says it by its colour, and the tip in full.
+    fn isolate(&self, s: &Session, words: bool, cx: &App) -> ui::Button {
         let own = self.id.clone();
-        button("isolate", if s.isolate { "Worktree" } else { "In place" }).look(Look::Ghost).dim(Dim::Xs).glyph(i!("folder-tree")).tip("Run this thread in its own git worktree").on_click(move |_, _, cx| {
+        let (says, tip) = if s.isolate { ("Worktree", "Runs in its own git worktree. Press to work in place") } else { ("In place", "Works in the project's folder. Press to use its own git worktree") };
+        key("isolate", i!("folder-tree"), tip).dim(Dim::Xs).when(words, |b| b.label(says)).when(s.isolate, |b| b.tint(colors(cx).tint)).on_click(move |_, _, cx| {
             crate::store::store(cx).update(cx, |store, cx| store.edit_session(&own, |s| s.isolate = !s.isolate, cx))
         })
     }
@@ -1262,8 +1340,16 @@ fn mime_of(name: &str) -> &'static str {
 /// The rows the box grows to by itself, and when it is opened.
 const ROWS: (usize, usize) = (7, 20);
 
+#[cfg(test)]
+thread_local! {
+    /// How many times a box has been drawn.
+    static DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        DRAWN.set(DRAWN.get() + 1);
         let c = colors(cx);
         let Some(s) = self.session(cx) else { return div().into_any_element() };
         let p = prefs::get(cx);
@@ -1288,15 +1374,16 @@ impl Render for Composer {
         }
         let full = !self.is_empty(cx) || !self.files.is_empty();
         let queue = self.waiting_messages(window, cx);
-        let suggestions = self.suggestions(cx);
-        let docks = self.docks(window, cx);
+        let suggestions = self.suggestions(window, cx);
+        let shells = self.shells(window, cx);
+        let capture = self.capturing(window, cx);
         let waiting = self.waiting(cx);
-        let strip = (queue.is_some() || !docks.is_empty() || waiting.is_some() || suggestions.is_some()).then(|| {
+        let strip = (queue.is_some() || shells.is_some() || capture.is_some() || waiting.is_some() || suggestions.is_some()).then(|| {
             // It floats over the box it belongs to, and is as tall as what it has to say.
             let panel = (waiting.is_some() || suggestions.is_some())
                 .then(|| col().rounded(px(16.)).border_1().border_color(c.rim).bg(c.popover).overflow_hidden().shadow(shadow_card(&c)).children(waiting).children(suggestions));
             // What is queued stands on the page itself: each message is a card already.
-            col().gap(px(8.)).pb(px(8.)).pt(px(24.)).children(queue).children(docks).children(panel).into_any_element()
+            col().gap(px(8.)).pb(px(8.)).pt(px(24.)).children(queue).children(shells).children(capture).children(panel).into_any_element()
         });
         let strip = ui::springy("strip", strip, window, cx);
         let lit = crate::motion::follow("composer-lit", if focused { 1. } else { 0. }, crate::motion::QUICK, window, cx).clamp(0., 1.);
@@ -1323,6 +1410,13 @@ impl Render for Composer {
                     .when(failed, |d| d.text_color(c.destructive))
                     .when(f.done.is_none(), |d| d.child(ui::spinner(12., c.muted_fg)))
                     .when_some(f.done.as_ref().and_then(|r| r.as_ref().err()).cloned(), |d, e| d.child(e))
+                    .when(picture::edits(&f.row.mime_type) && (f.view.is_some() && f.done.is_some() || matches!(f.done, Some(Ok(())))), |d| {
+                        let (id, name, view) = (f.row.id.clone(), f.row.name.clone(), f.view.clone());
+                        d.child(key(("file-edit", n), i!("crop"), "Crop or rotate").dim(Dim::Xs).size(px(18.)).on_click(cx.listener(move |_, _, window, cx| {
+                            let (id, name, view, this) = (id.clone(), name.clone(), view.clone(), cx.entity().downgrade());
+                            window.defer(cx, move |window, cx| picture::open(id, name, view, this, window, cx));
+                        })))
+                    })
                     .child(key(("file-x", n), i!("x"), "Remove").dim(Dim::Xs).size(px(18.)).on_click(cx.listener(move |this, _, _, cx| {
                         this.files.remove(n);
                         cx.notify();
@@ -1333,14 +1427,15 @@ impl Render for Composer {
         // Room for words beside the marks, and for the verb on Send.
         let (worded, verbed) = (wide >= 608., match shape.frame.send_label { SendLabel::Always => true, SendLabel::Never => false, SendLabel::Auto => wide >= 544. });
         let (round, desk, stripped) = (shape.round, shape.is(Layout::Desk), shape.is(Layout::Strip));
-        // The strip stands on the box, or under it; a draft's is there in every layout but a desk, which
-        // says the same in its column.
-        let band = (stripped || s.draft && !desk).then(|| self.scope(&s, worded && (look.strip_labels || !stripped), if stripped { look.strip_align } else { Align::Split }, cx));
+        // Once its message is sent it is a thread, though the server has not answered yet. What only a
+        // draft has leaves then, while the box goes to the foot of the page. The rest is the same in both.
+        let unsent = s.draft && !running;
+        self.began |= s.draft;
+        let drafted = crate::motion::arrive("drafted", if s.draft { 1. } else { 0. }, if unsent { 1. } else { 0. }, crate::motion::GLIDE, window, cx).clamp(0., 1.);
+        // The strip stands on the box, or under it. Every other layout says the same in the box's own row.
+        let band = stripped.then(|| self.scope(&s, unsent, drafted, worded && look.strip_labels, look.strip_align, cx));
         let (joined, below) = (stripped && look.strip_joined, stripped && look.strip_below);
         let band = band.map(|band| {
-            if !stripped {
-                return band.px(px(2.)).pb(px(6.));
-            }
             let corner = px(round);
             band.min_h(px(34.)).px(px(8.)).py(px(4.)).bg(c.shelf).border_1().border_color(c.rim).map(|d| match (joined, below) {
                 (false, _) => d.rounded(corner),
@@ -1348,25 +1443,46 @@ impl Render for Composer {
                 (true, true) => d.rounded_b(corner).border_t_0(),
             })
         });
-        let (others, ring) = if band.is_some() { (Vec::new(), None) } else { self.readings(&s, cx) };
+        let (others, ring) = if stripped { (Vec::new(), None) } else { self.readings(&s, cx) };
+        // On a line of its own a share has room to say what it is a share of.
+        let named = |r: readings::Reading, from: f32| if shape.is(Layout::Line) && wide >= from { r.named() } else { r };
+        let others: Vec<_> = others.into_iter().map(|r| named(r, 700.)).collect();
+        let ring = ring.map(|r| named(r, 780.));
         // A desk has a line for each of them.
         let slot = if desk { shape.column - 20. } else { self.slot.get() };
         // What the slot cannot hold beside the settings goes to the list of readings instead.
-        let branch = if band.is_some() { None } else { self.branch(&s, cx) };
-        let place = (band.is_none() && (desk || slot >= 230.)).then(|| self.place(&s, desk || slot >= 420., cx));
+        let branch = if stripped { None } else { self.branch(&s, unsent, cx) };
+        // A draft is asked where it works, so that is there at any width; on a phone by its mark, as a thread's is.
+        let named = desk || slot >= if unsent { 360. } else { 420. };
+        let place = (!stripped && (desk || unsent || slot >= 230.)).then(|| self.place(&s, unsent, named, cx));
+        let isolate = (!stripped && drafted > 0.).then(|| (self.isolate(&s, desk || slot >= 540., cx), drafted));
         let mut said = 0.;
         if place.is_some() && !desk {
-            said += if slot >= 420. { store(cx).read(cx).project(&s.project_id).map_or(0., |p| (p.name.chars().count() as f32 * 6.6).min(118.)) + 32. } else { 26. };
+            said += if named { store(cx).read(cx).project(&s.project_id).map_or(0., |p| (p.name.chars().count() as f32 * 6.6).min(118.)) + 32. } else { 26. };
+            said += if unsent { 17. } else { 0. };
         }
-        let (branch, mut folded) = if desk || slot >= 300. { (branch, Vec::new()) } else { (None, branch.into_iter().collect::<Vec<_>>()) };
+        if isolate.is_some() && !desk {
+            said += drafted * if slot >= 540. { 86. } else { 26. };
+        }
+        let (branch, mut folded) = if desk || slot >= if unsent { 440. } else { 300. } { (branch, Vec::new()) } else { (None, branch.into_iter().collect::<Vec<_>>()) };
         if let Some(b) = branch.as_ref().filter(|_| !desk) {
             said += b.wide() + 6.;
+        }
+        if said > 0. {
+            // The line between where it works and the settings.
+            said += 13.;
         }
         let branch = branch.map(|b| Self::reading(b, true, cx));
         let shown: Vec<ui::Button> = if worded || desk { others.into_iter().map(|r| Self::reading(r, !desk || look.desk.names, cx)).collect() } else { folded.extend(others); Vec::new() };
         let more = (!folded.is_empty()).then(|| Self::folded_readings(folded));
-        let settings = self.config(slot - said, window, cx).into_any_element();
+        let ground = if matches!(shape.layout, Layout::Line | Layout::Terminal | Layout::Desk) { c.shelf } else { c.composer };
+        let settings = self.config(slot - said, drafted, ground, window, cx).into_any_element();
         let length = self.length(cx).filter(|_| worded);
+        let stacked = shape.is(Layout::Line) && {
+            let voice = match self.voice { Voice::On(_) => 64., _ if cfg!(target_family = "wasm") => 28., _ => 0. };
+            let turn = if running { 28. } else { 0. } + if can_pause && (running || paused) { 28. } else { 0. };
+            self.opened || !self.files.is_empty() || !layout::beside(&self.text(cx), &shape, wide, voice + turn, verbed, window)
+        };
         let over = self.opened || lines_in(&self.text(cx), wide - shape.taken) > ROWS.0;
         let (room, held) = (self.room.clone(), self.slot.clone());
         let add = self.add_menu(full, cx).into_any_element();
@@ -1400,7 +1516,8 @@ impl Render for Composer {
             .when(running, |d| d.child(key("stop", i!("square"), "Stop").dim(Dim::Xs).when(self.stop_armed.is_some(), |b| b.look(Look::Danger).label("Esc again to stop")).on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)))));
         // It is there before anything is written, so it never moves under the finger that aims at it.
         let send = ui::Button::new("send")
-                    .look(Look::Primary)
+                    // It takes its colour once there is something to send.
+                    .look(if full || self.sending { Look::Primary } else { Look::Secondary })
                     .trailing(i!("arrow-up"))
                     .tip(if paused { "Continue the turn with this".into() } else if running { format!("{verb}. {} does the other", ui::chord("secondary-enter")) } else { format!("Send ({})", ui::chord(if sends { "enter" } else { "secondary-enter" })) })
                     .busy(self.sending)
@@ -1436,13 +1553,13 @@ impl Render for Composer {
                 let field = div()
                     // The words start where the marks under them do.
                     .mx(px(-4.))
-                    .pt(px(2.))
+                    // On one line with the keys they stand in the middle, as those do.
+                    .pt(px(if shape.is(Layout::Line) { 0. } else { 2. }))
                     .text_size(px(letters))
                     .line_height(px(line))
                     .capture_action(cx.listener(|this, _: &input::MoveUp, window, cx| {
                         if this.suggesting() {
-                            this.selected = (this.selected + this.found.len() - 1) % this.found.len();
-                            cx.notify();
+                            this.step(-1, cx);
                             cx.stop_propagation();
                         } else if this.walk(true, window, cx) {
                             cx.stop_propagation();
@@ -1450,8 +1567,7 @@ impl Render for Composer {
                     }))
                     .capture_action(cx.listener(|this, _: &input::MoveDown, window, cx| {
                         if this.suggesting() {
-                            this.selected = (this.selected + 1) % this.found.len();
-                            cx.notify();
+                            this.step(1, cx);
                             cx.stop_propagation();
                         } else if this.walk(false, window, cx) {
                             cx.stop_propagation();
@@ -1473,6 +1589,12 @@ impl Render for Composer {
                             cx.stop_propagation();
                         }
                     }))
+                    // Said outright: what stands before the box in the order of the Tab key may be anything.
+                    .capture_action(cx.listener(|this, _: &input::OutdentInline, window, cx| {
+                        if crate::asks::focus_first(&this.live, window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
                     .capture_action(cx.listener(|this, _: &input::Escape, window, cx| {
                         this.escape(window, cx);
                         cx.stop_propagation();
@@ -1487,13 +1609,6 @@ impl Render for Composer {
                     .capture_action(cx.listener(|this, _: &input::Paste, window, cx| this.paste(window, cx)))
                     .child(ui::edited(self.input.focus_handle(cx), self.field(&s, letters, cx).text_size(px(letters)).when(shape.mono, |f| f.font_family(crate::theme::MONO))));
                 crate::motion::landing(("words", &self.id), "", face, field)
-            })
-            .when_some(self.ending.clone(), |d, ending| {
-                d.child(
-                    row().id("ending").px(px(16.)).pb(px(2.)).gap(px(8.)).cursor_pointer().text_size(px(13.)).text_color(c.muted_fg).child(div().min_w_0().truncate().child(format!("...{ending}"))).child(crate::ui::badge("Tab", c.muted, c.muted_fg)).on_click(cx.listener(|this, _, window, cx| {
-                        this.finish(window, cx);
-                    })),
-                )
             });
         let parts = layout::Parts {
             card,
@@ -1502,7 +1617,8 @@ impl Render for Composer {
             enhance,
             place,
             branch,
-            isolate: (s.draft && desk).then(|| self.isolate(&s)),
+            lead: self.began.then(|| self.lead.clone()),
+            isolate,
             settings,
             readings: (readings, told),
             keys: (keys, acts),
@@ -1511,7 +1627,9 @@ impl Render for Composer {
             verbed,
             wide,
             slot: held,
-            wanted: focused || full || running || paused || self.near || crate::float::open(),
+            stacked,
+            wanted: focused || full || running || paused || self.near || crate::float::open() || chips::press::entered("Composer", window),
+            writing: !self.is_empty(cx),
             lit,
             joined: (joined && !below, joined && below),
         };
@@ -1520,9 +1638,17 @@ impl Render for Composer {
         let (over_box, under_box) = if below { (None, band) } else { (band, None) };
         let whole = col()
             .id("composer")
+            .key_context(chips::press::named("Composer"))
             .debug_selector(|| "composer".into())
             .relative()
             .w_full()
+            // A press on its own room goes to the box, and never to the thread drawn under it. Scroll still does.
+            .block_mouse_except_scroll()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                if !window.default_prevented() {
+                    this.focus(window, cx);
+                }
+            }))
             .on_hover(cx.listener(|this, on: &bool, _, cx| {
                 this.near = *on;
                 cx.notify();
@@ -1592,7 +1718,7 @@ mod tests {
         composer.update_in(cx, |this, window, cx| {
             this.set_text("read @ma", window, cx);
             this.trigger = trigger("read @ma", 8);
-            this.found = vec![Suggestion { glyph: i!("file-text"), label: "main.rs".into(), detail: "src/main.rs".into(), insert: "@src/main.rs ".into() }];
+            this.found = vec![Suggestion::new("Files", i!("file-text"), "main.rs", "src", "@src/main.rs ")];
             cx.notify();
         });
         cx.run_until_parked();
@@ -1604,5 +1730,113 @@ mod tests {
             assert_eq!(this.text(cx), "read @src/main.rs ");
             assert!(!this.sending && !this.suggesting());
         });
+    }
+
+    /// A page that scrolls is drawn in every frame, and the box at its foot is not. What it tells its field
+    /// while it is drawn must not have it drawn once more.
+    #[gpui_kit::test]
+    fn a_page_that_moves_leaves_the_box_as_it_was_drawn(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            let shared = crate::store::init(cx);
+            shared.update(cx, |s, _| s.sessions.push(Session { id: "still".into(), ..Default::default() }));
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| crate::thread::ThreadView::new("still".into(), window, cx));
+        let page = |frames: usize, cx: &mut gpui_kit::VisualTestContext| {
+            let before = DRAWN.get();
+            for _ in 0..frames {
+                view.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            }
+            DRAWN.get() - before
+        };
+        assert!(DRAWN.get() > 0);
+        // Its height is known once it has been drawn.
+        page(5, cx);
+        assert_eq!(page(10, cx), 0);
+        // Told something new, it is drawn once for that.
+        let before = DRAWN.get();
+        view.update(cx, |view, cx| view.composer.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        page(10, cx);
+        assert_eq!(DRAWN.get() - before, 1);
+    }
+
+    /// Whatever stands between them, Shift+Tab goes from the message to the question that waits, and is nothing special without one.
+    #[gpui_kit::test]
+    fn shift_tab_goes_to_the_question_that_waits(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            let shared = crate::store::init(cx);
+            shared.update(cx, |s, _| s.sessions.push(Session { id: "waits".into(), ..Default::default() }));
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| crate::thread::ThreadView::new("waits".into(), window, cx));
+        cx.run_until_parked();
+        let own = view.read_with(cx, |view, cx| view.composer.read(cx).input.focus_handle(cx));
+        cx.simulate_keystrokes("shift-tab");
+        assert!(cx.update(|window, _| own.is_focused(window)), "nothing waits, and this window has no order of its own");
+        view.update(cx, |view, cx| {
+            view.live.update(cx, |live, cx| {
+                live.data.permissions = ["a", "b"].map(|id| crate::fold::Ask { request_id: id.into(), request: json!({"toolCall": {"title": "Run it"}, "options": [{"optionId": "once", "name": "Allow", "kind": "allow_once"}]}), from: None }).into();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| own.is_focused(window)), "it waits to be asked for");
+        cx.simulate_keystrokes("shift-tab");
+        let first = view.read_with(cx, |view, cx| view.asks[0].read(cx).focus.clone());
+        assert!(cx.update(|window, _| first.is_focused(window)));
+    }
+
+    /// A press on the box's own room goes to the box rather than to what is drawn under it, and puts the caret in it.
+    #[gpui_kit::test]
+    fn pressing_the_boxes_empty_room_focuses_it(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            let shared = crate::store::init(cx);
+            shared.update(cx, |s, _| s.sessions.push(Session { id: "room".into(), ..Default::default() }));
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| crate::thread::ThreadView::new("room".into(), window, cx));
+        cx.run_until_parked();
+        let own = view.read_with(cx, |view, cx| view.composer.read(cx).input.focus_handle(cx));
+        cx.update(|window, cx| window.blur(cx));
+        let whole = cx.debug_bounds("composer").expect("the box is drawn");
+        // Its corner is padding, with no control in it.
+        cx.simulate_click(point(whole.left() + px(2.), whole.top() + px(2.)), Modifiers::default());
+        assert!(cx.update(|window, _| own.is_focused(window)), "a press on the box's room left the caret outside it");
+    }
+
+    /// A new tab's box is the thread's: sending its first message changes nothing about its shape.
+    #[gpui_kit::test]
+    fn a_draft_has_the_box_its_thread_has(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+        });
+        for (n, layout) in [Layout::Card, Layout::Strip, Layout::Line, Layout::Page, Layout::Terminal, Layout::Dock, Layout::Desk].into_iter().enumerate() {
+            let [draft, thread] = [true, false].map(|draft| {
+                let id = format!("same-{n}-{draft}");
+                cx.update(|cx| {
+                    prefs::pretend(prefs::Prefs { composer: prefs::ComposerLook { layout: Some(layout), ..Default::default() }, ..Default::default() }, cx);
+                    store(cx).update(cx, |s, _| s.sessions.push(Session { id: id.clone(), draft, ..Default::default() }));
+                });
+                let (view, cx) = cx.add_window_view(|window, cx| crate::thread::ThreadView::new(id, window, cx));
+                for _ in 0..4 {
+                    view.update(cx, |view, cx| view.composer.update(cx, |_, cx| cx.notify()));
+                    cx.run_until_parked();
+                }
+                let (whole, words) = (cx.debug_bounds("composer").unwrap(), cx.debug_bounds("composer-words").unwrap());
+                (whole.size.height, words.top() - whole.top())
+            });
+            assert_eq!(draft, thread, "{layout:?}");
+        }
     }
 }

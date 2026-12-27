@@ -1,14 +1,12 @@
 //! Every task a line and every field a column, changed where it stands.
 
-use super::{Board, Page, card, data, fields::*, model::{self, Day, Task}};
+use super::{Board, Page, card, fields::*, model::{self, Day, Task}};
 use crate::{
     i,
     theme::{MONO, px},
     ui::{col, icon, row},
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use serde_json::{Value, json};
-use std::rc::Rc;
 
 /// What a heading sorts by.
 fn sorts(column: &str) -> Option<&'static str> {
@@ -50,30 +48,23 @@ impl Board {
         let id = task.id.clone();
         let name = SharedString::from(format!("cell-{column}-{id}"));
         let none = || quiet("\u{2014}", c);
-        fn set<T: Into<Value> + 'static>(id: &str, key: &'static str) -> Done<T> {
-            let id = id.to_string();
-            Rc::new(move |value: T, _, cx| {
-                let mut patch = json!({});
-                patch[key] = value.into();
-                data::patch(&id, patch, cx)
-            })
-        }
-        let open = |label: &'static str, open: Open| press(name.clone(), Shape::Bare, label, open);
+        // The row's menu has all of them, so the Tab key does not come to each.
+        let open = |label: &'static str, open: Open| press(name.clone(), Shape::Bare, label, open).skip();
         let calm = |words: String| div().px(px(6.)).text_size(px(12.)).text_color(c.muted_fg).child(words).into_any_element();
         match column {
-            "type" => open("Type", type_menu(task.kind.clone(), set(&id, "type"))).child(type_icon(&task.kind, c)).child(crate::tools::capital(&task.kind)).into_any_element(),
-            "status" => open("Status", status_menu(scope, Some(task.status_id.clone()), set(&id, "statusId"))).child(status_pill(scope.status(&task.status_id), false, c)).into_any_element(),
-            "priority" => open("Priority", priority_menu(Some(task.priority.clone()), set(&id, "priority"))).child(priority_icon(&task.priority, c)).child(crate::tools::capital(&task.priority)).into_any_element(),
-            "assignee" => open("Assignee", assignee_menu(scope, task.assignee.clone(), set(&id, "assignee"))).child(avatar(task.assignee.as_deref(), 18., c)).child(div().min_w_0().truncate().child(task.assignee.clone().unwrap_or("Unassigned".into()))).into_any_element(),
+            "type" => open("Type", type_menu(task.kind.clone(), keeps(&id, "type"))).child(type_icon(&task.kind, c)).child(crate::tools::capital(&task.kind)).into_any_element(),
+            "status" => open("Status", status_menu(scope, Some(task.status_id.clone()), keeps(&id, "statusId"))).child(status_pill(scope.status(&task.status_id), false, c)).into_any_element(),
+            "priority" => open("Priority", priority_menu(Some(task.priority.clone()), keeps(&id, "priority"))).child(priority_icon(&task.priority, c)).child(crate::tools::capital(&task.priority)).into_any_element(),
+            "assignee" => open("Assignee", assignee_menu(scope, task.assignee.clone(), keeps(&id, "assignee"))).child(avatar(task.assignee.as_deref(), 18., c)).child(div().min_w_0().truncate().child(task.assignee.clone().unwrap_or("Unassigned".into()))).into_any_element(),
             "labels" => {
                 let more = task.labels.len().saturating_sub(3);
-                open("Labels", labels_menu(scope, task.labels.clone(), set(&id, "labels")))
+                open("Labels", labels_menu(scope, task.labels.clone(), keeps(&id, "labels")))
                     .children(task.labels.is_empty().then(none))
                     .child(row().min_w_0().gap(px(4.)).overflow_hidden().children(task.labels.iter().take(3).map(|l| chip(l.clone(), c).min_w_0())))
                     .children((more > 0).then(|| quiet(format!("+{more}"), c).text_size(px(12.))))
                     .into_any_element()
             }
-            "sprint" => open("Sprint", sprint_menu(scope, Some(task.sprint_id.clone()), set(&id, "sprintId"))).child(match scope.sprint(task.sprint_id.as_deref()) { Some(s) => div().min_w_0().truncate().child(s.name.clone()), None => quiet("Backlog", c) }).into_any_element(),
+            "sprint" => open("Sprint", sprint_menu(scope, Some(task.sprint_id.clone()), keeps(&id, "sprintId"))).child(match scope.sprint(task.sprint_id.as_deref()) { Some(s) => div().min_w_0().truncate().child(s.name.clone()), None => quiet("Backlog", c) }).into_any_element(),
             "parent" => match scope.parent(task) {
                 Some(parent) => {
                     let own = parent.id.clone();
@@ -81,11 +72,11 @@ impl Board {
                 }
                 None => calm("\u{2014}".into()),
             },
-            "estimate" => open("Points", points_menu(task.estimate, set(&id, "estimate"))).child(match task.estimate { Some(n) => count(n.to_string(), c), None => none() }).into_any_element(),
-            "start" => open("Start", date_menu(task.start_at, set(&id, "startAt"))).child(icon(i!("calendar"), 12., c.muted_fg)).child(match date(task.start_at) { Some(d) => div().child(d), None => none() }).into_any_element(),
+            "estimate" => open("Points", points_menu(task.estimate, keeps(&id, "estimate"))).child(match task.estimate { Some(n) => count(n.to_string(), c), None => none() }).into_any_element(),
+            "start" => open("Start", date_menu(task.start_at, keeps(&id, "startAt"))).child(icon(i!("calendar"), 12., c.muted_fg)).child(match date(task.start_at) { Some(d) => div().child(d), None => none() }).into_any_element(),
             "due" => {
                 let late = task.overdue(page.today);
-                open("Due", date_menu(task.due_at, set(&id, "dueAt"))).child(icon(i!("calendar"), 12., c.muted_fg)).child(match model::due_label(task.due_at, page.today) { Some(d) => div().truncate().when(late, |x| x.text_color(c.destructive)).child(d), None => none() }).into_any_element()
+                open("Due", date_menu(task.due_at, keeps(&id, "dueAt"))).child(icon(i!("calendar"), 12., c.muted_fg)).child(match model::due_label(task.due_at, page.today) { Some(d) => div().truncate().when(late, |x| x.text_color(c.destructive)).child(d), None => none() }).into_any_element()
             }
             "progress" => match task.progress() {
                 (_, 0, _) => calm("\u{2014}".into()),
@@ -101,24 +92,25 @@ impl Board {
         let Some(by) = sorts(column) else { return div().child(label).into_any_element() };
         let on = self.view.sort_by == by;
         let glyph = if self.view.sort_dir == "asc" { i!("arrow-up") } else { i!("arrow-down") };
-        row().id(SharedString::from(format!("sort-{column}"))).gap(px(4.)).cursor_pointer().when(on, |d| d.text_color(c.foreground)).hover(|s| s.text_color(c.foreground)).child(label).when(on, |d| d.child(icon(glyph, 12., c.foreground))).on_click(cx.listener(move |this, _, _, cx| {
+        stop(row().id(SharedString::from(format!("sort-{column}"))), c).role(Role::Button).aria_label(format!("Sort by {label}")).rounded(px(6.)).gap(px(4.)).cursor_pointer().when(on, |d| d.text_color(c.foreground)).hover(|s| s.text_color(c.foreground)).child(label).when(on, |d| d.child(icon(glyph, 12., c.foreground))).on_click(cx.listener(move |this, _, _, cx| {
             this.view.sort_on(by);
             this.keep(cx);
         })).into_any_element()
     }
 
-    pub(super) fn table(&mut self, page: &Page, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn table(&mut self, page: &Page, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let c = page.c;
         let columns = self.view.columns.clone();
+        *self.rows.borrow_mut() = page.shown.iter().map(|t| super::row_id("table", &t.id)).collect();
         if page.wide < card::SMALL {
             // The line already says its key, status and due date.
             let lines = page.shown.iter().map(|t| {
                 let more = columns.iter().filter(|k| *k != "status" && *k != "due").filter_map(|k| words(t, k, page, page.today)).collect::<Vec<_>>().join(" \u{b7} ");
                 let id = t.id.clone();
-                col().w_full().child(self.line(t, page, false, None, cx)).when(!more.is_empty(), |d| d.child(div().id(SharedString::from(format!("more-{id}"))).w_full().truncate().cursor_pointer().pl(px(72.)).pr(px(12.)).pb(px(8.)).text_size(px(12.)).text_color(c.muted_fg).child(more).on_click(cx.listener(move |this, _, window, cx| this.open_task(&id, window, cx))))).into_any_element()
+                col().w_full().child(self.line(t, page, false, "table", None, window, cx)).when(!more.is_empty(), |d| d.child(div().id(SharedString::from(format!("more-{id}"))).w_full().truncate().cursor_pointer().pl(px(72.)).pr(px(12.)).pb(px(8.)).text_size(px(12.)).text_color(c.muted_fg).child(more).on_click(cx.listener(move |this, _, window, cx| this.open_task(&id, window, cx))))).into_any_element()
             });
             let lines = lines.collect();
-            return self.scroller("table-narrow", page, vec![card::rows(lines, &c).into_any_element()]);
+            return self.scroller("table-narrow", page, vec![card::rows(lines, &c).into_any_element()], window, cx);
         }
         let named: Vec<(&'static str, &'static str)> = columns.iter().filter_map(|k| model::COLUMNS.iter().find(|(id, _)| id == k).copied()).collect();
         let whole: f32 = named.iter().map(|(k, _)| width(k)).sum();
@@ -137,7 +129,7 @@ impl Board {
             .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(c.muted_fg)
-            .child(row().w(px(40.)).flex_shrink_0().px(px(8.)).child(div().id("pick-all").cursor_pointer().child(tick(all, &c)).on_click(cx.listener(move |this, _, _, cx| this.pick_all(!all, cx)))))
+            .child(row().w(px(40.)).flex_shrink_0().px(px(8.)).child(stop(div().id("pick-all"), &c).role(Role::CheckBox).aria_label("Select all").rounded(px(5.)).cursor_pointer().child(tick(all, &c)).on_click(cx.listener(move |this, _, _, cx| this.pick_all(!all, cx)))))
             .child(div().w(px(88.)).flex_shrink_0().px(px(8.)).child(self.heading("key", "Key", page, cx)))
             .child(div().w(px(title)).flex_shrink_0().px(px(8.)).child(self.heading("title", "Title", page, cx)))
             .child(moving("table-head".into(), named.iter().map(|(k, label)| div().w(px(width(k))).flex_shrink_0().px(px(8.)).child(self.heading(k, label, page, cx)).into_any_element()).collect()));
@@ -147,9 +139,9 @@ impl Board {
             .map(|t| {
                 let (id, own) = (t.id.clone(), t.id.clone());
                 let on = self.picked.contains(&id);
+                let key = super::row_id("table", &id);
                 let cells = named.iter().map(|(k, _)| row().w(px(width(k))).flex_shrink_0().h_full().px(px(4.)).overflow_hidden().child(self.cell(t, k, page, cx)).into_any_element()).collect();
-                row()
-                    .relative()
+                self.walk.row(&key, row(), &c, window)
                     .w_full()
                     .h(px(33.))
                     .flex_shrink_0()
@@ -161,12 +153,15 @@ impl Board {
                     .hover(|s| s.bg(c.hover))
                     .child(row().w(px(40.)).flex_shrink_0().px(px(8.)).child(div().id(SharedString::from(format!("pick-row-{id}"))).cursor_pointer().child(tick(on, &c)).on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.pick(&own, event.modifiers().shift, cx)))))
                     .child(div().w(px(88.)).flex_shrink_0().px(px(8.)).truncate().font_family(MONO).text_size(px(12.)).text_color(c.muted_fg).child(t.key(&page.scope.board.key)))
-                    .child(div().w(px(title)).flex_shrink_0().px(px(8.)).child(div().id(SharedString::from(format!("title-{id}"))).max_w_full().truncate().cursor_pointer().font_weight(FontWeight::MEDIUM).when(t.done(), |d| d.text_color(c.muted_fg).line_through()).hover(|s| s.underline()).child(t.title.clone()).on_click(cx.listener(move |this, _, window, cx| this.open_task(&id, window, cx)))))
+                    .child(div().w(px(title)).flex_shrink_0().px(px(8.)).child(div().id(SharedString::from(format!("title-{id}"))).max_w_full().truncate().cursor_pointer().font_weight(FontWeight::MEDIUM).when(t.done(), |d| d.text_color(c.muted_fg).line_through()).hover(|s| s.underline()).child(t.title.clone()).on_click(cx.listener(move |this, _, window, cx| {
+                        this.walk.stand(&key);
+                        this.open_task(&id, window, cx)
+                    }))))
                     .child(moving(SharedString::from(format!("fields-{}", t.id)), cells))
                     .into_any_element()
             })
             .collect();
-        col().size_full().px(card::inset(page.wide)).child(head).child(div().id("table").w_full().flex_1().min_h_0().overflow_y_scroll().child(col().w_full().pb(self.foot()).children(lines))).into_any_element()
+        self.listed(col(), Some(&self.down), window, cx).size_full().px(card::inset(page.wide)).child(head).child(div().id("table").w_full().flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.down).child(col().w_full().pb(self.foot()).children(lines))).into_any_element()
     }
 }
 

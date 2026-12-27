@@ -5,8 +5,10 @@
 
 use crate::theme::px;
 use crate::{
+    chips::press,
     flow, i,
     lang::{Part, Program, num, split, words},
+    net,
     theme::{Colors, MONO, colors, mix, oklch},
     transcript::prose,
     ui::{self, Dim, Glyph, Look, badge, button, col, icon, key, row},
@@ -18,12 +20,14 @@ use gpui_kit::{
         checkbox::Checkbox,
         input::{InputEvent, InputState, Textarea, TextareaState},
         slider::{Slider, SliderEvent, SliderState},
+        text::{InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast},
     },
     prelude::FluentBuilder as _,
     *,
 };
+use regex::{Captures, Regex};
 use serde_json::{Value, json};
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, rc::Rc, sync::LazyLock};
 
 /// Where a view's words go.
 pub type Say = Rc<dyn Fn(String, &mut Window, &mut App)>;
@@ -147,66 +151,146 @@ fn glyph(name: &str) -> Option<Glyph> {
     })
 }
 
+/// The hues of a chart's colours, in the order it gives them out.
+pub const HUES: [f32; 7] = [255., 155., 60., 25., 300., 200., 105.];
+
+/// Any hue, as light and as strong as a chart's colours are in this theme.
+pub fn hue(degrees: f32, c: &Colors) -> Hsla {
+    oklch(if c.dark { 0.72 } else { 0.6 }, 0.14, degrees)
+}
+
 pub fn palette(n: usize, c: &Colors) -> Hsla {
-    const HUES: [f32; 7] = [255., 155., 60., 25., 300., 200., 105.];
-    oklch(if c.dark { 0.72 } else { 0.6 }, 0.14, HUES[n % HUES.len()])
+    hue(HUES[n % HUES.len()], c)
 }
 
 /// A string any component draws: inline markdown, and `[[state]]` or `[[label|tone]]` chips.
-fn rich(id: String, value: &str, size: f32, color: Hsla, c: &Colors, cx: &App) -> AnyElement {
+fn rich(id: String, value: &str, size: f32, color: Hsla, cx: &App) -> AnyElement {
     let line = size * 1.55;
     let plain = !value.contains(['*', '`', '_', '[', '#', '<', '\n']);
     if plain {
         return div().min_w_0().text_size(px(size)).line_height(px(line)).text_color(color).child(value.to_string()).into_any_element();
     }
-    let run = |id: String, text: &str| prose(SharedString::from(id), text.to_string(), false, cx).text_size(px(size)).line_height(px(line)).text_color(color);
-    if !value.contains("[[") {
-        return div().min_w_0().child(run(id, value)).into_any_element();
-    }
-    let mut parts = Vec::new();
-    let mut rest = value;
-    let mut n = 0;
-    while let Some(at) = rest.find("[[") {
-        let Some(end) = rest[at..].find("]]") else { break };
-        let (before, inner) = (&rest[..at], &rest[at + 2..at + end]);
-        if !before.trim().is_empty() {
-            parts.push(run(format!("{id}-{n}"), before.trim()).into_any_element());
-        }
-        let (label, named) = inner.split_once('|').map_or((inner, state_tone(inner).unwrap_or("neutral")), |(l, t)| (l, t));
-        parts.push(chip(label.trim(), named.trim(), c).into_any_element());
-        rest = &rest[at + end + 2..];
-        n += 1;
-    }
-    if !rest.trim().is_empty() {
-        parts.push(run(format!("{id}-{n}"), rest.trim()).into_any_element());
-    }
-    row().flex_wrap().gap_x(px(5.)).gap_y(px(2.)).children(parts).into_any_element()
+    let view = prose(SharedString::from(id), tagged(value), false, cx).markdown_extensions(TAGS.clone());
+    div().min_w_0().child(view.text_size(px(size)).line_height(px(line)).text_color(color)).into_any_element()
 }
 
-/// How many characters of a cell are drawn, its emphasis and code marks aside.
+/// The address a `[[chip]]` has while it is markdown.
+const TAG: &str = "tag:";
+
+/// The text with every `[[chip]]` in it written as a link, so that it stands in the sentence and
+/// the words wrap round it. What is code stays as it is.
+fn tagged(value: &str) -> String {
+    static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`+[^`]*`+|\[\[(.+?)\]\]").expect("a pattern"));
+    MARK.replace_all(value, |f: &Captures| f.get(1).map_or_else(|| f[0].to_string(), |inner| format!("[c]({TAG}{})", net::encode(inner.as_str())))).into_owned()
+}
+
+/// A chip's label and the name of its tone.
+fn tag(inner: &str) -> (&str, &str) {
+    let (label, named) = inner.split_once('|').unwrap_or_else(|| (inner, state_tone(inner.trim()).unwrap_or("neutral")));
+    (label.trim(), named.trim())
+}
+
+static TAGS: LazyLock<MarkdownExtensions> = LazyLock::new(|| crate::chips::links(false).plugin(Tags));
+
+struct Tags;
+
+impl MarkdownPlugin for Tags {
+    fn name(&self) -> &str {
+        "tag"
+    }
+
+    fn parse(&self, node: &markdown_ast::Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let markdown_ast::Node::Link(link) = node else { return None };
+        let inner = net::unescaped(link.url.strip_prefix(TAG)?);
+        let label = tag(&inner).0.to_string();
+        let source = format!("[[{inner}]]");
+        Some(MarkdownNode::new("tag", inner).text(label).markdown(source))
+    }
+
+    fn render_inline(&self, node: &MarkdownNode, context: &InlineRenderContext, window: &mut Window, cx: &mut App) -> Option<InlineElement> {
+        let (label, named) = tag(node.data::<String>()?);
+        // Its words stand on the line the others stand on.
+        let (tall, words) = (px(20.), px(12.));
+        let font = window.text_system().resolve_font(&context.text_style().font());
+        let (up, down) = (window.text_system().ascent(font, words), window.text_system().descent(font, words).abs());
+        Some(InlineElement::new(div().px(px(1.)).child(chip(label, named, &colors(cx)))).with_baseline((tall - up - down) / 2. + up))
+    }
+}
+
+/// A link in a cell: its words and its address, or an address alone.
+static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\[\]]+)\]\((https?://[^\s)]+)\)|https?://[^\s<>)]+").expect("a pattern"));
+
+/// The words and the address of a cell that is one link and nothing else.
+fn only_link(value: &str) -> Option<(Option<String>, String)> {
+    let value = value.trim().trim_matches('*');
+    let found = LINK.captures(value).filter(|f| f[0].len() == value.len())?;
+    let label = found.get(1).map(|l| l.as_str().to_string());
+    // Words with marks of their own are markdown's to read.
+    if label.as_ref().is_some_and(|l| l.contains(['*', '`', '\\', '<', '&'])) {
+        return None;
+    }
+    Some((label, found.get(2).map_or(&found[0], |url| url.as_str()).to_string()))
+}
+
+/// What is drawn of a cell: a link by its name, without emphasis and code marks.
+fn visible(value: &str) -> String {
+    LINK.replace_all(value.trim(), |f: &Captures| f.get(1).map_or_else(|| crate::chips::host(&f[0]), |l| l.as_str().to_string())).replace(['*', '`'], "")
+}
+
+/// How many characters of a cell are drawn.
 fn shown(value: &str) -> usize {
-    value.trim().chars().filter(|ch| !matches!(ch, '*' | '`')).count()
+    visible(value).chars().count()
+}
+
+/// The widest link among a cell's other words. It neither breaks nor narrows there, so its column has to hold it.
+fn link_width(value: &str) -> f32 {
+    if only_link(value).is_some() {
+        return 0.;
+    }
+    LINK.captures_iter(value)
+        .map(|f| match (f.get(1), f.get(2)) {
+            (Some(label), Some(url)) => ((label.as_str().chars().count() + crate::chips::host(url.as_str()).chars().count()) as f32 * 8. + 28.).min(292.),
+            // It takes the name of its page, whatever that is.
+            _ => 292.,
+        })
+        .fold(0., f32::max)
+}
+
+/// What a cell says after its state word, without what joined the two.
+fn after_state(rest: &str) -> &str {
+    let rest = rest.trim_start_matches([',', ':', '.', ' ']);
+    // A dash that stands alone joins; one on a figure is its sign.
+    ["- ", "\u{2013} ", "\u{2014} "].iter().find_map(|dash| rest.strip_prefix(dash)).unwrap_or(rest).trim_start()
 }
 
 /// Each column's least width and its share of what is left over. A short column is as wide as its
 /// longest cell, so a figure never breaks; a longer one keeps room for its longest word.
 fn column_widths(columns: &[String], rows: &[Value], chips: bool) -> Vec<(f32, f32)> {
     const SHORT: usize = 12;
-    let held: Vec<(usize, usize)> = (0..columns.len())
+    // The mark and the padding of a link, in characters.
+    const MARK: usize = 3;
+    let held: Vec<(usize, usize, f32)> = (0..columns.len())
         .map(|n| {
             let cells: Vec<String> = rows.iter().map(|r| words(&r[n])).chain([columns[n].clone()]).collect();
-            let longest = cells.iter().map(|s| shown(s)).max().unwrap_or(0);
-            let word = cells.iter().flat_map(|s| s.split_whitespace()).map(shown).max().unwrap_or(0);
-            (longest, word)
+            let sizes = cells.iter().map(|s| {
+                if only_link(s).is_some() {
+                    // Its name is cut and never broken, so all of it is one word.
+                    let whole = shown(s) + MARK;
+                    return (whole, whole);
+                }
+                (shown(s), visible(s).split_whitespace().map(|w| w.chars().count()).max().unwrap_or(0))
+            });
+            let (longest, word) = sizes.fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+            (longest, word, cells.iter().map(|s| link_width(s)).fold(0., f32::max))
         })
         .collect();
-    let all_short = held.iter().all(|(longest, _)| *longest <= SHORT);
+    let all_short = held.iter().all(|(longest, ..)| *longest <= SHORT);
     let pad = if chips { 44. } else { 28. };
     held.into_iter()
-        .map(|(longest, word)| {
+        .map(|(longest, word, link)| {
             let short = longest <= SHORT;
             let least = if short { longest.max(3) } else { word.clamp(8, 16) };
-            (least as f32 * 8. + pad, if short && !all_short { 0. } else { longest.clamp(6, 42) as f32 })
+            ((least as f32 * 8.).max(link) + pad, if short && !all_short { 0. } else { longest.clamp(6, 42) as f32 })
         })
         .collect()
 }
@@ -313,7 +397,7 @@ impl View {
             return col().w_full().gap(px(10.)).children(self.all(&items, path, deep, c, window, cx)).into_any_element();
         }
         let Some(name) = v["$"].as_str() else {
-            return if v.is_object() || v.is_null() { Empty.into_any_element() } else { rich(path.into(), &words(v), 14., c.foreground, c, cx) };
+            return if v.is_object() || v.is_null() { Empty.into_any_element() } else { rich(path.into(), &words(v), 14., c.foreground, cx) };
         };
         match name {
             "Stack" => {
@@ -349,8 +433,8 @@ impl View {
                         d.child(
                             col()
                                 .gap(px(1.))
-                                .child(row().gap(px(8.)).when_some(t, |d, t| d.child(div().size(px(8.)).rounded_full().flex_shrink_0().bg(t))).child(div().min_w_0().font_weight(FontWeight::MEDIUM).child(rich(format!("{path}-title"), &title, 15., c.foreground, c, cx))))
-                                .when(!subtitle.is_empty(), |d| d.child(rich(format!("{path}-sub"), &subtitle, 13., c.muted_fg, c, cx))),
+                                .child(row().gap(px(8.)).when_some(t, |d, t| d.child(div().size(px(8.)).rounded_full().flex_shrink_0().bg(t))).child(div().min_w_0().font_weight(FontWeight::MEDIUM).child(rich(format!("{path}-title"), &title, 15., c.foreground, cx))))
+                                .when(!subtitle.is_empty(), |d| d.child(rich(format!("{path}-sub"), &subtitle, 13., c.muted_fg, cx))),
                         )
                     })
                     .children(kids)
@@ -388,8 +472,9 @@ impl View {
                             .w_full()
                             .when(n < last, |d| d.border_b_1().border_color(c.border))
                             .child(
-                                row()
-                                    .id(SharedString::from(id))
+                                press::stop(row().id(SharedString::from(id)), c)
+                                    .role(Role::Button)
+                                    .aria_expanded(open)
                                     .min_h(px(42.))
                                     .px(px(16.))
                                     .gap(px(10.))
@@ -414,12 +499,12 @@ impl View {
                     3 => (13., FontWeight::MEDIUM, c.muted_fg),
                     _ => (16., FontWeight::MEDIUM, c.foreground),
                 };
-                div().w_full().font_weight(weight).when(v["align"] == "center", |d| d.text_center()).child(rich(path.into(), &text(v, "text"), size, color, c, cx)).into_any_element()
+                div().w_full().font_weight(weight).when(v["align"] == "center", |d| d.text_center()).child(rich(path.into(), &text(v, "text"), size, color, cx)).into_any_element()
             }
             "Text" => {
                 let size = if v["size"] == "small" { 13. } else { 15. };
                 let color = if v["tone"] == "muted" { c.muted_fg } else { tone(&text(v, "tone"), c).unwrap_or(c.foreground) };
-                div().min_w_0().when(v["align"] == "center", |d| d.text_center()).child(rich(path.into(), &text(v, "text"), size, color, c, cx)).into_any_element()
+                div().min_w_0().when(v["align"] == "center", |d| d.text_center()).child(rich(path.into(), &text(v, "text"), size, color, cx)).into_any_element()
             }
             "Markdown" => prose(SharedString::from(path.to_string()), text(v, "text"), false, cx).into_any_element(),
             "Table" => self.table(v, path, c, cx),
@@ -457,8 +542,8 @@ impl View {
                             .flex_1()
                             .min_w_0()
                             .gap(px(2.))
-                            .when(!title.is_empty(), |d| d.child(div().font_weight(if lead { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).child(rich(format!("{path}-t"), &title, if lead { 18. } else { 14. }, c.foreground, c, cx))))
-                            .child(rich(format!("{path}-b"), &body, 14., if title.is_empty() { c.foreground } else { c.muted_fg }, c, cx)),
+                            .when(!title.is_empty(), |d| d.child(div().font_weight(if lead { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).child(rich(format!("{path}-t"), &title, if lead { 18. } else { 14. }, c.foreground, cx))))
+                            .child(rich(format!("{path}-b"), &body, 14., if title.is_empty() { c.foreground } else { c.muted_fg }, cx)),
                     )
                     .into_any_element()
             }
@@ -654,15 +739,31 @@ impl View {
         let figure = |n: usize| !rows.is_empty() && rows.iter().all(|r| words(&r[n]).trim_start_matches(['+', '-', '~', '$']).starts_with(|c: char| c.is_ascii_digit()) && words(&r[n]).len() < 16);
         let right: Vec<bool> = (0..columns.len()).map(|n| n > 0 && figure(n)).collect();
         let app: &App = cx;
+        let still = self.streaming;
         let draw = |r: usize, n: usize, value: &str| {
+            // A link alone in its cell is cut where the cell ends; in a line of prose it would run on over the next one.
+            if let Some((label, url)) = only_link(value) {
+                let pill = crate::chips::Pill {
+                    id: ElementId::from(SharedString::from(format!("{path}-{r}-{n}"))),
+                    chip: crate::chips::Chip::Link(url),
+                    label,
+                    still,
+                    scope: crate::chips::Scope::default(),
+                    size: px(13.5),
+                    picked: false,
+                    hands: None,
+                    brief: true,
+                };
+                return row().min_w_0().h(px(13.5 * 1.55)).child(pill.draw(app)).into_any_element();
+            }
             let word = value.split_whitespace().next().unwrap_or("").trim_end_matches([',', ':', '.']).to_string();
             let state = state_tone(&word).filter(|_| chips && n > 0 || v["tones"] == true);
             match state {
                 Some(t) => {
-                    let rest = value[word.len()..].trim_start_matches([',', ':', '.', ' ']).to_string();
-                    row().flex_wrap().gap(px(6.)).child(chip(&word, t, c)).when(!rest.is_empty(), |d| d.child(rich(format!("{path}-{r}-{n}"), &rest, 13.5, c.foreground, c, app))).into_any_element()
+                    let rest = after_state(&value[word.len()..]).to_string();
+                    row().flex_wrap().gap(px(6.)).child(chip(&word, t, c)).when(!rest.is_empty(), |d| d.child(rich(format!("{path}-{r}-{n}"), &rest, 13.5, c.foreground, app))).into_any_element()
                 }
-                None => rich(format!("{path}-{r}-{n}"), value, 13.5, c.foreground, c, app),
+                None => rich(format!("{path}-{r}-{n}"), value, 13.5, c.foreground, app),
             }
         };
         let last = rows.len().saturating_sub(1);
@@ -753,12 +854,12 @@ impl View {
                             .flex_1()
                             .min_w_0()
                             .gap(px(3.))
-                            .child(rich(format!("{path}-{n}-x"), &body, 14., c.foreground, c, cx))
-                            .when(!meta.is_empty(), |d| d.child(rich(format!("{path}-{n}-m"), &meta, 12.5, c.muted_fg, c, cx)))
+                            .child(rich(format!("{path}-{n}-x"), &body, 14., c.foreground, cx))
+                            .when(!meta.is_empty(), |d| d.child(rich(format!("{path}-{n}-m"), &meta, 12.5, c.muted_fg, cx)))
                             .when(!code.is_empty(), |d| d.child(prose(SharedString::from(format!("{path}-{n}-c")), format!("```{}\n{code}\n```", text(item, "language")), false, cx))),
                     )
                     .when(!state.is_empty(), |d| d.child(chip(&state, &mood, c)))
-                    .when(link, |d| d.cursor_pointer().hover(|s| s.bg(c.hover)).child(div().pt(px(3.)).child(icon(i!("arrow-up-right"), 14., c.muted_fg))).on_click(move |_, _, cx| cx.open_url(&href)))
+                    .when(link, |d| press::stop(d, c).role(Role::Link).cursor_pointer().hover(|s| s.bg(c.hover)).child(div().pt(px(3.)).child(icon(i!("arrow-up-right"), 14., c.muted_fg))).on_click(move |_, _, cx| cx.open_url(&href)))
                     .into_any_element()
             })
             .collect();
@@ -862,7 +963,10 @@ impl View {
                             .into_any_element()
                     })
                     .collect();
-                wrap(row().flex_wrap().gap(px(6.)).children(pills).into_any_element())
+                let values: Vec<Value> = list(v, "items").iter().map(|item| item["value"].clone()).collect();
+                let (this, own, on) = (cx.entity(), v.clone(), values.iter().position(|value| *value == held));
+                let group = press::choices(row().id(SharedString::from(format!("{path}-choices"))), on, values.len(), c, move |n, _, cx| this.update(cx, |this, cx| this.set(&own, values[n].clone(), cx)));
+                wrap(group.role(Role::RadioGroup).aria_label(label.clone()).rounded(px(18.)).flex_wrap().gap(px(6.)).children(pills).into_any_element())
             }
             "Slider" => {
                 let state = match self.controls.get(path) {
@@ -954,47 +1058,45 @@ impl View {
 fn sequence(v: &Value, path: &str, c: &Colors) -> AnyElement {
     let actors: Vec<String> = list(v, "actors").iter().map(words).collect();
     let lane = |name: &str| actors.iter().position(|a| a == name);
-    const W: f32 = 158.;
-    const STEP: f32 = 46.;
+    // A lane's floor, under which the view scrolls, and the width past which it stops growing.
+    const MIN: f32 = 128.;
+    const MAX: f32 = 240.;
     let messages: Vec<(&Value, usize, usize)> = list(v, "messages").iter().filter_map(|m| Some((m, lane(&text(m, "from"))?, lane(&text(m, "to")).or(lane(&text(m, "from")))?))).collect();
-    let height = 44. + STEP * messages.len() as f32 + 12.;
-    let center = |n: usize| W * n as f32 + W / 2.;
+    let count = actors.len().max(1) as f32;
+    let share = |lanes: f32| relative(lanes / count);
     div()
         .id(SharedString::from(format!("{path}-seq")))
         .w_full()
         .overflow_x_scroll()
         .child(
-            div()
-                .relative()
+            col()
                 .mx_auto()
-                .flex_shrink_0()
-                .w(px(W * actors.len() as f32))
-                .h(px(height))
-                .children(actors.iter().enumerate().flat_map(|(n, name)| {
-                    [
-                        div().absolute().left(px(center(n))).top(px(34.)).w(px(1.)).h(px(height - 34.)).bg(c.border).into_any_element(),
-                        row().absolute().left(px(W * n as f32 + 8.)).top_0().w(px(W - 16.)).h(px(34.)).justify_center().rounded(px(10.)).bg(c.well).text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(div().truncate().px(px(8.)).child(name.clone())).into_any_element(),
-                    ]
-                }))
-                .children(messages.iter().enumerate().map(|(n, (m, from, to))| {
-                    let top = 44. + STEP * n as f32;
-                    let (a, b) = (center(*from.min(to)), center(*from.max(to)));
+                .w_full()
+                .min_w(px(MIN * count))
+                .max_w(px(MAX * count))
+                .child(row().w_full().items_stretch().children(actors.iter().map(|name| {
+                    div().w(share(1.)).flex_shrink_0().px(px(8.)).child(row().size_full().min_h(px(34.)).justify_center().rounded(px(10.)).bg(c.well).px(px(8.)).py(px(6.)).text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(div().min_w_0().text_center().child(name.clone())))
+                })))
+                .child(col().relative().w_full().gap(px(14.)).py(px(14.)).children((0..actors.len()).map(|n| div().absolute().left(share(n as f32 + 0.5)).top_0().bottom_0().w(px(1.)).bg(c.border))).children(messages.iter().map(|(m, from, to)| {
+                    let (a, b) = (*from.min(to), *from.max(to));
                     let words = text(m, "text");
-                    if m["kind"] == "note" || from == to {
-                        let left = (a - W / 2. + 12.).max(0.);
-                        return row().absolute().left(px(left)).top(px(top + 6.)).w(px(b - a + W - 24.)).min_h(px(30.)).justify_center().rounded(px(8.)).bg(mix(c.card, 90., c.warning)).border_1().border_color(c.warning.opacity(0.3)).px(px(8.)).text_center().text_size(px(12.)).child(words).into_any_element();
+                    if m["kind"] == "note" || a == b {
+                        // Over one actor it hugs its words; over several it reaches from the first to the last.
+                        return row()
+                            .ml(share(a as f32))
+                            .w(share((b - a + 1) as f32))
+                            .px(px(8.))
+                            .justify_center()
+                            .child(div().min_w_0().max_w_full().when(a != b, |d| d.w_full()).rounded(px(8.)).bg(mix(c.card, 90., c.warning)).border_1().border_color(c.warning.opacity(0.3)).px(px(10.)).py(px(6.)).text_center().text_size(px(12.)).child(words))
+                            .into_any_element();
                     }
                     let right = to > from;
                     let reply = m["kind"] == "reply";
                     let color = if reply { c.muted_fg } else { c.foreground };
                     col()
-                        .absolute()
-                        .left(px(a))
-                        .top(px(top))
-                        .w(px(b - a))
-                        .h(px(STEP))
-                        .justify_end()
-                        .child(div().px(px(10.)).pb(px(3.)).text_center().truncate().text_size(px(12.)).text_color(color).child(words))
+                        .ml(share(a as f32 + 0.5))
+                        .w(share((b - a) as f32))
+                        .child(div().w_full().px(px(10.)).pb(px(3.)).text_center().text_size(px(12.)).text_color(color).child(words))
                         .child(
                             canvas(|_, _, _| {}, move |bounds, _, window, _| {
                                 let y = bounds.origin.y + px(4.);
@@ -1022,7 +1124,7 @@ fn sequence(v: &Value, path: &str, c: &Colors) -> AnyElement {
                             .h(px(8.)),
                         )
                         .into_any_element()
-                })),
+                }))),
         )
         .into_any_element()
 }
@@ -1328,6 +1430,33 @@ mod tests {
         assert!(widths[0].1 > widths[2].1 && widths[2].1 > 0.);
         // With nothing long to take the room, the short ones share it.
         assert!(column_widths(&columns[1..2], &[json!(["1 GB"])], false)[0].1 > 0.);
+    }
+
+    #[test]
+    fn a_link_in_a_cell_is_as_wide_as_its_name() {
+        let cell = "[Resource Planning V2](https://app.clickup.com/t/a-very-long-address-that-is-never-drawn)";
+        assert_eq!(only_link(cell), Some((Some("Resource Planning V2".into()), "https://app.clickup.com/t/a-very-long-address-that-is-never-drawn".into())));
+        assert_eq!(only_link(&format!("**{cell}**")), only_link(cell));
+        assert_eq!(only_link("https://a.dev/x"), Some((None, "https://a.dev/x".into())));
+        assert_eq!([only_link("see [a](https://a.dev)"), only_link("[`a`](https://a.dev)"), only_link("[a](/b)")], [None, None, None]);
+        assert_eq!(shown(cell), 20);
+        let columns = ["Ticket", "Next step"].map(String::from);
+        let widths = |ticket: &str| column_widths(&columns, &[json!([ticket, "Get the PRs reviewed by Friday"])], false)[0];
+        assert_eq!(widths(cell), (16. * 8. + 28., 23.));
+        // Among other words it cannot be cut, so the column holds all of it.
+        assert_eq!(widths("see https://a.dev/x").0, 292. + 28.);
+    }
+
+    #[test]
+    fn a_chip_stays_in_its_sentence() {
+        assert_eq!(tagged("[[pass]] 596 tests, [[not run|warn]]."), "[c](tag:pass) 596 tests, [c](tag:not%20run%7Cwarn).");
+        assert_eq!(["`[[ -f x ]]` [a](https://a.dev)", "still [[wri"].map(tagged), ["`[[ -f x ]]` [a](https://a.dev)", "still [[wri"]);
+        assert_eq!(["pass", "not run|warn", " Beta "].map(tag), [("pass", "success"), ("not run", "warn"), ("Beta", "neutral")]);
+    }
+
+    #[test]
+    fn what_joins_a_state_to_its_words_is_not_drawn() {
+        assert_eq!([" - Todo", ": two left", " \u{2014} later", " -3", ""].map(after_state), ["Todo", "two left", "later", "-3", ""]);
     }
 
     #[test]

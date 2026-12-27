@@ -266,6 +266,9 @@ export const FEATURES = [
       `plan_note`) and `ChecklistItem.status` (`in_progress`) on a task. Without
       this name a task's checklist is two-state and a thread has no plan to draw. */
   "planBoard",
+  /** Sub-steps, one level: `ChecklistItem.parentId` on a task and
+      `todos[].steps` on a thread's plan (`plan_step` takes `sub`). */
+  "planSubsteps",
   /** A settable journal retention window: `GET/PUT
       /api/settings/journal-retention` (days, -1 disables the sweep) and the
       Settings › Retention section. Without this name the sweep still runs on
@@ -312,10 +315,30 @@ export const FEATURES = [
       registers with, when `fcm.android` is configured. Absent, it registers
       nothing and says so in Settings. */
   "androidPush",
+  /** `liveCard` on `GET /api/push/config` and `live: true` on `POST /api/push/register`: this phone is sent the live card
+      (`live-card.ts`), what is at work now, for One UI's Now Bar. Without this
+      name the key is ignored and only alerts come. */
+  "liveCard",
   /** Performance tests on a connected device (`perf-tests.ts`): a device opts in
       with `/events?perf=1&device=`, is sent `perf_run`, and answers on
       `/api/perf/runs/:id/report`. Without this name the setting is not drawn. */
   "perfTests",
+  /** `/events` says `catalog` when a project, profile or agent row is written and
+      `agentOptions` when what an agent offers may have changed, and an options
+      answer lists the models its sweep did not reach (`unswept`). Without this
+      name a client re-reads those lists on its own clock. */
+  "catalogEvents",
+  /** `ProjectDefaults.helperModels` is stored: the roles a new thread in the
+      project starts with. Without this name the key is dropped on the way in. */
+  "projectHelperModels",
+  /** `queued` on a session row and on `/events` statuses: how many messages wait
+      in the thread's queue, held steers included. Absent reads as none. */
+  "threadQueued",
+  /** A command that has held its turn for a minute is put to the decision model,
+      and a yes is said as the live `background_suggestion` thread event, or as a
+      notification when nobody watches. `GET/PUT /api/decision/long-commands`
+      (`{enabled, afterMs}`) is its switch and how long that minute is; without this name the setting is not drawn. */
+  "longCommandAdvice",
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

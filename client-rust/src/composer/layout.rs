@@ -7,6 +7,26 @@ use std::{cell::Cell, rc::Rc};
 
 /// What a desk's column has room for, and what the words must have beside it.
 const DESK: f32 = 600.;
+/// How much of its tray shows round a Line's box.
+const TRAY: f32 = 3.;
+
+/// Whether the words fit on one line beside a Line's keys, which have `keys` of its width besides the plus,
+/// the key that sharpens and Send. It is asked of that width alone, not of how the box stands now, so
+/// it cannot go back and forth.
+pub(super) fn beside(text: &str, shape: &Shape, wide: f32, keys: f32, verbed: bool, window: &Window) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    if text.contains('\n') || text.chars().count() > 400 {
+        return false;
+    }
+    let sides = match shape.frame.density { Density::Compact => 12., Density::Default => 18., Density::Roomy => 26. };
+    // The tray, the edge, two keys, the gaps, and the room the field keeps round its own words.
+    let room = wide - sides - 2. * TRAY - 2. - 48. - 20. - 28. - if verbed { 82. } else { 28. } - keys;
+    let size = px(shape.letters.0);
+    let run = window.text_style().to_run(text.len());
+    f32::from(window.text_system().layout_line(text, size, &[run], None).width) / crate::theme::scale() <= room
+}
 
 /// The numbers a layout decides before anything is drawn.
 #[derive(Clone, Copy)]
@@ -53,7 +73,8 @@ impl Shape {
         let column = if look.desk.side_wide { 264. } else { 212. };
         let taken = match layout {
             Layout::Desk => column,
-            Layout::Line => 150.,
+            // What is under the words takes nothing from them, and beside them they have one line.
+            Layout::Line => 24.,
             Layout::Terminal => 120.,
             _ => 0.,
         };
@@ -75,8 +96,11 @@ pub(super) struct Parts {
     pub enhance: AnyElement,
     pub place: Option<AnyElement>,
     pub branch: Option<ui::Button>,
-    /// In place or in a worktree, for a draft whose scope is not said over the box.
-    pub isolate: Option<ui::Button>,
+    /// Where the width of those is kept, so what follows them moves along when it changes. Nothing for a
+    /// thread that had started before it was opened: it has them from its first frame on.
+    pub lead: Option<Rc<Cell<f32>>>,
+    /// In place or in a worktree, which only a draft can be asked, and how much of it is left.
+    pub isolate: Option<(ui::Button, f32)>,
     pub settings: AnyElement,
     /// What is true of the thread, and whether anything is.
     pub readings: (Div, bool),
@@ -88,8 +112,12 @@ pub(super) struct Parts {
     /// How wide the box is, and where the width of the middle of its row is kept.
     pub wide: f32,
     pub slot: Rc<Cell<f32>>,
+    /// The words of a Line do not fit beside its keys, so they stand over them.
+    pub stacked: bool,
     /// Something is being written, is running, or is pointed at.
     pub wanted: bool,
+    /// There are words in it, so there is something to sharpen.
+    pub writing: bool,
     /// How far the caret has lit it.
     pub lit: f32,
     /// A strip stands on its top edge, or its bottom one.
@@ -125,7 +153,7 @@ fn quiet(d: Div, c: &Colors) -> Div {
 }
 
 pub(super) fn arrange(shape: Shape, look: &ComposerLook, p: Parts, c: &Colors, window: &mut Window, cx: &mut App) -> AnyElement {
-    let Parts { card, written, add, enhance, place, branch, isolate, settings, readings: (readings, told), keys: (keys, acts), send, verb, verbed, wide, slot, wanted, lit, joined } = p;
+    let Parts { card, written, add, enhance, place, branch, lead, isolate, settings, readings: (readings, told), keys: (keys, acts), send, verb, verbed, wide, slot, stacked, wanted, writing, lit, joined } = p;
     let Shape { layout, frame, round, column, .. } = shape;
     let (pad_x, pad_top, pad_bottom, gap) = pads(frame.density);
     let written = written.gap(px(gap));
@@ -148,7 +176,7 @@ pub(super) fn arrange(shape: Shape, look: &ComposerLook, p: Parts, c: &Colors, w
             .map(|d| if left { d.border_r_1().rounded_l(inner) } else { d.border_l_1().rounded_r(inner) })
             .children(place.map(line))
             .children(branch.map(|b| line(b.max_w_full().into_any_element())))
-            .children(isolate.map(|b| line(b.into_any_element())))
+            .children(isolate.map(|(b, left)| line(b.into_any_element()).h(px(28. * left)).overflow_hidden().opacity(left)))
             .child(line(settings.into_any_element()))
             .when(told, |d| d.child(readings.w_full().flex_shrink_1().flex_wrap().gap(px(2.)).pt(px(4.))))
             .child(div().flex_1().min_h(px(8.)))
@@ -157,27 +185,62 @@ pub(super) fn arrange(shape: Shape, look: &ComposerLook, p: Parts, c: &Colors, w
         let words = written.flex_1().px(px(pad_x + 2.)).pt(px(pad_top)).pb(px(pad_bottom));
         return card.child(div().flex().items_stretch().w_full().map(|d| if left { d.child(side).child(words) } else { d.child(words).child(side) })).into_any_element();
     }
-    let model = row().relative().flex_1().min_w_0().gap(px(2.)).overflow_hidden().child(seen(slot)).children(place).children(branch).child(settings);
+    // A name that changes moves the settings along instead of making them jump: another project, a branch
+    // once it is known, and the worktree's once the server has made it.
+    let first = (place.is_some() || branch.is_some() || isolate.is_some()).then(|| {
+        // Where it works is one thing, and how it answers another.
+        let split = div().flex_shrink_0().w(px(1.)).h(px(12.)).mx(px(4.)).bg(c.border);
+        let both = row().relative().flex_shrink_0().gap(px(2.)).children(place).children(branch).children(isolate.map(|(b, left)| b.when(left < 1., |b| b.overflow_hidden().max_w(px(96. * left)).opacity(left)))).child(split);
+        let Some(lead) = lead else { return both };
+        // It is measured as it is drawn, so for a frame a new name has the room of the one before.
+        let room = Some(lead.get()).filter(|w| *w > 0.).map(|w| crate::motion::follow("lead", w, crate::motion::GLIDE, window, cx));
+        let both = both.child(seen(lead));
+        match room {
+            None => both,
+            Some(room) => row().flex_shrink_0().overflow_hidden().w(px(room)).child(both),
+        }
+    });
+    let model = row().relative().flex_1().min_w_0().gap(px(2.)).overflow_hidden().child(seen(slot)).children(first).child(settings);
     match layout {
         Layout::Line => {
-            let low = |d: AnyElement| row().flex_shrink_0().h(px(32.)).child(d);
-            let line = div()
-                .flex()
-                .items_end()
-                .w_full()
-                .gap(px(4.))
-                .px(px(6.))
-                .py(px(match frame.density { Density::Compact => 2., Density::Default => 5., Density::Roomy => 9. }))
-                .child(low(add))
-                .child(written.flex_1())
-                .when(acts, |d| d.child(low(keys.into_any_element())))
-                .child(low(say(send).dim(Dim::Sm).into_any_element()));
-            let detail = quiet(row(), c).w_full().min_h(px(28.)).px(px(8.)).child(enhance).child(model).child(readings);
-            let (card, both) = (card.child(line), col().w_full());
+            // As tall as one line of words, so the keys stand in the middle of it, and beside the last of several.
+            let low = |d: AnyElement| row().flex_shrink_0().h(px(36.)).child(d);
+            let over = match frame.density { Density::Compact => 2., Density::Default => 5., Density::Roomy => 9. };
+            // Send is 28 in those 36, so this leaves as much room beside it as over and under it.
+            let beside = over + 4.;
+            let send = say(send).dim(Dim::Sm);
+            let line = if stacked {
+                col()
+                    .w_full()
+                    .px(px(beside))
+                    .pt(px(over + 3.))
+                    .pb(px(over))
+                    .child(written.w_full().px(px(4.)))
+                    .child(row().w_full().h(px(36.)).gap(px(4.)).child(add).when(writing, |d| d.child(enhance)).child(div().flex_1()).when(acts, |d| d.child(keys)).child(send))
+            } else {
+                div()
+                    .flex()
+                    .items_end()
+                    .w_full()
+                    .gap(px(4.))
+                    .px(px(beside))
+                    .py(px(over))
+                    .child(low(add))
+                    .child(written.flex_1())
+                    // It works on the words, so it stands with them, ahead of the keys, which keep their place.
+                    .when(writing, |d| d.child(low(enhance)))
+                    .when(acts, |d| d.child(low(keys.into_any_element())))
+                    .child(low(send.into_any_element()))
+            };
+            // Its first mark stands under the plus, and its last word ends where Send does.
+            let detail = quiet(row(), c).w_full().h(px(if ui::narrow() { 36. } else { 32. })).pl(px(beside + 2.)).pr(px((beside - 4.).max(0.))).child(model).child(readings);
+            // The box lies in a tray, and the settings are on what shows of it, so the two are one thing.
+            let card = card.bg(c.composer).child(line);
+            let tray = col().w_full().p(px(TRAY)).rounded(px(round + TRAY)).bg(c.shelf);
             match look.line.detail {
-                Detail::Above => both.gap(px(4.)).child(detail).child(card),
-                Detail::Below => both.gap(px(4.)).child(card).child(detail),
-                Detail::Typing => both.child(card).children(ui::fold("line-detail", wanted, window, cx, move |_, _| detail.pt(px(4.)).into_any_element())),
+                Detail::Above => tray.child(detail).child(card),
+                Detail::Below => tray.child(card).child(detail),
+                Detail::Typing => tray.child(card).children(ui::fold("line-detail", wanted, window, cx, move |_, _| detail.into_any_element())),
             }
             .into_any_element()
         }
@@ -271,6 +334,32 @@ mod tests {
         let look = ComposerLook { layout: Some(Layout::Desk), ..Default::default() };
         assert!(Shape::of(&look, 700.).is(Layout::Desk));
         assert!(Shape::of(&look, 420.).is(Layout::Card));
+    }
+
+    /// A Line's words stand beside its keys while they fit there, and over them once they do not.
+    #[gpui_kit::test]
+    fn a_line_puts_long_words_over_its_keys(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(prefs::Prefs { composer: ComposerLook { layout: Some(Layout::Line), ..Default::default() }, ..Default::default() }, cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx).update(cx, |s, _| s.sessions.push(Session { id: "long".into(), ..Default::default() }));
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| ThreadView::new("long".into(), window, cx));
+        for wide in [900., 390.] {
+            cx.simulate_resize(size(gpui_kit::px(wide), gpui_kit::px(800.)));
+            for (text, over) in [("Fix it".to_string(), false), ("one\ntwo".to_string(), true), ("many words ".repeat(20), true), ("Fix it".to_string(), false)] {
+                view.update_in(cx, |view, window, cx| view.composer.update(cx, |c, cx| c.set_text(&text, window, cx)));
+                for _ in 0..3 {
+                    cx.run_until_parked();
+                    cx.update(|window, _| window.refresh());
+                }
+                cx.run_until_parked();
+                let (words, send) = (cx.debug_bounds("composer-words").unwrap(), cx.debug_bounds("composer-send").unwrap());
+                assert_eq!(words.bottom() <= send.top(), over, "{text:?} at {wide}: {words:?} and {send:?}");
+                assert_eq!(words.right() > send.left(), over, "{text:?} at {wide}: {words:?} and {send:?}");
+            }
+        }
     }
 
     /// The words are drawn, and what is in the box stays in it, in every layout and at every width.

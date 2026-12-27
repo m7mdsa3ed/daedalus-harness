@@ -1,9 +1,11 @@
 //! A list to choose from that is looked through by typing, and where what was typed can be the answer.
 
-use super::{bits::hint, ink::Ink};
+use super::{bits::hint, ink::Ink, sources::Again};
 use crate::{
+    coming,
     float::{self, From},
     i,
+    store::store,
     theme::{MONO, colors, px},
     ui::{self, Button, Look, col, icon, row},
 };
@@ -69,11 +71,13 @@ pub struct Chooser {
     /// What was typed may be taken as it is.
     free: bool,
     none: String,
+    /// More of them are on their way.
+    coming: Option<Again>,
     input: Entity<InputState>,
     on: usize,
     scroll: ScrollHandle,
     pick: Pick,
-    _heard: Subscription,
+    _heard: [Subscription; 2],
 }
 
 pub struct Ask {
@@ -81,30 +85,48 @@ pub struct Ask {
     pub chosen: String,
     pub free: bool,
     pub none: String,
+    /// Looks again, where some of them had not arrived.
+    pub coming: Option<Again>,
     pub width: f32,
 }
 
 pub fn open(from: Bounds<Pixels>, ask: Ask, pick: Pick, window: &mut Window, cx: &mut App) {
     let width = ask.width;
-    let view = cx.new(|cx| {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(if ask.free { "Find one, or type a value" } else { "Find one" }));
-        let heard = cx.subscribe(&input, |this: &mut Chooser, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) {
-                this.on = 0;
-                cx.notify();
-            }
-        });
-        let on = found(&ask.all, "").iter().position(|o| o.value == ask.chosen).unwrap_or(0);
-        let scroll = ScrollHandle::new();
-        scroll.scroll_to_item(on);
-        Chooser { all: ask.all, chosen: ask.chosen, free: ask.free, none: ask.none, input, on, scroll, pick, _heard: heard }
-    });
+    let view = cx.new(|cx| Chooser::new(ask, pick, window, cx));
     let input = view.read(cx).input.clone();
     float::hang(from, From::TopLeft, width, view.into(), window, cx);
     window.defer(cx, move |window, cx| input.update(cx, |i, cx| i.focus(window, cx)));
 }
 
 impl Chooser {
+    fn new(ask: Ask, pick: Pick, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(if ask.free { "Find one, or type a value" } else { "Find one" }));
+        let typed = cx.subscribe(&input, |this, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                this.on = 0;
+                cx.notify();
+            }
+        });
+        let came = cx.observe(&store(cx), |this, _, cx| this.look(cx));
+        let on = found(&ask.all, "").iter().position(|o| o.value == ask.chosen).unwrap_or(0);
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_item(on);
+        Self { all: ask.all, chosen: ask.chosen, free: ask.free, none: ask.none, coming: ask.coming, input, on, scroll, pick, _heard: [typed, came] }
+    }
+    /// What had not arrived when it opened may be here now. The line the keys were on stays under them.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let Some(again) = self.coming.clone() else { return };
+        let (free, had) = self.lines(cx);
+        let on = if had.is_empty() { Some(self.chosen.clone()) } else { self.on.checked_sub(free.is_some() as usize).and_then(|n| had.get(n)).map(|o| o.value.clone()) };
+        let found = again(cx);
+        (self.all, self.none) = (found.all, found.none);
+        if found.coming.is_none() {
+            self.coming = None;
+        }
+        let (free, have) = self.lines(cx);
+        self.on = on.and_then(|on| have.iter().position(|o| o.value == on)).map_or(0, |n| n + free.is_some() as usize);
+        cx.notify();
+    }
     /// The lines there are now: what was typed, when it is none of them, and the ones it finds.
     fn lines(&self, cx: &App) -> (Option<String>, Vec<Opt>) {
         let typed = self.input.read(cx).value().trim().to_string();
@@ -199,6 +221,10 @@ impl Render for Chooser {
             );
         }
         let none = all.is_empty();
+        if self.coming.is_some() {
+            lines.extend(coming::names("choice-coming", if none { 5 } else { 2 }, px(34.), &c));
+        }
+        let none = none && self.coming.is_none();
         col()
             .capture_action(cx.listener(|t, _: &input::MoveUp, _, cx| {
                 t.walk(-1, cx);
@@ -234,6 +260,7 @@ pub struct Face {
     pub small: bool,
     pub locked: bool,
     pub none: String,
+    pub coming: Option<Again>,
 }
 
 /// The field itself: what is chosen, said by name.
@@ -245,32 +272,35 @@ pub fn field(key: impl Into<SharedString>, value: &str, all: Vec<Opt>, face: Fac
     let scripted = value.starts_with('=') || value.contains("{{");
     let words = now.as_ref().map(|o| o.label.clone()).or((!value.is_empty()).then(|| value.to_string()));
     let empty = words.is_none();
+    // What is stored is an id where it has a name, and the name is on its way.
+    let naming = now.is_none() && !empty && !scripted && face.coming.is_some();
     let about = now.as_ref().map(|o| o.detail.clone()).filter(|d| !d.is_empty());
     let chosen = now.map_or(value.to_string(), |o| o.value);
     let content = row()
         .w_full()
         .gap(px(8.))
         .children(mark)
-        .child(div().when(about.is_none(), |d| d.flex_1()).min_w_0().truncate().text_left().font_weight(FontWeight::NORMAL).when(scripted, |d| d.font_family(MONO)).text_size(px(if scripted { 12. } else { 13. })).text_color(if empty { c.muted_fg } else { c.foreground }).child(words.unwrap_or(if face.hint.is_empty() { "Choose\u{2026}".into() } else { face.hint.clone() })))
+        .when(naming, |d| d.child(div().flex_1().min_w_0().child(ui::skeleton("name-coming", 120., 12., &c))))
+        .when(!naming, |d| d.child(div().when(about.is_none(), |d| d.flex_1()).min_w_0().truncate().text_left().font_weight(FontWeight::NORMAL).when(scripted, |d| d.font_family(MONO)).text_size(px(if scripted { 12. } else { 13. })).text_color(if empty { c.muted_fg } else { c.foreground }).child(words.unwrap_or(if face.hint.is_empty() { "Choose\u{2026}".into() } else { face.hint.clone() }))))
         // What is said about it takes what its name leaves.
         .children(about.map(|a| div().flex_1().flex_basis(px(0.)).min_w_0().truncate().text_right().font_weight(FontWeight::NORMAL).text_size(px(12.)).text_color(c.muted_fg).child(a)))
         .child(icon(i!("chevrons-up-down"), 13., c.muted_fg));
     let button = Button::new(key).look(Look::Outline).content(content).w_full().h(px(if face.small { 32. } else { 36. })).px(px(12.)).rounded(px(8.)).bg(ink.field).border_color(ink.field_line).disabled(face.locked);
     let place: Rc<Cell<Bounds<Pixels>>> = Default::default();
     let from = place.clone();
-    let none = face.none.clone();
+    let (none, coming) = (face.none.clone(), face.coming.clone());
     div()
         .relative()
         .w_full()
         .min_w_0()
         .child(canvas(move |b, _, _| place.set(b), |_, _, _, _| {}).absolute().inset_0())
-        .child(button.on_click(move |_, window, cx| open(from.get(), Ask { all: all.clone(), chosen: chosen.clone(), free: true, none: none.clone(), width: 340. }, pick.clone(), window, cx)))
+        .child(button.on_click(move |_, window, cx| open(from.get(), Ask { all: all.clone(), chosen: chosen.clone(), free: true, none: none.clone(), coming: coming.clone(), width: 340. }, pick.clone(), window, cx)))
         .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::sources::Found, *};
     use core::prelude::v1::test;
 
     #[test]
@@ -279,5 +309,29 @@ mod tests {
         assert_eq!(found(&all, "disk").iter().map(|o| o.value.as_str()).collect::<Vec<_>>(), ["2", "1"]);
         assert_eq!(found(&all, "").len(), 2, "one that is not offered is only for saying its name");
         assert_eq!(found(&all, "file read").len(), 1);
+    }
+
+    /// The keys stay on the line they were on when more of them are put before it.
+    #[gpui_kit::test]
+    fn an_open_list_takes_in_what_comes(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+        });
+        let named = |names: &[&str]| -> Vec<Opt> { names.iter().map(|n| Opt::new(*n, *n, "")).collect() };
+        let whole = named(&["new", "a", "b"]);
+        let again: Again = Rc::new(move |_| Found { all: whole.clone(), ..Default::default() });
+        let ask = Ask { all: named(&["a", "b"]), chosen: "b".into(), free: true, none: String::new(), coming: Some(again), width: 340. };
+        cx.add_empty_window().update(|window, cx| {
+            let list = cx.new(|cx| Chooser::new(ask, Rc::new(|_, _, _| {}), window, cx));
+            list.update(cx, |list, cx| {
+                assert_eq!(list.on, 1);
+                list.look(cx);
+                assert_eq!((list.all.len(), list.on), (3, 2));
+                assert!(list.coming.is_none(), "all of them are here");
+            });
+        });
     }
 }

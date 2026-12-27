@@ -35,10 +35,15 @@ const PLAN_HEADING = "## Plan";
 /** What a plan needs to know about the thread it is for. */
 export type PlanThread = Pick<Session, "id" | "agentId" | "title" | "taskId" | "projectId">;
 
-export interface PlanTodo {
+export interface PlanStep {
   id: string;
   text: string;
   status: ChecklistStatus;
+}
+
+/** A todo, with its sub-steps when it has any — one level, never deeper. */
+export interface PlanTodo extends PlanStep {
+  steps?: PlanStep[];
 }
 
 export interface Plan {
@@ -51,11 +56,12 @@ export interface Plan {
       comment on the card, or a move to another column, does not make a write
       that was read before it stale. */
   rev: string;
+  /** Counts todos and sub-steps alike, as the card does. */
   progress: { done: number; total: number };
 }
 
 export interface PlanInput {
-  todos: { text: string; status: ChecklistStatus }[];
+  todos: { text: string; status: ChecklistStatus; steps?: { text: string; status: ChecklistStatus }[] }[];
   markdown?: string;
   /** Renames the anchor, but only one an agent made (`PLAN_LABEL`). */
   title?: string;
@@ -71,6 +77,8 @@ export interface StepInput {
   /** A todo's id, or its 1-based position in the list. */
   id?: string;
   index?: number;
+  /** With `index`: the 1-based position of a sub-step inside that todo. */
+  sub?: number;
   status: ChecklistStatus;
   note?: string;
 }
@@ -139,14 +147,20 @@ export function withPlanMarkdown(description: string | null, markdown: string): 
 
 const planRev = (checklist: ChecklistItem[], markdown: string): string =>
   createHash("sha1")
-    .update(JSON.stringify([checklist.map((i) => [i.id, i.text, checklistStatus(i)]), markdown]))
+    .update(JSON.stringify([checklist.map((i) => [i.id, i.text, checklistStatus(i), i.parentId ?? null]), markdown]))
     .digest("hex")
     .slice(0, 12);
 
 async function describe(task: Task): Promise<Plan> {
   const [board, status] = await Promise.all([getBoard(task.boardId), getStatus(task.statusId)]);
   const markdown = planMarkdown(task.description);
-  const todos = task.checklist.map((i) => ({ id: i.id, text: i.text, status: checklistStatus(i) }));
+  const row = (i: ChecklistItem): PlanStep => ({ id: i.id, text: i.text, status: checklistStatus(i) });
+  const todos = task.checklist
+    .filter((i) => !i.parentId)
+    .map((i): PlanTodo => {
+      const steps = task.checklist.filter((s) => s.parentId === i.id).map(row);
+      return steps.length ? { ...row(i), steps } : row(i);
+    });
   return {
     task: {
       id: task.id,
@@ -157,7 +171,7 @@ async function describe(task: Task): Promise<Plan> {
     markdown,
     todos,
     rev: planRev(task.checklist, markdown),
-    progress: { done: todos.filter((t) => t.status === "completed").length, total: todos.length },
+    progress: counts(task.checklist),
   };
 }
 
@@ -229,10 +243,17 @@ export async function setPlan(
   task ??= await createAnchor(thread, actor, adopt);
 
   const previous = [...task.checklist];
-  const checklist = input.todos.map((todo) => {
-    const at = previous.findIndex((p) => p.text === todo.text);
-    const kept = at === -1 ? undefined : previous.splice(at, 1)[0];
-    return { id: kept?.id ?? randomUUID(), text: todo.text, status: todo.status };
+  /* Matched among siblings only: two todos may each have an "Add tests". */
+  const idFor = (text: string, parentId?: string) => {
+    const at = previous.findIndex((p) => p.text === text && p.parentId === parentId);
+    return (at === -1 ? undefined : previous.splice(at, 1)[0])?.id ?? randomUUID();
+  };
+  const checklist = input.todos.flatMap((todo) => {
+    const id = idFor(todo.text);
+    return [
+      { id, text: todo.text, status: todo.status },
+      ...(todo.steps ?? []).map((step) => ({ id: idFor(step.text, id), text: step.text, status: step.status, parentId: id })),
+    ];
   });
   const agentMade = task.labels.includes(PLAN_LABEL);
   const updated = await updateTask(
@@ -259,10 +280,18 @@ const requireAnchor = async (thread: PlanThread): Promise<Task> => {
 /** Move one todo to a new state. */
 export async function stepPlan(thread: PlanThread, input: StepInput, actor: string | undefined): Promise<Plan> {
   const task = await requireAnchor(thread);
-  const at = input.id !== undefined ? task.checklist.findIndex((i) => i.id === input.id) : (input.index ?? 0) - 1;
-  const item = task.checklist[at];
-  if (!item) throw new HttpError(input.id !== undefined ? `no todo with id ${input.id}` : `no todo at position ${input.index}`, 404);
-  const checklist = task.checklist.map((i, n) => (n === at ? { ...i, status: input.status } : i));
+  const top = task.checklist.filter((i) => !i.parentId)[(input.index ?? 0) - 1];
+  const item =
+    input.id !== undefined
+      ? task.checklist.find((i) => i.id === input.id)
+      : input.sub === undefined
+        ? top
+        : top && task.checklist.filter((i) => i.parentId === top.id)[input.sub - 1];
+  if (!item) {
+    const where = input.sub === undefined ? `${input.index}` : `${input.index}.${input.sub}`;
+    throw new HttpError(input.id !== undefined ? `no todo with id ${input.id}` : `no todo at position ${where}`, 404);
+  }
+  const checklist = task.checklist.map((i) => (i === item ? { ...i, status: input.status } : i));
   const updated = await updateTask(task.id, { checklist }, actor);
   if (!updated) throw new HttpError("the plan's task is gone", 404);
   await record(updated.id, Date.now(), "plan", counts(task.checklist), counts(updated.checklist), actor);

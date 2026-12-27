@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { LONG_COMMAND_MS, LONG_COMMAND_RANGE_MS } from "./command-watch.js";
 import { appSettings, db, type ModelDef } from "./db/index.js";
 import { DECISION_WIRES } from "./decide.js";
 import { TRANSCRIPTION_WIRE } from "./transcription.js";
@@ -308,14 +309,46 @@ async function questionOverride(question: DecisionQuestionName): Promise<SideCho
   return candidates.find((c) => c.profileId === stored.profileId && c.model === stored.model) ?? null;
 }
 
-export async function readDecisionCombine(): Promise<boolean> {
-  const row = (await db.select().from(appSettings).where(eq(appSettings.key, COMBINE_KEY)).limit(1))[0];
+/** A stored switch that is on until somebody turns it off. */
+async function readSwitch(key: string): Promise<boolean> {
+  const row = (await db.select().from(appSettings).where(eq(appSettings.key, key)).limit(1))[0];
   if (!row) return true;
   try {
     return JSON.parse(row.value) !== false;
   } catch {
     return true;
   }
+}
+
+export const readDecisionCombine = (): Promise<boolean> => readSwitch(COMBINE_KEY);
+
+/** Whether a command that runs long is asked about, and how long that is
+    (`classify/long-command.ts`). */
+export interface LongCommandSettings {
+  enabled: boolean;
+  afterMs: number;
+}
+const LONG_COMMAND_KEY = "longCommandAdvice";
+const LONG_COMMAND_AFTER_KEY = "longCommandAfterMs";
+
+export const readLongCommandAdvice = (): Promise<boolean> => readSwitch(LONG_COMMAND_KEY);
+
+export async function readLongCommandAfterMs(): Promise<number> {
+  const row = (await db.select().from(appSettings).where(eq(appSettings.key, LONG_COMMAND_AFTER_KEY)).limit(1))[0];
+  const ms = Number(row?.value);
+  return ms >= LONG_COMMAND_RANGE_MS.min && ms <= LONG_COMMAND_RANGE_MS.max ? ms : LONG_COMMAND_MS;
+}
+
+export async function readLongCommands(): Promise<LongCommandSettings> {
+  const [enabled, afterMs] = await Promise.all([readLongCommandAdvice(), readLongCommandAfterMs()]);
+  return { enabled, afterMs };
+}
+
+/** Change what is named. The route has checked the range. */
+export async function setLongCommands(patch: Partial<LongCommandSettings>): Promise<LongCommandSettings> {
+  if (patch.enabled !== undefined) await putSetting(LONG_COMMAND_KEY, JSON.stringify(patch.enabled));
+  if (patch.afterMs !== undefined) await putSetting(LONG_COMMAND_AFTER_KEY, String(patch.afterMs));
+  return await readLongCommands();
 }
 
 export async function readDecisionRouting(): Promise<DecisionRouting> {

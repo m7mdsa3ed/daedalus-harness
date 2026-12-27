@@ -70,15 +70,15 @@ impl Composer {
         let mut found: Vec<Suggestion> = Vec::new();
         if !low.contains('/') {
             if self.session(cx).is_some_and(|s| Self::works_tasks(&s)) {
-                found.extend(crate::board::matching(low, 6, cx).into_iter().map(|k| Suggestion { glyph: k.glyph(), label: k.key.clone(), detail: format!("{}{}", k.task.title, k.status.map_or(String::new(), |s| format!(" \u{b7} {}", s.name))), insert: format!("@{} ", k.key) }));
+                found.extend(crate::board::matching(low, 6, cx).into_iter().map(|k| Suggestion::new("Tasks", k.glyph(), k.key.clone(), format!("{}{}", k.task.title, k.status.as_ref().map_or(String::new(), |s| format!(" \u{b7} {}", s.name))), format!("@{} ", k.key))));
             }
             if !low.is_empty() {
                 // A path with a blank in it could not be told from the words after it.
                 let fits = |p: &&crate::wire::Project| p.name.to_lowercase().contains(low) && !p.cwd.is_empty() && !p.cwd.contains(char::is_whitespace);
-                found.extend(shared.read(cx).projects.iter().filter(fits).take(4).map(|p| Suggestion { glyph: i!("folder-kanban"), label: p.name.clone(), detail: p.cwd.clone(), insert: format!("@{} ", p.cwd) }));
+                found.extend(shared.read(cx).projects.iter().filter(fits).take(4).map(|p| Suggestion::new("Projects", i!("folder-kanban"), p.name.clone(), p.cwd.clone(), format!("@{} ", p.cwd))));
             }
         }
-        let hints = chips::KINDS.iter().filter(|k| kinds && k.name.starts_with(low)).map(|k| Suggestion { glyph: k.glyph, label: format!("{}:", k.name), detail: k.hint.into(), insert: format!("@{}:", k.name) }).collect();
+        let hints = chips::KINDS.iter().filter(|k| kinds && (k.name.starts_with(low) || k.label.to_lowercase().starts_with(low))).map(Suggestion::kind).collect();
         (found, hints)
     }
 
@@ -95,6 +95,7 @@ impl Composer {
             let (named, hints) = self.known(&low, cx);
             self.found = named.into_iter().chain(hints).collect();
         }
+        self.expect("@".into(), low.clone(), cx);
         self.search = Some(cx.spawn(async move |this, cx| {
             let result = call.await;
             let _ = this.update(cx, |this, cx| {
@@ -108,10 +109,13 @@ impl Composer {
                     let dir = e["type"] == "directory" || e["type"] == "dir";
                     // A folder is left open, to go on into it.
                     let insert = if dir { format!("@{}/", path.trim_end_matches('/')) } else { format!("@{path} ") };
-                    Some(Suggestion { glyph: if dir { i!("folder") } else { i!("file-text") }, label: e["name"].as_str().unwrap_or(path).into(), detail: path.into(), insert })
+                    let name = e["name"].as_str().unwrap_or(path);
+                    let place = path.trim_end_matches('/').rsplit_once('/').map_or("", |(place, _)| place);
+                    Some(Suggestion::new("Files", if dir { i!("folder") } else { chips::file_glyph(name) }, name, place, insert))
                 });
                 let (named, hints) = this.known(&low, cx);
                 this.found = named.into_iter().chain(files).chain(hints).collect();
+                this.answered();
                 cx.notify();
             });
         }));
@@ -125,15 +129,18 @@ impl Composer {
         let mcp = kind.name == "mcp";
         if mcp && self.session(cx).is_none_or(|s| s.draft) {
             // A draft has no servers running that could be asked.
+            self.answered();
             self.found.clear();
             return;
         }
         let path = if mcp { format!("/api/sessions/{}/mcp", self.id) } else { format!("/api/projects/{project}/mentions/search?kind={}&q={}&session={}", kind.name, net::encode(&needle), net::encode(&self.id)) };
+        self.expect(format!("@{}:", kind.name), low.clone(), cx);
         self.search = Some(cx.spawn(async move |this, cx| {
             platform::sleep(120, cx).await;
             let call = cx.update(|cx| store(cx).update(cx, |s, cx| s.call("GET", &path, None, cx)));
             let result = call.await;
             let _ = this.update(cx, |this, cx| {
+                this.answered();
                 match result {
                     Ok(answer) if mcp => this.found = resources(&answer, &low, kind),
                     Ok(answer) => {
@@ -145,6 +152,7 @@ impl Composer {
                     }
                     Err(error) => {
                         this.found.clear();
+                        this.failed = true;
                         store(cx).update(cx, |s, cx| s.failed("Couldn't search the mentions", &error, cx));
                     }
                 }
@@ -167,13 +175,16 @@ impl Composer {
         pool.sort_by_key(|s| (kin(s), -s.activity_at()));
         self.found = pool.iter().filter(|s| s.title.to_lowercase().contains(&low) || s.id.starts_with(&low)).take(8).map(|s| row(s, cx)).collect();
         if low.chars().count() < 3 || self.found.len() >= 8 {
+            self.answered();
             return;
         }
         let call = shared.update(cx, |s, cx| s.call("GET", &format!("/api/search?q={}", net::encode(&low)), None, cx));
+        self.expect(format!("@{}:", kind.name), low, cx);
         self.search = Some(cx.spawn(async move |this, cx| {
-            // The titles that fit are an answer already.
-            let Ok(answer) = call.await else { return };
+            // The titles that fit are an answer already, so one that fails here says nothing.
+            let answer = call.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
+                this.answered();
                 for hit in answer["results"].as_array().into_iter().flatten() {
                     let Some(s) = pool.iter().find(|s| hit["sessionId"] == s.id.as_str()) else { continue };
                     let row = row(s, cx);
@@ -210,14 +221,14 @@ impl Composer {
             };
             let mut hands: Vec<Hand> = whole.map(|t| swap("Expand", i!("maximize-2"), Some(t))).into_iter().collect();
             hands.push(swap("Remove", i!("x"), None));
-            let pill = Pill { id: ElementId::from(("written", at.start)), chip, label: None, still: false, scope: scope.clone(), size: px(size), picked: token.is_selected(), hands: Some(hands) };
+            let pill = Pill { id: ElementId::from(("written", at.start)), chip, label: None, still: false, scope: scope.clone(), size: px(size), picked: token.is_selected(), hands: Some(hands), brief: false };
             div().px(px(1.)).max_w_full().child(pill.draw(cx)).into_any_element()
         })
     }
 }
 
 fn one(kind: &chips::Kind, r: &str, label: String, detail: String) -> Suggestion {
-    Suggestion { glyph: kind.glyph, label, detail, insert: format!("@{}:{r} ", kind.name) }
+    Suggestion::new(kind.label, kind.glyph, label, detail, format!("@{}:{r} ", kind.name))
 }
 
 /// What the thread's MCP servers can be asked for. One with a part to fill in is left open there.
@@ -254,6 +265,17 @@ mod tests {
         assert_eq!(came("abc", "ac"), 1..1);
         // Two letters that share their first byte.
         assert_eq!(came("\u{e9}", "\u{e8}"), 0..2);
+    }
+
+    #[test]
+    fn a_list_that_waits_keeps_what_fits_the_word() {
+        let said = |label: &str, detail: &str, insert: &str| Suggestion::new("", i!("folder"), label, detail, insert);
+        assert!(said("Settings.rs", "", "@src/Settings.rs ").fits("@", "sett"));
+        assert!(said("TASK-9", "Commit on save", "@TASK-9 ").fits("@", "comm"));
+        assert!(said("commit:", "", "@commit:").fits("@", "comm"));
+        assert!(!said("branch:", "Its commits", "@branch:").fits("@", "comm"), "a kind is found by its name");
+        assert!(said("Fix the login", "", "@commit:ab12 ").fits("@commit:", "login"));
+        assert!(!said("commit:", "", "@commit:").fits("@commit:", ""), "the kind itself is none of its commits");
     }
 
     #[test]

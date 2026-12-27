@@ -200,8 +200,10 @@ extern "C" {
 }
 
 /// The page behind the canvas, in the app's own colour: whenever the canvas has nothing in it yet,
-/// right after it was given another size, this is what is seen.
+/// right after it was given another size, this is what is seen. The Android app's status bar lies on it too.
 pub fn ground(color: gpui_kit::Hsla) {
+    let shade = gpui_kit::Rgba::from(color);
+    phone_bars(shade.r * 0.299 + shade.g * 0.587 + shade.b * 0.114 < 0.5);
     let color = css(color);
     let Some(page) = web_sys::window().and_then(|w| w.document()) else { return };
     if let Some(body) = page.body() {
@@ -214,6 +216,11 @@ pub fn ground(color: gpui_kit::Hsla) {
             }
         }
     }
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export const phone_bars = (dark) => globalThis.daedalusBars?.(dark)")]
+extern "C" {
+    fn phone_bars(dark: bool);
 }
 
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export const phone_rates = () => globalThis.DaedalusPhone?.rates()")]
@@ -259,6 +266,7 @@ export const phone_ask_notices = () => globalThis.DaedalusPhone?.askNotices?.()
 export const phone_want_notices = (kinds) => globalThis.DaedalusPhone?.wantNotices?.(kinds)
 export const phone_try_notice = (title, body) => globalThis.DaedalusPhone?.tryNotice?.(title, body)
 export const phone_opened = () => globalThis.DaedalusPhone?.opened?.()
+export const phone_live = () => globalThis.DaedalusPhone?.live?.() === true
 export const page_hidden = () => document.visibilityState === "hidden"
 export function phone_news_watch(moved) {
   globalThis.daedalusNews = () => moved()
@@ -287,6 +295,8 @@ extern "C" {
     pub fn phone_try_notice(title: &str, body: &str);
     /// Where the notification that was tapped leads. It is said once.
     pub fn phone_opened() -> Option<String>;
+    /// Whether this wrapper draws the live card a server sends (`Notices.bar`).
+    pub fn phone_live() -> bool;
     pub fn page_hidden() -> bool;
     fn phone_news_watch(moved: &Closure<dyn FnMut()>);
     #[wasm_bindgen::prelude::wasm_bindgen(catch)]
@@ -348,6 +358,44 @@ pub fn keyboard_moves() -> futures::channel::mpsc::UnboundedReceiver<bool> {
     rx
 }
 
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
+const GUARD = "daedalus:back"
+// One entry over the page's own, for Back to take instead of the page.
+const guard = () => { if (history.state !== GUARD) history.pushState(GUARD, "") }
+export function back_watch(press) {
+  // The Android app asks first, and leaves by itself when nobody answers (`MainActivity.java`).
+  globalThis.daedalusBack = () => { press(); return true }
+  if (globalThis.DaedalusPhone) return
+  // A browser's Back passes over an entry that was made before anybody touched the page.
+  addEventListener("pointerup", guard, true)
+  addEventListener("keydown", guard, true)
+  addEventListener("popstate", () => { if (history.state !== GUARD) press() })
+}
+export const back_stay = () => { if (!globalThis.DaedalusPhone) guard() }
+export function back_leave() {
+  if (globalThis.DaedalusPhone) globalThis.DaedalusPhone.leave?.()
+  else history.back()
+}
+"#)]
+extern "C" {
+    fn back_watch(press: &Closure<dyn FnMut()>);
+    /// The press was used, and there may be another.
+    pub fn back_stay();
+    /// There was nothing to go back from: out of the app, or to the page before this one.
+    pub fn back_leave();
+}
+
+/// Each press of the phone's Back or the browser's. Every one is answered with `back_stay` or `back_leave`.
+pub fn backs() -> futures::channel::mpsc::UnboundedReceiver<()> {
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let press = Closure::<dyn FnMut()>::new(move || {
+        let _ = tx.unbounded_send(());
+    });
+    back_watch(&press);
+    press.forget();
+    rx
+}
+
 pub fn reload() {
     if let Some(window) = web_sys::window() {
         let _ = window.location().reload();
@@ -383,6 +431,19 @@ const MOST = 25 * 1024 * 1024 - 256 * 1024
 let note
 const speech = () => globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition
 const records = () => !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined"
+// What the recogniser's own names for a failure come to.
+const TROUBLE = {
+  "not-allowed": "Microphone access was refused.",
+  "service-not-allowed": "This browser does not allow speech recognition here. Pick a voice model in Settings, AI helpers.",
+  "audio-capture": "The browser could not record from the microphone.",
+  "network": "The browser could not reach its speech service.",
+}
+async function explain(error) {
+  // Chrome says "not-allowed" as well when there is no microphone to allow.
+  const all = ["not-allowed", "audio-capture"].includes(error) && (await navigator.mediaDevices?.enumerateDevices().catch(() => undefined))
+  if (all && !all.some((d) => d.kind === "audioinput")) return "No microphone was found."
+  return TROUBLE[error] ?? `The browser's speech recognition failed (${error}).`
+}
 // Off a secure page a browser gives nobody the microphone.
 export const voice_can = () => isSecureContext && (records() || !!speech())
 export async function voice_start(record) {
@@ -401,7 +462,8 @@ export async function voice_start(record) {
       mine.words = [...e.results].map((r) => r[0].transcript).join(" ")
       mine.at = performance.now()
     }
-    own.onerror = (e) => { if (e.error === "not-allowed") mine.trouble = "Microphone access was refused." }
+    // "no-speech" is no failure: nobody spoke, and that is said already.
+    own.onerror = ({ error }) => { if (error !== "no-speech") mine.trouble = error }
     mine.ended = new Promise((done) => { own.onend = () => { mine.over = true; done() } })
     own.start()
     return
@@ -447,7 +509,8 @@ export async function voice_stop() {
       mine.speech.stop()
       await Promise.race([mine.ended, new Promise((done) => setTimeout(done, 1500))])
     }
-    if (mine.trouble) throw new Error(mine.trouble)
+    // What was heard before it failed is still what was said.
+    if (mine.trouble && !mine.words.trim()) throw new Error(await explain(mine.trouble))
     return mine.words
   }
   if (!mine?.recorder) return ""
@@ -486,6 +549,24 @@ export const voice_hold = () => new Promise((done) => {
   addEventListener("blur", up)
 })
 export const voice_buzz = (pattern) => void navigator.vibrate?.([...pattern])
+// A page nobody has touched yet is not allowed a sound, and what it asked for then would come later.
+export function voice_cue(notes) {
+  if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return
+  try {
+    const sound = new AudioContext(), from = sound.currentTime + 0.02, all = [...notes]
+    all.forEach((note, n) => {
+      const tone = sound.createOscillator(), loud = sound.createGain(), at = from + n * 0.12
+      tone.frequency.value = note
+      loud.gain.setValueAtTime(0.0001, at)
+      loud.gain.exponentialRampToValueAtTime(0.12, at + 0.01)
+      loud.gain.exponentialRampToValueAtTime(0.0001, at + 0.18)
+      tone.connect(loud).connect(sound.destination)
+      tone.start(at)
+      tone.stop(at + 0.2)
+      if (n === all.length - 1) tone.onended = () => void sound.close()
+    })
+  } catch {}
+}
 export function voice_chirp() {
   try {
     const sound = new AudioContext(), tone = sound.createOscillator(), loud = sound.createGain(), now = sound.currentTime
@@ -513,6 +594,7 @@ extern "C" {
     fn voice_hold() -> js_sys::Promise;
     fn voice_buzz(pattern: &[u32]);
     fn voice_chirp();
+    fn voice_cue(notes: &[f32]);
 }
 
 fn why(error: wasm_bindgen::JsValue) -> String {
@@ -573,6 +655,11 @@ pub fn let_go() -> impl Future<Output = i64> {
 
 pub fn buzz(pattern: &[u32]) {
     voice_buzz(pattern);
+}
+
+/// A few short tones, one after another, each by its pitch.
+pub fn cue(notes: &[f32]) {
+    voice_cue(notes);
 }
 
 /// A short tone, for somebody who is not looking.

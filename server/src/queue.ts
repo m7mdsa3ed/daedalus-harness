@@ -47,6 +47,16 @@ export async function listQueue(sessionId: string): Promise<QueuedMessage[]> {
   );
 }
 
+/** How many rows each thread has waiting, for the threads that have any: what
+    the boot read seeds `Session.queued` from. */
+export async function countQueued(): Promise<Map<string, number>> {
+  const rows = await db
+    .select({ sessionId: queueTable.sessionId, n: sql<number>`count(*)::int` })
+    .from(queueTable)
+    .groupBy(queueTable.sessionId);
+  return new Map(rows.map((row) => [row.sessionId, row.n]));
+}
+
 /** The ids a queued message carries — what a drain hands the prompt path. */
 export function queuedAttachmentIds(items: QueuedMessage[]): string[] {
   const seen = new Set<string>();

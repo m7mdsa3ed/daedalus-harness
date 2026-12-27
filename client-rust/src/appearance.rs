@@ -2,10 +2,12 @@
 
 use crate::theme::px;
 use crate::{
+    float::{Contextual as _, Item},
     i,
-    pages::fetch,
-    prefs::{self, Align, ComposerLook, Corner, Density, Detail, Effect, Elevation, Hues, Layout, Opening, Pace, Prefs, Rule, Scope, SendLabel, Sign, Strength, Subs, ThemeChoice},
+    pages::{failed, fetch},
+    prefs::{self, Align, ComposerLook, Corner, Density, Detail, Effect, Elevation, Filing, Hues, Layout, Opening, Pace, Prefs, Rule, Scope, SendLabel, Sign, Steps, Strength, Subs, ThemeChoice},
     settings::{segments, toggle},
+    signals::rows::{self, Row},
     store::store,
     theme::{self, Colors, colors, oklch},
     ui::{self, Look, button, col, key, row},
@@ -20,6 +22,10 @@ use gpui_kit::{
     *,
 };
 use serde_json::{Map, Value, json};
+use std::rc::Rc;
+
+/// Where the themes the server has are kept on the device.
+const THEMES: &str = "daedalus.themes";
 
 /// A theme being made from three numbers.
 struct Making {
@@ -93,6 +99,10 @@ impl Appearance {
             state
         };
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name").default_value("My theme"));
+        // Asked for with a key, it is written in next.
+        if window.last_input_was_keyboard() {
+            name.update(cx, |name, cx| name.focus(window, cx));
+        }
         self.making = Some(Making { name, hue: slide(360., 255., cx), tint: slide(1., 0.35, cx), brand: slide(1., 0.75, cx), id: None });
         cx.notify();
     }
@@ -105,9 +115,9 @@ impl Appearance {
         let id = making.id.unwrap_or_else(crate::platform::new_id);
         let theme = json!({"id": id, "name": name, "light": light, "dark": dark, "base": {}});
         // Worn at once from this device's copy; the server's row follows.
-        let mut saved: Vec<Value> = crate::platform::load_json("daedalus.themes").unwrap_or_default();
+        let mut saved: Vec<Value> = crate::platform::load_json(THEMES).unwrap_or_default();
         saved.push(theme.clone());
-        crate::platform::save_json("daedalus.themes", &saved);
+        crate::platform::save_json(THEMES, &saved);
         prefs::update(cx, |p| p.color_theme = id);
         store(cx).update(cx, |s, cx| s.write("POST", "/api/themes", Some(theme), &["/api/themes"], "Couldn't save the theme", cx));
         cx.notify();
@@ -131,28 +141,26 @@ impl Appearance {
             .size_full()
             .child(Self::window_in(&light, 8.))
             .child(div().absolute().top_0().bottom_0().right_0().w(relative(0.5)).overflow_hidden().child(div().absolute().top_0().bottom_0().right_0().w(px(wide - 10.)).child(Self::window_in(&dark, 8.))));
+        let tiles = vec![
+            tile_of(wide, "mode-system".into(), "System", p.theme == ThemeChoice::System, both, c, |p| p.theme = ThemeChoice::System),
+            tile_of(wide, "mode-light".into(), "Light", p.theme == ThemeChoice::Light, Self::window_in(&light, 8.), c, |p| p.theme = ThemeChoice::Light),
+            tile_of(wide, "mode-dark".into(), "Dark", p.theme == ThemeChoice::Dark, Self::window_in(&dark, 8.), c, |p| p.theme = ThemeChoice::Dark),
+        ];
         ui::card(c)
             .p(px(10.))
-            .child(
-                row().id("mode").role(Role::RadioGroup).aria_label("Mode").flex_wrap().items_start().gap(px(8.)).children([
-                    tile_of(wide, "mode-system".into(), "System", p.theme == ThemeChoice::System, both, c, |p| p.theme = ThemeChoice::System),
-                    tile_of(wide, "mode-light".into(), "Light", p.theme == ThemeChoice::Light, Self::window_in(&light, 8.), c, |p| p.theme = ThemeChoice::Light),
-                    tile_of(wide, "mode-dark".into(), "Dark", p.theme == ThemeChoice::Dark, Self::window_in(&dark, 8.), c, |p| p.theme = ThemeChoice::Dark),
-                ]),
-            )
+            .child(rows::list("modes", tiles, |tiles| div().child(row().id("mode").role(Role::RadioGroup).aria_label("Mode").flex_wrap().items_start().gap(px(8.)).children(tiles))).across().round())
             .into_any_element()
     }
 
-    fn swatch(id: String, name: String, note: String, look: Colors, on: bool, c: &Colors, extra: Option<AnyElement>) -> AnyElement {
+    /// `remove` is for one that can be taken away: a key in its corner, and a line of its menu.
+    fn swatch(id: String, name: String, note: String, look: Colors, on: bool, c: &Colors, remove: Option<Rc<dyn Fn(&mut Window, &mut App)>>) -> Row {
         let wear = id.clone();
-        let ring = ui::ring(c);
-        col()
+        let corner = remove.clone().map(|remove| key(SharedString::from(format!("drop-{id}")), i!("trash"), "Delete theme").skip().look(Look::Secondary).dim(ui::Dim::Xs).on_click(move |_, window, cx| remove(window, cx)));
+        let el = col()
             .id(SharedString::from(format!("theme-{id}")))
             .role(Role::RadioButton)
             .aria_label(name.clone())
             .aria_selected(on)
-            .tab_index(0)
-            .focus_visible(move |s| s.shadow(ring))
             .group("swatch")
             .relative()
             .w(px(150.))
@@ -168,9 +176,21 @@ impl Appearance {
                 div().h(px(74.)).w_full().rounded(px(10.)).overflow_hidden().child(Self::window_in(&look, 10.)),
             )
             .child(col().px(px(6.)).pb(px(4.)).child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(name)).child(div().truncate().text_size(px(11.5)).text_color(c.muted_fg).child(note)))
-            .children(extra.map(|e| div().absolute().top(px(8.)).right(px(8.)).opacity(ui::resting()).group_hover("swatch", |s| s.opacity(1.)).child(e)))
+            .children(corner.map(|e| div().absolute().top(px(8.)).right(px(8.)).opacity(ui::resting()).group_hover("swatch", |s| s.opacity(1.)).child(e)))
             .on_click(move |_, _, cx| prefs::update(cx, |p| p.color_theme = wear.clone()))
-            .into_any_element()
+            .when_some(remove, |d, remove| {
+                d.context(move |menu, _, _| {
+                    let remove = remove.clone();
+                    menu.item(Item::new("Delete theme").glyph(i!("trash")).danger().on_click(move |_, window, cx| remove(window, cx)))
+                })
+            });
+        rows::row(id, el)
+    }
+
+    /// A theme of the reader's own that has not come yet, as `swatch` draws one.
+    fn coming(n: usize, c: &Colors) -> AnyElement {
+        let bar = |k: usize, w: f32, h: f32| ui::skeleton(("theme-coming", n * 3 + k), w, h, c);
+        col().w(px(150.)).p(px(5.)).gap(px(6.)).child(bar(0, 150., 74.)).child(col().px(px(6.)).pt(px(4.)).pb(px(7.)).gap(px(7.)).child(bar(1, 78., 11.)).child(bar(2, 40., 9.))).into_any_element()
     }
 
     fn studio(&self, making: &Making, c: &Colors, cx: &Context<Self>) -> AnyElement {
@@ -197,10 +217,16 @@ impl Appearance {
                 .child(line("In the greys", &making.tint, format!("{:.0}%", tint * 100.)))
                 .child(line("In the accent", &making.brand, format!("{:.0}%", brand * 100.)))
                 .child(
-                    row()
-                        .gap(px(10.))
-                        .child(Self::swatch("light-try".into(), "Light".into(), "Preview".into(), theme::preview(&theme, false), false, c, None))
-                        .child(Self::swatch("dark-try".into(), "Dark".into(), "Preview".into(), theme::preview(&theme, true), false, c, None)),
+                    rows::list(
+                        "studio-try",
+                        vec![
+                            Self::swatch("light-try".into(), "Light".into(), "Preview".into(), theme::preview(&theme, false), false, c, None),
+                            Self::swatch("dark-try".into(), "Dark".into(), "Preview".into(), theme::preview(&theme, true), false, c, None),
+                        ],
+                        |tries| row().gap(px(10.)).children(tries),
+                    )
+                    .across()
+                    .round(),
                 ),
         )
         .into_any_element()
@@ -211,7 +237,7 @@ fn step(id: &'static str, value: String, down: fn(&mut Prefs), up: fn(&mut Prefs
     row()
         .gap(px(2.))
         .child(key(SharedString::from(format!("{id}-down")), i!("minus"), "Less").on_click(move |_, _, cx| prefs::update(cx, down)))
-        .child(div().id(id).w(px(52.)).text_center().text_size(px(13.)).cursor_pointer().hover(|s| s.text_color(c.muted_fg)).child(value).on_click(move |_, _, cx| prefs::update(cx, reset)))
+        .child(rows::stop(div().id(id).role(Role::Button).aria_label(format!("{value}, back to the usual")).w(px(52.)).text_center().text_size(px(13.)).cursor_pointer().hover(|s| s.text_color(c.muted_fg)).child(value).on_click(move |_, _, cx| prefs::update(cx, reset)), c))
         .child(key(SharedString::from(format!("{id}-up")), i!("plus"), "More").on_click(move |_, _, cx| prefs::update(cx, up)))
         .into_any_element()
 }
@@ -221,19 +247,17 @@ fn tile_width() -> f32 {
 }
 
 /// One of a few looks to pick from, by a picture of it.
-fn tile(id: String, name: &'static str, on: bool, picture: impl IntoElement, c: &Colors, set: impl Fn(&mut Prefs) + Copy + 'static) -> AnyElement {
+fn tile(id: String, name: &'static str, on: bool, picture: impl IntoElement, c: &Colors, set: impl Fn(&mut Prefs) + Copy + 'static) -> Row {
     tile_of(tile_width(), id, name, on, picture, c, set)
 }
 
-fn tile_of(wide: f32, id: String, name: &'static str, on: bool, picture: impl IntoElement, c: &Colors, set: impl Fn(&mut Prefs) + Copy + 'static) -> AnyElement {
-    let ring = ui::ring(c);
-    col()
+fn tile_of(wide: f32, id: String, name: &'static str, on: bool, picture: impl IntoElement, c: &Colors, set: impl Fn(&mut Prefs) + Copy + 'static) -> Row {
+    let key = id.clone();
+    let el = col()
         .id(SharedString::from(id))
         .role(Role::RadioButton)
         .aria_label(name)
         .aria_selected(on)
-        .tab_index(0)
-        .focus_visible(move |s| s.shadow(ring))
         .w(px(wide))
         .p(px(4.))
         .gap(px(5.))
@@ -245,16 +269,16 @@ fn tile_of(wide: f32, id: String, name: &'static str, on: bool, picture: impl In
         .cursor_pointer()
         .child(div().relative().w_full().h(px(66.)).rounded(px(9.)).overflow_hidden().bg(c.background).border_1().border_color(c.rim).child(picture))
         .child(div().px(px(5.)).pb(px(2.)).text_size(px(12.5)).when(on, |d| d.font_weight(FontWeight::MEDIUM)).child(name))
-        .on_click(move |_, _, cx| prefs::update(cx, set))
-        .into_any_element()
+        .on_click(move |_, _, cx| prefs::update(cx, set));
+    rows::row(key, el)
 }
 
 /// A setting with its pictures under it.
-fn pictured(title: &'static str, says: String, tiles: Vec<AnyElement>, c: &Colors) -> AnyElement {
+fn pictured(title: &'static str, says: String, tiles: Vec<Row>, c: &Colors) -> AnyElement {
     col()
         .w_full()
         .child(ui::setting(title, says, c, Empty))
-        .child(row().flex_wrap().items_start().gap(px(6.)).px(px(if ui::narrow() { 8. } else { 12. })).pb(px(12.)).children(tiles))
+        .child(rows::list(title, tiles, |tiles| row().flex_wrap().items_start().gap(px(6.)).px(px(if ui::narrow() { 8. } else { 12. })).pb(px(12.)).children(tiles)).across().round())
         .into_any_element()
 }
 
@@ -274,7 +298,7 @@ fn small_box(layout: Layout, c: &Colors) -> Div {
         Layout::Strip => whole
             .child(line().h(px(12.)).px(px(6.)).rounded_t(px(6.)).bg(c.shelf).border_1().border_b_0().border_color(c.rim).child(bar(18., faint)).child(gap()).child(bar(8., faint)).child(bar(8., faint)))
             .child(frame().p(px(6.)).gap(px(8.)).rounded_b(px(8.)).child(said(52.)).child(controls().child(send()))),
-        Layout::Line => whole.gap(px(5.)).child(frame().rounded_full().child(line().h(px(18.)).px(px(6.)).child(bar(5., faint)).child(said(40.)).child(gap()).child(send()))).child(line().px(px(7.)).child(bar(24., faint)).child(gap()).child(bar(8., faint))),
+        Layout::Line => whole.p(px(2.)).rounded(px(11.)).bg(c.shelf).child(frame().rounded_full().child(line().h(px(18.)).px(px(6.)).child(bar(5., faint)).child(said(40.)).child(gap()).child(send()))).child(line().h(px(11.)).px(px(7.)).child(bar(24., faint)).child(gap()).child(bar(8., faint))),
         Layout::Page => whole.gap(px(9.)).pt(px(8.)).border_t_1().border_color(c.foreground.opacity(0.35)).child(said(64.)).child(said(38.)).child(controls().child(send())),
         Layout::Terminal => whole.child(
             frame()
@@ -300,8 +324,8 @@ fn small_box(layout: Layout, c: &Colors) -> Div {
 
 const LAYOUTS: [(Layout, &str, &str); 7] = [
     (Layout::Card, "Card", "The text on top and a row of controls under it. Every control is always in view."),
-    (Layout::Strip, "Strip", "The card with a strip of the project and every reading kept on it after the first message, above the card or below it."),
-    (Layout::Line, "Line", "One slim row: add, write, send. The settings and readings stand on a quiet line of their own, or only show while you write."),
+    (Layout::Strip, "Strip", "The card with a strip of the project and every reading on it, above the card or below it."),
+    (Layout::Line, "Line", "One slim row: add, write, send. A longer message takes the whole width, with the keys under it. The settings and readings are on the tray the row lies in, or only show while you write."),
     (Layout::Page, "Page", "No box. You write on the page itself, with a rule to say where the words begin."),
     (Layout::Terminal, "Terminal", "A prompt sign in front of the words, and a status bar with the project, branch, model and readings."),
     (Layout::Dock, "Dock", "The words in a box by themselves, and the controls in capsules that float beside it."),
@@ -318,7 +342,7 @@ fn composer(p: &Prefs, c: &Colors) -> AnyElement {
     rows.extend(match layout {
         Layout::Card => Vec::new(),
         Layout::Strip => vec![
-            ui::setting("Strip position", "Above the card, where the draft's scope row is, or in a quiet line under it.", c, segments("strip-at", look.strip_below, &[("Above", false), ("Below", true)], c, |p, v| p.composer.strip_below = v)),
+            ui::setting("Strip position", "Above the card, or in a quiet line under it.", c, segments("strip-at", look.strip_below, &[("Above", false), ("Below", true)], c, |p, v| p.composer.strip_below = v)),
             ui::setting("Join strip to card", "Draw the strip and the card as one object. Off, the strip is a separate band with a gap.", c, toggle("strip-joined", look.strip_joined, |p, on| p.composer.strip_joined = on)),
             ui::setting("Name the readings", "Write each reading's words in the strip. Off, they are marks only.", c, toggle("strip-labels", look.strip_labels, |p, on| p.composer.strip_labels = on)),
             ui::setting("Strip alignment", "Project at the start and readings at the end, or everything at one side.", c, segments("strip-align", look.strip_align, &[("Split", Align::Split), ("Start", Align::Start), ("End", Align::End)], c, |p, v| p.composer.strip_align = v)),
@@ -409,6 +433,43 @@ fn running(p: &Prefs, c: &Colors) -> AnyElement {
     ui::block("While a turn runs", "What the composer wears until the agent is done.", c, ui::rows(c, rows)).into_any_element()
 }
 
+/// Three steps in small, the last of them at work, as each design has them.
+fn small_steps(design: Steps, c: &Colors) -> Div {
+    let faint = c.muted_fg.opacity(0.45);
+    let bar = |w: f32, tone: Hsla| div().h(px(4.)).w(px(w)).flex_shrink_0().rounded_full().bg(tone);
+    let line = |tone: Hsla, w: f32, now: bool| row().gap(px(6.)).child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(if now { tone } else { tone.opacity(0.4) })).child(bar(w, if now { c.foreground.opacity(0.6) } else { faint })).child(div().flex_1()).child(bar(8., faint));
+    let whole = col().absolute().left(px(12.)).right(px(12.));
+    match design {
+        Steps::Stage => {
+            let piece = |tone: Hsla, now: bool| div().flex_1().h(px(3.)).rounded_full().bg(if now { tone } else { tone.opacity(0.42) });
+            let strip = col().px(px(6.)).py(px(6.)).gap(px(6.)).rounded(px(7.)).bg(crate::theme::mix(c.background, if c.dark { 88. } else { 94. }, c.kind_execute)).child(line(c.kind_execute, 40., true)).child(row().gap(px(2.)).child(piece(c.kind_read, false)).child(piece(c.kind_search, false)).child(piece(c.kind_execute, true)));
+            whole.top(px(7.)).gap(px(5.)).child(row().justify_end().child(bar(40., c.tint.opacity(0.4)).h(px(8.)))).child(strip).child(bar(58., faint))
+        }
+        Steps::Cards => {
+            let card = |now: bool| col().px(px(6.)).py(px(4.)).gap(px(5.)).rounded(px(5.)).bg(c.card).border_1().border_color(if now { ui::blend(c.border, c.primary, 0.3) } else { c.border });
+            whole.top(px(9.)).gap(px(4.)).child(card(false).child(line(c.kind_read, 34., false)).child(line(c.kind_search, 46., false))).child(card(true).child(line(c.kind_execute, 40., true)))
+        }
+        Steps::Timeline => {
+            let piece = || div().ml(px(3.)).my(px(2.)).w(px(2.)).h(px(9.)).bg(c.foreground.opacity(0.16));
+            whole.top(px(9.)).child(line(c.kind_read, 34., false)).child(piece()).child(line(c.kind_search, 46., false)).child(piece()).child(line(c.kind_execute, 40., true))
+        }
+    }
+}
+
+/// Every design of the steps (`steps::Design`), and what is said of it.
+const DESIGNS: [(Steps, &str, &str); 3] = [
+    (Steps::Stage, "Stage", "All the work between two things said is one strip that turns into whatever the agent is on. It stays folded while it works; press it for the steps. Turn off Group similar steps to have a strip for each step."),
+    (Steps::Cards, "Cards", "Each step is a card, and a group is one card with a line for each of its steps."),
+    (Steps::Timeline, "Timeline", "Steps are beads on one line that grows as the agent works. One at work is filled and lit, a ring closes round it when it is done, and a group folds into a bead with a number."),
+];
+
+fn step_design(p: &Prefs, c: &Colors) -> AnyElement {
+    let tiles = DESIGNS.iter().map(|(design, name, _)| { let own = *design; tile(format!("steps-{name}"), name, p.steps == own, small_steps(own, c), c, move |p| p.steps = own) }).collect();
+    let says = DESIGNS.iter().find(|d| d.0 == p.steps).map_or("", |d| d.2);
+    let calm = if p.calm_motion { " Calm motion is on, so it stands still." } else { "" };
+    pictured("Design", format!("{says}{calm}"), tiles, c)
+}
+
 impl Render for Appearance {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
@@ -418,7 +479,8 @@ impl Render for Appearance {
             // Kept here so the first frame of the next launch already wears it.
             if self.kept.as_ref() != Some(rows) {
                 if !rows.is_empty() {
-                    crate::platform::save_json("daedalus.themes", rows);
+                    crate::platform::save_json(THEMES, rows);
+                    cx.defer(prefs::reworn);
                 }
                 self.kept = Some(rows.clone());
                 self.looks.borrow_mut().clear();
@@ -431,15 +493,20 @@ impl Render for Appearance {
         cards.extend(saved.iter().flatten().map(|t| {
             let id = t["id"].as_str().unwrap_or_default().to_string();
             let drop = id.clone();
-            let remove = key(SharedString::from(format!("drop-{id}")), i!("trash"), "Delete theme").look(Look::Secondary).dim(ui::Dim::Xs).on_click(move |_, window, cx| {
+            let remove: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
                 let id = drop.clone();
                 crate::sidebar::confirm("Delete this theme?", "It is removed from every device that uses this server.", "Delete", window, cx, move |_, cx| {
                     prefs::update(cx, |p| if p.color_theme == id { p.color_theme = "default".into() });
                     store(cx).update(cx, |s, cx| s.write("DELETE", &format!("/api/themes/{id}"), None, &["/api/themes"], "Couldn't delete the theme", cx));
                 });
             });
-            Self::swatch(id.clone(), t["name"].as_str().unwrap_or("Theme").into(), "Yours".into(), look(t), p.color_theme == id, &c, Some(remove.into_any_element()))
+            Self::swatch(id.clone(), t["name"].as_str().unwrap_or("Theme").into(), "Yours".into(), look(t), p.color_theme == id, &c, Some(remove))
         }));
+        if saved.is_none() && failed("/api/themes", cx).is_none() {
+            // As many as there were the last time, which is none for most readers.
+            let count = crate::platform::load_json::<Vec<Value>>(THEMES).map_or(0, |t| t.len());
+            cards.extend((0..count).map(|n| rows::still(Self::coming(n, &c))));
+        }
         cards.extend(theme::BUILTIN.iter().map(|t| {
             let id = t["id"].as_str().unwrap_or_default().to_string();
             Self::swatch(id.clone(), t["name"].as_str().unwrap_or_default().into(), t["note"].as_str().unwrap_or_default().into(), look(t), p.color_theme == id, &c, None)
@@ -464,8 +531,15 @@ impl Render for Appearance {
                 col()
                     .gap(px(12.))
                     .children(self.making.as_ref().map(|m| self.studio(m, &c, cx)))
-                    .child(ui::card(&c).p(px(10.)).child(row().flex_wrap().items_start().gap(px(8.)).children(cards))),
+                    .child(ui::card(&c).p(px(10.)).child(rows::list("themes", cards, |cards| row().flex_wrap().items_start().gap(px(8.)).children(cards)).across().round())),
             ));
+        // What no theme moves, and the way to have it move again.
+        let set: Vec<AnyElement> = crate::look::PARTS
+            .into_iter()
+            .filter(|(part, _)| p.chosen.as_ref().is_some_and(|chosen| chosen.contains(part)))
+            .map(|(part, name)| ui::setting(name, "", &c, button(SharedString::from(format!("follow-{name}")), "Follow theme").look(Look::Outline).on_click(move |_, _, cx| prefs::update(cx, |p| p.follow(part)))))
+            .collect();
+        let theme = theme.when(!set.is_empty(), |d| d.child(ui::block("Set on this device", "These stay as you set them, whichever theme is on.", &c, ui::rows(&c, set))));
         let tabs = ui::block("Tabs", "What opening something does, and what a tab says.", &c, ui::rows(&c, {
                 let says = match p.opening {
                     Opening::Replace => "A sidebar row, the palette or a link replaces the tab in front, even when another tab already shows that thread. Back in the tab returns to what it showed.",
@@ -473,20 +547,45 @@ impl Render for Appearance {
                     Opening::Switch => "A sidebar row, the palette or a link brings forward a tab already showing that thread; otherwise it replaces the tab in front, and Back in the tab returns to what it showed.",
                     Opening::Ask => "A sidebar row, the palette or a link brings forward a tab already showing that thread; otherwise you are asked whether it takes the tab in front or a new one. Tick Remember there to stop asking.",
                 };
-                vec![
+                let mut rows = vec![
                     ui::setting("Opening a thread", says, &c, segments("opening", p.opening, &[("Ask", Opening::Ask), ("This tab", Opening::Switch), ("New tab", Opening::NewTab), ("Always replace", Opening::Replace)], &c, |p, v| p.opening = v)).into_any_element(),
                     ui::setting("Say when an open tab comes forward", "A short note when a thread you clicked was already open, with Open here too for when you meant a second copy.", &c, toggle("switch-hint", p.switch_hint, |p, on| p.switch_hint = on)).into_any_element(),
                     ui::setting("Hide tab strips", "Hide the workspace tab bars and use the sidebar to navigate. Open panels remain in your saved layout; turn this off to restore the tabs. Tabs inside thread panels are unchanged.", &c, toggle("hide-tabs", p.hide_tabs, |p, on| p.hide_tabs = on)).into_any_element(),
                     ui::setting("Second row on tabs", "The line under every tab's title: a thread's project and model, a page's section, a shell's directory. Off, tabs are a single, shorter line.", &c, toggle("tab-details", p.tab_details, |p, on| p.tab_details = on)).into_any_element(),
+                    ui::setting("Keep tabs grouped", "File each strip's tabs into named, coloured groups as they open: by project, by the agent of a thread, or by kind of page. A tab with no other like it stays ungrouped, and groups you made yourself are left alone.", &c, segments("group-tabs", p.filing(), &[("Off", None), ("Project", Some(Filing::Project)), ("Agent", Some(Filing::Agent)), ("Kind", Some(Filing::Kind))], &c, |p, v| {
+                        p.group_tabs = v.is_some();
+                        p.tabs_by = v.unwrap_or(p.tabs_by);
+                    })).into_any_element(),
                     ui::setting("Marks on tabs", "Each tab's own mark at its start: a thread's agent (the same one its sidebar row wears), a page's section, a terminal's kind. Off, a tab starts at its title.", &c, toggle("tab-marks", p.tab_marks, |p, on| p.tab_marks = on)).into_any_element(),
-                    ui::setting("Open the browser when an agent uses it", "The first time a thread's agent drives the project browser, its Browser panel opens beside the transcript on the tab the agent is on. Off, the panel opens only when you ask for it.", &c, toggle("browser-open", p.browser_auto_open, |p, on| p.browser_auto_open = on)).into_any_element(),
-                ]
+                ];
+                // It stands beside the agent's mark, so with the marks off there is nothing for it to do.
+                rows.extend(p.tab_marks.then(|| ui::setting("Project mark on tabs", "A thread's project beside its agent. A project with no logo draws its initial. The sidebar has its own switch, below.", &c, toggle("tab-projects", p.tab_projects, |p, on| p.tab_projects = on)).into_any_element()));
+                rows.push(ui::setting("Open the browser when an agent uses it", "The first time a thread's agent drives the project browser, its Browser panel opens beside the transcript on the tab the agent is on. Off, the panel opens only when you ask for it.", &c, toggle("browser-open", p.browser_auto_open, |p, on| p.browser_auto_open = on)).into_any_element());
+                rows
             }));
         let sidebar = ui::block("Sidebar", "What the thread list carries.", &c, ui::rows(&c, vec![
                 ui::setting("Sub threads", "The subagents, asks and workflow steps a thread started, under it in the list.", &c, segments("subs", p.sidebar_subs, &[("All", Subs::All), ("At work", Subs::Active), ("Hidden", Subs::Hidden)], &c, |p, v| p.sidebar_subs = v)).into_any_element(),
+                ui::setting("Project mark", "The project's mark beside the agent's, on each thread's row. A project with no logo draws its initial. Tabs have their own switch, above.", &c, toggle("sidebar-projects", p.sidebar_projects, |p, on| p.sidebar_projects = on)).into_any_element(),
                 ui::setting("Show ages", "How long ago each thread moved.", &c, toggle("ages", p.sidebar_ages, |p, on| p.sidebar_ages = on)).into_any_element(),
-                ui::setting("Show places", "Tasks, signals and the graph above the threads.", &c, toggle("places", p.sidebar_places, |p, on| p.sidebar_places = on)).into_any_element(),
+                ui::setting("Show places", "Tasks and signals above the threads.", &c, toggle("places", p.sidebar_places, |p, on| p.sidebar_places = on)).into_any_element(),
             ]));
+        let rail = ui::block("Project rail", "Your projects beside the sidebar, each with what its threads are up to.", &c, ui::rows(&c, {
+            use prefs::{RailShape, RailSize, RailStatus};
+            let look = p.rail_look;
+            let mut rows = vec![
+                ui::setting("Show the rail", "A slim column of your projects beside the sidebar. Pick one to list only its threads; pick it again to fold the list away, and the column stays. On a phone it is in the drawer.", &c, toggle("project-rail", p.project_rail, |p, on| p.project_rail = on)).into_any_element(),
+            ];
+            if p.project_rail {
+                rows.extend([
+                    ui::setting("Size", "How wide the rail is, and how large the marks on it. A right click on the rail has these settings too.", &c, segments("rail-size", look.size, &[("Small", RailSize::Small), ("Normal", RailSize::Normal), ("Large", RailSize::Large)], &c, |p, v| p.rail_look.size = v)).into_any_element(),
+                    ui::setting("Marks", "The shape of a project's logo or initial. A circle cuts the corners off a square logo.", &c, segments("rail-shape", look.marks, &[("Square", RailShape::Square), ("Circle", RailShape::Circle)], &c, |p, v| p.rail_look.marks = v)).into_any_element(),
+                    ui::setting("Status", "What a mark shows of its threads: a green dot while one runs, a green ring while one only works in the background, a number for those that need you, a dot for what is unread. Pointing at a mark always says all of it.", &c, segments("rail-status", look.status, &[("All", RailStatus::All), ("Needs you", RailStatus::Needs), ("None", RailStatus::None)], &c, |p, v| p.rail_look.status = v)).into_any_element(),
+                    ui::setting("Names", "Each project's name under its mark. The rail is a little wider for it.", &c, toggle("rail-names", look.names, |p, on| p.rail_look.names = on)).into_any_element(),
+                    ui::setting("Darker than the sidebar", "Off, the rail has the sidebar's own colour and a line between them.", &c, toggle("rail-deep", look.deep, |p, on| p.rail_look.deep = on)).into_any_element(),
+                ]);
+            }
+            rows
+        }));
         let interface = page()
             .child(ui::block("Size and layout", "How large and how close together everything is.", &c, ui::rows(&c, vec![
                 ui::setting("Text size", "Everything scales with it.", &c, step("text-size", format!("{}%", p.text_size), |p| p.text_size = (p.text_size - 5).max(80), |p| p.text_size = (p.text_size + 5).min(140), |p| p.text_size = 100, &c)).into_any_element(),
@@ -500,6 +599,7 @@ impl Render for Appearance {
             .child(running(&p, &c))
             .child(tabs)
             .child(sidebar)
+            .child(rail)
             .child(ui::block("Diagnostics", "For finding out why something is slow.", &c, ui::rows(&c, [
                 Some(ui::setting("Frame times", "A live count over the page: how often the screen asks for a frame, how many the app draws, and how long each takes.", &c, toggle("frame-times", p.frame_times, |p, on| p.frame_times = on)).into_any_element()),
                 crate::store::store(cx).read(cx).has("perfTests").then(|| ui::setting("Performance testing", "Let an agent play tests on this device: scrolling, streaming, panels, switching and typing, on sample threads, while the app is open. It sends back how long frames took. A test shows a Stop button and takes the page while it runs.", &c, toggle("perf-tests", p.perf_tests, |p, on| p.perf_tests = on)).into_any_element()),
@@ -508,6 +608,7 @@ impl Render for Appearance {
             .child(ui::block("Messages", "What stands beside the answers.", &c, ui::rows(&c, vec![
                 ui::setting("Answers only", "Fold the work into a line you can open: thinking, tool steps, plans and subagents are grouped away, leaving your messages and the agent's replies. Errors stay, and nothing is deleted.", &c, toggle("answers", p.answers_only, |p, on| p.answers_only = on)).into_any_element(),
                 ui::setting("Timestamps", "Wall-clock time beside each message and step.", &c, toggle("times", p.show_timestamps, |p, on| p.show_timestamps = on)).into_any_element(),
+                ui::setting("Keep your message in view", "Your last message stays at the top while you read its answer. Scrolled up, it is the message of the turn on screen. Click it to go there.", &c, toggle("stick-message", p.stick_message, |p, on| p.stick_message = on)).into_any_element(),
                 ui::setting("Turn rail", "A mark for each turn along the edge of the conversation. Point at one to see what was asked, click it to go there.", &c, toggle("turn-rail", p.turn_rail, |p, on| p.turn_rail = on)).into_any_element(),
                 ui::setting("What turns cost", "Time, tokens and speed under each finished turn.", &c, toggle("costs", p.show_costs, |p, on| p.show_costs = on)).into_any_element(),
                 ui::setting("Fold queued messages", "Draw each message waiting above the composer as one line. Click a message to read all of it, or the head of the list to hide the list.", &c, toggle("queue", p.queue_collapsed, |p, on| p.queue_collapsed = on)).into_any_element(),
@@ -520,8 +621,9 @@ impl Render for Appearance {
                 ui::setting("Open while streaming", "Show the reasoning as it is written. It folds away the moment the step finishes.", &c, toggle("thinking", p.show_thinking, |p, on| p.show_thinking = on)).into_any_element(),
                 ui::setting("Full height thinking", "Let an open thought run as tall as it is, with the transcript scrolling instead of the box.", &c, toggle("thought-full", p.thought_full, |p, on| p.thought_full = on)).into_any_element(),
             ])))
-            .child(ui::block("Tool steps", "What a step shows before you open it.", &c, ui::rows(&c, vec![
-                ui::setting("Show the command", "The command, path or pattern a step ran, under the sentence describing it. It is still in the step's own body.", &c, toggle("command", p.show_tool_command, |p, on| p.show_tool_command = on)).into_any_element(),
+            .child(ui::block("Tool steps", "How a step looks, and what it shows before you open it.", &c, ui::rows(&c, vec![
+                step_design(&p, &c),
+                ui::setting("Show the command", "The command, path or pattern a step ran, under the sentence describing it. A long one scrolls sideways. It is still in the step's own body.", &c, toggle("command", p.show_tool_command, |p, on| p.show_tool_command = on)).into_any_element(),
                 ui::setting("Expand tool output", "Open every tool call's input and output by default, not just edits and diffs.", &c, toggle("tool-details", p.show_tool_details, |p, on| p.show_tool_details = on)).into_any_element(),
                 ui::setting("Raw tool data", "The call exactly as the agent sent it, as JSON at the foot of every tool step.", &c, toggle("raw", p.show_raw, |p, on| p.show_raw = on)).into_any_element(),
                 ui::setting("Sources", "The icons of the sites a web search found or a fetch read, on the step.", &c, toggle("sources", p.show_sources, |p, on| p.show_sources = on)).into_any_element(),

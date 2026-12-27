@@ -259,6 +259,14 @@ impl Ctx {
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
     }
 
+    /// Whether the keyboard is on the key of a line that only the pointer brings out, and what to know it by.
+    fn near(&self, n: usize, window: &mut Window, cx: &mut App) -> (FocusHandle, bool) {
+        let id = SharedString::from(format!("{}-near-{n}", self.id));
+        let keys = window.use_keyed_state((ElementId::from(id), "focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        let on = keys.contains_focused(window, cx);
+        (keys, on)
+    }
+
     fn fills(&self, offer: &Offer) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let (say, fill) = (self.say.clone(), offer.fill.clone());
         move |_, window, cx| say(fill.clone(), window, cx)
@@ -378,7 +386,8 @@ impl Ctx {
                             .hover(move |s| s.border_color(edge).text_color(c.foreground))
                             .child(icon(i!("chevron-down"), 14., c.muted_fg))
                             .child(format!("{more} more"))
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |e, window, cx| {
+                                crate::steps::gives_way(e, window, cx);
                                 held.update(cx, |h, cx| {
                                     h.open.insert(kind);
                                     cx.notify();
@@ -487,13 +496,14 @@ impl Ctx {
                 let words = div().id("words").flex_1().min_w_0().text_color(c.muted_fg).line_height(px(20.)).group_hover("offer", move |s| s.text_color(ink));
                 let words = if mono { words.truncate().font_family(MONO).text_size(px(12.)) } else { words.line_clamp(2).text_ellipsis().text_size(px(14.)) };
                 let fork = if mono { None } else { self.fork(n, offer, cx) };
+                let (keys, near) = self.near(n, window, cx);
                 row()
                     .w_full()
                     .group("offer")
                     .when(n < last, |d| d.border_b_1().border_color(c.rim))
                     .hover(|s| s.bg(c.hover))
                     .child(self.press(n, offer.text.clone(), 11., window, cx).flex_1().min_w_0().flex().px(px(12.)).py(px(8.)).child(words.child(offer.text.clone())).on_click(self.fills(offer)))
-                    .children(fork.map(|fork| div().flex_shrink_0().pr(px(6.)).opacity(ui::resting()).group_hover("offer", |s| s.opacity(1.)).child(fork)))
+                    .children(fork.map(|fork| div().track_focus(&keys).flex_shrink_0().pr(px(6.)).opacity(if near { 1. } else { ui::resting() }).group_hover("offer", |s| s.opacity(1.)).child(fork)))
                     .into_any_element()
             })
             .collect();
@@ -642,7 +652,14 @@ fn configure(thread: String, always: BTreeMap<String, Value>, offer: Offer, held
     });
     let own = view.downgrade();
     let id = sheet::open(448., view.clone().into(), move |window, cx| if let Some(view) = own.upgrade() { sheet::close(view.read(cx).sheet, window, cx) }, window, cx);
-    view.update(cx, |v, _| v.sheet = id);
+    let types = !window.last_input_was_touch();
+    view.update(cx, |v, cx| {
+        v.sheet = id;
+        if types {
+            let task = v.task.clone();
+            window.defer(cx, move |window, cx| task.update(cx, |t, cx| t.focus(window, cx)));
+        }
+    });
 }
 
 impl Render for Asking {

@@ -273,6 +273,11 @@ export interface GateView {
   fireAt?: number;
   signal?: string;
   choice?: string | null;
+  /** The phase the script was in when it came to wait here; null before the first `phase()`. */
+  phase?: string | null;
+  /** When it began to wait, and when that was over. */
+  at?: number;
+  endedAt?: number;
 }
 
 export interface RunView {

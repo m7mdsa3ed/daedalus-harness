@@ -87,7 +87,7 @@ console.log("mcp-features: handle ok");
 
 /* End to end: the image a tool returned is in the *next* step's prompt as a
    file part — unless the catalog says the model takes no images. */
-async function nextStepParts(env: Partial<AgentEnv>): Promise<string[]> {
+async function nextStepParts(env: Partial<AgentEnv>, rows: unknown[] = []): Promise<string[]> {
   const scripts: LanguageModelV4StreamPart[][] = [
     /* Every MCP tool is deferred: found by a search, then called. */
     toolCallScript("search_tools", { query: "select:mcp__full__pic" }, { id: "search-1" }),
@@ -98,7 +98,7 @@ async function nextStepParts(env: Partial<AgentEnv>): Promise<string[]> {
     doStream: async () => ({ stream: convertArrayToReadableStream(scripts.shift()!) }),
   });
   const agent = buildAgentApp({ env: testEnv(env), makeModel: () => model });
-  const { app: client } = makeClient();
+  const { app: client, harness } = makeClient();
   let parts: string[] = [];
   await connectPair(agent, client, async (ctx) => {
     await initialize(ctx);
@@ -116,13 +116,20 @@ async function nextStepParts(env: Partial<AgentEnv>): Promise<string[]> {
     assert.match(system?.content ?? "", /Instructions from the full MCP server:\nCall pic/);
     await ctx.request("session/close", { sessionId });
   });
+  rows.push(...harness.updatesOf("tool_call_update").map((u) => u.update));
   return parts;
 }
 assert.ok((await nextStepParts({})).includes("file"), "the image reaches the next step");
+/* The reader's copy is on the call's own row, whatever the model can take. */
+const rows: { content?: { content?: { type?: string; mimeType?: string; data?: string } }[] }[] = [];
 assert.ok(
-  !(await nextStepParts({ modelModalities: { "test-model": ["text"] } })).includes("file"),
+  !(await nextStepParts({ modelModalities: { "test-model": ["text"] } }, rows)).includes("file"),
   "a text-only model is not sent it",
 );
+const pictures = rows.flatMap((r) => r.content ?? []).filter((c) => c.content?.type === "image");
+assert.equal(pictures.length, 1, "the finished call carries its image once");
+assert.equal(pictures[0]!.content!.mimeType, "image/png");
+assert.ok(pictures[0]!.content!.data);
 console.log("mcp-features: media reaches the next step ok");
 
 /* End to end: a server's sampling request runs on the thread's model through

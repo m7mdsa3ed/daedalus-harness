@@ -7,9 +7,11 @@ use super::{
     nav::{above, bad_name, folder, inside, join, name, within},
     parts::{self, confirm, note, nothing, toolbar},
     state::{Drafts, Watch, drafts, follow_look, hear, look, set_look, watch_in},
+    walk::{self, Walk, Walked as _},
 };
 use crate::{
-    float::{Contextual as _, Item},
+    cursor::Step,
+    float::{self, Item},
     i,
     motion::{Glider, Ground},
     net::encode,
@@ -23,7 +25,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{collections::{BTreeMap, BTreeSet}, rc::Rc, time::Duration};
 
 pub enum TreeEvent {
@@ -94,9 +96,11 @@ pub struct Tree {
     pausing: Option<Task<()>>,
     in_files: bool,
     naming: Option<Naming>,
-    /// The line the arrows are on.
-    cursor: Option<String>,
-    focus: FocusHandle,
+    /// The line the arrows are on, by its path.
+    walk: Walk<String>,
+    /// The same for what a search found: a path, and the line in it.
+    hits: Walk<(String, usize)>,
+    hits_scroll: ScrollHandle,
     scroll: UniformListScrollHandle,
     /// A path to bring into sight once its row is there.
     reveal: Option<String>,
@@ -148,8 +152,9 @@ impl Tree {
             pausing: None,
             in_files: false,
             naming: None,
-            cursor: None,
-            focus: cx.focus_handle(),
+            walk: Walk::new(cx),
+            hits: Walk::new(cx),
+            hits_scroll: ScrollHandle::new(),
             scroll: UniformListScrollHandle::new(),
             reveal: None,
             glider: Glider::default(),
@@ -172,7 +177,13 @@ impl Tree {
         self.query.update(cx, |q, cx| q.focus(window, cx));
     }
 
+    /// The keyboard goes to the lines.
+    pub fn take_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.walk.focus.focus(window, cx);
+    }
+
     fn settle(&mut self, cx: &mut Context<Self>) {
+        self.hits.forget();
         self.needle = self.query.read(cx).value().trim().to_string();
         cx.notify();
     }
@@ -295,7 +306,7 @@ impl Tree {
 
     fn named(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(naming) = self.naming.take() else { return };
-        window.focus(&self.focus, cx);
+        window.focus(&self.walk.focus, cx);
         cx.notify();
         let typed = naming.input.read(cx).value().trim().to_string();
         if typed.is_empty() {
@@ -378,11 +389,20 @@ impl Tree {
         }
         let lines = self.laid(cx);
         let rows: Vec<(usize, &str, bool, usize)> = lines.iter().enumerate().filter_map(|(n, l)| if let Line::Entry { path, folder, depth, .. } = l { Some((n, path.as_str(), *folder, *depth)) } else { None }).collect();
-        let at = self.cursor.as_ref().and_then(|c| rows.iter().position(|r| r.1 == c));
+        let at = self.walk.on.as_ref().and_then(|c| rows.iter().position(|r| r.1 == c));
         let here = at.map(|n| rows[n]);
+        if float::menu_key(&event.keystroke) {
+            cx.stop_propagation();
+            return self.walk.menu(window, cx);
+        }
+        if walk::held(event) {
+            return cx.stop_propagation();
+        }
         let to = match event.keystroke.key.as_str() {
             "down" => Some(at.map_or(0, |n| n + 1)),
             "up" => Some(at.map_or(0, |n| n.saturating_sub(1))),
+            "pagedown" => Some(at.map_or(0, |n| n + 10)),
+            "pageup" => Some(at.map_or(0, |n| n.saturating_sub(10))),
             "home" => Some(0),
             "end" => rows.len().checked_sub(1),
             "right" => match here {
@@ -429,7 +449,7 @@ impl Tree {
         cx.stop_propagation();
         if let Some((n, path, ..)) = to.and_then(|n| rows.get(n.min(rows.len().saturating_sub(1)))) {
             self.scroll.scroll_to_item(*n, ScrollStrategy::Nearest);
-            self.cursor = Some(path.to_string());
+            self.walk.on = Some(path.to_string());
             cx.notify();
         }
     }
@@ -474,7 +494,7 @@ impl Tree {
                     .cursor_pointer()
                     .when(on, |d| d.font_weight(FontWeight::MEDIUM).child(self.glider.mark(path)))
                     .when(!on, |d| d.hover(|s| s.bg(c.hover)))
-                    .when(focused && self.cursor.as_ref() == Some(path), |d| d.shadow(vec![BoxShadow { inset: true, ..BoxShadow::new(px(0.), px(0.), c.tint.opacity(0.5)).spread_radius(px(2.)) }]))
+                    .when(focused && self.walk.on.as_ref() == Some(path), |d| d.shadow(vec![BoxShadow { inset: true, ..BoxShadow::new(px(0.), px(0.), c.tint.opacity(0.5)).spread_radius(px(2.)) }]))
                     .child(row().justify_center().flex_shrink_0().size(px(20.)).when(*folder, |d| d.child(icon(i!("chevron-right"), 14., c.muted_fg).with_transformation(Transformation::rotate(percentage(turned))))))
                     .child(Self::mark(*folder, open, c))
                     .child(div().flex_1().min_w_0().truncate().when_some(tone, |d, t| d.text_color(t)).child(name.clone()))
@@ -482,11 +502,11 @@ impl Tree {
                     .when(dirty, |d| d.child(div().id("dirty").flex_shrink_0().size(px(6.)).rounded_full().bg(c.warning).tooltip(crate::ui::tip_of("Unsaved edits"))))
                     .when(!dirty && name.len() > 26, |d| d.tooltip(crate::ui::tip_of(tip)))
                     .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                        window.focus(&this.focus, cx);
-                        this.cursor = Some(click.clone());
+                        window.focus(&this.walk.focus, cx);
+                        this.walk.on = Some(click.clone());
                         if is_folder { this.turn(&click, cx) } else if e.click_count() == 2 { cx.emit(TreeEvent::Keep(click.clone())) } else { cx.emit(TreeEvent::Open(click.clone(), None)) }
                     }))
-                    .context(move |menu, _, cx| {
+                    .row_with(&self.walk, path, c, move |menu, _, cx| {
                         // In the folder that was pointed at, or beside the file that was.
                         let dir = if is_folder { at.clone() } else { self::folder(&at).to_string() };
                         let act = |label: &'static str, glyph, f: fn(&mut Self, String, bool, &mut Window, &mut Context<Self>), path: String, folder: bool| {
@@ -508,6 +528,61 @@ impl Tree {
         }
     }
 
+    /// Where what is looked for is asked.
+    fn search(&self) -> String {
+        let under = if self.root.is_empty() { String::new() } else { format!("&under={}", encode(&self.root)) };
+        self.route(&format!("files/{}={}&limit={}{under}", if self.in_files { "grep?q" } else { "search?q" }, encode(&self.needle), if self.in_files { 100 } else { 60 }))
+    }
+
+    /// The hits that are listed: none before there is a word to look for, and none of a server that cannot.
+    fn hit_list(&self, cx: &App) -> Vec<Value> {
+        if self.needle.is_empty() || (self.in_files && self.needle.chars().count() < 2) || (!self.root.is_empty() && !store(cx).read(cx).has("folderScope")) {
+            return Vec::new();
+        }
+        let answer = fetch(&self.search(), cx);
+        answer.as_ref().and_then(|a| a[if self.in_files { "matches" } else { "entries" }].as_array()).cloned().unwrap_or_default()
+    }
+
+    fn take_hit(&mut self, hit: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let (path, line) = hit_of(hit);
+        if self.in_files {
+            return cx.emit(TreeEvent::Open(path, Some(line)));
+        }
+        if hit["type"] != "dir" {
+            return cx.emit(TreeEvent::Open(path, None));
+        }
+        // Where a folder is, is what the tree answers.
+        self.clear(window, cx);
+        self.open.extend(above(&path));
+        self.open.insert(path.clone());
+        self.reveal = Some(path.clone());
+        self.walk.on = Some(path);
+    }
+
+    fn hits_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.hit_list(cx);
+        let (len, spot) = (list.len(), |n: usize| hit_of(&list[n]));
+        let Some(at) = self.hits.at(window, len, spot, 0) else { return };
+        if walk::held(e) {
+            return cx.stop_propagation();
+        }
+        match self.hits.step(e, at, len, spot, false, cx) {
+            Some(Step::To(_)) => {}
+            Some(Step::Open) => {
+                self.take_hit(&list[at], window, cx);
+                // The tree is there again, and the list the keyboard was in is not.
+                if self.needle.is_empty() {
+                    self.take_focus(window, cx);
+                }
+            }
+            // Back to what was typed, to look for something else.
+            Some(Step::Leave) => self.ask(window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     /// What a search found: names, or the lines that hold the words.
     fn found(&self, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
         let body = col().w_full().p(px(4.));
@@ -518,8 +593,7 @@ impl Tree {
         if !self.root.is_empty() && !store(cx).read(cx).has("folderScope") {
             return body.child(note("This server is too old to search a thread's own checkout.", 4., c)).into_any_element();
         }
-        let under = if self.root.is_empty() { String::new() } else { format!("&under={}", encode(&self.root)) };
-        let route = self.route(&format!("files/{}={}&limit={}{under}", if self.in_files { "grep?q" } else { "search?q" }, encode(&self.needle), if self.in_files { 100 } else { 60 }));
+        let route = self.search();
         let Some(answer) = fetch(&route, cx) else {
             return body.child(if failed(&route, cx).is_some() { note("The project could not be searched.", 4., c) } else { parts::rows_coming("finding", 3, 4., c) }).into_any_element();
         };
@@ -528,12 +602,17 @@ impl Tree {
             let words = if self.in_files { format!("No file contains \u{201c}{}\u{201d}.", self.needle) } else { format!("Nothing here is named like \u{201c}{}\u{201d}.", self.needle) };
             return body.child(nothing(None, words, c)).into_any_element();
         }
-        let line = |n: usize| div().id(("found", n)).w_full().px(px(8.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(c.hover));
+        let line = |n: usize| div().id(("found", n)).role(Role::ListItem).w_full().px(px(8.)).rounded(px(8.)).cursor_pointer().hover(|s| s.bg(c.hover));
         let rows: Vec<AnyElement> = list
             .iter()
             .enumerate()
             .map(|(n, hit)| {
-                let path = hit["path"].as_str().unwrap_or_default().to_string();
+                let spot = hit_of(hit);
+                let (path, own) = (spot.0.clone(), hit.clone());
+                let taken = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.hits.on = Some(hit_of(&own));
+                    this.take_hit(&own, window, cx)
+                });
                 let (short, dir) = (name(&path).to_string(), folder(inside(&path, &self.root)).to_string());
                 if self.in_files {
                     let at = hit["line"].as_u64().unwrap_or(1) as usize;
@@ -549,7 +628,9 @@ impl Tree {
                                 .child(div().flex_1().min_w_0().truncate().text_right().text_size(px(11.)).text_color(c.muted_fg).child(dir)),
                         )
                         .child(div().w_full().truncate().font_family(MONO).text_size(px(11.)).text_color(c.muted_fg).child(text))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(TreeEvent::Open(path.clone(), Some(at)))))
+                        .on_click(taken)
+                        .children(self.hits.sight(&spot, &self.hits_scroll))
+                        .row_of(&self.hits, &spot, c)
                         .into_any_element();
                 }
                 let is_folder = hit["type"] == "dir";
@@ -562,21 +643,19 @@ impl Tree {
                     .child(Self::mark(is_folder, false, c))
                     .child(div().flex_1().min_w_0().truncate().child(short))
                     .child(div().max_w(relative(0.45)).flex_shrink_0().truncate().text_size(px(12.)).text_color(c.muted_fg).child(if dir.is_empty() { "project root".to_string() } else { dir }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if !is_folder {
-                            return cx.emit(TreeEvent::Open(path.clone(), None));
-                        }
-                        // Where a folder is, is what the tree answers.
-                        this.clear(window, cx);
-                        this.open.extend(above(&path));
-                        this.open.insert(path.clone());
-                        this.reveal = Some(path.clone());
-                    }))
+                    .on_click(taken)
+                    .children(self.hits.sight(&spot, &self.hits_scroll))
+                    .row_of(&self.hits, &spot, c)
                     .into_any_element()
             })
             .collect();
         body.children(rows).when(self.in_files && answer["truncated"] == true, |d| d.child(note("More lines match than are listed.", 8., c))).into_any_element()
     }
+}
+
+/// What a hit is: a file or a folder, and the line in it that holds the words.
+fn hit_of(hit: &Value) -> (String, usize) {
+    (hit["path"].as_str().unwrap_or_default().into(), hit["line"].as_u64().unwrap_or(1) as usize)
 }
 
 impl Render for Tree {
@@ -643,7 +722,15 @@ impl Render for Tree {
             }
             let unsaved = self.drafts.read(cx).unsaved(&self.project);
             let count = lines.len();
-            let focused = self.focus.is_focused(window);
+            let focused = self.walk.focus.is_focused(window);
+            // Come to with the Tab key, it starts at the file on show.
+            if focused && window.last_input_was_keyboard() && self.naming.is_none() {
+                let there = |at: &String| lines.iter().any(|l| matches!(l, Line::Entry { path, .. } if path == at));
+                if !self.walk.on.as_ref().is_some_and(there) {
+                    let first = lines.iter().find_map(|l| if let Line::Entry { path, .. } = l { Some(path.clone()) } else { None });
+                    self.walk.on = self.selected.clone().filter(there).or(first);
+                }
+            }
             div()
                 .relative()
                 .size_full()
@@ -660,25 +747,30 @@ impl Render for Tree {
                 )
                 .into_any_element()
         } else {
-            div().id("found").size_full().overflow_y_scroll().child(self.found(&c, cx)).into_any_element()
+            let list = self.hit_list(cx);
+            self.hits.look(window, list.len(), |n| hit_of(&list[n]), 0);
+            let hold = self.hits.hold(div().id("found").role(Role::List).aria_label("What was found"), !list.is_empty()).on_key_down(cx.listener(Self::hits_key));
+            hold.size_full().overflow_y_scroll().track_scroll(&self.hits_scroll).child(self.found(&c, cx)).into_any_element()
         };
+        // A search has a list of its own to come to.
+        let whole = self.shape != Shape::Search && self.needle.is_empty();
         col().size_full().min_h_0().bg(c.card).child(head).when(self.shape != Shape::Explorer, |d| d.child(div().w_full().p(px(4.)).border_b_1().border_color(c.border).child(box_).on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
             if e.keystroke.key == "escape" && !this.query.read(cx).value().is_empty() {
                 cx.stop_propagation();
                 this.clear(window, cx);
             }
         })))).child(
-            div()
-                .id("tree-body")
+            self.walk
+                .hold(div().id("tree-body"), whole)
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .role(Role::Tree)
-                .track_focus(&self.focus)
+                .aria_label(title)
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                     if e.keystroke.key == "escape" && this.naming.take().is_some() {
                         cx.stop_propagation();
-                        window.focus(&this.focus, cx);
+                        window.focus(&this.walk.focus, cx);
                         return cx.notify();
                     }
                     this.keys(e, window, cx);

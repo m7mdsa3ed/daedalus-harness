@@ -19,11 +19,14 @@ import { NONE_LABEL, PERSONA_WORDS, personaQuestion } from "../src/classify/pers
 import { STAY_LABEL, describeProject, projectQuestion, readmeHead } from "../src/classify/project.js";
 import { classifyFirstMessage, classifyState, type DraftFacts, type PipelineDeps } from "../src/classify/pipeline.js";
 import { NEEDS_INPUT_MIN, classifyTurnEnd, closingLine, readableProse, type TurnEndDeps } from "../src/classify/turn-end.js";
+import { BACKGROUND_MIN, classifyLongCommand, commandLabel, type LongCommandDeps } from "../src/classify/long-command.js";
+import { CommandWatch } from "../src/command-watch.js";
 import type { ModelDef } from "../src/db/index.js";
 import type { DecisionCall, DecisionResult } from "../src/decide.js";
 import { HttpError } from "../src/http-error.js";
 import { personaSwitchBlock } from "../src/personas.js";
 import type { Profile } from "../src/profiles.js";
+import type { SessionUpdate } from "../src/protocol.js";
 import { DECISION_DEFAULTS } from "../src/side-models.js";
 
 const personas = [
@@ -374,5 +377,53 @@ const turnRefused = await classifyTurnEnd("Which one?", turnDeps(new HttpError("
 assert.ok(!turnRefused.needsInput && turnRefused.failed, "a refusal is the plain notice, flagged");
 const garbage = await classifyTurnEnd("Which one?", turnDeps({ score: 3 }));
 assert.ok(!garbage.needsInput && garbage.failed, "an answer with no probability is no verdict");
+
+/* ── A command that has run for a minute: does it have to be waited for? ── */
+const longCalls: DecisionCall[] = [];
+const longDeps = (answer: DecisionResult["answers"][string] | Error, lane = true): LongCommandDeps => ({
+  lane: async () => (lane ? { profile, model: "judge" } : null),
+  call: async (_p, call) => {
+    longCalls.push(call);
+    if (answer instanceof Error) throw answer;
+    return { answers: { background: answer }, model: "judge" };
+  },
+});
+const devServer = { command: "pnpm dev", description: "Start the dev server", ranMs: 90_000 };
+assert.equal((await classifyLongCommand(devServer, longDeps({ probability: BACKGROUND_MIN }))).background, true);
+assert.equal(longCalls[0]!.questions.background?.type, "noul", "one noul question");
+assert.match(String(longCalls[0]!.state), /90 seconds[\s\S]*Start the dev server[\s\S]*pnpm dev/);
+const mustWait = await classifyLongCommand(devServer, longDeps({ probability: BACKGROUND_MIN - 0.01 }));
+assert.ok(!mustWait.background && !mustWait.failed, "under the minimum nobody is told");
+longCalls.length = 0;
+const longNoLane = await classifyLongCommand(devServer, longDeps({ probability: 1 }, false));
+assert.ok(!longNoLane.background && !longNoLane.failed && longCalls.length === 0, "no lane is no call");
+for (const broken of [new HttpError("429", 502), { score: 3 }]) {
+  const got = await classifyLongCommand(devServer, longDeps(broken));
+  assert.ok(!got.background && got.failed, "a refusal or an unreadable answer is no advice, flagged");
+}
+assert.equal(commandLabel(devServer), "Start the dev server");
+assert.equal(commandLabel({ command: "make \\\n  all" }), "make \\ all");
+assert.equal(commandLabel({ command: "x".repeat(400) }).length, 120);
+
+const told: { id: string; command: string; running: () => boolean }[] = [];
+const watch = new CommandWatch((c, running) => told.push({ id: c.toolCallId, command: c.command, running }), async () => 20);
+const say = (toolCallId: string, more: Record<string, unknown>) =>
+  watch.onUpdate({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress", ...more } as SessionUpdate);
+const movable = { _meta: { daedalus: { canBackground: true } } };
+const pause = () => new Promise((r) => setTimeout(r, 60));
+for (const id of ["stays", "ends", "unmarked"]) say(id, { rawInput: { command: `run ${id}` } });
+say("stays", movable);
+say("stays", movable);
+say("ends", movable);
+say("ends", { status: "completed" });
+await pause();
+assert.deepEqual(told.map((t) => [t.id, t.command]), [["stays", "run stays"]], "only a marked command that still runs, once");
+assert.equal(told[0]!.running(), true);
+say("stays", { status: "completed" });
+assert.equal(told[0]!.running(), false, "a command that ended while the model was asked is not offered");
+say("cleared", { rawInput: { command: "run cleared" }, ...movable });
+watch.clear();
+await pause();
+assert.equal(told.length, 1, "the turn's end stops the clock");
 
 console.log("classify: ok");

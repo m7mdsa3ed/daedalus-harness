@@ -2,12 +2,11 @@
 //! by what each part of it is for. A port of client/src/components/tool-views/subagent.tsx and report.tsx,
 //! and of the reader in client/src/lib/tools/report.ts.
 
-use super::{failure, json, name, part, web::{smart, waiting}};
+use super::{failure, json, name, part, reading, web::{smart, waiting}, worded};
 use crate::{
     i,
     theme::{Colors, MONO, colors, px},
     tools::{self, ToolRef},
-    transcript::prose,
     ui::{self, Dim, Look, col, icon, row},
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
@@ -19,7 +18,7 @@ pub fn asked(id: &str, label: &'static str, text: &str, window: &mut Window, cx:
     let long = text.lines().count() > 4 || text.chars().count() > 360;
     let open = window.use_keyed_state(name(id, "asked-open"), cx, |_, _| false);
     let whole = *open.read(cx) || !long;
-    let words = prose(name(id, "asked"), text.to_string(), false, cx).text_size(px(13.)).line_height(px(20.));
+    let words = reading(name(id, "asked"), text.to_string(), cx);
     let pane = col().w_full().rounded(px(9.)).bg(c.muted).px(px(12.)).py(px(8.)).child(div().w_full().when(!whole, |d| d.max_h(px(96.)).overflow_hidden()).child(words)).when(long, |d| {
         d.child(row().mt(px(4.)).child(ui::button(name(id, "asked-more"), if whole { "Show less" } else { "Show full brief" }).look(Look::Ghost).dim(Dim::Xs).ml(px(-8.)).on_click(move |_, _, cx| open.update(cx, |open, cx| {
             *open = !*open;
@@ -36,7 +35,7 @@ pub fn brief(id: &str, tool: &ToolRef, window: &mut Window, cx: &mut App) -> Opt
     let took = call.seconds.map(|s| ui::elapsed((s * 1000.) as i64));
     let facts: Vec<String> = [call.agent.filter(|_| !call.ask), call.model, call.activity, call.state, took].into_iter().flatten().collect();
     let line = (!facts.is_empty() || call.session.is_some()).then(|| {
-        row().w_full().min_w_0().gap(px(4.)).text_size(px(12.)).line_height(px(20.)).text_color(c.muted_fg).child(icon(i!("bot"), 12., c.muted_fg)).child(div().flex_1().min_w_0().truncate().child(facts.join(" \u{b7} "))).children(call.session.map(|s| div().max_w(relative(0.4)).truncate().font_family(MONO).child(s)))
+        row().w_full().min_w_0().gap(px(4.)).text_size(px(12.)).line_height(px(20.)).text_color(c.muted_fg).child(icon(i!("bot"), 12., c.muted_fg)).child(div().flex_1().min_w_0().child(facts.join(" \u{b7} "))).children(call.session.map(|s| div().max_w(relative(0.4)).truncate().font_family(MONO).child(s)))
     });
     let asked = call.prompt.map(|text| asked(id, "Brief", &text, window, cx));
     (line.is_some() || asked.is_some()).then(|| col().w_full().gap(px(8.)).children(line).children(asked).into_any_element())
@@ -222,7 +221,7 @@ fn object(id: &str, value: &Map<String, Value>, depth: usize, entry: bool, windo
         ui::badge(text, tone.opacity(0.1), tone)
     });
     let head = (shape.title.is_some() || states.len() > 0).then(|| row().flex_wrap().items_start().gap(px(6.)).children(shape.title.map(|t| div().flex_1().min_w(px(180.)).font_weight(FontWeight::MEDIUM).child(t.to_string()))).children(states));
-    let texts: Vec<Div> = shape.texts.into_iter().enumerate().map(|(n, (label, text))| part(label, c.muted_fg, prose(name(id, &format!("text-{n}")), text.to_string(), false, cx).text_size(px(14.)).line_height(px(22.)))).collect();
+    let texts: Vec<Div> = shape.texts.into_iter().enumerate().map(|(n, (label, text))| part(label, c.muted_fg, reading(name(id, &format!("text-{n}")), text.to_string(), cx))).collect();
     let groups: Vec<Div> = shape.groups.into_iter().enumerate().map(|(n, (label, held))| {
         let label = held.as_array().map_or(label.clone(), |l| format!("{label} \u{b7} {}", l.len()));
         part(label, c.muted_fg, group(&format!("{id}/g{n}"), held, depth + 1, window, cx))
@@ -233,7 +232,7 @@ fn object(id: &str, value: &Map<String, Value>, depth: usize, entry: bool, windo
         .gap(px(8.))
         .children(head)
         .children(shape.place.map(|p| div().w_full().font_family(MONO).text_size(px(12.)).text_color(c.muted_fg).child(p)))
-        .when(!shape.facts.is_empty(), |d| d.child(col().w_full().gap(px(4.)).children(shape.facts.into_iter().map(|(k, v)| div().flex().items_start().gap(px(12.)).child(div().w(relative(0.28)).max_w(px(160.)).flex_shrink_0().text_color(c.muted_fg).child(k)).child(div().flex_1().min_w_0().font_family(MONO).child(v))))))
+        .when(!shape.facts.is_empty(), |d| d.child(col().w_full().gap(px(2.)).text_size(px(12.)).children(shape.facts.into_iter().map(|(k, v)| div().flex().items_start().gap(px(12.)).child(div().w(relative(0.28)).max_w(px(160.)).flex_shrink_0().text_color(c.muted_fg).child(k)).child(div().flex_1().min_w_0().font_family(MONO).child(v))))))
         .children(texts)
         .children(groups)
         .into_any_element()
@@ -249,11 +248,9 @@ pub fn report(id: &str, text: &str, failed: bool, window: &mut Window, cx: &mut 
     let raw = window.use_keyed_state(name(id, "report-raw"), cx, |_, _| false);
     let on = *raw.read(cx);
     let body = if on { json::tree(id, &value, 2, window, cx) } else { group(&format!("{id}-report"), &value, 0, window, cx) };
-    col()
+    worded(col())
         .w_full()
         .gap(px(6.))
-        .text_size(px(14.))
-        .line_height(px(20.))
         .child(row().child(ui::button(name(id, "report-flip"), if on { "Show formatted" } else { "Show raw JSON" }).look(Look::Ghost).dim(Dim::Xs).ml(px(-8.)).on_click(move |_, _, cx| raw.update(cx, |raw, cx| {
             *raw = !*raw;
             cx.notify();

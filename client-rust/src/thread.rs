@@ -3,11 +3,12 @@
 use crate::theme::px;
 use crate::{
     asks::AskCard,
+    coming,
     composer::Composer,
     i,
     live::{LiveHandle, Phase, Recover},
     platform::now_ms,
-    prefs,
+    prefs, refresh,
     store::store,
     theme::{colors, mix},
     transcript::{self, Row, RowKey},
@@ -15,7 +16,7 @@ use crate::{
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The conversation, in a view of its own. What moves beside it, which is the light at the foot of the
 /// page while a turn runs, leaves it as it was drawn.
@@ -32,7 +33,8 @@ impl Render for Rows {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(thread) = self.0.upgrade() else { return Empty.into_any_element() };
         let state = thread.read(cx).list.clone();
-        list(state, move |n, window, cx| thread.update(cx, |thread, cx| thread.draw_row(n, window, cx))).size_full().into_any_element()
+        let rows = list(state, move |n, window, cx| thread.update(cx, |thread, cx| thread.draw_row(n, window, cx))).size_full();
+        rows.into_any_element()
     }
 }
 
@@ -42,14 +44,22 @@ pub struct ThreadView {
     pub foot: std::rc::Rc<std::cell::Cell<Pixels>>,
     /// How much of its top lies under the strip of tabs (`panel::cover`).
     pub cover: Pixels,
+    /// The message at the top of the page that all of is shown (`stuck`).
+    pub stuck_open: Option<String>,
     /// On its way to the end, and where it had got to.
-    homing: Option<(crate::motion::Clock, f32)>,
+    pub homing: Option<(crate::motion::Clock, f32)>,
+    /// How much of a page is still to go by, after a key that turns one.
+    pub paging: Option<(crate::motion::Clock, f32)>,
+    /// Where the keyboard is in the conversation.
+    pub walk: crate::steps::Walk,
     pub id: String,
     pub live: LiveHandle,
     pub composer: Entity<Composer>,
     pub rows: Vec<RowKey>,
     pub open: HashMap<String, bool>,
     pub asks: Vec<Entity<AskCard>>,
+    /// The calls whose questions wait for an answer.
+    asking: HashSet<String>,
     pub list: ListState,
     /// The rows that are changing height, and until when: they are measured each frame.
     moving: HashMap<String, i64>,
@@ -59,6 +69,10 @@ pub struct ThreadView {
     pub among: crate::steps::Among,
     /// Whether the group that is drawn now is read from the right, and all its steps with it.
     pub side: Option<bool>,
+    /// The steps that were read from the right when they were last drawn.
+    pub from_right: HashSet<String>,
+    /// How each of its workflow runs is looked at.
+    pub runs: HashMap<String, crate::workflow::Lens>,
     /// Groups that were being written a moment ago.
     pub live_until: HashMap<String, i64>,
     status_open: bool,
@@ -67,7 +81,7 @@ pub struct ThreadView {
     pub agents_all: bool,
     /// The box that searches this thread, and the match it stands on.
     finder: Option<(Entity<gpui_kit::component::input::InputState>, usize)>,
-    turn_since: Option<i64>,
+    pub turn_since: Option<i64>,
     /// Rows that came while the page was open, and when.
     pub fresh: HashMap<String, i64>,
     /// The steps that came while the page was open, how many items are let in, and the wait for the next.
@@ -86,7 +100,7 @@ pub struct ThreadView {
     pub aside: Option<crate::asides::Aside>,
     pub rail_: crate::rail::Rail,
     /// The turn that is being gone to, and the one that was just arrived at.
-    pub seeking: Option<(crate::motion::Clock, String, i64)>,
+    pub seeking: Option<crate::rail::Seeking>,
     pub rung: Option<(String, i64)>,
 }
 
@@ -115,6 +129,18 @@ impl ThreadView {
             cx.notify();
         })
         .detach();
+        // Steps of another design have other heights, and the list keeps what it has measured.
+        let mut steps = prefs::get(cx).steps;
+        cx.observe_global::<prefs::Held>(move |this, cx| {
+            let now = prefs::get(cx).steps;
+            if std::mem::replace(&mut steps, now) != now {
+                this.list.remeasure();
+                // One may gather the steps into other rows, too.
+                this.live.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            }
+        })
+        .detach();
         // Elapsed figures count while something runs.
         cx.spawn(async move |this, cx| {
             loop {
@@ -137,13 +163,16 @@ impl ThreadView {
         list.set_follow_mode(FollowMode::Tail);
         let this = cx.entity();
         let page = cx.new(|cx| Rows::new(this, cx));
-        let mut this = Self { page, id, live, composer, rows: Vec::new(), open: HashMap::new(), asks: Vec::new(), list, moving: HashMap::new(), inside: false, among: Default::default(), side: None, live_until: HashMap::new(), status_open: false, agents_shown: 0, agents_all: false, finder: None, turn_since: None, fresh: HashMap::new(), arrivals: Default::default(), shown: 0, kids: HashMap::new(), beat: None, place: Default::default(), pressed: None, question: None, quoted: None, aside: None, rail_: Default::default(), seeking: None, rung: None, homing: None, cover: Pixels::ZERO, foot: std::rc::Rc::new(std::cell::Cell::new(gpui_kit::px(110.))) };
+        let mut this = Self { page, id, live, composer, rows: Vec::new(), open: HashMap::new(), asks: Vec::new(), asking: HashSet::new(), list, moving: HashMap::new(), inside: false, among: Default::default(), side: None, from_right: HashSet::new(), runs: HashMap::new(), live_until: HashMap::new(), status_open: false, agents_shown: 0, agents_all: false, finder: None, turn_since: None, fresh: HashMap::new(), arrivals: Default::default(), shown: 0, kids: HashMap::new(), beat: None, place: Default::default(), pressed: None, question: None, quoted: None, aside: None, rail_: Default::default(), seeking: None, rung: None, homing: None, paging: None, walk: crate::steps::Walk::new(cx), cover: Pixels::ZERO, stuck_open: None, foot: std::rc::Rc::new(std::cell::Cell::new(gpui_kit::px(110.))) };
         this.sync(window, cx);
+        this.answer_first(window, cx);
         this
     }
 
     pub fn toggle(&mut self, id: &str, open: bool, cx: &mut Context<Self>) {
         self.open.insert(id.into(), open);
+        self.walk.folds.insert(id.into(), open);
+        self.mend_walk(cx);
         self.moves(id, cx);
         // What was clicked stays under the pointer; the page follows again once it is at its end.
         self.list.pause_following_tail();
@@ -152,8 +181,15 @@ impl ThreadView {
 
     /// Bring a step into sight, open.
     pub fn jump(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.run_docked(id) {
+            return cx.notify();
+        }
         let Some(row) = self.row_of(id, cx) else { return };
         self.open.insert(id.into(), true);
+        if let Some(RowKey { row: Row::Flow(steps), id: run, .. }) = self.rows.get(row).cloned() {
+            self.open.insert(run, true);
+            self.run_show(&steps, id, cx);
+        }
         self.moves(id, cx);
         self.list.set_follow_mode(FollowMode::Normal);
         self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(-72.) - self.cover });
@@ -168,7 +204,7 @@ impl ThreadView {
     }
 
     /// The row a step is drawn in.
-    fn row_of(&self, id: &str, cx: &App) -> Option<usize> {
+    pub fn row_of(&self, id: &str, cx: &App) -> Option<usize> {
         let items = &self.live.read(cx).data.items;
         // A step may be a child of a child; the row is the one of whoever owns them all.
         let mut top = id.to_string();
@@ -181,6 +217,35 @@ impl ThreadView {
             _ => false,
         };
         self.rows.iter().position(|r| r.id == top || holds(&r.row))
+    }
+
+    /// Whether nobody has the keys: nothing is focused, or only what this page lies in, which it does while
+    /// it is on the screen. A message box, a shell or a menu that has them is in use, whichever page it is of.
+    fn keys_are_free(&self, window: &Window, cx: &App) -> bool {
+        let own = self.composer.read(cx).input.focus_handle(cx);
+        // A press leaves them with a cursor that nobody sees any more: on the page, or beside it on whatever was
+        // opened there. What is written in the sidebar's filter is not left lying.
+        let beside = || {
+            let stack = window.context_stack();
+            let within = |name: &str| stack.iter().any(|c| c.contains(name));
+            within("Sidebar") && !within("Input")
+        };
+        let idle = |f: &FocusHandle| !window.last_input_was_keyboard() && (*f == self.walk.keys || beside());
+        window.focused(cx).is_none_or(|f| f != own && f.contains(&own, window) || idle(&f))
+    }
+
+    /// Whoever comes to a thread that waits for an answer came to give it, so the question has the keys,
+    /// unless a message is half written. One that is still on its way finds them free.
+    pub fn answer_first(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let shared = store(cx);
+        let shared = shared.read(cx);
+        let waits = shared.session(&self.id).is_some_and(|s| shared.activity(s, cx) == crate::store::Activity::Waiting);
+        if waits && self.composer.read(cx).is_empty(cx) {
+            match self.asks.first().map(|card| card.read(cx).focus.clone()) {
+                Some(focus) => window.focus(&focus, cx),
+                None => window.blur(cx),
+            }
+        }
     }
 
     /// Bring the list in line with the thread: rows that did not change keep their measure.
@@ -207,6 +272,7 @@ impl ThreadView {
         let wanted: Vec<(crate::fold::Ask, bool)> =
             live.data.permissions.iter().map(|a| (a.clone(), true)).chain(live.data.elicitations.iter().map(|a| (a.clone(), false))).collect();
         let had = self.asks.len();
+        let held = self.asks.iter().any(|card| card.read(cx).focus.contains_focused(window, cx));
         self.asks = wanted
             .into_iter()
             .map(|(ask, permission)| {
@@ -216,13 +282,16 @@ impl ThreadView {
                 })
             })
             .collect();
-        // A question takes the keys, unless somebody is in the middle of a sentence.
-        if self.asks.len() > had && self.composer.read(cx).is_empty(cx) {
-            if let Some(card) = self.asks.last() {
+        // A question takes the keys only if nobody has them, and gives back only what it had. This page may
+        // be behind another, and an Enter that was meant for a message would answer the question.
+        // One that was answered hands them to the next that waits.
+        let left = held && !self.asks.iter().any(|card| card.read(cx).focus.contains_focused(window, cx));
+        if left && !self.asks.is_empty() || self.asks.len() > had && self.keys_are_free(window, cx) {
+            if let Some(card) = self.asks.first() {
                 let focus = card.read(cx).focus.clone();
                 window.focus(&focus, cx);
             }
-        } else if self.asks.is_empty() && had > 0 {
+        } else if self.asks.is_empty() && held {
             // A caret on a phone brings its keyboard over the thread that was opened to be read.
             if !ui::narrow() {
                 self.composer.update(cx, |composer, cx| composer.focus(window, cx));
@@ -250,6 +319,14 @@ impl ThreadView {
             self.fresh.extend(came.into_iter().map(|id| (id, now)));
         }
         self.rows = next;
+        self.mend_walk(cx);
+        // An answered call opens by itself, and its row is measured while it does.
+        let asking: HashSet<String> = self.live.read(cx).data.items.iter().filter(|i| i.tool().is_some_and(|t| t.active() && crate::tools::asks(t))).map(|i| i.id.clone()).collect();
+        for id in std::mem::replace(&mut self.asking, asking) {
+            if !self.asking.contains(&id) {
+                self.moves(&id, cx);
+            }
+        }
         if let Some(wait) = wait.filter(|_| self.beat.is_none()) {
             self.beat = Some(cx.spawn_in(window, async move |this, cx| {
                 crate::platform::sleep(wait, cx).await;
@@ -299,6 +376,11 @@ impl ThreadView {
                     .detach();
             },
         );
+    }
+
+    /// How long the turn has gone on. Whole seconds, once there is one: a clock of milliseconds is only a blur.
+    pub fn turn_clock(&self) -> Option<String> {
+        self.turn_since.map(|at| (now_ms() - at) / 1000).filter(|s| *s > 0).map(|s| if s < 60 { format!("{s}s") } else { ui::elapsed(s * 1000) })
     }
 
     /// The one line at the transcript's foot: what is happening, or what went wrong.
@@ -368,8 +450,7 @@ impl ThreadView {
             return None;
         };
         let still = live.phase == Phase::Archived && !d.turn_active;
-        // Whole seconds, once there is one: a clock of milliseconds is only a blur.
-        let spent = self.turn_since.map(|at| (now_ms() - at) / 1000).filter(|s| *s > 0).map(|s| if s < 60 { format!("{s}s") } else { ui::elapsed(s * 1000) });
+        let spent = self.turn_clock();
         let steps = d.items.iter().rev().take_while(|i| !matches!(&i.kind, crate::fold::Kind::Text { role: crate::fold::Role::User, .. })).filter(|i| i.parent_id.is_none()).count();
         let (can_retry, held) = (d.retry.is_some() && d.can_retry_now, d.paused);
         let folds = detail.is_some();
@@ -390,13 +471,20 @@ impl ThreadView {
                     .into_any_element()
             })
         });
+        let chapters = crate::steps::design(cx).chapters();
+        let said = match still {
+            true => div().truncate().text_color(c.muted_fg).child(text).into_any_element(),
+            // One thing makes way for the next, in the light that passes through both.
+            false if chapters => div().text_color(c.foreground).child(crate::motion::lit(crate::motion::saying("status-said", text, crate::steps::LINE, window, cx).truncate())).into_any_element(),
+            false => ui::shimmer("status-text", text, c.foreground).into_any_element(),
+        };
         let time = spent.map(|s| crate::motion::rolling("status-time", &s, crate::steps::LINE, window, cx).into_any_element());
         let count = (steps > 0 && !still).then(|| div().child(ui::plural(steps, "step")).into_any_element());
         let figures: Vec<AnyElement> = time.into_iter().chain(count).collect();
         Some(
             col()
-                .w_full()
-                // A step's columns start inside its card's line.
+                // A step's columns start inside its card's line, and go out as far as the design's do.
+                .mx(px(-crate::steps::design(cx).outset()))
                 .px(px(1.))
                 .child(
                     row()
@@ -405,7 +493,7 @@ impl ThreadView {
                         .px(px(crate::steps::PAD))
                         .gap(px(crate::steps::GAP))
                         .rounded(px(9.))
-                        .when(folds, |d| d.cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(|this, _, _, cx| {
+                        .when(folds, |d| crate::steps::reach(d.cursor_pointer().hover(|s| s.bg(c.hover)), &c).on_click(cx.listener(|this, _, _, cx| {
                             this.status_open = !this.status_open;
                             this.moving.insert("status".into(), now_ms() + 700);
                             cx.notify();
@@ -414,7 +502,7 @@ impl ThreadView {
                             Some(glyph) => icon(glyph, 15., tone).into_any_element(),
                             None => ui::beat("status-beat", 8., c.tint).into_any_element(),
                         }))
-                        .child(div().debug_selector(|| "status-title".into()).min_w_0().text_size(crate::steps::title_size()).line_height(px(crate::steps::LINE)).child(if still { div().truncate().text_color(c.muted_fg).child(text).into_any_element() } else { ui::shimmer("status-text", text, c.foreground).into_any_element() }))
+                        .child(div().debug_selector(|| "status-title".into()).min_w_0().text_size(crate::steps::title_size()).line_height(px(crate::steps::LINE)).child(said))
                         .when(!figures.is_empty(), |d| d.child(crate::steps::dotted(figures, false, &c)))
                         .child(div().flex_1())
                         .when_some(failure, |d, failure| d.child(key("status-copy", i!("copy"), "Copy the error").dim(ui::Dim::Xs).on_click(move |_, _, cx| {
@@ -440,9 +528,16 @@ impl ThreadView {
     }
 }
 
+/// How far a page goes in one frame with this much to go. Never further than what is measured beyond its edge.
+fn page_step(left: f32, passed: f32, calm: bool) -> f32 {
+    let step = if calm { left.abs() } else { (left.abs() * (1. - (-passed / 0.07).exp())).max(1.) };
+    step.min(left.abs()).min(400.).copysign(left)
+}
+
 fn rules(p: &prefs::Prefs) -> crate::groups::Rules {
     crate::groups::Rules {
-        tools: p.group_tools,
+        // Where a turn is a chapter, all the work between two things said is one step.
+        tools: p.group_tools || crate::steps::of(p.steps).chapters() && p.group_similar,
         similar: p.group_similar,
         notes: p.group_notes,
         parallel: p.parallel_groups,
@@ -454,7 +549,7 @@ fn rules(p: &prefs::Prefs) -> crate::groups::Rules {
 }
 
 /// What the running turn is doing, in a few words.
-fn working(d: &crate::fold::Thread) -> String {
+pub fn working(d: &crate::fold::Thread) -> String {
     let out = crate::composer::activity::agents_out(d).len();
     if out > 0 {
         return format!("{} running", ui::plural(out, "agent"));
@@ -492,8 +587,49 @@ impl ThreadView {
     }
 
     pub fn to_end(&mut self, cx: &mut Context<Self>) {
+        (self.seeking, self.paging) = (None, None);
         self.homing = Some((Default::default(), f32::NAN));
         cx.notify();
+    }
+
+    /// How much there is below what is in sight.
+    pub fn left(&self) -> f32 {
+        f32::from(self.list.max_offset_for_scrollbar().y + self.list.scroll_px_offset_for_scrollbar().y)
+    }
+
+    /// Scroll by this much of a page. A key that is held adds to what is still to go.
+    pub fn page_by(&mut self, by: f32, _: &mut Window, cx: &mut Context<Self>) {
+        let room = f32::from(self.list.viewport_bounds().size.height - self.cover - self.foot.get());
+        if room <= 0. {
+            return;
+        }
+        (self.homing, self.seeking) = (None, None);
+        // Up, the page stays where it is brought, whatever is still being written.
+        if by < 0. {
+            self.list.pause_following_tail();
+        }
+        let left = self.paging.take().map(|(_, left)| left).filter(|left| left.signum() == by.signum()).unwrap_or(0.);
+        // A few lines are still there, to go on reading from.
+        self.paging = Some((Default::default(), (left + by * room * 0.9).clamp(-3. * room, 3. * room)));
+        cx.notify();
+    }
+
+    /// One frame of a page going by. At its end the conversation is followed again.
+    fn turn_page(&mut self, window: &mut Window) {
+        let Some((mut clock, left)) = self.paging.take() else { return };
+        window.request_animation_frame();
+        let step = page_step(left, clock.tick().max(0.008), crate::motion::calm());
+        if step >= self.left() && left > 0. {
+            self.list.set_follow_mode(FollowMode::Tail);
+            self.list.scroll_to_end();
+            return;
+        }
+        self.list.scroll_by(gpui_kit::px(step));
+        let top = self.list.logical_scroll_top();
+        let gone = left < 0. && top.item_ix == 0 && top.offset_in_item <= Pixels::ZERO;
+        if !gone && (left - step).abs() > 0.5 {
+            self.paging = Some((clock, left - step));
+        }
     }
 
     /// One frame of the way to the end. A push the other way ends it.
@@ -555,8 +691,24 @@ impl ThreadView {
             .detach();
             input.update(cx, |i, cx| i.focus(window, cx));
             self.finder = Some((input, 0));
+        } else {
+            self.found(window, cx);
         }
         cx.notify();
+    }
+
+    /// The box that searches is gone, and the caret goes from it to the message.
+    fn found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finder = None;
+        // On a phone that would bring its keyboard.
+        if !ui::narrow() {
+            self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn finding(&self) -> bool {
+        self.finder.is_some()
     }
 
     /// The rows that hold what is typed.
@@ -633,10 +785,7 @@ impl ThreadView {
                     .child(div().text_size(px(12.)).text_color(c.muted_fg).child(says))
                     .child(key("find-up", i!("chevron-up"), "Previous").dim(ui::Dim::Xs).on_click(cx.listener(|this, _, _, cx| this.seek(-1, false, cx))))
                     .child(key("find-down", i!("chevron-down"), "Next").dim(ui::Dim::Xs).on_click(cx.listener(|this, _, _, cx| this.seek(1, false, cx))))
-                    .child(key("find-close", i!("x"), "Close").dim(ui::Dim::Xs).on_click(cx.listener(|this, _, _, cx| {
-                        this.finder = None;
-                        cx.notify();
-                    }))),
+                    .child(key("find-close", i!("x"), "Close").dim(ui::Dim::Xs).on_click(cx.listener(|this, _, window, cx| this.found(window, cx)))),
             )
             .into_any_element(),
         )
@@ -666,7 +815,11 @@ impl Render for ThreadView {
             self.list.pause_following_tail();
         }
         self.go_home(window);
-        self.seek_turn(window);
+        self.turn_page(window);
+        self.seek_turn(window, cx);
+        self.chase(window);
+        // Its row wears them while it is drawn, and lies further in than this.
+        let walks = self.walk.keys.is_focused(window).then(|| self.walk.keys.clone().tab_stop(false));
         let live = self.live.read(cx);
         let blank = live.data.items.is_empty() && !live.data.turn_active;
         let draft = store(cx).read(cx).session(&self.id).is_some_and(|s| s.draft);
@@ -683,8 +836,7 @@ impl Render for ThreadView {
         let loading = blank && matches!(live.phase, Phase::Idle | Phase::Loading | Phase::Attaching);
         // Asked whether it is at its end, the list does not know until every row has been measured, and in
         // a long thread the ones above have not been. How much is left below it always knows.
-        let left = f32::from(self.list.max_offset_for_scrollbar().y + self.list.scroll_px_offset_for_scrollbar().y);
-        let away = !self.list.is_following_tail() && left > 24.;
+        let away = !self.list.is_following_tail() && self.left() > 24.;
         let jump = crate::motion::follow("jump", if away { 1. } else { 0. }, crate::motion::MORPH, window, cx).max(0.);
         let foot = self.foot.get();
         let worn = {
@@ -698,7 +850,9 @@ impl Render for ThreadView {
         let boxed = if tall > Pixels::ZERO { self.composer.clone().kept(StyleRefinement::default().w_full().h(tall)).into_any_element() } else { self.composer.clone().into_any_element() };
         let finder = self.finder_bar(cx);
         let rail = if loading { None } else { self.turn_rail(window, cx) };
+        let stuck = if loading { None } else { self.stuck(window, cx) };
         let (offer, aside) = (self.quote_offer(window, cx), self.aside_window(window, cx));
+        let runs = self.run_docks(window, cx);
         col()
             .size_full()
             .relative()
@@ -706,10 +860,16 @@ impl Render for ThreadView {
                 div()
                     .absolute()
                     .inset_0()
+                    .when_some(walks, |d, keys| d.track_focus(&keys))
+                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.walked(e, window, cx)))
                     .when(loading, |d| {
-                        d.child(transcript::column(col().pt(px(32.) + self.cover).gap(px(16.)).items_start().children([(0usize, 420.), (1, 560.), (2, 300.), (3, 500.)].map(|(n, w)| ui::skeleton(("line", n as usize), w, 16., &c)))))
+                        d.overflow_hidden().child(transcript::column(div().pt(px(32.) + self.cover).child(coming::talk("turn-coming", &c))))
                     })
-                    .when(!loading, |d| d.child(self.page.clone().kept(StyleRefinement::default().size_full())))
+                    .when(!loading, |d| {
+                        // What is held at the top of the page goes down with it.
+                        let page = div().relative().size_full().child(self.page.clone().kept(StyleRefinement::default().size_full())).children(stuck);
+                        d.child(refresh::pulled("pull", page).under(self.cover).thread(self.live.clone()).long(self.list.clone()))
+                    })
                     .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, cx| {
                         this.pressed = Some(e.position);
                         if this.quoted.take().is_some() {
@@ -731,7 +891,13 @@ impl Render for ThreadView {
             // Over what is out of focus, and under the box it comes out from behind.
             .when(jump > 0.01, |d| {
                 d.child(row().absolute().left_0().bottom(foot + px(24. * jump - 20.)).w_full().justify_center().opacity(jump.min(1.)).child(
-                    key("to-end", i!("arrow-down"), "Jump to the latest").look(Look::Outline).dim(ui::Dim::Md).rounded_full().shadow(shadow_float(&c)).on_click(cx.listener(|this, _, _, cx| this.to_end(cx))),
+                    key("to-end", i!("arrow-down"), "Jump to the latest").look(Look::Outline).dim(ui::Dim::Md).rounded_full().shadow(shadow_float(&c)).on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                        this.to_end(cx);
+                        // It is gone once it is there, and the keys would be nowhere.
+                        if matches!(e, ClickEvent::Keyboard(_)) {
+                            this.composer.update(cx, |composer, cx| composer.focus(window, cx));
+                        }
+                    })),
                 ))
             })
             .child(div().absolute().bottom_0().left_0().w_full().flex().justify_center().px(px(16.)).pb(px(12.)).pt(px(4.)).child({
@@ -745,7 +911,7 @@ impl Render for ThreadView {
                         window.request_animation_frame();
                     }
                 }, |_, _, _, _| {}).absolute().inset_0()
-            }).child(div().w_full().max_w(crate::theme::composer_width()).child(crate::motion::shared(("composer", &self.id), "foot", boxed).within(2.))))
+            }).child(div().w_full().max_w(crate::theme::composer_width()).child(runs).child(crate::motion::shared(("composer", &self.id), "foot", boxed).within(2.))))
             .children(rail)
             .children(offer)
             .children(finder)
@@ -755,5 +921,146 @@ impl Render for ThreadView {
                 canvas(move |bounds, _, _| place.set(bounds), |_, _, _, _| {}).absolute().inset_0()
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_page_goes_by_gently_and_never_past_its_end() {
+        for far in [-700_f32, 420.] {
+            let (mut left, mut frames) = (far, 0);
+            while left.abs() > 0.5 {
+                let step = page_step(left, 0.016, false);
+                assert!(step.signum() == left.signum() && step.abs() <= left.abs() && step.abs() < far.abs() / 2.);
+                (left, frames) = (left - step, frames + 1);
+                assert!(frames < 60);
+            }
+        }
+        // At once for a calm reader, but no further than what is measured.
+        assert_eq!((page_step(-300., 0.016, true), page_step(900., 0.016, true)), (-300., 400.));
+    }
+
+    /// Whoever is writing goes on writing, here or on another page. A question has the keys only when they
+    /// are free, and gives back only what it had.
+    /// The sidebar, and the thread that was opened from it.
+    struct Beside(FocusHandle, Entity<ThreadView>);
+    impl Render for Beside {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            col().size_full().child(div().key_context("Sidebar").track_focus(&self.0).flex_shrink_0().w_full().h(gpui_kit::px(20.))).child(div().flex_1().min_h_0().child(self.1.clone()))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_question_has_the_keys_after_a_press_beside_it_but_not_after_a_key(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| Beside(cx.focus_handle(), cx.new(|cx| ThreadView::new("beside".into(), window, cx))));
+        let (side, thread) = view.read_with(cx, |v, _| (v.0.clone(), v.1.clone()));
+        cx.run_until_parked();
+        for (keyed, taken) in [(false, true), (true, false)] {
+            let ask = |cx: &mut gpui_kit::VisualTestContext, id: Option<&str>| {
+                let request = json!({"toolCall": {"title": "Run it"}, "options": [{"optionId": "once", "name": "Allow", "kind": "allow_once"}]});
+                let ask = id.map(|id| crate::fold::Ask { request_id: id.into(), request, from: None });
+                thread.update(cx, |thread, cx| {
+                    thread.live.update(cx, |live, cx| {
+                        live.data.permissions = ask.into_iter().collect();
+                        cx.notify();
+                    });
+                });
+                cx.run_until_parked();
+            };
+            ask(cx, None);
+            cx.simulate_click(point(gpui_kit::px(5.), gpui_kit::px(5.)), Modifiers::default());
+            if keyed {
+                cx.simulate_keystrokes("down");
+            }
+            assert!(cx.update(|window, _| side.is_focused(window)));
+            ask(cx, Some("a"));
+            let card = thread.read_with(cx, |thread, cx| thread.asks[0].read(cx).focus.clone());
+            assert_eq!(cx.update(|window, _| card.is_focused(window)), taken, "by a key: {keyed}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_question_takes_the_keys_from_nobody(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| ThreadView::new("asked".into(), window, cx));
+        cx.run_until_parked();
+        let waits = |cx: &mut gpui_kit::VisualTestContext, id: Option<&str>| {
+            let ask = id.map(|id| crate::fold::Ask {
+                request_id: id.into(),
+                request: json!({"toolCall": {"title": "Run it"}, "options": [{"optionId": "once", "name": "Allow", "kind": "allow_once"}]}),
+                from: None,
+            });
+            view.update(cx, |view, cx| {
+                view.live.update(cx, |live, cx| {
+                    live.data.permissions = ask.into_iter().collect();
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+        };
+        let has = |cx: &mut gpui_kit::VisualTestContext, keys: &FocusHandle| cx.update(|window, _| keys.is_focused(window));
+        let own = view.read_with(cx, |view, cx| view.composer.read(cx).input.focus_handle(cx));
+
+        // Its own message box, though nothing is written in it yet.
+        assert!(has(cx, &own));
+        waits(cx, Some("a"));
+        assert!(has(cx, &own), "it took them from its message box");
+        waits(cx, None);
+
+        // Somebody else: the box of another tab, a shell, a menu.
+        let other = cx.update(|_, cx| cx.focus_handle());
+        cx.update(|window, cx| window.focus(&other, cx));
+        waits(cx, Some("b"));
+        assert!(has(cx, &other), "it took them from another page");
+        waits(cx, None);
+        assert!(has(cx, &other), "answered, it gave its message box what it never had");
+
+        // Nobody.
+        cx.update(|window, cx| window.blur(cx));
+        waits(cx, Some("c"));
+        let card = view.read_with(cx, |view, cx| view.asks[0].read(cx).focus.clone());
+        assert!(has(cx, &card), "it left them lying");
+        waits(cx, None);
+        assert!(has(cx, &own), "it did not give them back");
+
+        // Two at once: the one that has waited longest is answered first, and then the other.
+        let two = |ids: &[&str]| {
+            ids.iter()
+                .map(|id| crate::fold::Ask {
+                    request_id: id.to_string(),
+                    request: json!({"toolCall": {"title": "Run it"}, "options": [{"optionId": "once", "name": "Allow", "kind": "allow_once"}]}),
+                    from: None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for ids in [&["d", "e"][..], &["e"][..]] {
+            if ids.len() == 2 {
+                cx.update(|window, cx| window.blur(cx));
+            }
+            view.update(cx, |view, cx| {
+                view.live.update(cx, |live, cx| {
+                    live.data.permissions = two(ids);
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            let first = view.read_with(cx, |view, cx| view.asks[0].read(cx).focus.clone());
+            assert!(has(cx, &first), "the keys are not with the first of {ids:?}");
+        }
     }
 }

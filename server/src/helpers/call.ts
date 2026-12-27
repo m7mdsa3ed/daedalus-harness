@@ -37,8 +37,12 @@ async function targetFor(def: HelperDef<never>, ctx: HelperContext, pick?: { pro
   return pick?.model ? { ...target, model: pick.model } : target;
 }
 
-/** The session's own pair: a conversation keeps the model it started on. */
-async function sessionTarget(session: HelperSessionRow): Promise<HelperTarget> {
+/** The pair that answers a message: a conversation keeps the model it started
+    on, unless its helper's is a setting. A client reopens the assistant's last
+    conversation, and one left on a model its provider had retired went on
+    failing after a working one was picked. */
+async function sessionTarget(def: HelperDef<never>, session: HelperSessionRow, ctx: HelperContext): Promise<HelperTarget> {
+  if (def.modelPerTurn) return def.model(ctx);
   const profile = await getProfile(session.profileId);
   if (!profile) throw new HttpError("this conversation's profile no longer exists; start a new one", 409);
   return { profile, model: session.model };
@@ -96,6 +100,6 @@ export async function sendHelperMessage(sessionId: string, message: UIMessage, d
   const session = await requireSession(sessionId);
   const def = getHelper(session.helper);
   const ctx: HelperContext = { scope: session.scope, signalId: session.signalId, data };
-  const target = await sessionTarget(session);
-  return startHelperTurn({ def: def as HelperDef<never>, session, target, ctx, message });
+  const target = await sessionTarget(def, session, ctx);
+  return startHelperTurn({ def, session, target, ctx, message });
 }

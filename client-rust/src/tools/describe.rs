@@ -337,12 +337,24 @@ fn merged(phrases: Vec<String>) -> Vec<String> {
     groups.into_iter().map(one).collect()
 }
 
+/// What only holds a script together is not what it does.
+fn is_glue(name: &str) -> bool {
+    matches!(name, "cd" | "echo" | "printf" | "true" | "false" | ":" | "export" | "set" | "source" | "." | "head" | "tail" | "sort" | "uniq" | "cut" | "tr" | "tee" | "column" | "less" | "more")
+}
+
+/// A short title for any command: what it does, else the program it runs.
+pub fn command_title(command: &str) -> String {
+    describe(command).unwrap_or_else(|| {
+        let programs: Vec<String> = segments(&shell_of(command)).iter().filter_map(|s| program(s)).map(|(name, _)| name).collect();
+        programs.iter().find(|name| !is_glue(name)).or(programs.first()).map_or_else(|| "Run a command".into(), |name| format!("Run {name}"))
+    })
+}
+
 pub fn describe(command: &str) -> Option<String> {
     let mut phrases: Vec<String> = Vec::new();
     let mut unknown = false;
     for (name, args) in segments(&shell_of(command)).iter().filter_map(|s| program(s)) {
-        // What only holds a script together is not what it does.
-        if matches!(name.as_str(), "cd" | "echo" | "printf" | "true" | "false" | ":" | "export" | "set" | "source" | "." | "head" | "tail" | "sort" | "uniq" | "cut" | "tr" | "tee" | "column" | "less" | "more") {
+        if is_glue(&name) {
             continue;
         }
         match phrase(&name, &args) {
@@ -362,8 +374,9 @@ pub fn describe(command: &str) -> Option<String> {
 /// Whether what was said of a command is only the command again, whole or cut short.
 pub fn echoes(said: &str, command: &str) -> bool {
     let (said, ran) = (super::first_line(said), super::first_line(command));
-    let stem = said.trim_end_matches(['\u{2026}', '.', ' ']);
-    said == ran || (stem.len() >= 12 && ran.starts_with(stem))
+    let bare = |line: &str| line.trim_end_matches(['\u{2026}', '.', ' ']).to_string();
+    let stem = bare(&said);
+    stem == bare(&ran) || (stem.len() >= 12 && ran.starts_with(&stem))
 }
 
 #[cfg(test)]
@@ -393,7 +406,7 @@ mod tests {
 
     #[test]
     fn a_title_that_is_the_command_says_nothing() {
-        assert!(echoes("git log --oneline ...", "git log --oneline --all") && echoes("ls", "ls"));
+        assert!(echoes("git log --oneline ...", "git log --oneline --all") && echoes("ls", "ls") && echoes("cd /a", "cd /a\nls"));
         assert!(!echoes("List the files", "ls"));
     }
 }

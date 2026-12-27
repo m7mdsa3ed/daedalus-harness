@@ -9,12 +9,14 @@ use super::{
     hunks::{Hunks, Shown},
     locations::{Groups, Kind},
     nav::{folder, join, name},
-    panes::{ALL, Layout, Node, Pane, RAIL, Zone},
-    parts::{self, Room, confirm, counts, mark_tone, message, nothing, rows_coming, tag, tick, toolbar, trouble},
+    panes::{ALL, Layout, Node, Pane, RAIL, ZONES, Zone},
+    parts::{self, Rolls, Room, confirm, counts, mark_tone, message, nothing, rows_coming, slid, stop, tag, tick, toolbar, trouble},
     state::{Watch, follow_look, hear, look, set_look, watch, watch_in},
+    walk::{self, Walk, Walked as _},
     working::{self, Counts, File, Group, Twig},
 };
 use crate::{
+    cursor::Step,
     float::{Contextual as _, From, Item, Menu, type_in},
     i,
     net::encode,
@@ -111,6 +113,37 @@ enum Line {
     Dir(Rc<Dir>),
     /// How deep it stands. In a list all of them stand at the edge, and say their folder.
     File(Group, usize, File),
+}
+
+/// What a line of the files pane is, wherever it stands.
+#[derive(Clone, Debug, PartialEq)]
+enum Spot {
+    Group(Group),
+    Dir(Group, String),
+    File(Group, String),
+}
+
+impl Line {
+    fn spot(&self) -> Spot {
+        match self {
+            Line::Group(group, _) => Spot::Group(*group),
+            Line::Dir(dir) => Spot::Dir(dir.group, dir.path.clone()),
+            Line::File(group, _, file) => Spot::File(*group, file.path.clone()),
+        }
+    }
+    /// How deep it stands, with its group over all of them.
+    fn depth(&self) -> usize {
+        match self {
+            Line::Group(..) => 0,
+            Line::Dir(dir) => dir.depth + 1,
+            Line::File(_, depth, _) => depth + 1,
+        }
+    }
+}
+
+/// Where the arrows come into the lines: at the file that is on show.
+fn lit_line(lines: &[Line], active: Option<&(Group, File)>) -> usize {
+    active.and_then(|(group, file)| lines.iter().position(|l| matches!(l, Line::File(g, _, f) if g == group && f.path == file.path))).unwrap_or(0)
 }
 
 type Changed = Vec<(Group, Vec<File>)>;
@@ -230,6 +263,25 @@ pub struct Scm {
     laid: Option<Laid>,
     pub(super) log_held: RefCell<Log>,
     pub(super) commit_laid: Option<super::history::Laid>,
+
+    /// What the arrows are on, in each of the lists.
+    changes: Walk<Spot>,
+    changes_scroll: UniformListScrollHandle,
+    /// By its hash. The working directory has none.
+    pub(super) commits: Walk<String>,
+    /// Whether it is a folder, and its path.
+    pub(super) commit_files: Walk<(bool, String)>,
+    pub(super) commit_scroll: UniformListScrollHandle,
+    pub(super) places: Walk<super::locations::Spot>,
+    pub(super) places_scroll: ScrollHandle,
+    pub(super) stashes: Walk<super::locations::Stash>,
+    pub(super) stashes_scroll: ScrollHandle,
+    /// A hunk, and a line in it. Its heading is no line.
+    pub(super) lines: Walk<(usize, Option<usize>)>,
+    /// A commit's facts, and its message in them.
+    pub(super) facts: Rolls,
+    pub(super) message: Rolls,
+
     saving: Option<Task<()>>,
     pub(super) words: Words,
     pub(super) hunks: Hunks,
@@ -366,6 +418,18 @@ impl Scm {
             laid: None,
             log_held: RefCell::default(),
             commit_laid: None,
+            changes: Walk::new(cx),
+            changes_scroll: UniformListScrollHandle::new(),
+            commits: Walk::new(cx),
+            commit_files: Walk::new(cx),
+            commit_scroll: UniformListScrollHandle::new(),
+            places: Walk::new(cx),
+            places_scroll: ScrollHandle::new(),
+            stashes: Walk::new(cx),
+            stashes_scroll: ScrollHandle::new(),
+            lines: Walk::new(cx),
+            facts: Rolls::new(cx),
+            message: Rolls::new(cx),
             saving: None,
             words: Words::new(window, cx),
             hunks: Hunks::default(),
@@ -715,8 +779,15 @@ impl Scm {
     fn group_line(&self, group: Group, files: &Rc<Vec<File>>, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
         let shut = self.shut.contains(&group);
         let (added, removed) = working::lines(files);
-        let (all, moved, dropped) = (files.clone(), files.clone(), files.clone());
+        let (all, moved, dropped, own) = (files.clone(), files.clone(), files.clone(), files.clone());
         let state = self.ticked(group, files);
+        let (this, busy) = (cx.entity().downgrade(), self.busy);
+        let can_discard = group == Group::Changes && files.iter().any(|f| !f.untracked);
+        let words = match group {
+            Group::Staged => "Unstage All",
+            Group::Merge => "Mark Resolved",
+            Group::Changes => "Stage All",
+        };
         row()
             .id(group.title())
             .h_full()
@@ -738,29 +809,49 @@ impl Scm {
             .child(div().flex_shrink_0().font_family(MONO).child(format!("({})", files.len())))
             .children(counts(Some(added), Some(removed), c))
             .child(div().flex_1())
-            .when(group == Group::Changes && files.iter().any(|f| !f.untracked), |d| {
-                d.child(Self::word("discard-all", "Discard All").disabled(self.busy).on_click(cx.listener(move |this, _, window, cx| {
-                    let gone = tracked(&dropped);
-                    let what = format!("all {} files", gone.len());
-                    this.discard(gone, what, window, cx)
-                })))
-            })
-            .child(
-                Self::word("move-all", match group {
-                    Group::Staged => "Unstage All",
-                    Group::Merge => "Mark Resolved",
-                    Group::Changes => "Stage All",
-                })
-                .disabled(self.busy)
-                .on_click(cx.listener(move |this, _, _, cx| this.write(if group == Group::Staged { "unstage" } else { "stage" }, json!({"paths": paths(&moved)}), cx))),
-            )
+            .when(can_discard, |d| d.child(Self::word("discard-all", "Discard All").skip().disabled(busy).on_click(cx.listener(move |this, _, window, cx| this.discard_all(&dropped, window, cx)))))
+            .child(Self::word("move-all", words).skip().disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.move_files(group, &moved, cx))))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.shut.remove(&group) {
-                    this.shut.insert(group);
-                }
-                cx.notify();
+                this.changes.on = Some(Spot::Group(group));
+                this.turn_group(group, cx)
             }))
+            .row_with(&self.changes, &Spot::Group(group), c, move |menu, _, _| {
+                let (mover, picker, dropper) = (this.clone(), this.clone(), this.clone());
+                let (moved, picked, gone) = (own.clone(), own.clone(), own.clone());
+                let menu = menu
+                    .width(220.)
+                    .item(Item::new(words).glyph(if group == Group::Staged { i!("minus") } else { i!("plus") }).disabled(busy).on_click(move |_, _, cx| {
+                        let _ = mover.update(cx, |this, cx| this.move_files(group, &moved, cx));
+                    }))
+                    .item(Item::new(if state == Some(true) { "Deselect all" } else { "Select all" }).glyph(i!("square-check")).on_click(move |_, _, cx| {
+                        let _ = picker.update(cx, |this, cx| this.tick_all(group, &picked, cx));
+                    }));
+                if !can_discard {
+                    return menu;
+                }
+                menu.separator().item(Item::new("Discard all\u{2026}").glyph(i!("undo-2")).danger().disabled(busy).on_click(move |_, window, cx| {
+                    let _ = dropper.update(cx, |this, cx| this.discard_all(&gone, window, cx));
+                }))
+            })
             .into_any_element()
+    }
+
+    fn turn_group(&mut self, group: Group, cx: &mut Context<Self>) {
+        if !self.shut.remove(&group) {
+            self.shut.insert(group);
+        }
+        cx.notify();
+    }
+
+    /// Into the next commit, or back out of it.
+    fn move_files(&mut self, group: Group, files: &[File], cx: &mut Context<Self>) {
+        self.write(if group == Group::Staged { "unstage" } else { "stage" }, json!({"paths": paths(files)}), cx);
+    }
+
+    fn discard_all(&mut self, files: &[File], window: &mut Window, cx: &mut Context<Self>) {
+        let gone = tracked(files);
+        let what = format!("all {} files", gone.len());
+        self.discard(gone, what, window, cx);
     }
 
     fn fold(&mut self, dir: &Dir, cx: &mut Context<Self>) {
@@ -780,7 +871,9 @@ impl Scm {
     /// A folder of changes. What is done to it is done to everything under it.
     fn dir_line(&self, dir: &Rc<Dir>, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
         let (group, state) = (dir.group, self.ticked(dir.group, &dir.files));
-        let shy = if state != Some(false) || !self.picks.is_empty() { 1. } else { resting() };
+        let spot = Spot::Dir(group, dir.path.clone());
+        let brought = if self.changes.here(&spot) { 1. } else { resting() };
+        let shy = if state != Some(false) || !self.picks.is_empty() { 1. } else { brought };
         let (verb, words, glyph) = match group {
             Group::Staged => ("unstage", "Unstage this folder", i!("minus")),
             Group::Merge => ("stage", "Mark this folder resolved", i!("plus")),
@@ -815,21 +908,24 @@ impl Scm {
             .child(
                 row()
                     .flex_shrink_0()
-                    .opacity(resting())
+                    .opacity(brought)
                     .group_hover("scm-file", |s| s.opacity(1.))
                     .when(can_discard, |d| {
-                        d.child(key("discard", i!("undo-2"), "Discard the changes in this folder").dim(Dim::Xs).size(px(22.)).disabled(busy).on_click(cx.listener(move |this, _, window, cx| {
+                        d.child(key("discard", i!("undo-2"), "Discard the changes in this folder").skip().dim(Dim::Xs).size(px(22.)).disabled(busy).on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.discard_under(&dropped, window, cx)
                         })))
                     })
-                    .child(key("move", glyph, words).dim(Dim::Xs).size(px(22.)).disabled(busy).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(key("move", glyph, words).skip().dim(Dim::Xs).size(px(22.)).disabled(busy).on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.write(verb, json!({"paths": paths(&moved.files)}), cx)
                     }))),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.fold(&turned, cx)))
-            .context(move |menu, _, _| {
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.changes.on = Some(Spot::Dir(turned.group, turned.path.clone()));
+                this.fold(&turned, cx)
+            }))
+            .row_with(&self.changes, &spot, c, move |menu, _, _| {
                 let (stage, discard, dir, gone, path) = (this.clone(), this.clone(), own.clone(), own.clone(), spoken.clone());
                 let menu = menu
                     .width(230.)
@@ -850,7 +946,9 @@ impl Scm {
     /// `depth` is given where it stands in its folders.
     fn file_line(&self, group: Group, depth: Option<usize>, file: &File, active: bool, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
         let on = self.picks.contains(&(group, file.path.clone()));
-        let shy = if on || !self.picks.is_empty() { 1. } else { resting() };
+        let spot = Spot::File(group, file.path.clone());
+        let brought = if self.changes.here(&spot) { 1. } else { resting() };
+        let shy = if on || !self.picks.is_empty() { 1. } else { brought };
         let (tone, gone, short) = (mark_tone(file.mark, c), file.mark == "D", name(&file.path).to_string());
         let beside = file.from.clone().unwrap_or_else(|| if depth.is_some() { String::new() } else { folder(&file.path).to_string() });
         let ticked = file.path.clone();
@@ -869,6 +967,8 @@ impl Scm {
         let (project, on_disk) = (self.project.clone(), join(&self.repo, &file.path));
         row()
             .id(SharedString::from(format!("{}-{}", group.title(), file.path)))
+            .role(Role::TreeItem)
+            .aria_label(short.clone())
             .group("scm-file")
             .h_full()
             .w_full()
@@ -894,17 +994,16 @@ impl Scm {
             .child(
                 row()
                     .flex_shrink_0()
-                    .opacity(resting())
+                    .opacity(brought)
                     .group_hover("scm-file", |s| s.opacity(1.))
-                    .when(can_discard, |d| d.child(key("discard", i!("undo-2"), format!("Discard {short}")).dim(Dim::Xs).size(px(22.)).disabled(self.busy).on_click(cx.listener(move |this, _, window, cx| this.discard(vec![drop.clone()], what.clone(), window, cx)))))
-                    .child(key("move", if staged { i!("minus") } else { i!("plus") }, move_words.clone()).dim(Dim::Xs).size(px(22.)).disabled(self.busy).on_click(cx.listener(move |this, _, _, cx| this.write(move_verb, json!({"paths": [stage]}), cx)))),
+                    .when(can_discard, |d| d.child(key("discard", i!("undo-2"), format!("Discard {short}")).skip().dim(Dim::Xs).size(px(22.)).disabled(self.busy).on_click(cx.listener(move |this, _, window, cx| this.discard(vec![drop.clone()], what.clone(), window, cx)))))
+                    .child(key("move", if staged { i!("minus") } else { i!("plus") }, move_words.clone()).skip().dim(Dim::Xs).size(px(22.)).disabled(self.busy).on_click(cx.listener(move |this, _, _, cx| this.write(move_verb, json!({"paths": [stage]}), cx)))),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.open = Some((open.clone(), staged));
-                cx.emit(ScmEvent::Open(Place::Working { repo: this.repo.clone(), path: open.clone(), staged }));
-                cx.notify();
+                this.changes.on = Some(Spot::File(group, open.clone()));
+                this.open_file(open.clone(), staged, cx)
             }))
-            .context(move |menu, _, cx| {
+            .row_with(&self.changes, &spot, c, move |menu, _, cx| {
                 let act = |label: &'static str, glyph: Glyph, f: fn(&mut Self, String, bool, &mut Window, &mut Context<Self>)| {
                     let (this, own) = (this.clone(), own.clone());
                     Item::new(label).glyph(glyph).disabled(busy).on_click(move |_, window, cx| {
@@ -914,10 +1013,7 @@ impl Scm {
                 let path = project_path.clone();
                 let menu = menu
                     .width(220.)
-                    .item(act("Full diff", i!("external-link"), |t, p, staged, _, cx| {
-                        t.open = Some((p.clone(), staged));
-                        t.full_diff(Place::Working { repo: t.repo.clone(), path: p, staged }, cx)
-                    }))
+                    .item(act("Full diff", i!("external-link"), |t, p, staged, _, cx| t.open_whole(p, staged, cx)))
                     .item(Item::new("Copy path").glyph(i!("copy")).on_click(move |_, _, cx| parts::copy(path.clone(), "Copied the path", cx)))
                     .when(!gone && download::offered(cx), |m| m.item(download::item("Download", project.clone(), on_disk.clone(), None, false)))
                     .separator()
@@ -938,6 +1034,101 @@ impl Scm {
             .into_any_element()
     }
 
+    fn open_file(&mut self, path: String, staged: bool, cx: &mut Context<Self>) {
+        self.open = Some((path.clone(), staged));
+        cx.emit(ScmEvent::Open(Place::Working { repo: self.repo.clone(), path, staged }));
+        cx.notify();
+    }
+
+    fn open_whole(&mut self, path: String, staged: bool, cx: &mut Context<Self>) {
+        self.open = Some((path.clone(), staged));
+        self.full_diff(Place::Working { repo: self.repo.clone(), path, staged }, cx)
+    }
+
+    /// The keys of the files pane. Space moves a line into the commit or back, with Shift it ticks it, and Delete
+    /// asks before anything is thrown away.
+    fn files_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (tree, groups) = (self.as_tree(cx), self.changed(cx));
+        let lines = self.laid(tree, cx);
+        let (first, len) = (lit_line(&lines, self.active(&groups).as_ref()), lines.len());
+        let spot = |n: usize| lines[n].spot();
+        let Some(at) = self.changes.at(window, len, spot, first) else { return };
+        if walk::held(e) {
+            return cx.stop_propagation();
+        }
+        let (line, m) = (&lines[at], e.keystroke.modifiers);
+        match (e.keystroke.key.as_str(), line) {
+            ("space", _) if m.shift && m.number_of_modifiers() == 1 => match line {
+                Line::Group(group, files) => self.tick_all(*group, files, cx),
+                Line::Dir(dir) => self.tick_all(dir.group, &dir.files, cx),
+                Line::File(group, _, file) => self.pick(*group, &file.path, false, cx),
+            },
+            ("space", Line::Dir(dir)) if !m.modified() => self.move_files(dir.group, &dir.files, cx),
+            ("space", Line::File(group, _, file)) if !m.modified() => self.move_files(*group, std::slice::from_ref(file), cx),
+            ("delete", _) if !m.modified() => match line {
+                _ if self.busy => {}
+                Line::Group(Group::Changes, files) if files.iter().any(|f| !f.untracked) => self.discard_all(files, window, cx),
+                Line::Dir(dir) if dir.group == Group::Changes && dir.files.iter().any(|f| !f.untracked) => self.discard_under(dir, window, cx),
+                Line::File(Group::Changes, _, file) if !file.untracked => self.discard(vec![file.path.clone()], name(&file.path).to_string(), window, cx),
+                _ => {}
+            },
+            _ => {
+                let Some(step) = self.changes.step(e, at, len, spot, false, cx) else { return };
+                let shut = match line {
+                    Line::Group(group, _) => Some(self.shut.contains(group)),
+                    Line::Dir(dir) => Some(dir.shut),
+                    Line::File(..) => None,
+                };
+                let to = match (step, shut) {
+                    (Step::To(to), _) => Some(to),
+                    (Step::Menu, _) => {
+                        self.changes.menu(window, cx);
+                        None
+                    }
+                    (Step::Leave, _) if self.picks.is_empty() => return,
+                    (Step::Leave, _) => {
+                        self.picks.clear();
+                        None
+                    }
+                    (Step::In, Some(false)) => Some((at + 1).min(len - 1)),
+                    (Step::Out, None | Some(true)) => walk::above(at, |n| lines[n].depth()),
+                    (step, _) => {
+                        match line {
+                            Line::File(group, _, file) if step == Step::Open => self.open_file(file.path.clone(), *group == Group::Staged, cx),
+                            Line::File(group, _, file) if step == Step::OpenNew => self.open_whole(file.path.clone(), *group == Group::Staged, cx),
+                            Line::File(..) => {}
+                            Line::Group(group, _) => self.turn_group(*group, cx),
+                            Line::Dir(dir) => self.fold(dir, cx),
+                        }
+                        None
+                    }
+                };
+                if let Some(to) = to {
+                    self.changes.to(to, len, spot);
+                    self.changes_scroll.scroll_to_item(to, ScrollStrategy::Nearest);
+                }
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// The keyboard goes to what the column shows. False when there is nothing in it yet that could have it.
+    pub(super) fn take_focus(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.status(cx).is_none() || (self.selected.is_some() && self.commit_laid.is_none()) {
+            return false;
+        }
+        let to = if self.selected.is_some() {
+            self.commit_files.focus.clone()
+        } else if self.changed(cx).is_empty() {
+            self.words.summary.read(cx).focus_handle(cx)
+        } else {
+            self.changes.focus.clone()
+        };
+        to.focus(window, cx);
+        true
+    }
+
     fn laid(&mut self, tree: bool, cx: &App) -> Rc<Vec<Line>> {
         let groups = self.changed(cx);
         if let Some(laid) = self.laid.as_ref().filter(|l| Rc::ptr_eq(&l.from, &groups) && l.tree == tree && l.shut == self.shut && l.folded == self.folded) {
@@ -948,7 +1139,7 @@ impl Scm {
         lines
     }
 
-    fn files_pane(&mut self, status: &Value, groups: &[(Group, Vec<File>)], c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+    fn files_pane(&mut self, status: &Value, groups: &[(Group, Vec<File>)], c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tree = self.as_tree(cx);
         let lines = self.laid(tree, cx);
         if !self.picks.is_empty() {
@@ -964,6 +1155,9 @@ impl Scm {
         let active = self.active(groups);
         let high = if ui::narrow() { 44. } else { 24. };
         let total = lines.len();
+        if let Some(at) = self.changes.look(window, total, |n| lines[n].spot(), lit_line(&lines, active.as_ref())) {
+            self.changes_scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        }
         let body = if groups.is_empty() {
             div().p(px(12.)).child(nothing(Some(i!("file")), "Working tree is clean. Changes will appear here as the project moves.", c)).into_any_element()
         } else {
@@ -983,9 +1177,11 @@ impl Scm {
                     })
                     .collect::<Vec<_>>()
             }))
+            .track_scroll(&self.changes_scroll)
             .size_full()
             .into_any_element()
         };
+        let body = self.changes.hold(div().id("scm-changes").size_full().role(Role::Tree).aria_label("Changes"), total > 0).on_key_down(cx.listener(Self::files_key)).child(body);
         let counts = self.counts(cx);
         let remote = status["unborn"] != true;
         col()
@@ -1113,10 +1309,16 @@ impl Scm {
 
     /// The changes and the box to commit them from, or the commit that was picked.
     pub(super) fn column(&mut self, c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        self.framed(col().size_full().min_h_0(), c, window, cx, |this, status, groups, c, _, cx| {
-            let Some(hash) = this.selected.clone() else { return Some(this.files_pane(status, groups, c, cx)) };
-            let back = toolbar(c).child(button("working", "Working directory").glyph(i!("arrow-left")).look(Look::Ghost).dim(Dim::Xs).on_click(cx.listener(|this, _, _, cx| this.choose(None, cx))));
-            Some(col().size_full().min_h_0().child(back).child(div().flex_1().min_h_0().w_full().child(this.commit_pane(&hash, c, cx))).into_any_element())
+        self.framed(col().size_full().min_h_0(), c, window, cx, |this, status, groups, c, window, cx| {
+            let Some(hash) = this.selected.clone() else { return Some(this.files_pane(status, groups, c, window, cx)) };
+            let back = toolbar(c).child(button("working", "Working directory").glyph(i!("arrow-left")).look(Look::Ghost).dim(Dim::Xs).on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                this.choose(None, cx);
+                // The key goes with the commit, and the keyboard would be nowhere.
+                if matches!(e, ClickEvent::Keyboard(_)) {
+                    this.changes.focus.focus(window, cx);
+                }
+            })));
+            Some(col().size_full().min_h_0().child(back).child(div().flex_1().min_h_0().w_full().child(this.commit_pane(&hash, c, window, cx))).into_any_element())
         })
     }
 
@@ -1134,7 +1336,7 @@ impl Scm {
     }
 
     /// One change on its own, for a tab.
-    pub(super) fn diff_at(&mut self, place: &Place, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn diff_at(&mut self, place: &Place, c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(shown) = self.shown_at(place.clone(), cx) {
             if self.hunks.route() != shown.route {
                 let next = self.shelf.remove(&shown.route).unwrap_or_default();
@@ -1143,8 +1345,9 @@ impl Scm {
                     self.shelf.clear();
                 }
                 self.shelf.insert(last.route().to_string(), last);
+                self.lines.forget();
             }
-            return self.diff_pane(Some(shown), c, cx);
+            return self.diff_pane(Some(shown), c, window, cx);
         }
         let route = self.route_in(place.repo(), "status");
         let page = div().p(px(12.));
@@ -1211,19 +1414,43 @@ impl Scm {
     fn body(&mut self, pane: Pane, status: &Value, groups: &[(Group, Vec<File>)], c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match pane {
             Pane::Locations => self.locations_pane(groups.iter().any(|g| !g.1.is_empty()), c, window, cx),
-            Pane::History => self.history_pane(self.counts(cx).total, self.branch.clone(), c, cx),
+            Pane::History => self.history_pane(self.counts(cx).total, self.branch.clone(), c, window, cx),
             Pane::Files => match self.selected.clone() {
-                Some(hash) => self.commit_pane(&hash, c, cx),
-                None => self.files_pane(status, groups, c, cx),
+                Some(hash) => self.commit_pane(&hash, c, window, cx),
+                None => self.files_pane(status, groups, c, window, cx),
             },
             Pane::Diff => {
                 let shown = self.shown(groups, cx);
-                self.diff_pane(shown, c, cx)
+                self.diff_pane(shown, c, window, cx)
             }
         }
     }
 
+    /// Where a pane can go, for whoever does not drag it there.
+    fn pane_menu(this: &WeakEntity<Self>, menu: Menu, pane: Pane, cx: &App) -> Menu {
+        // The places have a column of their own, and a stack is not cut into panes.
+        let beside = |t: &Self| ALL.into_iter().filter(|p| !t.narrow && *p != pane && *p != Pane::Locations && t.layout.holds(*p)).collect::<Vec<_>>();
+        let others = this.read_with(cx, |t, _| beside(t)).unwrap_or_default();
+        let any = !others.is_empty();
+        let menu = others.into_iter().fold(menu, |menu, other| {
+            let own = this.clone();
+            menu.page(Item::new(format!("Move to {}", other.title())).glyph(other.glyph()), move |menu, _, _| {
+                ZONES.into_iter().fold(menu, |menu, (zone, label, glyph)| {
+                    let own = own.clone();
+                    menu.item(Item::new(label).glyph(glyph).on_click(move |_, _, cx| {
+                        let _ = own.update(cx, |this, cx| this.keep_layout(|l| l.shift(pane, other, zone), cx));
+                    }))
+                })
+            })
+        });
+        let own = this.clone();
+        menu.when(any, |m| m.separator()).item(Item::new(format!("Hide {}", pane.title())).glyph(i!("x")).on_click(move |_, _, cx| {
+            let _ = own.update(cx, |this, cx| this.turn(pane, cx));
+        }))
+    }
+
     fn card_tab(&self, pane: Pane, on: bool, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
         row()
             .id(pane.title())
             .group("pane-tab")
@@ -1269,6 +1496,14 @@ impl Scm {
                     this.keep_layout(|l| l.front(pane), cx)
                 }
             }))
+            .map(|d| stop(d, c))
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "delete" && !e.keystroke.modifiers.modified() && !e.is_held {
+                    cx.stop_propagation();
+                    this.turn(pane, cx);
+                }
+            }))
+            .context(move |menu, _, cx| Self::pane_menu(&this, menu.width(210.), pane, cx))
             .into_any_element()
     }
 
@@ -1323,7 +1558,7 @@ impl Scm {
             .into_any_element()
     }
 
-    fn seam(at: Seam, across: bool, c: &Colors) -> AnyElement {
+    fn seam(at: Seam, across: bool, c: &Colors) -> Stateful<Div> {
         let id: SharedString = format!("seam-{:?}", at.0).into();
         let group = id.clone();
         div()
@@ -1332,8 +1567,8 @@ impl Scm {
             .absolute()
             .map(|d| if across { d.top_0().bottom_0().right(px(-4.)).w(px(8.)).cursor_col_resize() } else { d.left_0().right_0().bottom(px(-4.)).h(px(8.)).cursor_row_resize() })
             .child(div().absolute().bg(c.tint).opacity(0.).group_hover(group, |s| s.opacity(0.6)).map(|d| if across { d.top_0().bottom_0().left(px(3.)).w(px(2.)) } else { d.left_0().right_0().top(px(3.)).h(px(2.)) }))
+            .map(|d| parts::grip(d, c))
             .on_drag(at, |at, _, _, cx| cx.new(|_| at.clone()))
-            .into_any_element()
     }
 
     /// `corner` says that this part meets the grid's top right, where the panes' own key is.
@@ -1357,10 +1592,28 @@ impl Scm {
             None if first == fixed_first => if row { d.w(px(fixed)).max_w(relative(0.6)).h_full() } else { d.h(px(fixed)).max_h(relative(0.6)).w_full() }.flex_shrink_0(),
             None => if row { d.flex_1().h_full() } else { d.flex_1().w_full() },
         };
-        let own = way.clone();
+        let (own, moved) = (way.clone(), way.clone());
+        // Until somebody moves the line nothing says how large the first one is, so a key asks where it is drawn.
+        let (whole, part) = (ui::Seat::default(), ui::Seat::default());
+        let measure = |seat: &ui::Seat| {
+            let seat = seat.clone();
+            canvas(move |bounds, _, _| seat.set(bounds), |_, _, _, _| {}).absolute().inset_0()
+        };
+        let (all, some) = (measure(&whole), measure(&part));
+        let seam = Self::seam(Seam(Some(way)), row, c).on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+            let Some(by) = slid(&e.keystroke, row) else { return };
+            let long = |seat: &ui::Seat| f32::from(if row { seat.get().size.width } else { seat.get().size.height });
+            cx.stop_propagation();
+            if long(&whole) > 0. {
+                let ratio = long(&part) / long(&whole) + by * 0.03;
+                this.keep_layout(|l| l.set_ratio(&moved, ratio), cx)
+            }
+        }));
         div()
+            .relative()
             .size_full()
             .flex()
+            .child(all)
             .map(|d| if row { d.flex_row() } else { d.flex_col() })
             .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Seam>, _, cx| {
                 if e.drag(cx).0.as_ref() != Some(&own) {
@@ -1370,7 +1623,7 @@ impl Scm {
                 let ratio = if row { (at.x - b.left()) / b.size.width } else { (at.y - b.top()) / b.size.height };
                 this.keep_layout(|l| l.set_ratio(&own, ratio), cx)
             }))
-            .child(size(div().relative().min_w_0().min_h_0(), true).child(first).child(Self::seam(Seam(Some(way)), row, c)))
+            .child(size(div().relative().min_w_0().min_h_0(), true).child(some).child(first).child(seam))
             .child(size(div().relative().min_w_0().min_h_0(), false).child(second))
             .into_any_element()
     }
@@ -1408,10 +1661,17 @@ impl Scm {
                     .child(icon(if shut { i!("panel-left-open") } else { i!("panel-left-close") }, 14., ink))
                     // Words do not turn here, so this one is a drawing of itself.
                     .child(svg().path(i!("word-locations")).w(px(12.5)).h(px(12.5 * 4.393)).text_color(ink))
+                    .map(|d| stop(d, c))
                     .on_click(cx.listener(|this, _, _, cx| this.keep_layout(|l| l.rail_shut = !l.rail_shut, cx))),
             )
             .children(body.map(|b| div().flex_1().min_w_0().h_full().overflow_hidden().border_r_1().border_color(c.border).child(div().w(px(width - STRIP)).h_full().child(b))))
-            .when(!shut, |d| d.child(Self::seam(Seam(None), true, c)))
+            .when(!shut, |d| {
+                d.child(Self::seam(Seam(None), true, c).on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+                    let Some(by) = slid(&e.keystroke, true) else { return };
+                    cx.stop_propagation();
+                    this.keep_layout(|l| l.rail_width = (width + by * 16.).clamp(*RAIL.start(), *RAIL.end()), cx)
+                })))
+            })
             .into_any_element()
     }
 

@@ -221,11 +221,33 @@ export async function modelsDevProviders(): Promise<ModelsDevProvider[]> {
   return data.map(({ id, name }) => ({ id, name }));
 }
 
-/** Substring search over model id and name. Exact id match first, then
-    id-prefix, then everything else — so a lookup by the id a gateway serves
-    (the enrichment case) puts its own answer at the top, and a keyword search
-    (the browse case) still works. Empty query + provider = that provider's
-    whole list, which is how the browser shows a provider without typing. */
+/** Strip separators so "claude 3.5 sonnet" and "gpt4o" match their catalog ids. */
+const compact = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+/** Drop a gateway prefix ("anthropic/x") and common variant suffixes
+    ("-20250514", ":free", "@latest") so gateway ids match their base model. */
+const baseModelId = (value: string): string => {
+  const tail = value.includes("/") ? (value.split("/").pop() ?? value) : value;
+  return tail
+    .toLowerCase()
+    .replace(/:[a-z0-9._-]+$/, "")
+    .replace(/@[a-z0-9._-]+$/, "")
+    .replace(/-(?:\d{8}|\d{4}-\d{2}-\d{2}|latest|preview|beta|exp)$/i, "")
+    .trim();
+};
+
+const queryTokens = (value: string): string[] =>
+  value
+    .toLowerCase()
+    .split(/[^a-z0-9.]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+/** Smart search over model id, name, and provider. Exact id match first, then
+    id-prefix, id-substring, and name-substring (so enrichment lookups and keyword
+    browse both work), followed by normalized / gateway-tail / date-stripped /
+    multi-token matches so vendor-prefixed or loosely typed ids still surface
+    their catalog match. Empty query + provider = that provider's whole list. */
 export async function searchModelsDev(
   q: string,
   { provider, limit = 50 }: { provider?: string; limit?: number } = {},
@@ -233,8 +255,16 @@ export async function searchModelsDev(
   const data = await catalog();
   const providers = provider ? data.filter((p) => p.id === provider) : data;
   const needle = q.trim().toLowerCase();
+  const needleTail = needle.includes("/") ? (needle.split("/").pop() ?? "") : "";
+  const needleBase = baseModelId(needle);
+  const needleCompact = compact(needle);
+  const tailCompact = needleTail ? compact(needleTail) : "";
+  const baseCompact = needleBase ? compact(needleBase) : "";
+  const tokens = queryTokens(needle);
   const scored: { score: number; entry: ModelDevEntry }[] = [];
   for (const p of providers) {
+    const providerId = p.id.toLowerCase();
+    const providerName = p.name.toLowerCase();
     for (const entry of p.models) {
       if (!needle) {
         scored.push({ score: 0, entry });
@@ -242,11 +272,45 @@ export async function searchModelsDev(
       }
       const id = entry.id.toLowerCase();
       const name = entry.name.toLowerCase();
+      const idTail = id.includes("/") ? (id.split("/").pop() ?? id) : id;
+      const idBase = baseModelId(id);
+      const idCompact = compact(id);
+      const nameCompact = compact(name);
+      const fullRef = `${providerId}/${id}`;
+      const hay = `${providerId} ${providerName} ${id} ${name}`;
+      const hayCompact = compact(hay);
       let score = -1;
       if (id === needle) score = 0;
       else if (id.startsWith(needle)) score = 1;
       else if (id.includes(needle)) score = 2;
       else if (name.includes(needle)) score = 3;
+      else if (fullRef === needle || (needleTail && idTail === needleTail)) score = 4;
+      else if (needleBase && (idBase === needleBase || idTail === needleBase)) score = 5;
+      else if (
+        needleCompact &&
+        (idCompact === needleCompact ||
+          nameCompact === needleCompact ||
+          (tailCompact && compact(idTail) === tailCompact) ||
+          (baseCompact && compact(idBase) === baseCompact))
+      ) {
+        score = 6;
+      } else if (
+        needleCompact &&
+        (idCompact.startsWith(needleCompact) ||
+          nameCompact.startsWith(needleCompact) ||
+          (baseCompact && idCompact.startsWith(baseCompact)))
+      ) {
+        score = 7;
+      } else if (fullRef.includes(needle) || hay.includes(needle)) {
+        score = 8;
+      } else if (
+        tokens.length > 1 &&
+        tokens.every((t) => hay.includes(t) || hayCompact.includes(compact(t)))
+      ) {
+        score = 9;
+      } else if (baseCompact && baseCompact.length >= 3 && hayCompact.includes(baseCompact)) {
+        score = 10;
+      }
       if (score >= 0) scored.push({ score, entry });
     }
   }

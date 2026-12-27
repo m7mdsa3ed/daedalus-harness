@@ -222,7 +222,7 @@ fn conversation(told: &mut Told, r: &str, scope: &Scope, cx: &App) {
         let shared = store(cx);
         let store = shared.read(cx);
         told.lead = store.project(&s.project_id).map(|p| p.name.clone());
-        let doing = if s.waiting { Some((i!("circle-question-mark"), "Needs you")) } else if s.prompt_active || s.background_active { Some((i!("circle-dot"), "Running")) } else { None };
+        let doing = if s.waiting { Some((i!("circle-question-mark"), "Needs you")) } else if s.prompt_active { Some((i!("circle-dot"), "Running")) } else if s.background_active { Some((i!("circle"), "Working in the background")) } else { None };
         told.facts.extend(doing.map(|(glyph, words)| fact(glyph, words, cx)));
         if let Some(agent) = store.agent(&s.agent_id) {
             told.facts.push(fact(i!("bot"), agent.name.clone(), cx));

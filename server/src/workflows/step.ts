@@ -304,6 +304,13 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
      restart). A step that fails before it ever spawns still gets one, so `usage.agents` and the
      card count it. */
   let startJournaled = !!ctx.recovered;
+  /* The child the parent was told of. That is before its agent has answered: a handshake takes seconds,
+     and one that never answers still has a row to end. */
+  let said: string | null = null;
+  const say = (made: Session): void => {
+    said = made.id;
+    announce(ctx, made, spec, name, rowName);
+  };
 
   const spent = () => ({
     tokens: acc.outputTokens || acc.totalTokens,
@@ -406,10 +413,10 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
           await ctx.append(key, { kind: "step_started", name, phase: spec.phase, sessionId: id, attempt, startedAt: Date.now() });
           startJournaled = true;
           journaledAttempt = attempt;
-          child = await spawnChild(ctx, spec, name, rowName, t, wantModel ?? t.model, id);
+          child = await spawnChild(ctx, spec, name, rowName, t, wantModel ?? t.model, id, say);
         }
         ctx.track(child);
-        announce(ctx, child, spec, name, rowName);
+        if (said !== child.id) say(child);
         unsubscribe = mirror(ctx, child, acc);
         await child.bridge!.ready;
         /* The agent outlived the restart and is still on this step's prompt, or
@@ -498,7 +505,7 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
             toolUses: used.toolUses,
           })
           .catch(NOOP);
-        if (child) ctx.manager.emitOn(parent.id, stateUpdate(child.id, "cancelled"));
+        if (said) ctx.manager.emitOn(parent.id, stateUpdate(said, "cancelled"));
       }
     } else if (!(error instanceof StepRestartFailed)) {
       if (!startJournaled) {
@@ -522,7 +529,7 @@ export async function runAgentStep(ctx: StepContext, spec: AgentSpec, key: strin
           toolUses: used.toolUses,
         })
         .catch(NOOP);
-      if (child) ctx.manager.emitOn(parent.id, stateUpdate(child.id, "failed"));
+      if (said) ctx.manager.emitOn(parent.id, stateUpdate(said, "failed"));
     }
     throw error;
   } finally {
@@ -558,6 +565,7 @@ async function spawnChild(
   target: Target,
   model: string | undefined,
   id: string,
+  onRow: (child: Session) => void,
 ): Promise<Session> {
   const { parent } = ctx;
   /* A step inherits how its parent was configured — the permission mode above
@@ -576,6 +584,7 @@ async function spawnChild(
     undefined,
     parent.links,
     {
+      onRow,
       parentSessionId: parent.id,
       childKind: ctx.ask ? "ask" : ctx.subagent ? "subagent" : "workflow",
       ...(ctx.ask || ctx.subagent ? {} : { childRun: { id: ctx.runId, name: ctx.runName } }),

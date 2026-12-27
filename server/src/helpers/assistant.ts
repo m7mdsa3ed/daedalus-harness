@@ -172,6 +172,7 @@ export const assistant: HelperDef = {
   system,
   tools: () => assistantTools(),
   model: () => sideTarget("assistant", {}),
+  modelPerTurn: true,
   maxSteps: 12,
   maxOutputTokens: 2_048,
 };

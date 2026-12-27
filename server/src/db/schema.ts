@@ -671,6 +671,9 @@ export const projects = pgTable("projects", {
   defaultClassifyModel: boolean("default_classify_model").notNull().default(true),
   /** Profile (and optionally model) per agent id that a new thread's `ask_agent` starts with. */
   defaultAskProfiles: jsonb("default_ask_profiles").$type<Record<string, { profileId: string; model?: string }>>(),
+  /** The role → model map a new thread starts with, the shape
+      `sessions.helper_models` holds. Null = none. */
+  defaultHelperModels: jsonb("default_helper_models").$type<{ role: string; model: string }[]>(),
 });
 
 /** The harness's own MCP servers, as library rows. `builtin` names which; the
@@ -1699,6 +1702,9 @@ export const shellHistory = pgTable(
 export const pushTokens = pgTable("push_tokens", {
   token: text("token").primaryKey(),
   createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  /** An Android app that draws the live card (`live-card.ts`). Never a browser:
+      its worker shows every push it gets as a notification of its own. */
+  live: boolean("live").notNull().default(false),
 });
 
 /**
@@ -2029,6 +2035,9 @@ export interface ChecklistItem {
       (`plan-board.ts`). `done` is always `status === "completed"` when this is
       set; absent on rows written before it existed, which read as `done`. */
   status?: ChecklistStatus;
+  /** Set on a sub-step: the id of the item it belongs to, which comes before it
+      in the list and has no parent itself. */
+  parentId?: string;
 }
 
 export type ChecklistStatus = "pending" | "in_progress" | "completed";

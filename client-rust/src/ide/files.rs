@@ -8,14 +8,16 @@ use super::{
     download,
     editor::FileEditor,
     nav::{self, History, name, within},
-    parts::{Room, confirm, copy, nothing, toolbar},
+    parts::{Room, confirm, copy, grip, nothing, slid, toolbar},
     preview::{Preview, kind, title},
     state::{Drafts, TREE, drafts, follow_look, hear, look, set_look},
     tree::{Tree, TreeEvent},
+    walk::{self, Walk, Walked as _},
     workbench::{Desk, Tab},
 };
 use crate::{
-    float::{Contextual as _, Item},
+    cursor::Step,
+    float::Item,
     i,
     motion::{self, Feel},
     platform::{load_json, save_json},
@@ -66,6 +68,8 @@ pub struct Files {
     drafts: Entity<Drafts>,
     pub(super) room: Room,
     strip: ScrollHandle,
+    /// The tab the arrows are on.
+    pub(super) walk: Walk<Tab>,
     saving: Option<Task<()>>,
 }
 
@@ -124,7 +128,7 @@ impl Files {
             }
         });
         follow_look(cx);
-        Self { project, root, seat, tree, tabs: Vec::new(), front: None, history: History::default(), desk: None, preview: None, editors: BTreeMap::new(), last: None, last_line: None, drafts, room: Room::default(), strip: ScrollHandle::new(), saving: None }
+        Self { project, root, seat, tree, tabs: Vec::new(), front: None, history: History::default(), desk: None, preview: None, editors: BTreeMap::new(), last: None, last_line: None, drafts, room: Room::default(), strip: ScrollHandle::new(), walk: Walk::new(cx), saving: None }
     }
 
     pub(super) fn place(&self) -> String {
@@ -328,6 +332,38 @@ impl Files {
         self.point(front.filter(|f| !gone(f)), window, cx);
     }
 
+    /// The keys of the row of tabs. Enter brings one to the front, with Ctrl or Cmd it is not only looked at any
+    /// longer, and Delete closes it.
+    fn tabs_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let tabs = self.tabs.clone();
+        let (len, spot) = (tabs.len(), |n: usize| tabs[n].clone());
+        let Some(at) = self.walk.at(window, len, spot, self.front_at()) else { return };
+        if walk::held(e) {
+            return cx.stop_propagation();
+        }
+        if e.keystroke.key == "delete" && !e.keystroke.modifiers.modified() {
+            self.close(spot(at), window, cx);
+        } else {
+            match self.walk.step(e, at, len, spot, true, cx) {
+                Some(Step::To(to)) => self.strip.scroll_to_item(to),
+                Some(Step::Menu) => self.walk.menu(window, cx),
+                Some(step @ (Step::Open | Step::OpenNew)) => {
+                    if step == Step::OpenNew {
+                        self.stay(&tabs[at], cx);
+                    }
+                    self.point(Some(spot(at)), window, cx)
+                }
+                _ => return,
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn front_at(&self) -> usize {
+        self.front.as_ref().and_then(|front| self.tabs.iter().position(|t| t == front)).unwrap_or(0)
+    }
+
     fn tabs(&self, c: &Colors, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.tabs.is_empty() {
             return None;
@@ -351,7 +387,7 @@ impl Files {
                 let desk = self.desk.is_some();
                 let (project, taken) = (self.project.clone(), self.to_take(tab, cx));
                 let peeked = self.desk.as_ref().is_some_and(|d| d.peeked.as_ref() == Some(tab));
-                let (stay, middle) = (tab.clone(), tab.clone());
+                let (stay, middle, spot) = (tab.clone(), tab.clone(), tab.clone());
                 row()
                     .id(("file-tab", n))
                     .group("file-tab")
@@ -397,9 +433,10 @@ impl Files {
                         if e.click_count() == 2 {
                             this.stay(&stay, cx);
                         }
+                        this.walk.on = Some(spot.clone());
                         this.point(Some(go.clone()), window, cx)
                     }))
-                    .context(move |menu, _, cx| {
+                    .row_with(&self.walk, tab, c, move |menu, _, cx| {
                         let act = |label: &'static str, glyph, f: fn(&mut Self, Tab, &mut Window, &mut Context<Self>)| {
                             let (this, own) = (this.clone(), own.clone());
                             Item::new(label).glyph(glyph).on_click(move |_, window, cx| {
@@ -417,7 +454,7 @@ impl Files {
                     .into_any_element()
             })
             .collect();
-        Some(div().id("file-tabs").role(Role::TabList).flex().flex_shrink_0().w_full().overflow_x_scroll().track_scroll(&self.strip).border_b_1().border_color(c.border).bg(c.muted.opacity(0.3)).children(tabs).into_any_element())
+        Some(self.walk.hold(div().id("file-tabs"), true).role(Role::TabList).aria_label("Open files").on_key_down(cx.listener(Self::tabs_key)).flex().flex_shrink_0().w_full().overflow_x_scroll().track_scroll(&self.strip).border_b_1().border_color(c.border).bg(c.muted.opacity(0.3)).children(tabs).into_any_element())
     }
 
     /// Where the bytes of a tab are, when there is a file behind it.
@@ -512,6 +549,10 @@ impl Files {
         let room = if self.room.width() == 0. { f32::from(window.viewport_size().width) / scale() } else { self.room.width() };
         let wide = room >= BOTH;
         let page = div().relative().size_full().flex().overflow_hidden().child(self.room.measure(cx));
+        let (tabs, front) = (&self.tabs, self.front_at());
+        if let Some(at) = self.walk.look(window, tabs.len(), |n| tabs[n].clone(), front) {
+            self.strip.scroll_to_item(at);
+        }
         if !wide {
             let body = if self.front.is_none() { self.column(cx) } else { self.main(false, look.explorer, c, cx) };
             let foot = self.foot(c, cx);
@@ -555,6 +596,14 @@ impl Files {
                         .w(px(9.))
                         .cursor_col_resize()
                         .child(div().absolute().top_0().bottom_0().left(px(3.)).w(px(2.)).bg(c.tint).opacity(0.).group_hover("files-grip", |s| s.opacity(0.6)))
+                        // Beside a column that is hidden there is no line to move.
+                        .when(look.explorer, |d| {
+                            grip(d, c).on_key_down(move |e, _, cx| {
+                                let Some(by) = slid(&e.keystroke, true) else { return };
+                                cx.stop_propagation();
+                                set_look(cx, |l| l.width = (width + by * 16.).clamp(*TREE.start(), *TREE.end()));
+                            })
+                        })
                         .on_drag(Grip, |_, _, _, cx| cx.new(|_| Grip)),
                 ),
         )

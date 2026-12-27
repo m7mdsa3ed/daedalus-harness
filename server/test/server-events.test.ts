@@ -105,6 +105,7 @@ const idle = (over: Partial<ThreadStatus> = {}): ThreadStatus => ({
   backgroundActive: false,
   waiting: false,
   held: false,
+  queued: 0,
   exited: false,
   lastActivityAt: 1,
   ...over,
@@ -215,6 +216,7 @@ const { SessionManager } = await import("../src/sessions.js");
 const { seedAgents } = await import("../src/registry.js");
 const { createProfile } = await import("../src/profiles.js");
 const { createProject } = await import("../src/projects.js");
+const { countQueued } = await import("../src/queue.js");
 
 const profile: Profile = await createProfile({ name: "test", agents: { stub: {} }, baseUrl: "", apiKey: "k", models: [], defaultModel: "", smallModel: "", logoUrl: "" } as never);
 const project = await createProject({ name: "ws", cwd, description: null } as never);
@@ -255,6 +257,7 @@ await test("hello on connect names the thread, the same reading the row has", as
     backgroundActive: row.backgroundActive,
     waiting: row.waiting,
     held: row.held,
+    queued: row.queued,
     exited: row.exited,
     lastActivityAt: row.lastActivityAt,
   });
@@ -300,6 +303,36 @@ await test("a subscriber is not a peer: the row says 0 and the push still fires"
   await manager.whenTurnSettled(thread.id, turnId);
   await waitFor(() => statusesOf(ws, thread.id).at(-1)?.waiting === false, "waiting to clear");
   assert.ok(hintsOf(ws).filter((k) => k === "pending").length > hintsBefore, "pending was hinted");
+});
+
+await test("what waits in the queue is counted, and a drain takes it back to none", async () => {
+  await manager.prompt(thread.id, "ask");
+  await waitFor(() => (manager.get(thread.id)?.bridge?.pending.size ?? 0) > 0, "the permission");
+  const first = await manager.queueAdd(thread.id, "one");
+  await manager.queueAdd(thread.id, "two");
+  await waitFor(() => statusesOf(ws, thread.id).at(-1)?.queued === 2, "two queued");
+  assert.equal(manager.list().find((s) => s.id === thread.id)?.queued, 2);
+  assert.equal((await countQueued()).get(thread.id), 2, "what a boot would seed");
+
+  // A held steer is a message too; a held setting change is not.
+  const bridge = manager.get(thread.id)!.bridge!;
+  const held = bridge.heldSteers;
+  bridge.heldSteers = () => [
+    { id: "s", text: "steer", createdAt: 1, steer: true },
+    { id: "c", text: "model", createdAt: 1, steer: true, setting: true },
+  ];
+  assert.equal(manager.threadStatus(thread.id)?.queued, 3);
+  bridge.heldSteers = held;
+
+  assert.ok("itemId" in first);
+  await manager.queueRemove(thread.id, first.itemId);
+  await waitFor(() => statusesOf(ws, thread.id).at(-1)?.queued === 1, "one queued");
+  const [requestId] = bridge.pending.keys();
+  manager.answerPending(thread.id, requestId, "allow");
+  await waitFor(() => {
+    const last = statusesOf(ws, thread.id).at(-1);
+    return last?.queued === 0 && !last.promptActive;
+  }, "the queue to drain");
 });
 
 await test("trashing a thread says thread_gone", async () => {

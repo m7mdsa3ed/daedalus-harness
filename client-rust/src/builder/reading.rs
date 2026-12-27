@@ -10,6 +10,7 @@ use super::{
     structure::Use,
 };
 use crate::{
+    chips::press,
     i,
     store::Tone,
     theme::{MONO, colors, px},
@@ -23,15 +24,17 @@ use std::rc::Rc;
 pub struct Outline {
     builder: Entity<Builder>,
     notes: bool,
+    /// How far it is scrolled.
+    along: ScrollHandle,
 }
 
 impl Outline {
     pub fn new(builder: &Entity<Builder>, cx: &mut Context<Self>) -> Self {
         cx.observe(builder, |_, _, cx| cx.notify()).detach();
-        Self { builder: builder.clone(), notes: true }
+        Self { builder: builder.clone(), notes: true, along: ScrollHandle::new() }
     }
 
-    fn line(&self, n: usize, p: &Placed, picked: Option<&str>, ink: &Ink, cx: &mut Context<Self>) -> AnyElement {
+    fn line(&self, n: usize, p: &Placed, picked: Option<&str>, ink: &Ink, cx: &mut Context<Self>) -> press::Entry {
         let c = ink.c;
         let base = div().pl(px(p.depth as f32 * 14.));
         let to = |card: String| {
@@ -48,11 +51,13 @@ impl Outline {
                 // A trigger has a card to go to; the rest are changed under Events.
                 let goes = *kind == "trigger";
                 let words = col().min_w_0().gap(px(2.)).child(eyebrow(title.clone(), ink).text_size(px(9.5))).child(div().text_size(px(12.5)).line_height(px(18.)).child(if text.is_empty() { id.clone() } else { text.clone() }));
-                base.pt(px(8.)).child(line("start").child(words).when(goes, |d| d.cursor_pointer().hover(move |s| s.bg(c.hover)).on_click(to(model::trigger_card(id))))).into_any_element()
+                let (base, line) = (base.pt(px(8.)), line("start").child(words));
+                if goes { press::row_in(model::trigger_card(id), line.cursor_pointer().hover(move |s| s.bg(c.hover)).on_click(to(model::trigger_card(id))), move |line| base.child(line).into_any_element()) } else { press::still(base.child(line)) }
             }
             Line::Step { id, number, title, text, kind, notes } => {
                 let on = picked == Some(id);
-                base.child(
+                press::row_in(
+                    id.clone(),
                     line("step")
                         .cursor_pointer()
                         .map(|d| if on { d.bg(ink.accent_soft) } else { d.hover(move |s| s.bg(c.hover)) })
@@ -66,28 +71,26 @@ impl Outline {
                                 .when(self.notes && !notes.is_empty(), |d| d.child(div().text_size(px(11.5)).line_height(px(17.)).text_color(c.muted_fg).child(notes.clone()))),
                         )
                         .on_click(to(id.clone())),
+                    move |line| base.child(line).into_any_element(),
                 )
-                .into_any_element()
             }
-            Line::Branch { label, error, .. } => base
-                .child(row().gap(px(6.)).px(px(6.)).pt(px(4.)).text_size(px(11.5)).child(icon(i!("corner-down-right"), 12., c.muted_fg)).child(div().px(px(4.)).rounded(px(4.)).font_weight(FontWeight::MEDIUM).map(|d| if *error { d.bg(c.destructive.opacity(0.12)).text_color(c.destructive) } else { d.bg(c.muted).text_color(ink.soft) }).child(label.clone())))
-                .into_any_element(),
-            Line::Jump { id, number, title, back } => base
-                .child(
-                    line("jump")
-                        .items_center()
-                        .gap(px(6.))
-                        .py(px(2.))
-                        .text_size(px(11.5))
-                        .text_color(c.muted_fg)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(c.hover).text_color(c.foreground))
-                        .child(icon(if *back { i!("corner-left-up") } else { i!("move-right") }, 12., c.muted_fg))
-                        .child(div().min_w_0().child(format!("{} {number} {title}", if *back { "back to" } else { "continues at" })))
-                        .on_click(to(id.clone())),
-                )
-                .into_any_element(),
-            Line::Stop { ports, .. } => base.child(div().px(px(6.)).py(px(2.)).text_size(px(11.5)).text_color(c.muted_fg).child(outline::stop_text(ports))).into_any_element(),
+            Line::Branch { label, error, .. } => press::still(base.child(row().gap(px(6.)).px(px(6.)).pt(px(4.)).text_size(px(11.5)).child(icon(i!("corner-down-right"), 12., c.muted_fg)).child(div().px(px(4.)).rounded(px(4.)).font_weight(FontWeight::MEDIUM).map(|d| if *error { d.bg(c.destructive.opacity(0.12)).text_color(c.destructive) } else { d.bg(c.muted).text_color(ink.soft) }).child(label.clone())))),
+            Line::Jump { id, number, title, back } => press::row_in(
+                format!("jump-{n}"),
+                line("jump")
+                    .items_center()
+                    .gap(px(6.))
+                    .py(px(2.))
+                    .text_size(px(11.5))
+                    .text_color(c.muted_fg)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(c.hover).text_color(c.foreground))
+                    .child(icon(if *back { i!("corner-left-up") } else { i!("move-right") }, 12., c.muted_fg))
+                    .child(div().min_w_0().child(format!("{} {number} {title}", if *back { "back to" } else { "continues at" })))
+                    .on_click(to(id.clone())),
+                move |line| base.child(line).into_any_element(),
+                ),
+            Line::Stop { ports, .. } => press::still(base.child(div().px(px(6.)).py(px(2.)).text_size(px(11.5)).text_color(c.muted_fg).child(outline::stop_text(ports)))),
         }
     }
 }
@@ -121,7 +124,7 @@ impl Render for Outline {
         } else if let Some(groups) = outline::groups(&lines, &def) {
             let mut n = 0;
             let mut parts = Vec::new();
-            for g in &groups {
+            for (nth, g) in groups.iter().enumerate() {
                 let section = g.section.clone();
                 let tone = section.as_ref().map_or(c.muted_fg, |s| ink.paint(&s.paint));
                 let on = section.as_ref().is_some_and(|s| focused.as_deref() == Some(&s.id));
@@ -148,14 +151,14 @@ impl Render for Outline {
                     n += 1;
                     rows.push(self.line(n, l, picked.as_deref(), &ink, cx));
                 }
-                parts.push(col().gap(px(4.)).child(head).children(rows));
+                parts.push(col().gap(px(4.)).child(head).child(press::rows(("outline-part", nth), rows).gap(px(4.)).along(&self.along)));
             }
             body.children(parts)
         } else {
-            let rows: Vec<AnyElement> = lines.iter().enumerate().map(|(n, l)| self.line(n, l, picked.as_deref(), &ink, cx)).collect();
-            body.child(col().gap(px(2.)).children(rows))
+            let rows: Vec<press::Entry> = lines.iter().enumerate().map(|(n, l)| self.line(n, l, picked.as_deref(), &ink, cx)).collect();
+            body.child(press::rows("outline-lines", rows).gap(px(2.)).along(&self.along))
         };
-        div().id("outline").size_full().overflow_y_scroll().child(body)
+        div().id("outline").size_full().overflow_y_scroll().track_scroll(&self.along).child(body)
     }
 }
 
@@ -164,19 +167,21 @@ impl Render for Outline {
 pub struct States {
     builder: Entity<Builder>,
     query: String,
+    along: ScrollHandle,
 }
 
 impl States {
     pub fn new(builder: &Entity<Builder>, cx: &mut Context<Self>) -> Self {
         cx.observe(builder, |_, _, cx| cx.notify()).detach();
-        Self { builder: builder.clone(), query: String::new() }
+        Self { builder: builder.clone(), query: String::new(), along: ScrollHandle::new() }
     }
 
     fn uses(&self, title: &'static str, none: &'static str, all: &[Use], ink: &Ink, cx: &mut Context<Self>) -> Div {
         let c = ink.c;
-        col().gap(px(2.)).child(eyebrow(title, ink).text_size(px(10.))).when(all.is_empty(), |d| d.child(div().text_size(px(11.)).italic().text_color(c.muted_fg).child(none))).children(all.iter().enumerate().map(|(n, u)| {
+        col().gap(px(2.)).child(eyebrow(title, ink).text_size(px(10.))).when(all.is_empty(), |d| d.child(div().text_size(px(11.)).italic().text_color(c.muted_fg).child(none))).child(press::rows(title, all.iter().enumerate().map(|(n, u)| {
             let (step, card) = (u.step.clone(), u.card.clone());
-            row()
+            let own = SharedString::from(n.to_string());
+            let line = row()
                 .id((title, n))
                 .gap(px(6.))
                 .px(px(4.))
@@ -185,18 +190,19 @@ impl States {
                 .text_size(px(11.5))
                 .text_color(ink.soft)
                 .child(div().min_w_0().truncate().child(u.name.clone()))
-                .children(u.place.clone().map(|p| div().min_w_0().truncate().text_size(px(10.)).text_color(c.muted_fg).child(p)))
-                .when_some(card, |d, card| {
-                    d.cursor_pointer().hover(move |s| s.bg(c.hover).text_color(c.foreground)).on_click(cx.listener(move |t, _, _, cx| {
+                .children(u.place.clone().map(|p| div().min_w_0().truncate().text_size(px(10.)).text_color(c.muted_fg).child(p)));
+            match card {
+                Some(card) => press::row(own, line.cursor_pointer().hover(move |s| s.bg(c.hover).text_color(c.foreground)).on_click(cx.listener(move |t, _, _, cx| {
                         t.builder.update(cx, |b, cx| {
                             if let Some(step) = &step {
                                 b.select(Some(step.clone()), cx);
                             }
                             b.show_cards(vec![card.clone()], cx)
                         })
-                    }))
-                })
-        }))
+                    }))),
+                None => press::still(line),
+            }
+        })).gap(px(2.)).along(&self.along))
     }
 }
 
@@ -216,7 +222,7 @@ impl Render for States {
             t.query = s;
             cx.notify();
         })), &ink, window, cx);
-        let rows: Vec<AnyElement> = usage
+        let rows: Vec<press::Entry> = usage
             .keys
             .iter()
             .filter(found)
@@ -224,10 +230,9 @@ impl Render for States {
                 let on = active.as_deref() == Some(&k.key);
                 let key = k.key.clone();
                 let count = |n: usize, one: &str, none: &str| if n == 0 { none.to_string() } else { ui::plural(n, one) };
-                col()
-                    .border_b_1()
-                    .border_color(c.border)
-                    .child(
+                let body = on.then(|| col().gap(px(10.)).py(px(10.)).pr(px(12.)).pl(px(36.)).bg(c.muted.opacity(0.3)).child(self.uses("Written by", "No step here writes it.", &k.writes, &ink, cx)).child(self.uses("Read by", "No step here reads it.", &k.reads, &ink, cx)));
+                press::row_in(
+                        k.key.clone(),
                         row()
                             .id(SharedString::from(format!("key-{key}")))
                             .relative()
@@ -241,16 +246,15 @@ impl Render for States {
                             .child(div().id(SharedString::from(format!("writes-{key}"))).flex_shrink_0().text_size(px(10.5)).text_color(if k.writes.is_empty() { c.warning } else { ink.soft }).when(k.writes.is_empty(), |d| d.tooltip(ui::tip_of("No step of this signal writes it: it comes from the input, a signal it shares state with, or nowhere."))).child(count(k.writes.len(), "write", "not written here")))
                             .child(div().flex_shrink_0().w(px(56.)).text_right().text_size(px(10.5)).text_color(c.muted_fg).child(count(k.reads.len(), "read", "not read")))
                             .on_click(cx.listener(move |t, _, _, cx| t.builder.update(cx, |b, cx| b.focus_key((!on).then(|| key.clone()), cx)))),
+                        move |line| col().border_b_1().border_color(c.border).child(line).children(body).into_any_element(),
                     )
-                    .when(on, |d| d.child(col().gap(px(10.)).py(px(10.)).pr(px(12.)).pl(px(36.)).bg(c.muted.opacity(0.3)).child(self.uses("Written by", "No step here writes it.", &k.writes, &ink, cx)).child(self.uses("Read by", "No step here reads it.", &k.reads, &ink, cx))))
-                    .into_any_element()
             })
             .collect();
         let none = rows.is_empty();
         col()
             .size_full()
             .child(col().flex_shrink_0().gap(px(8.)).p(px(12.)).border_b_1().border_color(c.border).child(filter).child(hint(about, &ink).text_size(px(11.)).line_height(px(15.))))
-            .child(div().id("state-keys").flex_1().min_h_0().overflow_y_scroll().children(rows).when(none, |d| d.child(div().p(px(16.)).child(hint(if usage.keys.is_empty() { "No step writes or reads state yet." } else { "Nothing matches the filter." }, &ink)))))
+            .child(div().id("state-keys").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.along).child(press::rows("state-rows", rows).along(&self.along)).when(none, |d| d.child(div().p(px(16.)).child(hint(if usage.keys.is_empty() { "No step writes or reads state yet." } else { "Nothing matches the filter." }, &ink)))))
     }
 }
 

@@ -12,6 +12,7 @@ use crate::{
         ink::Ink,
         said::{self, list, text, tool_of},
     },
+    chips::press,
     dock::{self, Current},
     i, keys,
     motion::{self, Feel},
@@ -753,8 +754,7 @@ impl Assistant {
             .pr(px(6.))
             .gap(px(8.))
             .child(
-                row()
-                    .id("island-face")
+                press::stop(row().id("island-face"), c)
                     .role(Role::Button)
                     .aria_label(if pill { "Show the last turn" } else { "Fold to a pill" })
                     .flex_1()
@@ -1027,7 +1027,7 @@ impl Assistant {
     }
 
     /// Escape: from the whole conversation to the last turn, and from there away.
-    fn back(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn back(&mut self, cx: &mut Context<Self>) {
         if self.size == Size::Open { self.resize(Size::Card, cx) } else { self.close(cx) }
     }
 }

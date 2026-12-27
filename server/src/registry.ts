@@ -1,10 +1,9 @@
 import { dirname, join } from "node:path";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { desc, eq, like } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import {
-  agentOptions,
   agents as agentsTable,
   db,
   type AgentBehavior,
@@ -17,6 +16,8 @@ import {
 } from "./db/index.js";
 import { gatewayUrlFor } from "./gateway-shim.js";
 import { writeCodexModelCatalog } from "./model-catalog.js";
+import { evictOptions } from "./option-cache.js";
+import { serverEvents } from "./server-events.js";
 import type { ModelRole } from "./model-roles.js";
 // Type-only: personas.ts imports `usesPersonaFile` from here at runtime, and
 // the dependency has to stay one-directional.
@@ -1522,7 +1523,7 @@ export async function seedAgents(): Promise<void> {
        adds a field *beside* the env has changed nothing the agent would answer
        differently. (Seed 10 adds the quota probe, but both its rows share a
        backfill that also recomputes the env, so they still re-probe once.) */
-    if (added?.env) await db.delete(agentOptions).where(like(agentOptions.key, `%:${agent.id}:%`));
+    if (added?.env) await evictOptions({ agentId: agent.id });
   }
 }
 
@@ -1587,8 +1588,9 @@ export type AgentInput = z.infer<typeof AgentInputSchema>;
    after a backfill and `updateProfile` evicts on save. Without this an edited
    command keeps answering the draft menu from the old binary until someone
    finds `?refresh=1`. */
-async function evictProbeCache(id: string): Promise<void> {
-  await db.delete(agentOptions).where(like(agentOptions.key, `%:${id}:%`));
+async function agentChanged(id: string): Promise<void> {
+  await evictOptions({ agentId: id });
+  serverEvents.invalidate({ key: "catalog" });
 }
 
 /** Write the user's half of an agent row. A live thread keeps the process it
@@ -1627,7 +1629,7 @@ export async function updateAgent(id: string, input: AgentInput): Promise<AgentD
       ...(behavior ? { behavior } : {}),
     })
     .where(eq(agentsTable.id, id));
-  evictProbeCache(id);
+  await agentChanged(id);
   return await getAgent(id);
 }
 
@@ -1676,7 +1678,7 @@ export async function resetAgent(id: string): Promise<AgentDef | undefined> {
       icon: seed.icon ?? null,
     })
     .where(eq(agentsTable.id, id));
-  evictProbeCache(id);
+  await agentChanged(id);
   return await getAgent(id);
 }
 
@@ -1700,6 +1702,7 @@ export async function createAgent(id: string, input: AgentInput): Promise<AgentD
     personaVia: "acp-system-prompt",
     seededVersion: 0,
   });
+  await agentChanged(id);
   return await getAgent(id);
 }
 
@@ -1709,7 +1712,7 @@ export async function deleteAgent(id: string): Promise<boolean> {
   if (isBuiltInAgent(id)) return false;
   const removed = await db.delete(agentsTable).where(eq(agentsTable.id, id)).returning({ id: agentsTable.id });
   if (removed.length === 0) return false;
-  await evictProbeCache(id);
+  await agentChanged(id);
   return true;
 }
 

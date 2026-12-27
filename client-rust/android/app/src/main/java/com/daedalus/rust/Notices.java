@@ -2,6 +2,7 @@ package com.daedalus.rust;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -11,6 +12,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.provider.Settings;
+import android.util.Log;
 import androidx.core.app.NotificationCompat;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
@@ -30,6 +32,15 @@ final class Notices {
     private static final String WANTED = "wanted";
     private static final String ASKED = "asked";
     private static final String ALL = "done failed needs other";
+    /** On "notices": whether the channels made before every kind was HIGH have been dropped. */
+    private static final String DROPPED = "droppedOldChannels";
+    /** The one card about what is at work now, drawn in the Now Bar. Never an alert. */
+    private static final String BAR = "daedalus.bar";
+    private static final int BAR_REQUEST = 2978;
+    /** On "notices": when the server said the card that is shown. */
+    private static final String BAR_AT = "barAt";
+    /** The server says a card again every 15 minutes. One it has not for this long is from a server that is gone. */
+    private static final long BAR_LASTS = 40 * 60 * 1000;
 
     interface Answer {
         /** One of the two is null. */
@@ -49,6 +60,8 @@ final class Notices {
 
     static void want(Context context, String kinds) {
         kept(context).edit().putString(WANTED, kinds).apply();
+        // Turned off, so no message comes that would take the card away.
+        if (kinds.isEmpty()) context.getSystemService(NotificationManager.class).cancel(BAR, 0);
     }
 
     /** "on", "ask" while Android would still ask the reader, or "off" when only its settings can change it. */
@@ -109,28 +122,120 @@ final class Notices {
 
     static void show(Context context, Notice notice) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        String channel = channel(manager, notice.channel);
+        String channel = channel(context, manager, notice.channel);
         Intent open = new Intent(context, MainActivity.class).putExtra(PATH, notice.path);
         // Two intents that differ only in what they carry are one to Android, unless their number is another.
         PendingIntent tap = PendingIntent.getActivity(context, notice.tag.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        manager.notify(notice.tag, 0, new NotificationCompat.Builder(context, channel)
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.notice_mark)
             .setContentTitle(notice.title)
             .setContentText(notice.body)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(notice.body))
             .setContentIntent(tap)
-            .setAutoCancel(true)
-            .build());
+            // Shown in full over the lock screen, not only the icon until the phone is opened.
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true);
+        // A plain HIGH notification, so it pops up over what is on the screen and stays out of the ongoing
+        // card. A promoted ongoing one is drawn as a chip and a card instead of a heads-up alert.
+        manager.notify(notice.tag, 0, builder.build());
     }
 
-    /** Made when first needed. Made again it stays as the reader has set it. */
-    private static String channel(NotificationManager manager, Notice.Channel channel) {
+    /**
+     * What is at work now, as the server says it: the one thread that is running and how far its workflow or
+     * plan has got, or how many are. An ongoing card for the status bar and One UI Now Bar, silent, replaced
+     * in place as the state changes, and gone the moment nothing is at work. It comes the way an alert does, so
+     * it does not need the page, which Android stops once the reader has left it.
+     */
+    static synchronized void bar(Context context, String state, String at) {
+        if (wanted(context).isEmpty()) return;
+        // Messages can overtake each other, and only the newest is true.
+        long when = Bar.at(at);
+        if (when < kept(context).getLong(BAR_AT, 0)) return;
+        kept(context).edit().putLong(BAR_AT, when).apply();
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        Bar said = Bar.read(state);
+        if (said == null) {
+            manager.cancel(BAR, 0);
+            return;
+        }
+        String channel = barChannel(manager);
+        Intent open = new Intent(context, MainActivity.class).putExtra(PATH, said.path);
+        PendingIntent tap = PendingIntent.getActivity(context, BAR_REQUEST, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.notice_mark)
+            .setContentTitle(said.title)
+            .setContentText(said.body)
+            .setContentIntent(tap)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setTimeoutAfter(BAR_LASTS)
+            .setShowWhen(false)
+            .setCategory(NotificationCompat.CATEGORY_STATUS);
+        if (Build.VERSION.SDK_INT >= 36) {
+            if (said.steps()) {
+                builder.setStyle(new NotificationCompat.ProgressStyle()
+                    .addProgressSegment(new NotificationCompat.ProgressStyle.Segment(said.total))
+                    .setProgress(said.done)
+                    .setProgressIndeterminate(false));
+            } else {
+                builder.setStyle(new NotificationCompat.BigTextStyle().bigText(said.body));
+            }
+            // Android 16's own Live Update: a chip in the status bar and a card on the lock screen.
+            builder.setRequestPromotedOngoing(promotes(context));
+            if (!said.chip.isEmpty()) builder.setShortCriticalText(said.chip);
+        } else {
+            builder.setStyle(new NotificationCompat.BigTextStyle().bigText(said.body));
+            if (said.steps()) builder.setProgress(said.total, said.done, false);
+        }
+        manager.notify(BAR, 0, builder.build());
+    }
+
+    /**
+     * Whether a Live Update is worth asking for. One UI has its Now Bar for apps on a list of Samsung's, unless the
+     * reader has turned on "Live notifications for all apps" in Developer options. With that off it keeps the card
+     * out, and still draws it always open.
+     */
+    private static boolean promotes(Context context) {
+        if (!"samsung".equalsIgnoreCase(Build.MANUFACTURER)) return true;
+        try {
+            return Settings.Secure.getInt(context.getContentResolver(), "enable_notification_nowbar_test", 0) == 1;
+        } catch (SecurityException e) {
+            // Android may keep a setting it does not document from apps.
+            Log.w("Notices", "Can't tell whether One UI takes Live Updates", e);
+            return false;
+        }
+    }
+
+    /** The bar is a status surface: quiet by design, apart from the alerts. */
+    private static String barChannel(NotificationManager manager) {
+        String id = "bar.v1";
+        if (manager.getNotificationChannel(id) == null) {
+            NotificationChannel made = new NotificationChannel(id, "Working now", NotificationManager.IMPORTANCE_LOW);
+            made.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            made.setShowBadge(false);
+            manager.createNotificationChannel(made);
+        }
+        return id;
+    }
+
+    /**
+     * A channel's id carries its level: importance and lock screen visibility are fixed the moment one is made,
+     * the system never raises the importance, and a deleted id brought back returns with the settings it had. A
+     * kind therefore gets a new id to be HIGH, where it used to be DEFAULT.
+     */
+    private static String idOf(Notice.Channel channel) {
+        return channel.name() + ".high";
+    }
+
+    /** Every kind is HIGH, which is what makes one pop up over what is on the screen. */
+    private static NotificationChannel fresh(Notice.Channel channel) {
         String name;
-        int importance = NotificationManager.IMPORTANCE_DEFAULT;
         switch (channel) {
             case NEEDS:
                 name = "Needs you, or failed";
-                importance = NotificationManager.IMPORTANCE_HIGH;
                 break;
             case DONE:
                 name = "Turn finished";
@@ -138,7 +243,24 @@ final class Notices {
             default:
                 name = "Signals";
         }
-        manager.createNotificationChannel(new NotificationChannel(channel.name(), name, importance));
-        return channel.name();
+        NotificationChannel made = new NotificationChannel(idOf(channel), name, NotificationManager.IMPORTANCE_HIGH);
+        made.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        return made;
+    }
+
+    /** The channels made before every kind was HIGH, dropped once so settings show no stale row per kind. */
+    private static void dropOld(Context context, NotificationManager manager) {
+        SharedPreferences prefs = kept(context);
+        if (prefs.getBoolean(DROPPED, false)) return;
+        prefs.edit().putBoolean(DROPPED, true).apply();
+        for (Notice.Channel kind : Notice.Channel.values()) manager.deleteNotificationChannel(kind.name());
+    }
+
+    /** Made when first needed. Made again it stays as the reader has set it. */
+    private static String channel(Context context, NotificationManager manager, Notice.Channel channel) {
+        dropOld(context, manager);
+        String id = idOf(channel);
+        if (manager.getNotificationChannel(id) == null) manager.createNotificationChannel(fresh(channel));
+        return id;
     }
 }

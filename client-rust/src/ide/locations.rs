@@ -6,9 +6,11 @@ use super::{
     parts::{confirm, foot, nothing, prompt, rows_coming, tick, trouble},
     scm::{Scm, Ticks},
     state::{pin, pins},
+    walk::{self, Walked as _},
 };
 use crate::{
-    float::{Contextual as _, Item, Menu},
+    cursor::Step,
+    float::{Item, Menu},
     i,
     motion,
     net::encode,
@@ -36,6 +38,24 @@ impl Kind {
     fn title(self) -> &'static str {
         ["Local branches", "Remote branches", "Tags"][self as usize]
     }
+}
+
+/// What a line of the places is. One that is pinned stands at the top too.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Spot {
+    Head(Kind),
+    Place { kind: Kind, top: bool, name: String },
+}
+
+/// When a stash was made and what it says, and which of those it is that say the same. Its number is another as
+/// soon as one is made or dropped.
+pub type Stash = (i64, String, usize);
+
+fn stash_of(list: &[Value], n: usize) -> Stash {
+    let own = |s: &Value| (s["at"].as_i64().unwrap_or(0), s["message"].as_str().unwrap_or_default().to_string());
+    let (at, words) = own(&list[n]);
+    let same = list[..n].iter().filter(|s| s["at"].as_i64().unwrap_or(0) == at && s["message"].as_str().unwrap_or_default() == words).count();
+    (at, words, same)
 }
 
 /// Whether each group is open, and how many pages of it have been asked for.
@@ -100,6 +120,14 @@ impl Scm {
         });
     }
 
+    fn ask_drop(&mut self, kind: Kind, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let (title, detail) = if kind == Kind::Tag { (format!("Delete tag {name}?"), "Only the local tag is deleted.") } else { (format!("Delete branch {name}?"), "Git refuses if it has commits that are not merged anywhere else.") };
+        confirm(title, detail, "Delete", true, window, cx, move |_, cx| {
+            let _ = this.update(cx, |this, cx| this.drop_ref(kind, name.clone(), cx));
+        });
+    }
+
     /// One at a time, and the first refusal stops the run: what is gone stays gone.
     fn drop_ticked(&mut self, cx: &mut Context<Self>) {
         let Some((kind, name)) = self.ticks.first().cloned() else { return };
@@ -137,12 +165,7 @@ impl Scm {
         };
         let menu = menu.width(340.);
         if kind == Kind::Tag {
-            return menu.item(act(i!("trash"), format!("Delete tag {name}\u{2026}"), |_, name, window, cx| {
-                let this = cx.entity().downgrade();
-                confirm(format!("Delete tag {name}?"), "Only the local tag is deleted.", "Delete", true, window, cx, move |_, cx| {
-                    let _ = this.update(cx, |this, cx| this.drop_ref(Kind::Tag, name.clone(), cx));
-                });
-            }).danger());
+            return menu.item(act(i!("trash"), format!("Delete tag {name}\u{2026}"), |t, name, window, cx| t.ask_drop(Kind::Tag, name, window, cx)).danger());
         }
         let current = head == Some(name);
         let mut menu = menu;
@@ -168,12 +191,7 @@ impl Scm {
                 });
             }));
             if !current {
-                menu = menu.item(act(i!("trash"), "Delete\u{2026}".into(), |_, n, window, cx| {
-                    let this = cx.entity().downgrade();
-                    confirm(format!("Delete branch {n}?"), "Git refuses if it has commits that are not merged anywhere else.", "Delete", true, window, cx, move |_, cx| {
-                        let _ = this.update(cx, |this, cx| this.drop_ref(Kind::Local, n.clone(), cx));
-                    });
-                }).danger());
+                menu = menu.item(act(i!("trash"), "Delete\u{2026}".into(), |t, n, window, cx| t.ask_drop(Kind::Local, n, window, cx)).danger());
             }
         }
         menu
@@ -185,20 +203,118 @@ impl Scm {
         cx.notify();
     }
 
+    fn turn_tick(&mut self, at: (Kind, String), cx: &mut Context<Self>) {
+        if !self.ticks.remove(&at) {
+            self.ticks.insert(at);
+        }
+        cx.notify();
+    }
+
+    fn turn_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        self.groups.0[kind as usize].0 ^= true;
+        cx.notify();
+    }
+
+    /// Show where it is in the history.
+    fn find_place(&mut self, kind: Kind, name: &str, cx: &mut Context<Self>) {
+        let shown = if kind == Kind::Tag { format!("tag: {name}") } else { name.to_string() };
+        self.find(&shown, cx);
+    }
+
+    /// The pinned branches that the filter leaves.
+    fn pinned(&self, held: &[String], cx: &App) -> Vec<String> {
+        let typed = self.filter_input.read(cx).value().trim().to_lowercase();
+        held.iter().filter(|n| n.to_lowercase().contains(&typed)).cloned().collect()
+    }
+
+    /// Everything the arrows go to, as it is drawn.
+    fn stops(&self, held: &[String], cx: &App) -> Vec<Spot> {
+        let mut out: Vec<Spot> = self.pinned(held, cx).into_iter().map(|name| Spot::Place { kind: Kind::Local, top: true, name }).collect();
+        for kind in KINDS {
+            out.push(Spot::Head(kind));
+            if self.groups.0[kind as usize].0 {
+                out.extend(self.names(kind, cx).names.into_iter().map(|name| Spot::Place { kind, top: false, name }));
+            }
+        }
+        out
+    }
+
+    /// The arrows come in at the branch that is checked out.
+    fn first_stop(&self, stops: &[Spot]) -> usize {
+        stops.iter().position(|s| matches!(s, Spot::Place { kind: Kind::Local, name, .. } if self.branch.as_ref() == Some(name))).unwrap_or(0)
+    }
+
+    /// The keys of the places. Enter finds one in the history, with Ctrl or Cmd it goes there, Space ticks it, and
+    /// Delete asks first.
+    fn places_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let held = pins(&self.project, &self.repo, cx);
+        let stops = self.stops(&held, cx);
+        let (len, first) = (stops.len(), self.first_stop(&stops));
+        let spot = |n: usize| stops[n].clone();
+        let Some(at) = self.places.at(window, len, spot, first) else { return };
+        if walk::held(e) {
+            return cx.stop_propagation();
+        }
+        let plain = !e.keystroke.modifiers.modified();
+        let current = |kind: Kind, name: &String| kind == Kind::Local && self.branch.as_ref() == Some(name);
+        match (e.keystroke.key.as_str(), &stops[at]) {
+            ("space", Spot::Place { kind, name, .. }) if plain => {
+                if *kind != Kind::Remote && !current(*kind, name) {
+                    self.turn_tick((*kind, name.clone()), cx);
+                }
+            }
+            ("delete", Spot::Place { kind, name, .. }) if plain => {
+                if *kind != Kind::Remote && !current(*kind, name) && !self.busy {
+                    self.ask_drop(*kind, name.clone(), window, cx);
+                }
+            }
+            (_, on) => {
+                let Some(step) = self.places.step(e, at, len, spot, false, cx) else { return };
+                let open = if let Spot::Head(kind) = on { Some(self.groups.0[*kind as usize].0) } else { None };
+                match (step, on) {
+                    (Step::To(_), _) => {}
+                    (Step::Menu, _) => self.places.menu(window, cx),
+                    (Step::Leave, _) if self.ticks.is_empty() => return,
+                    (Step::Leave, _) => self.ticks.clear(),
+                    (Step::In, Spot::Head(_)) if open == Some(true) => self.places.to((at + 1).min(len - 1), len, spot),
+                    (Step::Out, Spot::Head(_)) if open == Some(false) => {}
+                    (_, Spot::Head(kind)) => self.turn_kind(*kind, cx),
+                    (Step::Out, _) => {
+                        if let Some(to) = stops[..at].iter().rposition(|s| matches!(s, Spot::Head(_))) {
+                            self.places.to(to, len, spot);
+                        }
+                    }
+                    (Step::Open, Spot::Place { kind, name, .. }) => self.find_place(*kind, name, cx),
+                    (Step::OpenNew, Spot::Place { kind, name, .. }) => {
+                        if *kind != Kind::Tag && !current(*kind, name) {
+                            self.checkout(name, *kind == Kind::Remote, cx);
+                        }
+                    }
+                    (Step::In, _) => {}
+                }
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     /// `top` is for the pinned ones, which are drawn again further down.
     fn place(&self, name: &str, kind: Kind, pinned: bool, top: bool, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
         let current = kind == Kind::Local && self.branch.as_deref() == Some(name);
         let at = (kind, name.to_string());
         let ticks = kind != Kind::Remote && !current;
         let on = self.ticks.contains(&at);
-        let shy = if on || !self.ticks.is_empty() { 1. } else { resting() };
-        let quiet = |glyph: Glyph, id: &'static str, tip: String| key(id, glyph, tip).dim(Dim::Xs).size(px(20.)).opacity(resting()).group_hover("place", |s| s.opacity(1.));
-        let shown = if kind == Kind::Tag { format!("tag: {name}") } else { name.to_string() };
-        let (go, turn) = (name.to_string(), name.to_string());
+        let spot = Spot::Place { kind, top, name: name.to_string() };
+        let brought = if self.places.here(&spot) { 1. } else { resting() };
+        let shy = if on || !self.ticks.is_empty() { 1. } else { brought };
+        let quiet = |glyph: Glyph, id: &'static str, tip: String| key(id, glyph, tip).skip().dim(Dim::Xs).size(px(20.)).opacity(brought).group_hover("place", |s| s.opacity(1.));
+        let (go, turn, here) = (name.to_string(), name.to_string(), spot.clone());
         let (this, own, head) = (cx.entity().downgrade(), name.to_string(), self.branch.clone());
         let double = name.to_string();
         row()
             .id(SharedString::from(format!("place-{}-{top}-{name}", kind.word())))
+            .role(Role::TreeItem)
+            .aria_label(name.to_string())
             .group("place")
             .h(px(if crate::ui::narrow() { 40. } else { 24. }))
             .w_full()
@@ -218,10 +334,7 @@ impl Scm {
                     .when(ticks, |d| {
                         d.child(div().opacity(shy).group_hover("place", |s| s.opacity(1.)).child(tick("tick", Some(on), format!("Select {name}"), c).on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            if !this.ticks.remove(&at) {
-                                this.ticks.insert(at.clone());
-                            }
-                            cx.notify();
+                            this.turn_tick(at.clone(), cx)
                         }))))
                     }),
             )
@@ -232,12 +345,14 @@ impl Scm {
             })
             .when(kind != Kind::Tag && !current, |d| d.child(quiet(i!("log-in"), "go", format!("Check out {name}")).on_click(cx.listener(move |this, _, _, cx| this.checkout(&go, kind == Kind::Remote, cx)))))
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                this.places.on = Some(here.clone());
                 if e.click_count() > 1 && kind != Kind::Tag && !current {
                     return this.checkout(&double, kind == Kind::Remote, cx);
                 }
-                this.find(&shown, cx)
+                this.find_place(kind, &double, cx)
             }))
-            .context(move |menu, _, _| Self::place_menu(menu, &this, &own, kind, head.as_deref(), pinned))
+            .children(self.places.sight(&spot, &self.places_scroll))
+            .row_with(&self.places, &spot, c, move |menu, _, _| Self::place_menu(menu, &this, &own, kind, head.as_deref(), pinned))
             .into_any_element()
     }
 
@@ -263,9 +378,11 @@ impl Scm {
             .child(Self::caption(kind.title(), c))
             .children(found.as_ref().and_then(|f| f.total).map(|n| div().flex_shrink_0().text_size(px(11.)).text_color(c.muted_fg.opacity(0.7)).child(n.to_string())))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.groups.0[kind as usize].0 = !open;
-                cx.notify();
-            }));
+                this.places.on = Some(Spot::Head(kind));
+                this.turn_kind(kind, cx)
+            }))
+            .children(self.places.sight(&Spot::Head(kind), &self.places_scroll))
+            .row_of(&self.places, &Spot::Head(kind), c);
         let Some(found) = found else { return head.into_any_element() };
         let more = found.total.is_some_and(|n| found.names.len() < n) && !found.waiting && !found.error;
         let nobody = found.names.is_empty() && !found.waiting && !found.error;
@@ -292,23 +409,55 @@ impl Scm {
             .into_any_element()
     }
 
-    fn stashes(&self, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
-        let route = self.route("stashes", cx);
-        let found = fetch(&route, cx);
+    fn stash_list(&self, cx: &App) -> Option<Vec<Value>> {
+        let found = fetch(&self.route("stashes", cx), cx)?;
         // The server ends its list with an entry that names no stash.
-        let list: Vec<Value> = found.iter().flat_map(|v| v.as_array().cloned().unwrap_or_default()).filter(|s| s["ref"].as_str().is_some_and(|r| !r.trim_matches('\0').is_empty())).collect();
+        Some(found.as_array().into_iter().flatten().filter(|s| s["ref"].as_str().is_some_and(|r| !r.trim_matches('\0').is_empty())).cloned().collect())
+    }
+
+    /// The keys of the stashes. A press does nothing to one by itself, so Enter asks what is to be done with it.
+    fn stashes_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.stash_list(cx).unwrap_or_default();
+        let (len, spot) = (list.len(), |n: usize| stash_of(&list, n));
+        let Some(at) = self.stashes.at(window, len, spot, 0) else { return };
+        if walk::held(e) {
+            return cx.stop_propagation();
+        }
+        if e.keystroke.key == "delete" && !e.keystroke.modifiers.modified() {
+            if !self.busy {
+                self.stash_act("drop", at as i64, &format!("stash@{{{at}}}"), &spot(at).1, window, cx);
+            }
+        } else {
+            match self.stashes.step(e, at, len, spot, false, cx) {
+                Some(Step::To(to)) => self.stashes_scroll.scroll_to_item(to),
+                Some(Step::Open | Step::Menu) => self.stashes.menu(window, cx),
+                _ => return,
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn stashes(&mut self, c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let route = self.route("stashes", cx);
+        let found = self.stash_list(cx);
+        let coming = found.is_none();
+        let list = found.unwrap_or_default();
+        self.stashes.look(window, list.len(), |n| stash_of(&list, n), 0);
         let again = route.clone();
         let rows: AnyElement = if let Some(error) = failed(&route, cx) {
             div().p(px(4.)).child(trouble("copy-stash-error", error, c)).into_any_element()
-        } else if found.is_none() {
+        } else if coming {
             rows_coming("stashes-coming", 3, 8., c).into_any_element()
         } else if list.is_empty() {
             div().p(px(4.)).child(nothing(None, "Nothing is stashed.", c)).into_any_element()
         } else {
-            col()
-                .id("stashes")
+            self.stashes
+                .hold(col().id("stashes").role(Role::List).aria_label("Stashes"), true)
+                .on_key_down(cx.listener(Self::stashes_key))
                 .max_h(px(168.))
                 .overflow_y_scroll()
+                .track_scroll(&self.stashes_scroll)
                 .children(list.iter().enumerate().map(|(n, stash)| {
                     // Its place in the list. The server fills "index" from a dated name, which git takes and does nothing with.
                     let index = n as i64;
@@ -316,12 +465,15 @@ impl Scm {
                     let name = format!("stash@{{{n}}}");
                     let act = |verb: &'static str, glyph: Glyph, tip: String, cx: &mut Context<Self>| {
                         let (name, words) = (name.clone(), words.clone());
-                        key((verb, n), glyph, tip).dim(Dim::Xs).size(px(22.)).disabled(self.busy).on_click(cx.listener(move |this, _, window, cx| this.stash_act(verb, index, &name, &words, window, cx)))
+                        key((verb, n), glyph, tip).skip().dim(Dim::Xs).size(px(22.)).disabled(self.busy).on_click(cx.listener(move |this, _, window, cx| this.stash_act(verb, index, &name, &words, window, cx)))
                     };
                     let this = cx.entity().downgrade();
                     let (own, said, busy) = (name.clone(), words.clone(), self.busy);
+                    let spot = stash_of(&list, n);
                     row()
                         .id(("stash", n))
+                        .role(Role::ListItem)
+                        .aria_label(words.clone())
                         .group("stash")
                         .relative()
                         .h(px(if crate::ui::narrow() { 44. } else { 28. }))
@@ -337,13 +489,13 @@ impl Scm {
                         .child(
                             row()
                                 .when(!crate::ui::narrow(), |d| d.absolute().right(px(4.)).bg(crate::theme::mix(c.card, 96., c.foreground)).rounded(px(6.)))
-                                .opacity(resting())
+                                .opacity(if self.stashes.here(&spot) { 1. } else { resting() })
                                 .group_hover("stash", |s| s.opacity(1.))
                                 .child(act("apply", i!("archive-restore"), format!("Apply {name} and keep it"), cx))
                                 .child(act("pop", i!("archive-x"), format!("Pop {name}"), cx))
                                 .child(act("drop", i!("trash"), format!("Drop {name}"), cx)),
                         )
-                        .context(move |menu, _, _| {
+                        .row_with(&self.stashes, &spot, c, move |menu, _, _| {
                             let act = |glyph: Glyph, label: &'static str, verb: &'static str| {
                                 let (this, own, said) = (this.clone(), own.clone(), said.clone());
                                 Item::new(label).glyph(glyph).disabled(busy).on_click(move |_, window, cx| {
@@ -397,10 +549,13 @@ impl Scm {
     /// Three bands: the filter and the stashes stay put, and what is between them scrolls.
     pub(super) fn locations_pane(&mut self, can_stash: bool, c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let held = pins(&self.project, &self.repo, cx);
-        let typed = self.filter_input.read(cx).value().trim().to_lowercase();
-        let top: Vec<AnyElement> = held.iter().filter(|n| n.to_lowercase().contains(&typed)).map(|n| self.place(n, Kind::Local, true, true, c, cx)).collect();
+        let stops = if self.places.focus.is_focused(window) { self.stops(&held, cx) } else { Vec::new() };
+        let first = self.first_stop(&stops);
+        self.places.look(window, stops.len(), |n| stops[n].clone(), first);
+        let top: Vec<AnyElement> = self.pinned(&held, cx).iter().map(|n| self.place(n, Kind::Local, true, true, c, cx)).collect();
         let groups: Vec<AnyElement> = KINDS.into_iter().map(|k| self.places(k, &held, c, window, cx)).collect();
         let count = self.ticks.len();
+        let stashes = self.stashes(c, window, cx);
         col()
             .size_full()
             .min_h_0()
@@ -432,8 +587,10 @@ impl Scm {
                     }),
             )
             .child(
-                div()
-                    .id("places")
+                self.places
+                    .hold(div().id("places").role(Role::Tree).aria_label("Branches and tags"), true)
+                    .on_key_down(cx.listener(Self::places_key))
+                    .track_scroll(&self.places_scroll)
                     .flex_1()
                     .min_h_0()
                     .w_full()
@@ -454,7 +611,7 @@ impl Scm {
                             .child(div().flex_1().min_w_0().child(Input::new(&self.stash_input)))
                             .child(key("stash", i!("archive"), "Stash the working directory").look(Look::Outline).dim(Dim::Md).disabled(self.busy || !can_stash).on_click(cx.listener(|this, _, window, cx| this.stash_typed(window, cx)))),
                     )
-                    .child(self.stashes(c, cx)),
+                    .child(stashes),
             )
             .into_any_element()
     }
@@ -470,5 +627,11 @@ mod tests {
         let ticks: Ticks = (0..10).map(|n| (Kind::Local, format!("b{n}"))).collect();
         assert!(named(&ticks).starts_with("b0, b1, b2, b3, b4, b5, b6, b7 and 2 more. "));
         assert!(named(&[(Kind::Tag, "v1".to_string())].into_iter().collect()).starts_with("v1. Branches"));
+    }
+
+    #[test]
+    fn two_stashes_that_say_the_same_are_told_apart() {
+        let list = [json!({"at": 5, "message": "wip"}), json!({"at": 4, "message": "wip"}), json!({"at": 5, "message": "wip"})];
+        assert_eq!([0, 1, 2].map(|n| stash_of(&list, n)), [(5, "wip".to_string(), 0), (4, "wip".into(), 0), (5, "wip".into(), 1)]);
     }
 }

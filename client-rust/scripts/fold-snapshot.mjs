@@ -2,11 +2,11 @@
  * Write the snapshots src/fold_tests.rs holds the Rust fold to.
  *
  *   node client-rust/scripts/fold-snapshot.mjs           rewrite them
- *   node client-rust/scripts/fold-snapshot.mjs --check   fail when they are stale
+ *   node client-rust/scripts/fold-snapshot.mjs --check   fail when they differ
  *
  * Each tests/journals/<name>.json is a list of journaled `update` events. They are folded by the
- * client's own reducer (client/src/lib/store/session-update.ts), so a change there that is not
- * carried to src/fold.rs fails one of the two sides.
+ * React client's reducer (client/src/lib/store/session-update.ts). That client is deprecated: where
+ * src/fold.rs has moved on, this writes the old answer back, so edit the snapshot by hand instead.
  */
 import { createRequire } from "node:module"
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"

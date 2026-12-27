@@ -2,20 +2,22 @@
 //! looks like and how a status is chosen.
 
 use super::{
-    data::Scope,
+    data::{self, Scope},
     model::{self, Day, Status, Task},
 };
 use crate::{
     float::{self, From, Item, Menu},
     i,
     theme::{Colors, MONO, colors, oklch, px},
-    ui::{Dim, Glyph, Input, Look, button, col, icon, key, row},
+    ui::{self, Dim, Glyph, Input, Look, button, col, icon, key, row},
 };
+use chrono::{Datelike as _, Months};
 use gpui_kit::{
     component::input::{self, InputEvent, InputState},
     prelude::FluentBuilder as _,
     *,
 };
+use serde_json::{Value, json};
 use std::rc::Rc;
 
 pub type Open = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
@@ -136,6 +138,61 @@ pub fn quiet(words: impl Into<SharedString>, c: &Colors) -> Div {
     div().text_color(c.muted_fg).child(words.into())
 }
 
+// ---- what the keyboard comes to ----
+
+/// Enter and Space by themselves, which press what has the keyboard.
+pub fn presses(event: &KeyDownEvent) -> bool {
+    matches!(event.keystroke.key.as_str(), "enter" | "space") && !event.keystroke.modifiers.modified()
+}
+
+/// The Tab key comes to it and a ring inside its edges says so. The two keys that press it are its own, and not also
+/// of the box it stands in.
+pub fn stop(el: Stateful<Div>, c: &Colors) -> Stateful<Div> {
+    let ring = ui::ring_in(c);
+    el.focusable()
+        .tab_stop(true)
+        .focus_visible(move |s| s.shadow(ring))
+        // Held down since before the keys came here, it was meant for something else.
+        .capture_key_down(|e, _, cx| if presses(e) && e.is_held { cx.stop_propagation() })
+        .on_key_down(|e, _, cx| if presses(e) { cx.stop_propagation() })
+}
+
+/// Where a key leads among a few choices, round from one end to the other.
+fn turned(key: &str, on: Option<usize>, len: usize) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    Some(match key {
+        "left" | "up" => on.and_then(|n| n.checked_sub(1)).unwrap_or(last),
+        "right" | "down" => on.map_or(0, |n| if n >= last { 0 } else { n + 1 }),
+        "home" => 0,
+        "end" => last,
+        _ => return None,
+    })
+}
+
+/// A few choices of which one holds: one stop of the Tab key, and the arrows turn it.
+pub fn choices(el: Stateful<Div>, on: Option<usize>, len: usize, c: &Colors, turn: impl Fn(usize, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+    let ring = ui::ring(c);
+    el.role(Role::RadioGroup).rounded(px(13.)).focusable().tab_stop(true).focus_visible(move |s| s.shadow(ring)).on_key_down(move |event, window, cx| {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        if let Some(to) = turned(&event.keystroke.key, on, len) {
+            cx.stop_propagation();
+            turn(to, window, cx)
+        }
+    })
+}
+
+/// Keep what was chosen for one thing about a task.
+pub fn keeps<T: Into<Value> + 'static>(id: &str, key: &'static str) -> Done<T> {
+    let id = id.to_string();
+    Rc::new(move |value: T, _, cx| {
+        let mut patch = json!({});
+        patch[key] = value.into();
+        data::patch(&id, patch, cx)
+    })
+}
+
 // ---- a control that opens something ----
 
 #[derive(Clone, Copy, PartialEq)]
@@ -158,10 +215,19 @@ pub struct Press {
     face: Vec<AnyElement>,
     name: SharedString,
     open: Open,
+    stop: bool,
 }
 
 pub fn press(id: impl Into<ElementId>, shape: Shape, name: impl Into<SharedString>, open: Open) -> Press {
-    Press { id: id.into(), shape, face: Vec::new(), name: name.into(), open }
+    Press { id: id.into(), shape, face: Vec::new(), name: name.into(), open, stop: true }
+}
+
+impl Press {
+    /// The Tab key passes it by: it stands in a row whose menu has the same.
+    pub fn skip(mut self) -> Self {
+        self.stop = false;
+        self
+    }
 }
 
 impl ParentElement for Press {
@@ -194,6 +260,7 @@ impl RenderOnce for Press {
             .when(shape == Shape::Select, |d| d.bg(c.well))
             .when(held, |d| d.bg(c.lift))
             .hover(|s| s.bg(c.lift))
+            .when(self.stop, |d| stop(d, &c))
             .child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().inset_0())
             .children(self.face)
             .when(shape == Shape::Select, |d| d.child(div().flex_1()).child(icon(i!("chevrons-up-down"), 14., c.muted_fg)))
@@ -304,6 +371,9 @@ struct Names {
     held: Vec<String>,
     many: bool,
     done: Done<Vec<String>>,
+    /// The line the arrows are on, by what it is. The caret stays in the box.
+    at: Option<String>,
+    scroll: ScrollHandle,
 }
 
 impl Names {
@@ -312,11 +382,17 @@ impl Names {
         cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => {
                 let text = this.typed(cx);
-                if !this.many {
+                if let Some(at) = this.at.clone().filter(|at| this.rows(cx).contains(at)) {
+                    this.press(&at, window, cx);
+                } else if !this.many {
                     this.only(text, window, cx);
                 } else if !text.is_empty() && !this.has(&text) {
                     this.turn(text, window, cx);
                 }
+            }
+            InputEvent::Change => {
+                this.at = None;
+                cx.notify()
             }
             _ => cx.notify(),
         })
@@ -325,7 +401,37 @@ impl Names {
         let mut known = known;
         known.extend(held.iter().filter(|h| !known.contains(h)).cloned().collect::<Vec<_>>());
         known.sort_by(|a, b| model::by_name(a, b));
-        Self { input, known, held, many, done }
+        Self { input, known, held, many, done, at: None, scroll: ScrollHandle::new() }
+    }
+    /// The lines under the box, in the order they are drawn.
+    fn rows(&self, cx: &App) -> Vec<String> {
+        let typed = self.typed(cx);
+        let needle = typed.to_lowercase();
+        let fresh = (!typed.is_empty() && !self.has(&typed)).then(|| "fresh".to_string());
+        let nobody = (!self.many && !self.held.is_empty()).then(|| "nobody".to_string());
+        fresh.into_iter().chain(self.known.iter().filter(|k| k.to_lowercase().contains(&needle)).map(|k| format!("name-{k}"))).chain(nobody).collect()
+    }
+    /// Go along the lines. Up from the first of them is back in the box.
+    fn walk(&mut self, by: isize, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        let now = self.at.as_ref().and_then(|at| rows.iter().position(|r| r == at));
+        let next = match now {
+            None => (by > 0 && !rows.is_empty()).then_some(0),
+            Some(n) => n.checked_add_signed(by).map(|n| n.min(rows.len() - 1)),
+        };
+        self.at = next.map(|n| rows[n].clone());
+        if let Some(n) = next {
+            self.scroll.scroll_to_item(n);
+        }
+        cx.notify();
+    }
+    fn press(&mut self, row: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let name = match row {
+            "fresh" => self.typed(cx),
+            "nobody" => String::new(),
+            name => name.strip_prefix("name-").unwrap_or(name).to_string(),
+        };
+        if self.many { self.turn(name, window, cx) } else { self.only(name, window, cx) }
     }
     fn typed(&self, cx: &App) -> String {
         self.input.read(cx).value().trim().to_string()
@@ -364,23 +470,36 @@ impl Render for Names {
         let fresh = !typed.is_empty() && !self.has(&typed);
         let none = shown.is_empty() && !fresh;
         let many = self.many;
-        escapes(col().w_full().p(px(6.)).gap(px(4.))).child(Input::new(&self.input)).child(
+        let (at, ring) = (self.at.clone(), ui::ring_in(&c));
+        let lit = move |d: Stateful<Div>, row: &str| d.when(at.as_deref() == Some(row), |d| d.bg(c.lift).shadow(ring.clone()));
+        let keys = escapes(col().w_full().p(px(6.)).gap(px(4.)))
+            .capture_action(cx.listener(|this, _: &input::MoveDown, _, cx| {
+                cx.stop_propagation();
+                this.walk(1, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &input::MoveUp, _, cx| {
+                cx.stop_propagation();
+                this.walk(-1, cx)
+            }));
+        keys.child(Input::new(&self.input)).child(
             col()
                 .id("names")
                 .max_h(px(224.))
                 .overflow_y_scroll()
+                .track_scroll(&self.scroll)
                 .when(fresh, |d| {
                     let (words, name) = (if many { format!("Add \u{201c}{typed}\u{201d}") } else { format!("Assign to \u{201c}{typed}\u{201d}") }, typed.clone());
-                    d.child(line("fresh", &c).child(icon(i!("plus"), 14., c.muted_fg)).child(div().min_w_0().truncate().child(words)).on_click(cx.listener(move |this, _, window, cx| if this.many { this.turn(name.clone(), window, cx) } else { this.only(name.clone(), window, cx) })))
+                    d.child(lit(line("fresh", &c), "fresh").child(icon(i!("plus"), 14., c.muted_fg)).child(div().min_w_0().truncate().child(words)).on_click(cx.listener(move |this, _, window, cx| if this.many { this.turn(name.clone(), window, cx) } else { this.only(name.clone(), window, cx) })))
                 })
                 .children(shown.into_iter().map(|name| {
                     let on = self.held.contains(&name);
                     let own = name.clone();
-                    line(SharedString::from(format!("name-{name}")), &c)
+                    let row = format!("name-{name}");
+                    lit(line(SharedString::from(row.clone()), &c), &row)
                         .map(|d| if many { d.child(tick(on, &c)).child(chip(name, &c)) } else { d.child(avatar(Some(&name), 18., &c)).child(div().flex_1().min_w_0().truncate().child(name)).when(on, |d| d.child(icon(i!("check"), 14., c.primary))) })
                         .on_click(cx.listener(move |this, _, window, cx| if this.many { this.turn(own.clone(), window, cx) } else { this.only(own.clone(), window, cx) }))
                 }))
-                .when(!many && !self.held.is_empty(), |d| d.child(line("nobody", &c).text_color(c.muted_fg).child(icon(i!("x"), 14., c.muted_fg)).child("Unassign").on_click(cx.listener(|this, _, window, cx| this.only(String::new(), window, cx)))))
+                .when(!many && !self.held.is_empty(), |d| d.child(lit(line("nobody", &c), "nobody").text_color(c.muted_fg).child(icon(i!("x"), 14., c.muted_fg)).child("Unassign").on_click(cx.listener(|this, _, window, cx| this.only(String::new(), window, cx)))))
                 .when(many && none, |d| d.child(div().px(px(10.)).py(px(8.)).text_size(px(12.)).text_color(c.muted_fg).child("No labels yet."))),
         )
     }
@@ -403,12 +522,33 @@ struct Days {
     month: u32,
     on: Option<Day>,
     done: Done<Option<i64>>,
+    focus: FocusHandle,
+    /// The day the keyboard is on, always one of the month on show.
+    at: Day,
 }
 
 impl Days {
     fn shift(&mut self, by: i32, cx: &mut Context<Self>) {
         (self.year, self.month) = step_month(self.year, self.month, by);
+        let span = Months::new(by.unsigned_abs());
+        self.at = if by < 0 { self.at.checked_sub_months(span) } else { self.at.checked_add_months(span) }.unwrap_or(self.at);
         cx.notify();
+    }
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) || event.keystroke.modifiers.modified() {
+            return;
+        }
+        if presses(event) || event.keystroke.key == "delete" && self.on.is_some() {
+            cx.stop_propagation();
+            // Held down since it opened this, it is not meant for the day.
+            if !event.is_held {
+                self.take(presses(event).then_some(self.at), window, cx);
+            }
+        } else if let Some(day) = model::day_by(self.at, &event.keystroke.key) {
+            cx.stop_propagation();
+            (self.at, self.year, self.month) = (day, day.year(), day.month());
+            cx.notify();
+        }
     }
     fn take(&self, day: Option<Day>, window: &mut Window, cx: &mut Context<Self>) {
         let done = self.done.clone();
@@ -429,10 +569,11 @@ pub fn month_name(year: i32, month: u32) -> String {
 }
 
 impl Render for Days {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use chrono::Datelike as _;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
         let today = model::today();
+        let lit = self.focus.is_focused(window) && window.last_input_was_keyboard();
+        let ring = ui::ring(&c);
         let cell = |d: Div| d.justify_center().size(px(32.)).text_size(px(12.5));
         col()
             .w_full()
@@ -445,7 +586,7 @@ impl Render for Days {
                     .child(key("month-on", i!("chevron-right"), "Next month").on_click(cx.listener(|this, _, _, cx| this.shift(1, cx)))),
             )
             .child(row().justify_between().children(["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map(|d| cell(row()).h(px(22.)).text_color(c.muted_fg).child(d))))
-            .children(model::month_grid(self.year, self.month).chunks(7).enumerate().map(|(n, week)| {
+            .child(col().w_full().gap(px(4.)).track_focus(&self.focus.clone().tab_stop(true)).on_key_down(cx.listener(Self::key)).children(model::month_grid(self.year, self.month).chunks(7).enumerate().map(|(n, week)| {
                 row().justify_between().children(week.iter().enumerate().map(|(k, day)| {
                     let (day, on) = (*day, self.on == Some(*day));
                     cell(row())
@@ -456,20 +597,23 @@ impl Render for Days {
                         .when(day == today && !on, |d| d.bg(c.lift))
                         .when(on, |d| d.bg(c.primary).text_color(c.primary_fg).font_weight(FontWeight::MEDIUM))
                         .when(!on, |d| d.hover(|s| s.bg(c.lift)))
+                        .when(lit && day == self.at, |d| d.shadow(ring.clone()))
                         .child(day.day().to_string())
                         .on_click(cx.listener(move |this, _, window, cx| this.take(Some(day), window, cx)))
                 }))
-            }))
-            .when(self.on.is_some(), |d| d.child(div().pt(px(4.)).border_t_1().border_color(c.border).child(line("no-date", &c).text_color(c.muted_fg).child(icon(i!("x"), 14., c.muted_fg)).child("Clear date").on_click(cx.listener(|this, _, window, cx| this.take(None, window, cx))))))
+            })))
+            .when(self.on.is_some(), |d| d.child(div().pt(px(4.)).border_t_1().border_color(c.border).child(stop(line("no-date", &c), &c).text_color(c.muted_fg).child(icon(i!("x"), 14., c.muted_fg)).child("Clear date").on_click(cx.listener(|this, _, window, cx| this.take(None, window, cx))))))
     }
 }
 
 pub fn date_menu(value: Option<i64>, done: Done<Option<i64>>) -> Open {
-    use chrono::Datelike as _;
-    hang(254., move |_, _| {
+    hang(254., move |window, cx| {
         let on = value.map(model::day_of);
         let at = on.unwrap_or_else(model::today);
-        Days { year: at.year(), month: at.month(), on, done: done.clone() }
+        let focus = cx.focus_handle();
+        let own = focus.clone();
+        window.defer(cx, move |window, cx| window.focus(&own, cx));
+        Days { year: at.year(), month: at.month(), on, done: done.clone(), focus, at }
     })
 }
 
@@ -542,6 +686,13 @@ mod tests {
     #[test]
     fn a_month_steps_over_the_end_of_a_year() {
         assert_eq!((step_month(2026, 12, 1), step_month(2026, 1, -1), step_month(2026, 5, 14)), ((2027, 1), (2025, 12), (2027, 7)));
+    }
+
+    #[test]
+    fn a_choice_is_turned_round_from_either_end() {
+        assert_eq!((turned("left", Some(0), 3), turned("right", Some(2), 3), turned("down", Some(0), 3)), (Some(2), Some(0), Some(1)));
+        assert_eq!((turned("right", None, 3), turned("left", None, 3), turned("end", Some(0), 3)), (Some(0), Some(2), Some(2)));
+        assert_eq!((turned("a", Some(0), 3), turned("right", None, 0)), (None, None));
     }
 
     #[test]

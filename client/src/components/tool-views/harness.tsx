@@ -24,20 +24,18 @@ import {
   JsonView,
   PANE,
   SmartBlock,
+  TOOL_TABLE,
 } from "@/components/tool-parts"
 import { Badge } from "@/components/ui/badge"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
   extractHarnessCall,
   harnessAction,
-  harnessEffect,
   harnessFields,
-  harnessOperationLabel,
   harnessPreview,
   harnessResult,
   harnessTable,
   type HarnessAction,
-  type HarnessEffect,
   type HarnessTable,
 } from "@/lib/tools"
 import type { ToolItem } from "@/lib/store"
@@ -96,33 +94,8 @@ export function HarnessDetail({ item, active }: { item: ToolItem; active: boolea
   const hasArgs = Object.keys(call.args).length > 0
   const isJson = value !== null
 
-  const subject =
-    call.verb === "help"
-      ? call.operation
-        ? `fields for ${call.operation}`
-        : call.search
-          ? `“${call.search}”`
-          : "the operations"
-      : call.operation
-        ? harnessOperationLabel(call.operation)
-        : "an operation"
-
-  const effect = call.verb === "run" ? harnessEffect(call.operation) : null
-
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm leading-5">
-        <BoxesIcon className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="font-mono text-foreground">Harness</span>
-        <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="text-muted-foreground">{subject}</span>
-        {effect && (
-          <Badge variant={EFFECT_VARIANT[effect]}>{effect}</Badge>
-        )}
-        {call.verb === "run" && call.operation && (
-          <span className="font-mono text-xs text-muted-foreground">{call.operation}</span>
-        )}
-      </div>
       {hasArgs && (
         <DetailSection label="Fields">
           <FieldList fields={harnessFields(call.args)} />
@@ -147,6 +120,9 @@ export function HarnessDetail({ item, active }: { item: ToolItem; active: boolea
         </DetailSection>
       )}
       {active && !isJson && !text.trim() && error == null && <ToolCallSkeleton className="py-1" />}
+      {!active && !hasArgs && !isJson && !text.trim() && error == null && (
+        <p className="text-xs text-muted-foreground">No output.</p>
+      )}
     </div>
   )
 }
@@ -160,7 +136,7 @@ function HarnessResult({ value, text }: { value: unknown; text: string }) {
   if (Array.isArray(value)) {
     const table = harnessTable(value)
     if (table) return <ResultTable table={table} value={value} />
-    if (value.length === 0) return <p className="text-sm text-muted-foreground">Nothing returned.</p>
+    if (value.length === 0) return <p className="text-xs text-muted-foreground">Nothing returned.</p>
   }
   if (record) {
     const fields = harnessFields(record)
@@ -176,12 +152,6 @@ function HarnessResult({ value, text }: { value: unknown; text: string }) {
   return <JsonView value={value} text={text} preview={1} />
 }
 
-const EFFECT_VARIANT: Record<HarnessEffect, "secondary" | "default" | "destructive"> = {
-  read: "secondary",
-  write: "default",
-  destroy: "destructive",
-}
-
 /** A list result as the few columns that name each row, capped, with the whole
     document one fold below for anyone who wants the rest. */
 function ResultTable({ table, value }: { table: HarnessTable; value: unknown }) {
@@ -189,7 +159,7 @@ function ResultTable({ table, value }: { table: HarnessTable; value: unknown }) 
   return (
     <div className="space-y-2">
       <div className={PANE}>
-        <Table>
+        <Table className={TOOL_TABLE}>
           <TableHeader>
             <TableRow>
               {table.columns.map((column) => (

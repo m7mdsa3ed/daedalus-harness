@@ -161,7 +161,7 @@ fn stands_alone(item: &Item) -> bool {
     item.tool().is_some_and(|t| {
         matches!(
             tools::bare(t).as_str(),
-            "todowrite" | "todo_write" | "write_todos" | "update_plan" | "exitplanmode" | "exit_plan_mode" | "askuserquestion" | "ask_user" | "ask_user_question" | "reportfindings" | "report_findings" | "task" | "agent"
+            "todowrite" | "todo_write" | "write_todos" | "update_plan" | "plan_set" | "exitplanmode" | "exit_plan_mode" | "askuserquestion" | "ask_user" | "ask_user_question" | "reportfindings" | "report_findings" | "task" | "agent"
         )
     })
 }
@@ -284,6 +284,11 @@ fn stretch(parts: Vec<Part>, items: &[Item], rules: &Rules) -> Vec<Part> {
     out
 }
 
+/// A call that sends somebody out, which is never folded away: what it started goes on by itself.
+fn sends(item: &Item) -> bool {
+    item.tool().is_some_and(crate::tools::sends_out)
+}
+
 /// Every step between two things said, as one group.
 fn by_stretch(rows: Vec<Row>, items: &[Item], rules: &Rules) -> Vec<Row> {
     let mut out: Vec<Row> = Vec::new();
@@ -309,7 +314,7 @@ fn by_stretch(rows: Vec<Row>, items: &[Item], rules: &Rules) -> Vec<Row> {
     for r in rows {
         let class = class(&r, items);
         match class {
-            Class::Call | Class::Script | Class::Edit if class != Class::Edit || rules.edits => {
+            Class::Call | Class::Script | Class::Edit if (class != Class::Edit || rules.edits) && !matches!(&r, Row::Item(n) if sends(&items[*n])) => {
                 if held.is_empty() {
                     out.extend(waiting.drain(..).map(row));
                 }
@@ -352,7 +357,7 @@ fn by_likeness(rows: Vec<Row>, items: &[Item], rules: &Rules) -> Vec<Row> {
     for r in rows {
         let class = class(&r, items);
         let own = match &r {
-            Row::Item(n) if class == Class::Call || (class == Class::Edit && rules.edits) => Some(&items[*n]).filter(|i| !stands_alone(i)).map(like),
+            Row::Item(n) if class == Class::Call || (class == Class::Edit && rules.edits) => Some(&items[*n]).filter(|i| !stands_alone(i) && !sends(i)).map(like),
             _ => None,
         };
         match own {
@@ -448,9 +453,11 @@ pub fn tally(calls: &[usize], items: &[Item]) -> Vec<Tally> {
     for item in calls.iter().map(|n| &items[*n]) {
         let Some(tool) = item.tool() else { continue };
         let web = tools::web(tool);
-        let key = match (&web, tools::mcp(tool)) {
+        // The harness's own tools are steps like any other: which operation it was is on their lines.
+        let server = tools::mcp(tool).map(|(server, ..)| server).filter(|_| web.is_none() && tools::harness::harness(tool).is_none());
+        let key = match (&web, &server) {
             (Some(web), _) => web_act(web).unwrap_or(tools::kind(tool)).to_string(),
-            (None, Some((server, ..))) => format!("mcp:{}", server.to_lowercase()),
+            (None, Some(server)) => format!("mcp:{}", server.to_lowercase()),
             _ => tools::kind(tool).to_string(),
         };
         if let Some((_, held)) = out.iter_mut().find(|(k, _)| *k == key) {
@@ -472,9 +479,8 @@ pub fn tally(calls: &[usize], items: &[Item]) -> Vec<Tally> {
             _ => ("Running", "tool"),
         };
         let kind = match key.as_str() { "websearch" => "search", "webfetch" => "fetch", k if k.starts_with("mcp:") => "other", k => k }.to_string();
-        let server = tools::mcp(tool).filter(|_| web.is_none()).map(|(server, ..)| tools::words(&server));
         let noun = if server.is_some() { "call" } else { noun };
-        out.push((key, Tally { verb: server.unwrap_or_else(|| verb.into()), count: 1, noun, kind }));
+        out.push((key, Tally { verb: server.map_or_else(|| verb.into(), |s| tools::words(&s)), count: 1, noun, kind }));
     }
     out.into_iter().map(|(_, t)| t).collect()
 }
@@ -576,5 +582,16 @@ mod tests {
         let t = items(&[call("a", "read", "1"), call("b", "read", "1"), call("c", "search", "1")]);
         let said: Vec<String> = tally(&[0, 1, 2], &t.items).iter().map(|s| format!("{} {} {}", s.verb, s.count, s.nouns())).collect();
         assert_eq!(said, ["Reading 2 files", "Searching 1 search"]);
+    }
+
+    #[test]
+    fn the_harness_is_not_counted_as_an_integration() {
+        let named = |id: &str, name: &str| json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": name, "kind": "other", "status": "completed"});
+        let t = items(&[named("a", "mcp__harness__harness_help"), named("b", "mcp__harness__harness_run"), named("c", "mcp__knowledge__knowledge_search")]);
+        let said: Vec<String> = tally(&[0, 1, 2], &t.items).iter().map(|s| format!("{} {} {}", s.verb, s.count, s.nouns())).collect();
+        assert_eq!(said, ["Running 2 tools", "Knowledge 1 call"]);
+        // A plan that was written is a card to stop at, as any checklist is.
+        let t = items(&[named("a", "mcp__plan__plan_step"), named("b", "mcp__plan__plan_note"), named("c", "mcp__plan__plan_set")]);
+        assert_eq!(folded(&t, Rules::default()), "r(0 1) 2");
     }
 }

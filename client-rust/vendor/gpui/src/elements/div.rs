@@ -24,7 +24,7 @@ use crate::{
     MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels,
     Point, Render, ScrollEvent, SharedString, Size, Style, StyleRefinement, Styled, Task,
-    TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
+    TooltipId, TouchDragEvent, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
 };
 use gpui_util::{ResultExt, collections::FxHashMap};
 use refineable::Refineable;
@@ -1605,6 +1605,13 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Not in upstream: something lies over the top of this box as far down as this, so
+    /// what a key gives the focus to is brought out from under it too.
+    fn covered_above(mut self, by: Pixels) -> Self {
+        self.interactivity().covered_above = by;
+        self
+    }
+
     /// Track the scroll state of this element with the given handle.
     fn anchor_scroll(mut self, scroll_anchor: Option<ScrollAnchor>) -> Self {
         self.interactivity().scroll_anchor = scroll_anchor;
@@ -2246,6 +2253,7 @@ pub struct Interactivity {
     /// How far it can go sideways, as of this frame's prepaint.
     pub(crate) scroll_max_x: Cell<Pixels>,
     pub(crate) fades_sides: bool,
+    pub(crate) covered_above: Pixels,
     pub(crate) ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
     pub(crate) group: Option<SharedString>,
     /// The base style of the element, before any modifications are applied
@@ -2303,6 +2311,28 @@ pub struct Interactivity {
 
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) debug_selector: Option<String>,
+}
+
+/// Not in upstream: how far something has to go to lie between `start` and `end`, with room for the ring
+/// round it. What is longer than that is only moved when none of it is in sight.
+fn least_move(from: Pixels, to: Pixels, start: Pixels, end: Pixels) -> Pixels {
+    const RING: Pixels = px(4.);
+    let spare = (end - start) - (to - from);
+    if spare <= px(0.) {
+        return if to <= start || from >= end {
+            start - from
+        } else {
+            px(0.)
+        };
+    }
+    let air = RING.min(spare / 2.);
+    if from - air < start {
+        start - from + air
+    } else if to + air > end {
+        end - to - air
+    } else {
+        px(0.)
+    }
 }
 
 impl Interactivity {
@@ -2452,7 +2482,7 @@ impl Interactivity {
                     .set_active_descendant(global_id.accesskit_node_id());
             }
         }
-        window.with_optional_element_state::<InteractiveElementState, _>(
+        let result = window.with_optional_element_state::<InteractiveElementState, _>(
             global_id,
             |element_state, window| {
                 let mut element_state =
@@ -2510,17 +2540,73 @@ impl Interactivity {
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
                             let fade = self.side_fade(bounds, &style, window);
+                            // What was found beside this box is not its to move.
+                            let beside = window.found_focus.take();
                             let result = window.with_side_fade(fade, |window| {
                                 window.with_element_opacity(style.opacity, |window| {
                                     f(&style, scroll_offset, hitbox, window, cx)
                                 })
                             });
+                            self.bring_focus_into_view(bounds, &style, window);
+                            window.found_focus = window.found_focus.take().or(beside);
                             (result, element_state)
                         },
                     )
                 })
             },
-        )
+        );
+        self.note_focus(bounds, window);
+        result
+    }
+
+    /// Not in upstream: say where the element is that a key has just given the focus to, for the boxes
+    /// around it that scroll. A mark that takes up no room is not looked for, and neither is the box
+    /// around an element that has the same handle.
+    fn note_focus(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        if window.found_focus.is_some() || bounds.is_empty() {
+            return;
+        }
+        let Some((wanted, _)) = window.reveal_focus else {
+            return;
+        };
+        if self
+            .tracked_focus_handle
+            .as_ref()
+            .is_none_or(|handle| handle.id != wanted)
+        {
+            return;
+        }
+        window.reveal_focus = None;
+        window.found_focus = Some(bounds);
+        // A [`crate::List`] answers this. What is taller than its room would jump to one of its ends.
+        if bounds.size.height < window.content_mask().bounds.size.height {
+            window.request_autoscroll(bounds);
+        }
+    }
+
+    /// Not in upstream: scroll by as little as shows what a key has just given the focus to, when it is
+    /// somewhere in this box. The boxes around this one are told where it goes.
+    fn bring_focus_into_view(&self, bounds: Bounds<Pixels>, style: &Style, window: &mut Window) {
+        let (Some(found), Some(offset)) = (window.found_focus, self.scroll_offset.as_ref()) else {
+            return;
+        };
+        let was = *offset.borrow();
+        let mut to = was;
+        if style.overflow.y == Overflow::Scroll {
+            let top = bounds.top() + self.covered_above.min(bounds.size.height);
+            to.y += least_move(found.top(), found.bottom(), top, bounds.bottom());
+        }
+        if style.overflow.x == Overflow::Scroll {
+            to.x += least_move(found.left(), found.right(), bounds.left(), bounds.right());
+        }
+        // The far end is seen to when this is laid out again.
+        to = point(to.x.min(px(0.)), to.y.min(px(0.)));
+        if to == was {
+            return;
+        }
+        *offset.borrow_mut() = to;
+        window.found_focus = Some(Bounds::new(found.origin + (to - was), found.size));
+        window.request_animation_frame();
     }
 
     fn should_insert_hitbox(&self, style: &Style, window: &Window, cx: &App) -> bool {
@@ -2731,6 +2817,18 @@ impl Interactivity {
                                                     area,
                                                     hitbox.clone(),
                                                 );
+                                            }
+
+                                            // Not in upstream: see `Window::insert_click_target`. A
+                                            // text box has no click listener, a press puts the caret in it.
+                                            let written_in = self.tracked_focus_handle.is_some()
+                                                && !self.mouse_down_listeners.is_empty()
+                                                && style.mouse_cursor
+                                                    == Some(crate::CursorStyle::IBeam);
+                                            if !self.click_listeners.is_empty() || written_in {
+                                                let element = global_id
+                                                    .map_or(0, |id| id.accesskit_node_id().0);
+                                                window.insert_click_target(hitbox, element);
                                             }
 
                                             self.paint_mouse_listeners(
@@ -3496,11 +3594,24 @@ impl Interactivity {
             let line_height = window.line_height();
             let hitbox = hitbox.clone();
             let current_view = window.current_view();
+            let landed_on = hitbox.id;
+            window.on_mouse_event(move |event: &TouchDragEvent, phase, window, _| {
+                if phase == DispatchPhase::Bubble
+                    && event.phase == TouchPhase::Started
+                    && landed_on.should_handle_scroll(window)
+                {
+                    window.wake_for_touch(current_view);
+                }
+            });
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                     let mut scroll_offset = scroll_offset.borrow_mut();
                     let old_scroll_offset = *scroll_offset;
                     let mut delta = event.delta.pixel_delta(line_height);
+                    // Not in upstream. Less than a pixel is its top.
+                    if overflow.y == Overflow::Scroll && old_scroll_offset.y <= px(-1.) {
+                        window.passed_scrolled = true;
+                    }
 
                     if restrict_scroll_to_axis
                         && event.delta.precise()
@@ -3908,8 +4019,13 @@ pub(crate) fn register_tooltip_mouse_handlers(
 
     window.on_mouse_event({
         let active_tooltip = active_tooltip.clone();
+        let long_press_tooltip_active = long_press_tooltip_active.clone();
         move |_: &MouseDownEvent, _phase, window: &mut Window, _cx| {
-            if !tooltip_id.is_some_and(|tooltip_id| tooltip_id.is_hovered(window)) {
+            // Not in upstream: a finger that is held also clicks with the right button, and what it
+            // was shown stays if nobody takes that.
+            if !long_press_tooltip_active.get()
+                && !tooltip_id.is_some_and(|tooltip_id| tooltip_id.is_hovered(window))
+            {
                 clear_active_tooltip_if_not_hoverable(&active_tooltip, window);
             }
         }
@@ -3935,6 +4051,7 @@ pub(crate) fn register_tooltip_mouse_handlers(
                         cx,
                     ) {
                         long_press_tooltip_active.set(true);
+                        window.long_press_tooltip = true;
                         window.prevent_default();
                         cx.stop_propagation();
                     }
@@ -5970,6 +6087,73 @@ mod tests {
             .unwrap();
 
         assert_eq!(scroll_handle.max_offset().y, px(0.));
+    }
+
+    #[test]
+    fn what_has_the_focus_moves_no_further_than_it_has_to() {
+        let by = |from: f32, to: f32| least_move(px(from), px(to), px(100.), px(200.));
+        assert_eq!([by(120., 160.), by(180., 220.), by(80., 120.)], [px(0.), px(-24.), px(24.)]);
+        // Longer than its room, it is let be while some of it is in sight.
+        assert_eq!([by(50., 400.), by(210., 400.)], [px(0.), px(-110.)]);
+        // As good as its room, the ring gets what is left.
+        assert_eq!(by(105., 201.), px(-3.));
+    }
+
+    #[gpui::test]
+    fn a_key_brings_what_it_gives_the_focus_to_into_sight(cx: &mut TestAppContext) {
+        struct Long {
+            scroll_handle: ScrollHandle,
+            stops: Vec<FocusHandle>,
+        }
+
+        impl Render for Long {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    div()
+                        .id("long")
+                        .h(px(100.))
+                        .w(px(100.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll_handle)
+                        .children(
+                            self.stops
+                                .iter()
+                                .map(|stop| div().flex_none().h(px(40.)).w_full().track_focus(stop)),
+                        ),
+                )
+            }
+        }
+
+        let scroll_handle = ScrollHandle::new();
+        let stops: Vec<FocusHandle> =
+            cx.update(|cx| (0..10).map(|_| cx.focus_handle().tab_stop(true)).collect());
+        let window: AnyWindowHandle = cx
+            .add_window({
+                let (scroll_handle, stops) = (scroll_handle.clone(), stops.clone());
+                move |_, _| Long {
+                    scroll_handle,
+                    stops,
+                }
+            })
+            .into();
+        let mut after = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, cx| {
+                act(window, cx);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            scroll_handle.offset().y
+        };
+        assert_eq!(after(&|_, _| {}), px(0.));
+        // The fourth ends at 160.
+        for _ in 0..3 {
+            after(&|window, cx| window.focus_next(cx));
+        }
+        assert_eq!(after(&|window, cx| window.focus_next(cx)), px(-64.));
+        // One that a pointer pressed is not moved, and neither is one that has been seen once.
+        assert_eq!(after(&|window, cx| window.focus(&stops[0], cx)), px(-64.));
+        assert_eq!(after(&|window, _| window.refresh()), px(-64.));
+        assert_eq!(after(&|window, cx| window.focus_next(cx)), px(-36.));
     }
 
     #[gpui::test]

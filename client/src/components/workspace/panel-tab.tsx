@@ -31,7 +31,8 @@
    The mark, the title, the reading, and two controls that appear when pointed
    at. A chat's mark is its thread's agent — the one its sidebar row wears, so the
    strip says which runtime a tab is — and its project rides the second row
-   beside the model. Nor is the thread's context
+   beside the model, or stands beside the agent where the reader asks for it
+   (`tabProjectIcon`). Nor is the thread's context
    reading: a tab subscribed to a value written on every streamed token is a
    strip that re-renders per token.
 
@@ -262,11 +263,13 @@ function useTabLabel(
   }, [tab, label, details])
 }
 
-/** The pin, on dockview's own box: it is the one with the width. */
-function useTabPin(tab: HTMLElement | null, pinned: boolean): void {
+/** The pin, on dockview's own box: it is the one with the width. A pinned tab
+    is as wide as its mark, so it also says when that mark is a pair. */
+function useTabPin(tab: HTMLElement | null, pinned: boolean, pair: boolean): void {
   React.useLayoutEffect(() => {
-    tab?.toggleAttribute("data-pinned", pinned)
-  }, [tab, pinned])
+    if (pinned) tab?.setAttribute("data-pinned", pair ? "pair" : "")
+    else tab?.removeAttribute("data-pinned")
+  }, [tab, pinned, pair])
 }
 
 /**
@@ -369,6 +372,8 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
         : undefined
   const project = projects.find((candidate) => candidate.id === projectId)
   const agent = meta ? agents.find((candidate) => candidate.id === meta.agentId) : undefined
+  /* A project the catalog does not know has no mark to draw, as on a sidebar row. */
+  const pair = descriptor?.kind === "chat" && options.tabAgentIcon && options.tabProjectIcon && !!project
   /* The tab's second row: the facts a title cannot carry. A thread names its
      project and the model it runs on (its agent is the mark); a page names the
      section it is in; a shell its directory and a preview its address. Short on
@@ -425,7 +430,7 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
   useTabLabel(tab, details, [title, neighbours.copy > 1 && `copy ${neighbours.copy}`, status?.label, pinned && "pinned"])
   useTabKeys(tab, { onClose: close, onMenu: () => setMenuOpen(true) })
   useMiddleClickClose(tab, close, pinned)
-  useTabPin(tab, pinned)
+  useTabPin(tab, pinned, pair)
   const card = useTabCard(tab, menuOpen || isMobile)
   const history = useTabHistory(api.id)
 
@@ -511,12 +516,11 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
               is a taste and not a fact about the thread. */}
           {/* Every panel's own mark: a thread's agent, a page's section, a
               terminal's kind — so a page tab is not the one bare title in a
-              strip of marked ones. **One mark, never a pair**: `PanelIcon`
-              draws a thread as its agent overlapped with its project, which is
-              right in a list row with room for it and was two glyphs wedged
-              into a pill's round end here. The project is the group's chip and
-              the second row's; the agent alone is the face, at the size the
-              two rows beside it add up to. */}
+              strip of marked ones. **A thread's is its agent alone until the
+              reader asks for its project too** (`tabProjectIcon`): the second
+              disc is 12px off every title, for a fact the second row and the
+              hover card already carry. Asked for, it is `PanelIcon`'s pair, the
+              one every list of tabs draws. */}
           {/* A pinned tab on the wide strip is its mark alone (`index.css`), so it is
               drawn there whatever the reader chose, with the reading on its corner. */}
           {(options.tabAgentIcon || pinned) && descriptor && (
@@ -531,7 +535,7 @@ export function PanelTab({ api, containerApi, params }: IDockviewPanelHeaderProp
                   title={undefined}
                 />
               )}
-              {descriptor.kind === "chat" ? (
+              {descriptor.kind === "chat" && !pair ? (
                 <AgentIcon agentId={meta?.agentId} className="size-4 shrink-0" />
               ) : (
                 <PanelIcon panel={descriptor} className="size-4" />

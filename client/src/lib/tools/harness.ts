@@ -83,18 +83,8 @@ export function harnessOperationLabel(operation: string): string {
   return formatMcpName(operation)
 }
 
-export type HarnessEffect = "read" | "write" | "destroy"
-
 const READ_VERBS = new Set(["list", "get", "stats", "search", "browse", "read", "describe", "probe", "test", "fetch"])
 const DESTROY_VERBS = new Set(["delete", "remove", "cancel", "clear", "reset"])
-
-/** What an operation does to the harness, read off its verb — the closed row
-    wears it so a delete never looks like a list. */
-export function harnessEffect(operation: string | null): HarnessEffect {
-  const verb = operation?.split("_").pop() ?? ""
-  if (READ_VERBS.has(verb)) return "read"
-  return DESTROY_VERBS.has(verb) ? "destroy" : "write"
-}
 
 export type HarnessAction = "list" | "get" | "create" | "update" | "delete" | "run"
 

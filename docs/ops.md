@@ -274,6 +274,13 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
     the reading's accounts, each joined to its own bars through `group`, an
     ungrouped reading is the flat grid it always was, and the flat surfaces (the
     composer popover, the sidebar) draw the same accounts under their own names.
+    **Which account a thread spends is read off its model id**: the gateway routes
+    `cc/claude-…` to Claude by the part before the first `/`, so each account carries
+    `QuotaAccount.serves`, its provider's slug and aliases. The aliases are copied from the
+    gateway's registry (`NINEROUTER_ALIASES`), because no route of it lists them; one that
+    is missing means a thread is told its gateway reports no plan for that model.
+    `client-rust/src/plan.rs` is the one reader of all this for Usage, the message box and
+    Details, and falls back to the fullest account when a server sends no `serves`.
   Two that were checked and deliberately not added: Alibaba's coding-plan quota (the
   console's `queryCodingPlanInstanceInfoV2` route answers `ConsoleNeedLogin` to a bare
   API key — it needs a browser session the harness will not hold) and Chutes (no pinned

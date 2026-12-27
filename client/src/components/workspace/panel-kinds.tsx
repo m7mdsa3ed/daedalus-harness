@@ -18,7 +18,7 @@ import {
 
 import { AgentIcon, ProjectIcon } from "@/components/entity-icon"
 import { SETTINGS_OVERVIEW, sectionMeta, sectionOf } from "@/components/settings/sections"
-import { useProjects } from "@/lib/queries/catalog"
+import { useAllProjects, useProjects } from "@/lib/queries/catalog"
 import { useSessionMeta } from "@/lib/store"
 import { cn } from "@/lib/utils"
 import { pageKey, type PanelDescriptor, type PanelKind } from "@/lib/workspace/panels"
@@ -105,10 +105,12 @@ export function ChatPanelIcon({
   projectId?: string
   className: string
 }) {
-  const projects = useProjects()
+  /* Every connected server's: a strip and a list hold threads of all of them,
+     and only a thread's own subtree is pointed at its server. */
+  const projects = useAllProjects()
   const project = projects.find((candidate) => candidate.id === projectId)
   return (
-    <span className="inline-flex shrink-0 items-center -space-x-1">
+    <span data-mark-pair="" className="inline-flex shrink-0 items-center -space-x-1">
       <AgentIcon agentId={agentId} className={className} />
       {projectId && <ProjectIcon project={project} className={className} />}
     </span>

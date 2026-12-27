@@ -488,7 +488,7 @@ function LoadedToolList({ tools }: { tools: LoadedTool[] }) {
           <li key={tool.name} className="space-y-1 px-3 py-2 text-sm">
             <div className="flex min-w-0 items-center gap-2">
               <PlugZapIcon className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 truncate font-mono text-foreground" title={tool.name}>
+              <span className="min-w-0 truncate font-mono text-xs text-foreground" title={tool.name}>
                 {mcp?.tool ? formatMcpName(mcp.tool) : tool.name}
               </span>
               {mcp && (

@@ -79,6 +79,7 @@ type Behaviour = {
   onRestart?: "resume" | "rerun" | "fail";
   cancelReason?: () => string | null;
   /** Never resolve `whenTurnSettled` (a turn that ended before the waiter registered). */
+  neverStarts?: boolean;
   neverSettle?: boolean;
   /** What the journal holds for a settled turn (`manager.turnEnd`); absent = no such turn. */
   journaled?: { text: string; error?: string };
@@ -120,10 +121,13 @@ function rig(b: Behaviour = {}): Rig {
   const prompts: string[] = [];
   const ac = new AbortController();
   const manager = {
-    create: async (_p: unknown, _a: unknown, _w: unknown, _m: unknown, _e: unknown, id?: string) => {
+    create: async (_p: unknown, _a: unknown, _w: unknown, _m: unknown, _e: unknown, id?: string, _c?: unknown, _l?: unknown, opts?: { onRow?: (s: unknown) => void }) => {
       log.push("create");
       created.push({ id });
       child.id = id ?? child.id;
+      opts?.onRow?.(child);
+      if (b.neverStarts) throw new Error("the agent never answered");
+      log.push("started");
       return child;
     },
     respawn: async () => undefined,
@@ -142,7 +146,7 @@ function rig(b: Behaviour = {}): Rig {
     },
     whenTurnSettled: (_id: string, turnId: string) => (b.neverSettle ? new Promise<{ interrupted: boolean }>(() => {}) : new Promise<{ interrupted: boolean }>((resolve) => waiters.push({ turnId, resolve }))),
     retire: () => log.push("retire"),
-    emitOn: () => undefined,
+    emitOn: (_id: string, e: { update: { sessionUpdate: string; state?: string } }) => log.push(["say", e.update.sessionUpdate, e.update.state].filter(Boolean).join(":")),
     turnEnd: async () => (b.journaled ? { error: b.journaled.error ?? null, text: b.journaled.text, tokens: 0 } : null),
     takeAdoptedTurn: () => (b.adopted ? (log.push("take-adopted"), { turnId: "t-old", outcome: adoptedOutcome }) : null),
   };
@@ -200,6 +204,17 @@ await test("R1: step_started is journaled with a minted id BEFORE manager.create
   assert.equal(r.created[0]!.id, started.sessionId);
   assert.equal(r.journal.filter((j) => j.payload.kind === "step_started").length, 1, "not journaled twice for the first attempt");
   assert.equal(kinds(r).at(-1), "step_completed");
+});
+
+await test("the parent is told of a child before its agent has started, and of one that never does how it ended", async () => {
+  const r = rig({ onPrompt: ({ emit, settle }) => (emit(text("done")), emit(ended), settle()) });
+  await runAgentStep(r.ctx, spec, "k#0", "s");
+  const says = r.log.filter((l) => l.startsWith("say:subagent_spawned"));
+  assert.equal(says.length, 1, "said once");
+  assert.ok(r.log.indexOf(says[0]!) < r.log.indexOf("started"), r.log.join(","));
+  const dead = rig({ neverStarts: true });
+  await assert.rejects(runAgentStep(dead.ctx, spec, "k#0", "s"));
+  assert.ok(dead.log.includes("say:subagent_state_update:failed"), dead.log.join(","));
 });
 
 await test("a step continued from an earlier RUN revives that thread and says 'continue', not the whole brief", async () => {

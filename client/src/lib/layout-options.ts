@@ -271,6 +271,10 @@ export interface LayoutOptions {
    *  Off, a tab starts at its title. The key keeps its old name so a stored
    *  choice survives. */
   tabAgentIcon: boolean
+  /** The project's mark beside the agent's on a thread's tab: the pair its
+   *  sidebar row can wear too (`sidebarProjectIcon`). It stands beside a mark,
+   *  so it is read only while `tabAgentIcon` is on. */
+  tabProjectIcon: boolean
   /** Bring a thread's Browser panel forward, on the agent's tab, the first
    *  time its agent drives the project browser (`browser_activity`). Off, the
    *  panel opens only when asked for. */
@@ -406,8 +410,8 @@ export interface LayoutOptions {
   sidebarSubAge: boolean
   /** The agent's mark at the start of each thread row. */
   sidebarAgentIcon: boolean
-  /** The project's mark beside it — the pair a tab's face already wears, so a
-      row says which workspace as well as which runtime. */
+  /** The project's mark beside it — the pair a tab can wear too
+      (`tabProjectIcon`), so a row says which workspace as well as which runtime. */
   sidebarProjectIcon: boolean
   /** How long ago the thread last spoke, at the row's end. */
   sidebarShowAge: boolean
@@ -454,6 +458,7 @@ export const LAYOUT_DEFAULTS: LayoutOptions = {
   tabNavigation: "ask",
   tabSwitchHint: true,
   tabAgentIcon: true,
+  tabProjectIcon: false,
   browserAutoOpen: true,
   browserRunHere: true,
   turnRail: true,

@@ -8,14 +8,14 @@ use super::{
     state::{Builder, rows},
 };
 use crate::{
-    config::options_path,
+    config::{borrowed, options_for, options_path},
     float::{Item, Menu},
     i,
     pages::fetch,
     store::store,
     theme::{colors, px},
     ui::{self, Button, Look, icon, row},
-    wire::{ConfigOption, Modes, Profile, Session, read, read_list},
+    wire::{ConfigOption, Modes, Profile, Session, read},
 };
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -83,12 +83,11 @@ fn offers(o: &ConfigOption, v: &Value) -> bool {
 
 /// What the agent offers for the model that is picked, set to what the step has chosen.
 fn shown(probe: &Value, config: &Value) -> Vec<ConfigOption> {
-    let base: Vec<ConfigOption> = read_list(&probe["configOptions"]);
     let choices = &config["configChoices"];
-    let own = base.iter().find(|o| o.category.as_deref() == Some("model")).map(|o| text(choices, &o.id).to_string()).unwrap_or_default();
-    let model = Some(text(config, "model")).filter(|m| !m.is_empty()).unwrap_or(&own).to_string();
-    let set = probe["byModel"].get(&model).map(read_list::<ConfigOption>).filter(|l| !l.is_empty()).unwrap_or(base);
-    set.into_iter()
+    let own = probe["configOptions"].as_array().into_iter().flatten().find(|o| o["category"] == "model").map(|o| text(choices, text(o, "id"))).unwrap_or_default();
+    let model = Some(text(config, "model")).filter(|m| !m.is_empty()).unwrap_or(own);
+    options_for(probe, model)
+        .into_iter()
         .map(|mut o| {
             let picked = &choices[&o.id];
             if if o.kind == "boolean" { picked.is_boolean() } else { offers(&o, picked) } {
@@ -116,18 +115,19 @@ fn ways_of(o: &ConfigOption) -> Vec<Way> {
 }
 
 impl Pair {
-    fn of(config: &Value, cx: &App) -> Self {
+    fn of((config, project): &(Value, String), cx: &App) -> Self {
         let shared = store(cx);
         let store = shared.read(cx);
         let (agent, id) = (text(config, "agentId").to_string(), text(config, "profileId"));
         let serving: Vec<Profile> = store.profiles.iter().filter(|p| p.agents.contains_key(&agent) && serves_chat(p) && (p.id == id || !p.hidden && !p.disabled)).cloned().collect();
         let profile = store.profile(id).cloned();
         let stray = profile.as_ref().is_some_and(|p| !serving.iter().any(|s| s.id == p.id));
-        let query = store.peek(&options_path(id, &agent));
+        let query = store.peek(&options_path(id, &agent, project));
         let (asking, refused) = query.map_or((false, false), |q| (q.loading, q.error.is_some()));
         let known = query.and_then(|q| q.value.clone());
-        // Another profile of the same agent has mostly the same to offer.
-        let probe = known.clone().or_else(|| serving.iter().find_map(|p| store.peek(&options_path(&p.id, &agent))?.value.clone())).unwrap_or_default();
+        // The rest of what another profile of the same agent has told will do until this one has.
+        let lent = || serving.iter().find_map(|p| store.peek(&options_path(&p.id, &agent, project))?.value.clone()).map(|v| Rc::new(borrowed(&v)));
+        let probe = known.clone().or_else(lent).unwrap_or_default();
         let modes = Some(read::<Modes>(&probe["modes"])).filter(|m| m.available_modes.len() > 1);
         Self { config: config.clone(), agent, profile, stray, serving, options: shown(&probe, config), modes, known: known.is_some(), asking, refused }
     }
@@ -278,17 +278,18 @@ fn choose(menu: Menu, pick: &Pick) -> Menu {
     })
 }
 
-type Read = Rc<dyn Fn(&App) -> Value>;
+/// The step's settings, and the project it runs in.
+type Read = Rc<dyn Fn(&App) -> (Value, String)>;
 
 /// The settings read the step each time, so a pick is seen in the line it was made from.
 fn settings(menu: Menu, read: &Read, patch: &Patch, ask: &Rc<dyn Fn(bool, &mut App)>, cx: &App) -> Menu {
-    let config = read(cx);
-    let p = Pair::of(&config, cx);
+    let step = read(cx);
+    let p = Pair::of(&step, cx);
     let mut menu = menu.panel().width(330.);
     if let Some(profile) = p.profile.as_ref().filter(|_| p.stray) {
         menu = menu.note(None, format!("The saved profile, {}, does not serve this agent. Pick one that does.", profile.name));
     }
-    if KEYS.iter().any(|k| text(&config, k).starts_with('=')) {
+    if KEYS.iter().any(|k| text(&step.0, k).starts_with('=')) {
         menu = menu.note(None, "Some of these are set by an expression in the step's JSON. Picking here replaces it.");
     }
     let (first, own) = p.picks(patch, cx);
@@ -314,7 +315,7 @@ fn settings(menu: Menu, read: &Read, patch: &Patch, ask: &Rc<dyn Fn(bool, &mut A
         return menu;
     }
     if p.asking {
-        return menu.note(None, "Asking the agent for its models and options\u{2026}");
+        return ["Model", "Effort", "Mode"].into_iter().fold(menu, |menu, name| menu.item(Item::new(name).waiting()));
     }
     if p.refused {
         let ask = ask.clone();
@@ -329,7 +330,10 @@ fn settings(menu: Menu, read: &Read, patch: &Patch, ask: &Rc<dyn Fn(bool, &mut A
 /// The line. `read` gives the step's settings as they are when it is called.
 pub fn pair(key: &str, builder: &Entity<Builder>, read: impl Fn(&App) -> Value + 'static, patch: Patch, ink: &Ink, cx: &mut App) -> AnyElement {
     let c = ink.c;
-    let read: Read = Rc::new(read);
+    let read: Read = Rc::new({
+        let builder = builder.clone();
+        move |cx| (read(cx), text(builder.read(cx).signal(), "projectId").to_string())
+    });
     let p = Pair::of(&read(cx), cx);
     let (model, effort, mode) = (p.model_name(cx), p.effort_name(), p.mode_name());
     let profile = p.profile.as_ref().filter(|p| !p.is_virtual).map(|p| p.name.clone());
@@ -350,12 +354,11 @@ pub fn pair(key: &str, builder: &Entity<Builder>, read: impl Fn(&App) -> Value +
         .child(div().flex_1().min_w_0().truncate().text_left().text_size(px(12.)).font_weight(FontWeight::NORMAL).text_color(c.muted_fg).child(quiet))
         .child(icon(i!("chevrons-up-down"), 13., c.muted_fg));
     let ask: Rc<dyn Fn(bool, &mut App)> = Rc::new({
-        let (read, builder) = (read.clone(), builder.clone());
+        let read = read.clone();
         move |again, cx| {
-            let config = read(cx);
-            let p = Pair::of(&config, cx);
-            let project = text(builder.read(cx).signal(), "projectId").to_string();
-            let (agent, profile) = (p.agent.clone(), text(&config, "profileId").to_string());
+            let step = read(cx);
+            let p = Pair::of(&step, cx);
+            let (agent, profile, project) = (p.agent.clone(), text(&step.0, "profileId").to_string(), step.1);
             if p.stray || agent.is_empty() || profile.is_empty() || project.is_empty() {
                 return;
             }
@@ -373,7 +376,7 @@ pub fn pair(key: &str, builder: &Entity<Builder>, read: impl Fn(&App) -> Value +
         .border_color(if p.stray { c.destructive } else { ink.field_line })
         .tip(title)
         .menu(move |menu, _, cx| {
-            // Asked once for each pair. The agent may be another one since the panel opened.
+            // Asked where no answer stands. The agent may be another one since the panel opened.
             ask(false, cx);
             settings(menu, &read, &patch, &ask, cx)
         })

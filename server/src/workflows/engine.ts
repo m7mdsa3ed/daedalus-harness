@@ -322,6 +322,17 @@ export class WorkflowEngine {
     return false;
   }
 
+  /** How far the thread's live workflow has got; null with none. An ask or a subagent is one step, which counts nothing. */
+  liveProgress(parentId: string): { name: string; done: number; total: number } | null {
+    for (const run of this.runs.values()) {
+      if (run.parent.id !== parentId || run.kind !== "workflow" || run.detached || isTerminal(run.status)) continue;
+      const { steps } = this.view(run);
+      const planned = run.spec.meta.plan?.reduce((n, phase) => n + phase.steps.length, 0) ?? 0;
+      return { name: run.spec.meta.name, done: steps.filter((s) => s.status === "completed" || s.status === "skipped").length, total: Math.max(planned, steps.length) };
+    }
+    return null;
+  }
+
   private assertOpen(): void {
     if (this.closed) throw new WorkflowError("the server is shutting down — try again after it restarts", 409);
   }
@@ -1081,7 +1092,7 @@ export class WorkflowEngine {
    * in the queue. */
   private async deliver(sessionId: string, text: string): Promise<void> {
     try {
-      await deliverToThread(this.manager, sessionId, text);
+      await deliverToThread(this.manager, sessionId, text, { keepClosed: true });
     } catch (error) {
       console.error(`[workflows] failed to deliver to ${sessionId}`, error);
     }

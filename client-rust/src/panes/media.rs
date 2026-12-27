@@ -21,7 +21,7 @@ pub fn picture(id: &str, block: &Value, tall: f32, window: &mut Window, cx: &mut
     });
     let image = held.read(cx).clone()?;
     let c = colors(cx);
-    Some(row().w_full().child(img(image).max_h(px(tall)).max_w_full().rounded(px(9.)).border_1().border_color(c.border).object_fit(ObjectFit::Contain)).into_any_element())
+    Some(row().debug_selector(|| format!("picture-{id}")).w_full().child(img(image).max_h(px(tall)).max_w_full().rounded(px(9.)).border_1().border_color(c.border).object_fit(ObjectFit::Contain)).into_any_element())
 }
 
 fn line(glyph: ui::Glyph, words: String, c: &Colors) -> AnyElement {

@@ -339,6 +339,8 @@ const ProjectDefaultsRow = z.object({
   classifyModel: z.boolean().default(true),
   /** Absent in a bundle from before it: ask each time, as every thread did. */
   askProfiles: z.record(z.string(), z.object({ profileId: z.string(), model: z.string().optional() })).default({}),
+  /** Absent in a bundle from before it was stored: none. */
+  helperModels: z.array(z.object({ role: z.string(), model: z.string() })).default([]),
 });
 
 /** A space — a named scope above projects (spaces.ts). Carried so a bundle's
@@ -928,7 +930,7 @@ const TaskRow = z.preprocess(
     completedAt: int.nullish(),
     archived: z.boolean().nullable().default(false),
     checklist: z
-      .array(z.object({ id: str.min(1), text: str, done: z.boolean().default(false), status: z.enum(["pending", "in_progress", "completed"]).optional() }))
+      .array(z.object({ id: str.min(1), text: str, done: z.boolean().default(false), status: z.enum(["pending", "in_progress", "completed"]).optional(), parentId: str.optional() }))
       .default([]),
     custom: z.record(z.string(), z.unknown()).default({}),
     note: optStr,
@@ -953,7 +955,7 @@ const UsageRow = z.object({
   completedAt: int.nullish(),
 });
 
-const PushTokenRow = z.object({ token: str.min(1), createdAt: int });
+const PushTokenRow = z.object({ token: str.min(1), createdAt: int, live: z.boolean().default(false) });
 
 const NotificationRow = z.object({
   id: str.min(1),

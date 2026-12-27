@@ -145,7 +145,7 @@ test("approval asked, then answered", () => {
   const asked = ev("gate:1", { kind: "approval_asked", text: "ship?", options: ["yes", "no"], askedAt: 1 });
   let view = foldRun(header(), [asked]);
   assert.equal(view.gates.length, 1);
-  assert.deepEqual(view.gates[0], { key: "gate:1", kind: "approval", status: "waiting", text: "ship?", options: ["yes", "no"] });
+  assert.deepEqual(view.gates[0], { key: "gate:1", kind: "approval", status: "waiting", text: "ship?", options: ["yes", "no"], phase: null, at: asked.at });
   assert.equal(view.steps.length, 0);
   view = foldRun(header(), [asked, ev("gate:1", { kind: "approval_answered", choice: "yes", by: "me" })]);
   assert.equal(view.gates[0]!.status, "resolved");
@@ -173,6 +173,16 @@ test("timer gate", () => {
   view = foldRun(header(), [set, ev("timer:1", { kind: "timer_fired" })]);
   assert.equal(view.gates[0]!.status, "resolved");
   assert.equal(view.gates[0]!.fireAt, 9000);
+});
+
+test("a gate says its phase, and from when to when it waited", () => {
+  reset();
+  const set = ev("timer:1", { kind: "timer_set", fireAt: 9000, reason: "sleep 5s" });
+  const fired = ev("timer:1", { kind: "timer_fired" });
+  const phase = ev(null, { kind: "phase", title: "Finish" });
+  const last = ev("timer:2", { kind: "timer_set", fireAt: 9000, reason: "sleep 5s" });
+  const { gates } = foldRun(header(), [set, fired, phase, last]);
+  assert.deepEqual(gates.map((g) => [g.phase, g.at, g.endedAt]), [[null, set.at, fired.at], ["Finish", last.at, undefined]]);
 });
 
 test("signal gate", () => {

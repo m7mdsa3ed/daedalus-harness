@@ -1050,6 +1050,23 @@ pub(crate) struct DeferredDraw {
     accessed_entities: FxHashSet<EntityId>,
 }
 
+/// Not in upstream: something in the rendered frame that a press would do something to, for hints that
+/// are typed instead of clicked. See [`Window::click_targets`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClickTarget {
+    /// The same for the same element from one frame to the next.
+    pub element: u64,
+    /// What can be seen of it.
+    pub bounds: Bounds<Pixels>,
+}
+
+/// What a frame keeps of a [`ClickTarget`]. Its place is the hitbox's.
+#[derive(Clone, Copy)]
+struct ClickMark {
+    hitbox: HitboxId,
+    element: u64,
+}
+
 pub(crate) struct Frame {
     pub(crate) focus: Option<FocusId>,
     pub(crate) window_active: bool,
@@ -1074,6 +1091,7 @@ pub(crate) struct Frame {
     #[cfg(any(feature = "inspector", debug_assertions))]
     pub(crate) inspector_hitboxes: FxHashMap<HitboxId, crate::InspectorElementId>,
     pub(crate) tab_stops: TabStopMap,
+    click_marks: Vec<ClickMark>,
 }
 
 #[derive(Clone, Default)]
@@ -1096,6 +1114,7 @@ pub(crate) struct PaintIndex {
     cursor_styles_index: usize,
     accessed_element_states_index: usize,
     tab_handle_index: usize,
+    click_marks_index: usize,
     line_layout_index: LineLayoutIndex,
     painted_images_index: usize,
 }
@@ -1135,6 +1154,7 @@ impl Frame {
             #[cfg(any(feature = "inspector", debug_assertions))]
             inspector_hitboxes: FxHashMap::default(),
             tab_stops: TabStopMap::default(),
+            click_marks: Vec::new(),
         }
     }
 
@@ -1152,6 +1172,7 @@ impl Frame {
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
         self.tab_stops.clear();
+        self.click_marks.clear();
         self.focus = None;
 
         #[cfg(any(test, feature = "test-support"))]
@@ -1542,6 +1563,11 @@ pub struct Window {
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
+    /// Not in upstream: what a key has just given the focus to, for as many more frames as it may take to be
+    /// drawn. The boxes around it that scroll bring it into sight (`Interactivity::bring_focus_into_view`).
+    pub(crate) reveal_focus: Option<(FocusId, u8)>,
+    /// Not in upstream: where that was found, while what is around it is still being laid out.
+    pub(crate) found_focus: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
     /// window, so that only actual changes are forwarded (reconfiguring a live
     /// input session can restart the IME connection).
@@ -1597,8 +1623,14 @@ pub struct Window {
     last_input_modality: InputModality,
     touch_gestures: TouchGestureRecognizer,
     touch_prediction_enabled: bool,
+    /// Not in upstream: what a finger is about to scroll, see [`Self::wake_for_touch`].
+    awake: Option<Awake>,
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
+    /// Not in upstream: only a tooltip wanted the finger that is held, and it makes way for a menu.
+    pub(crate) long_press_tooltip: bool,
+    /// Not in upstream: see [`Self::passed_scrolled`].
+    pub(crate) passed_scrolled: bool,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
@@ -1639,6 +1671,23 @@ pub(crate) struct InputRateTracker {
 }
 
 const FRAME_INTERVAL_TOLERANCE: Duration = Duration::from_millis(1);
+
+/// Not in upstream: views that are drawn again in place, for [`Window::wake_for_touch`].
+struct Awake {
+    views: SmallVec<[EntityId; 2]>,
+    landed: Instant,
+    drawn: Instant,
+    until: Instant,
+    /// The finger has scrolled, and did not only tap.
+    scrolled: bool,
+}
+
+/// How long every frame is drawn after a finger has landed.
+const WAKING: Duration = Duration::from_millis(300);
+/// How long after it landed or last scrolled there is something to be ready for.
+const AWAKE: Duration = Duration::from_secs(2);
+/// The time between two frames once every one of them is not needed: some thirty a second.
+const STANDBY: Duration = Duration::from_millis(30);
 
 /// Keeps throttled frames on a stable cadence despite callback delivery jitter.
 #[derive(Default)]
@@ -2765,6 +2814,8 @@ impl Window {
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
             requested_autoscroll: None,
+            reveal_focus: None,
+            found_focus: None,
             last_text_input_configuration: None,
             focused_text_input: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
@@ -2810,8 +2861,11 @@ impl Window {
                     .map_or_else(GestureTuning::default, |gestures| gestures.tuning()),
             ),
             touch_prediction_enabled: true,
+            awake: None,
             long_press_timer: None,
             long_press_capture: None,
+            long_press_tooltip: false,
+            passed_scrolled: false,
             refreshing: false,
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
@@ -3085,6 +3139,8 @@ impl Window {
 
         self.end_composition_before_focusing_native_view(handle.id, cx);
         self.focus = Some(handle.id);
+        // A pointer is on what it presses already.
+        self.reveal_focus = self.last_input_was_keyboard().then_some((handle.id, 2));
         self.sync_native_view_focus();
         self.focus_generation = self.focus_generation.wrapping_add(1);
         self.clear_pending_keystrokes(cx);
@@ -3104,6 +3160,7 @@ impl Window {
             self.focus_generation = self.focus_generation.wrapping_add(1);
         }
         self.focus = None;
+        self.reveal_focus = None;
         self.sync_native_view_focus();
         self.refresh();
     }
@@ -3121,7 +3178,8 @@ impl Window {
         }
 
         if let Some(handle) = self.rendered_frame.tab_stops.next(self.focus.as_ref()) {
-            self.focus(&handle, cx)
+            self.focus(&handle, cx);
+            self.reveal_focus = Some((handle.id, 2));
         }
     }
 
@@ -3132,7 +3190,8 @@ impl Window {
         }
 
         if let Some(handle) = self.rendered_frame.tab_stops.prev(self.focus.as_ref()) {
-            self.focus(&handle, cx)
+            self.focus(&handle, cx);
+            self.reveal_focus = Some((handle.id, 2));
         }
     }
 
@@ -4271,6 +4330,18 @@ impl Window {
         self.last_input_modality == InputModality::Touch
     }
 
+    /// Not in upstream: how many fingers are down. Only the first of them scrolls.
+    pub fn fingers(&self) -> usize {
+        self.touch_gestures.fingers()
+    }
+
+    /// Not in upstream: whether the scroll that is being handed out has come by something with more
+    /// above it. A box that scrolls takes what it can and says nothing of it, so this is how whoever
+    /// comes after it knows that a page pulled down is not at its top.
+    pub fn passed_scrolled(&self) -> bool {
+        self.passed_scrolled
+    }
+
     /// The current state of the keyboard's capslock
     pub fn capslock(&self) -> Capslock {
         self.capslock
@@ -4348,6 +4419,10 @@ impl Window {
                 );
             }
         }
+        self.found_focus = None;
+        self.reveal_focus = self
+            .reveal_focus
+            .and_then(|(id, frames)| Some((id, frames.checked_sub(1)?)));
         self.dirty_views.clear();
         self.next_frame.window_active = self.active.get();
 
@@ -4955,6 +5030,7 @@ impl Window {
             cursor_styles_index: self.next_frame.cursor_styles.len(),
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
             tab_handle_index: self.next_frame.tab_stops.paint_index(),
+            click_marks_index: self.next_frame.click_marks.len(),
             line_layout_index: self.text_system.layout_index(),
             painted_images_index: self.next_frame.painted_images.len(),
         }
@@ -4996,6 +5072,10 @@ impl Window {
         self.next_frame.tab_stops.replay(
             &self.rendered_frame.tab_stops.insertion_history
                 [range.start.tab_handle_index..range.end.tab_handle_index],
+        );
+        self.next_frame.click_marks.extend_from_slice(
+            &self.rendered_frame.click_marks
+                [range.start.click_marks_index..range.end.click_marks_index],
         );
 
         self.text_system
@@ -6472,6 +6552,57 @@ impl Window {
         hitbox
     }
 
+    /// Not in upstream: say that a press on this hitbox does something. What has a click listener and
+    /// a box to write in say so themselves, anything that listens to the mouse on its own may too.
+    ///
+    /// It is kept in every frame, not only while somebody asks. A cached view does not paint again, so
+    /// a record that is switched on later would lack all of them until the whole window was drawn
+    /// anew, and the ranges they are replayed from would have to be right across the switch. Kept
+    /// always it is two words for an element that boxes half a dozen listeners in the same paint, and
+    /// the work of finding out what is in sight is left to `click_targets`.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn insert_click_target(&mut self, hitbox: &Hitbox, element: u64) {
+        self.invalidator.debug_assert_paint();
+        // What the pointer has yet to bring out is not there for whoever has none.
+        if self.element_opacity() > 0. {
+            self.next_frame.click_marks.push(ClickMark {
+                hitbox: hitbox.id,
+                element,
+            });
+        }
+    }
+
+    /// Not in upstream: everything in the rendered frame that a press on its middle would reach, in
+    /// the order it was painted.
+    pub fn click_targets(&self) -> Vec<ClickTarget> {
+        let frame = &self.rendered_frame;
+        let seen: FxHashMap<HitboxId, Bounds<Pixels>> = frame
+            .hitboxes
+            .iter()
+            .map(|h| (h.id, h.bounds.intersect(&h.content_mask.bounds)))
+            .collect();
+        frame
+            .click_marks
+            .iter()
+            .filter_map(|mark| {
+                let bounds = *seen.get(&mark.hitbox)?;
+                if bounds.is_empty() {
+                    return None;
+                }
+                let hit = frame.hit_test(bounds.center());
+                hit.ids
+                    .iter()
+                    .take(hit.hover_hitbox_count)
+                    .any(|id| *id == mark.hitbox)
+                    .then_some(ClickTarget {
+                        element: mark.element,
+                        bounds,
+                    })
+            })
+            .collect()
+    }
+
     /// Set a hitbox which will act as a control area of the platform window.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
@@ -7003,10 +7134,18 @@ impl Window {
         if !self.touch_prediction_enabled {
             event.predicted_position = None;
         }
+        if self.offer_touch(&event, cx) {
+            return;
+        }
         let recognized_gestures = self.touch_gestures.handle_event(&event);
         if event.phase == crate::TouchPhase::Started
             && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
         {
+            if let Some(awake) = &mut self.awake {
+                // What is under this finger says so itself.
+                awake.views.clear();
+                awake.scrolled = false;
+            }
             self.dispatch_recognized_touch_gesture(touch_drag, cx);
         }
         if event.phase == crate::TouchPhase::Started
@@ -7037,6 +7176,94 @@ impl Window {
         if self.touch_gestures.has_momentum() {
             self.schedule_touch_momentum_tick();
         }
+        self.stay_awake();
+    }
+
+    /// Not in upstream: offers a touch as it is, before a gesture is made of it. Who prevents the
+    /// default has it, second fingers too, which no gesture takes; whatever was being made of the
+    /// touches so far is called off. It has to be prevented for each event that is to be kept.
+    fn offer_touch(&mut self, event: &TouchEvent, cx: &mut App) -> bool {
+        let pointer = self.mouse_position;
+        if event.phase == crate::TouchPhase::Started {
+            self.mouse_position = event.position;
+        }
+        cx.propagate_event = true;
+        self.default_prevented = false;
+        self.dispatch_mouse_event(event, cx);
+        if !self.default_prevented {
+            self.mouse_position = pointer;
+            return false;
+        }
+        for id in self.touch_gestures.touches() {
+            let called_off = self.touch_gestures.handle_event(&TouchEvent {
+                id,
+                phase: crate::TouchPhase::Cancelled,
+                position: event.position,
+                ..Default::default()
+            });
+            for gesture in called_off {
+                self.dispatch_recognized_touch_gesture(gesture, cx);
+            }
+        }
+        self.long_press_timer.take();
+        self.stay_awake();
+        self.default_prevented = true;
+        true
+    }
+
+    /// Not in upstream: a finger has landed on something in `view` that scrolls. The page stands still
+    /// until the finger has gone a few pixels, and a phone at rest slows its processor down: the first
+    /// frames of the scroll took several times as long as the rest. They are drawn in place instead,
+    /// while nothing moves yet.
+    pub(crate) fn wake_for_touch(&mut self, view: EntityId) {
+        let now = Instant::now();
+        if let Some(awake) = &mut self.awake {
+            if !awake.views.contains(&view) {
+                awake.views.push(view);
+            }
+            (awake.landed, awake.until) = (now, now + AWAKE);
+            return;
+        }
+        self.awake = Some(Awake {
+            views: SmallVec::from_elem(view, 1),
+            landed: now,
+            drawn: now,
+            until: now + AWAKE,
+            scrolled: false,
+        });
+        self.draw_awake();
+    }
+
+    /// Whoever has scrolled is likely to do so again. After a tap there is nothing to be ready for.
+    fn stay_awake(&mut self) {
+        let Some(awake) = &mut self.awake else {
+            return;
+        };
+        let now = Instant::now();
+        if self.touch_gestures.is_scrolling() {
+            (awake.scrolled, awake.until) = (true, now + AWAKE);
+        } else if !awake.scrolled && !self.touch_gestures.is_undecided() {
+            awake.until = now;
+        }
+    }
+
+    fn draw_awake(&mut self) {
+        self.on_next_frame(|window, cx| {
+            let now = Instant::now();
+            let Some(awake) = window.awake.as_mut().filter(|awake| now < awake.until) else {
+                window.awake = None;
+                return;
+            };
+            if now.duration_since(awake.landed) < WAKING
+                || now.duration_since(awake.drawn) >= STANDBY
+            {
+                awake.drawn = now;
+                for view in awake.views.clone() {
+                    cx.notify(view);
+                }
+            }
+            window.draw_awake();
+        });
     }
 
     fn dispatch_recognized_touch_gesture(&mut self, gesture: RecognizedTouchGesture, cx: &mut App) {
@@ -7077,9 +7304,27 @@ impl Window {
                     long_press.phase,
                     crate::TouchPhase::Ended | crate::TouchPhase::Cancelled
                 );
+                self.long_press_tooltip = false;
                 self.dispatch_mouse_event(&long_press, cx);
                 if started {
-                    let claimed = self.default_prevented;
+                    let mut claimed = self.default_prevented;
+                    // Not in upstream: whoever follows the finger comes first, then what a right
+                    // click opens, then a tooltip.
+                    if (!claimed || self.long_press_tooltip)
+                        && self.right_click_by_touch(long_press.start_position, cx)
+                    {
+                        claimed = true;
+                        if self.long_press_tooltip {
+                            cx.propagate_event = true;
+                            self.dispatch_mouse_event(
+                                &crate::LongPressEvent {
+                                    phase: crate::TouchPhase::Cancelled,
+                                    ..long_press
+                                },
+                                cx,
+                            );
+                        }
+                    }
                     self.touch_gestures.resolve_long_press(claimed);
                     if !claimed {
                         self.long_press_capture = None;
@@ -7090,6 +7335,33 @@ impl Window {
                 }
             }
         }
+    }
+
+    /// Not in upstream: a finger has no right button, so one that is held clicks with it, as a tap
+    /// clicks with the left one. A listener takes the click by stopping it, and then letting go is
+    /// no tap. The focus and pressed styles are left as they are.
+    fn right_click_by_touch(&mut self, position: Point<Pixels>, cx: &mut App) -> bool {
+        let down = crate::MouseDownEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        let up = MouseUpEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        };
+        cx.propagate_event = true;
+        self.default_prevented = true;
+        self.dispatch_mouse_event(&down, cx);
+        let taken = !cx.propagate_event;
+        cx.propagate_event = true;
+        self.dispatch_mouse_event(&up, cx);
+        self.default_prevented = taken;
+        taken
     }
 
     fn schedule_long_press_timer(&mut self, cx: &mut App) {
@@ -7119,6 +7391,7 @@ impl Window {
         self.on_next_frame(|window, cx| {
             if let Some(gesture) = window.touch_gestures.tick_momentum() {
                 window.dispatch_recognized_touch_gesture(gesture, cx);
+                window.stay_awake();
             }
             if window.touch_gestures.has_momentum() {
                 window.schedule_touch_momentum_tick();
@@ -7128,6 +7401,7 @@ impl Window {
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
         self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position());
+        self.passed_scrolled = false;
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         if self.is_inspector_picking(cx) {
@@ -7940,8 +8214,12 @@ impl Window {
 
     /// Returns the current context stack.
     pub fn context_stack(&self) -> Vec<KeyContext> {
-        let node_id = self.focus_node_id_in_rendered_frame(self.focus);
         let dispatch_tree = &self.rendered_frame.dispatch_tree;
+        // Not in upstream: asked while the first frame is drawn, there is no frame to look in yet.
+        if dispatch_tree.len() == 0 {
+            return Vec::new();
+        }
+        let node_id = self.focus_node_id_in_rendered_frame(self.focus);
         dispatch_tree
             .dispatch_path(node_id)
             .iter()
@@ -11057,6 +11335,141 @@ mod tests {
         }
     }
 
+    struct ScrolledByFinger {
+        state: crate::ListState,
+        draws: Rc<Cell<usize>>,
+    }
+
+    impl Render for ScrolledByFinger {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.draws.set(self.draws.get() + 1);
+            crate::list(self.state.clone(), |_, _, _| {
+                div().h(px(20.)).w_full().into_any_element()
+            })
+            .size_full()
+        }
+    }
+
+    #[gpui::test]
+    fn a_list_is_drawn_while_a_finger_may_scroll_it(cx: &mut TestAppContext) {
+        let draws = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let draws = draws.clone();
+            move |_, _| ScrolledByFinger {
+                state: crate::ListState::new(50, crate::ListAlignment::Top, px(100.)),
+                draws,
+            }
+        });
+        window
+            .update(cx, |_, window, _| window.active.set(true))
+            .unwrap();
+        let frames = cx.test_window(window.into());
+        while frames.simulate_scheduled_frame() {}
+
+        dispatch_touch(window, cx, TouchId(1), TouchPhase::Started, 10.);
+        // The first finger after a mouse has already had the window drawn once.
+        let landed = draws.get();
+        for frame in 1..=3 {
+            assert!(frames.simulate_scheduled_frame());
+            assert_eq!(draws.get(), landed + frame);
+        }
+
+        // It was a tap, and there is nothing to be ready for.
+        dispatch_touch(window, cx, TouchId(1), TouchPhase::Ended, 10.);
+        let tapped = draws.get();
+        while frames.simulate_scheduled_frame() {}
+        assert_eq!(draws.get(), tapped);
+
+        // After a scroll the next one is not far.
+        dispatch_touch(window, cx, TouchId(2), TouchPhase::Started, 10.);
+        dispatch_touch(window, cx, TouchId(2), TouchPhase::Moved, 40.);
+        std::thread::sleep(Duration::from_millis(60));
+        dispatch_touch(window, cx, TouchId(2), TouchPhase::Ended, 40.);
+        for _ in 0..3 {
+            assert!(frames.simulate_scheduled_frame());
+        }
+        assert!(frames.frame_scheduled());
+
+        // And then it rests again.
+        window
+            .update(cx, |_, window, _| {
+                window.awake.as_mut().unwrap().until = gpui_scheduler::Instant::now();
+            })
+            .unwrap();
+        let last = draws.get();
+        while frames.simulate_scheduled_frame() {}
+        assert_eq!(draws.get(), last);
+        window
+            .update(cx, |_, window, _| assert!(window.awake.is_none()))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_scroll_knows_whether_it_came_by_something_scrolled(cx: &mut TestAppContext) {
+        struct Listened {
+            list: Option<crate::ListState>,
+            passed: Rc<Cell<bool>>,
+        }
+
+        impl Render for Listened {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let passed = self.passed.clone();
+                let row = || div().h(px(4_000.)).w_full().flex_shrink_0();
+                div()
+                    .size_full()
+                    .child(canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            window.on_mouse_event(move |_: &crate::ScrollEvent, phase, window, _| {
+                                if phase == DispatchPhase::Bubble {
+                                    passed.set(window.passed_scrolled());
+                                }
+                            });
+                        },
+                    ))
+                    .child(match self.list.clone() {
+                        Some(list) => crate::list(list, move |_, _, _| row().into_any_element())
+                            .size_full()
+                            .into_any_element(),
+                        None => div()
+                            .id("box")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .child(row())
+                            .into_any_element(),
+                    })
+            }
+        }
+
+        for listed in [false, true] {
+            let passed = Rc::new(Cell::new(false));
+            let list =
+                listed.then(|| crate::ListState::new(2, crate::ListAlignment::Top, px(10.)));
+            let window = cx.add_window({
+                let passed = passed.clone();
+                move |_, _| Listened { list, passed }
+            });
+            let mut scroll = |by: f32| {
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.dispatch_event(
+                        crate::ScrollEvent {
+                            position: point(px(5.), px(5.)),
+                            delta: crate::ScrollDelta::Pixels(point(px(0.), px(by))),
+                            ..Default::default()
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                })
+                .unwrap();
+                passed.get()
+            };
+            // Down from the top, then back up to it and on.
+            assert_eq!([-40., 40., 40.].map(&mut scroll), [false, true, false]);
+        }
+    }
+
     #[gpui::test]
     fn long_press_is_claimed_only_when_started_prevents_default(cx: &mut TestAppContext) {
         for response in [
@@ -11171,6 +11584,63 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(250));
         cx.executor().run_until_parked();
         assert_eq!(phases.borrow().as_slice(), [TouchPhase::Started]);
+    }
+
+    struct HeldRow {
+        opened: Rc<Cell<usize>>,
+        tapped: Rc<Cell<usize>>,
+        named: bool,
+        takes: bool,
+    }
+
+    impl Render for HeldRow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (opened, tapped, takes) = (self.opened.clone(), self.tapped.clone(), self.takes);
+            div()
+                .id("row")
+                .size_full()
+                .when(self.named, |row| {
+                    row.tooltip(|_, cx| cx.new(|_| crate::EmptyView).into())
+                })
+                .on_click(move |_, _, _| tapped.set(tapped.get() + 1))
+                .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                    opened.set(opened.get() + 1);
+                    if takes {
+                        cx.stop_propagation();
+                    }
+                })
+        }
+    }
+
+    #[gpui::test]
+    fn a_held_finger_clicks_with_the_right_button(cx: &mut TestAppContext) {
+        for (named, takes) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (opened, tapped) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+            let window = cx.add_window({
+                let (opened, tapped) = (opened.clone(), tapped.clone());
+                move |_, _| HeldRow {
+                    opened,
+                    tapped,
+                    named,
+                    takes,
+                }
+            });
+            dispatch_touch(window, cx, TouchId(1), TouchPhase::Started, 10.);
+            cx.executor().advance_clock(Duration::from_millis(501));
+            cx.executor().run_until_parked();
+            assert_eq!(opened.get(), 1);
+
+            // The tooltip makes way for what was opened, and only for that.
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                assert_eq!(window.tooltip_bounds.is_some(), named && !takes);
+            })
+            .unwrap();
+
+            // Letting go is a tap only where nobody had a use for the finger.
+            dispatch_touch(window, cx, TouchId(1), TouchPhase::Ended, 10.);
+            assert_eq!(tapped.get(), usize::from(!named && !takes));
+        }
     }
 
     #[gpui::test]

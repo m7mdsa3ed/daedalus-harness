@@ -269,6 +269,10 @@ pub async fn attachment(server: &Server, id: &str) -> Option<(String, Vec<u8>)> 
 
 /// A picture from wherever it is kept, and what kind it says it is. The server's token stays home.
 pub async fn picture(url: String) -> Option<(String, Vec<u8>)> {
+    // A test asks nobody: even a refusal comes back on a thread its scheduler does not allow.
+    if cfg!(test) {
+        return None;
+    }
     let work = async move {
         let response = client().get(url).send().await.ok().filter(|r| r.status().is_success())?;
         let kind = response.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();

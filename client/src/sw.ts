@@ -142,6 +142,8 @@ interface PushPayload {
   sessionId?: string
   /** Where a tap goes when the notice is not a thread's (a signal run). */
   path?: string
+  /** The inbox row this push was raised for: a signal notice opens as itself. */
+  notificationId?: string
   /** The ThreadEvent the server raised this for, when it said (see push.ts).
       Only used to decide whether the agent is blocked on an answer. */
   event?: string
@@ -169,6 +171,7 @@ function readPushPayload(data: PushMessageData | null): PushPayload {
     sessionId: fields.sessionId,
     // Only an app path: a push is untrusted input to the worker.
     path: fields.path?.startsWith("/") && !fields.path.startsWith("//") ? fields.path : undefined,
+    notificationId: fields.notificationId,
     event: fields.event,
   }
 }
@@ -178,7 +181,7 @@ function readPushPayload(data: PushMessageData | null): PushPayload {
 const BLOCKING_EVENTS = new Set(["permissionNeeded", "questionAsked", "turnFailed"])
 
 self.addEventListener("push", (event) => {
-  const { title, body, sessionId, path, event: kind } = readPushPayload(event.data)
+  const { title, body, sessionId, path, notificationId, event: kind } = readPushPayload(event.data)
   // A push that shows nothing is a "this site was updated in the background"
   // notice from the browser, so always show one — and `waitUntil` it, or the
   // worker can be killed before the notification is on screen.
@@ -195,7 +198,9 @@ self.addEventListener("push", (event) => {
         // Same thread, same kind of event: replace rather than stack.
         tag: sessionId ? `${sessionId}:${title}` : (path ?? title),
         sessionId,
-        path,
+        // The server names the run, which is what an older client can open; this
+        // one has a page for the message itself.
+        path: notificationId && path?.startsWith("/signals/") ? `/notifications/${encodeURIComponent(notificationId)}` : path,
         actionable: kind ? BLOCKING_EVENTS.has(kind) : false,
         // An explicit "Open" beside the tappable banner — the label says where
         // the tap goes, and only a thread gives it somewhere to go.
@@ -212,7 +217,7 @@ self.addEventListener("notificationclick", (event) => {
      button spells out what the whole banner already does. Dismissing without
      acting (`notificationclose`) arrives on its own event and routes nowhere. */
   const { sessionId, path } = (event.notification.data ?? {}) as { sessionId?: string; path?: string }
-  // One route per thread — see client/src/lib/router.ts. A signal notice names its run.
+  // One route per thread — see client/src/lib/router.ts. A signal notice names its own page.
   const url = new URL(sessionId ? `/t/${encodeURIComponent(sessionId)}` : (path ?? "/"), self.location.origin)
   event.waitUntil(focusOrOpen(url.href))
 })

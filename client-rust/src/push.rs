@@ -47,6 +47,9 @@ mod imp {
     struct Given {
         token: String,
         at: i64,
+        /// Whether the server was told that this app draws the live card.
+        #[serde(default)]
+        live: bool,
     }
 
     fn key(server: &Server) -> String {
@@ -124,16 +127,18 @@ mod imp {
             return Ok(Reach::Unset);
         }
         let token = web::push_token(config["android"].to_string()).await?;
+        // A server from before the card would drop the key, and be asked again only in a week.
+        let live = config["liveCard"] == true && web::phone_live();
         let held: Option<Given> = load_json(&key(server));
         match held {
-            Some(held) if held.token == token && now_ms() - held.at < AGAIN => return Ok(Reach::Ready),
+            Some(held) if held.token == token && held.live == live && now_ms() - held.at < AGAIN => return Ok(Reach::Ready),
             // The one it had is no longer this phone's.
             Some(held) if held.token != token => take_back(server).await,
             _ => {}
         }
-        save_json(&key(server), &Given { token: token.clone(), at: 0 });
-        net::api(server, "POST", "/api/push/register", Some(json!({"token": token}))).await.map_err(|e| e.to_string())?;
-        save_json(&key(server), &Given { token, at: now_ms() });
+        save_json(&key(server), &Given { token: token.clone(), at: 0, live });
+        net::api(server, "POST", "/api/push/register", Some(json!({"token": token, "live": live}))).await.map_err(|e| e.to_string())?;
+        save_json(&key(server), &Given { token, at: now_ms(), live });
         Ok(Reach::Ready)
     }
 

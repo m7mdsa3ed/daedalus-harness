@@ -35,6 +35,7 @@ import { SettingsOverviewPage } from "@/components/settings/overview"
 import { ProjectPage } from "@/components/project-page"
 import { SignalsPage } from "@/components/signals/page"
 import { SignalSettingsPage } from "@/components/signals/settings-page"
+import { NoticePage } from "@/components/notifications/notice-page"
 import { NotificationsInboxPage } from "@/components/notifications/page"
 import { ReportPage } from "@/components/reports/page"
 import { TasksWorkspace } from "@/components/tasks"
@@ -94,7 +95,7 @@ export function usePageHeading(): (path: string) => PageHeading | null {
       }
     }
     if (first === "board") return { crumb: "Workspace", title: "Tasks" }
-    if (first === "notifications") return { crumb: "Workspace", title: "Inbox" }
+    if (first === "notifications") return seg ? { crumb: "Inbox", title: "Notification" } : { crumb: "Workspace", title: "Inbox" }
     if (first === "reports") return { crumb: "Inbox", title: "Report" }
     if (first === "graph") return { crumb: "Workspace", title: "Thread graph" }
     if (first === "signals") {
@@ -192,6 +193,15 @@ export function pageRoutes({
         element={
           <PageFrame width="wide">
             <NotificationsInboxPage />
+          </PageFrame>
+        }
+      />
+      {/* One signal notice: what its Notify step sent, without the run around it. */}
+      <Route
+        path="/notifications/:noticeId"
+        element={
+          <PageFrame width="wide">
+            <NoticePage />
           </PageFrame>
         }
       />

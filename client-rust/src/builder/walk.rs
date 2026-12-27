@@ -19,6 +19,7 @@ use super::{
     suggest::{answer_line, kind_label},
 };
 use crate::{
+    chips::press,
     i, net,
     platform::now_ms,
     store::{Tone, store},
@@ -310,7 +311,7 @@ impl Walk {
         keep.clone()
     }
 
-    fn history(&self, ink: &Ink, cx: &mut Context<Self>) -> Div {
+    fn history(&self, ink: &Ink, window: &Window, cx: &mut Context<Self>) -> Div {
         let c = ink.c;
         let def = self.builder.read(cx).def().clone();
         let running = self.running;
@@ -342,7 +343,8 @@ impl Walk {
                         .when(kind != "step", |d| d.child(soft(format!("\u{b7} {}", kind_label(kind)))))
                         .child(div().min_w_0().flex_1().truncate().text_color(if bad { c.destructive } else { c.muted_fg }).child(line)),
                 )
-                .child(div().opacity(0.).group_hover(group, |s| s.opacity(1.)).child(small(("undo-to", n), i!("undo-2"), "Undo to here").disabled(running).on_click(cx.listener(move |t, _, _, cx| t.undo(n, cx)))))
+                .key_context(press::named(group.clone()))
+                .child(div().when(!press::entered(&group, window), |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.))).child(small(("undo-to", n), i!("undo-2"), "Undo to here").disabled(running).on_click(cx.listener(move |t, _, _, cx| t.undo(n, cx)))))
                 .when_some(a["at"].as_str().map(|_| when(&a["at"])), |d, at| d.tooltip(ui::tip_of(at)))
                 .into_any_element()
         }).collect();
@@ -434,7 +436,7 @@ impl Render for Walk {
                 );
             }
             if !self.answers.is_empty() {
-                parts.push(self.history(&ink, cx).into_any_element());
+                parts.push(self.history(&ink, window, cx).into_any_element());
             }
             let ended = !asking && matches!(status, "completed" | "failed");
             parts.push(self.keeping(ended, cx).into_any_element());

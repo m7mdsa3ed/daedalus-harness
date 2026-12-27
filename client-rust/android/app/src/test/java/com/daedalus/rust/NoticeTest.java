@@ -42,6 +42,13 @@ public class NoticeTest {
     }
 
     @Test
+    public void aSignalOpensWhatItSaid() {
+        assertEquals("/notifications/n-1", Notice.read(Map.of("path", "/signals/s/runs/r", "notificationId", "n-1"), ALL).path);
+        assertEquals("/signals/s/runs/r", Notice.read(Map.of("path", "/signals/s/runs/r", "notificationId", "../x"), ALL).path);
+        assertEquals("/reports/k", Notice.read(Map.of("path", "/reports/k", "notificationId", "n-1"), ALL).path);
+    }
+
+    @Test
     public void oneOfEachKindForAThread() {
         Notice first = Notice.read(Map.of("sessionId", "a", "title", "Turn finished", "body", "1"), ALL);
         Notice second = Notice.read(Map.of("sessionId", "a", "title", "Turn finished", "body", "2"), ALL);

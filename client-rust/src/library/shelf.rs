@@ -13,6 +13,8 @@ use std::{cmp::Ordering, collections::HashMap};
 
 /// Text past this is not read for a look at it, and a document past the other is a long freeze.
 pub const TEXT_MOST: i64 = 1024 * 1024;
+/// The first lines of a text stand on its icon, so only a short one is read for them.
+const PEEK_MOST: i64 = 64 * 1024;
 const OFFICE_MOST: i64 = 20 * 1024 * 1024;
 /// A picture is its own thumbnail, so a big one is not fetched to draw an inch of it.
 pub const THUMB_MOST: i64 = 4 * 1024 * 1024;
@@ -54,7 +56,7 @@ impl Record {
         }
     }
 
-    fn ending(&self) -> String {
+    pub fn ending(&self) -> String {
         match self.name.rfind('.') {
             Some(dot) if dot > 0 => self.name[dot + 1..].to_lowercase(),
             _ => String::new(),
@@ -119,6 +121,10 @@ impl Record {
 
     pub fn has_thumb(&self) -> bool {
         !self.folder && self.family() == "image" && self.size <= THUMB_MOST
+    }
+
+    pub fn has_words(&self) -> bool {
+        !self.folder && !self.has_thumb() && self.size > 0 && self.size <= PEEK_MOST && self.is_text()
     }
 
     /// How it is looked at, when it can be.
@@ -198,137 +204,45 @@ pub enum Sort {
     Kind,
 }
 
-pub const SORTS: [(Sort, &str); 4] = [(Sort::Name, "Name"), (Sort::UpdatedAt, "Date modified"), (Sort::Size, "Size"), (Sort::Kind, "Kind")];
+pub const SORTS: [(Sort, &str); 4] = [(Sort::Name, "Name"), (Sort::Kind, "Kind"), (Sort::UpdatedAt, "Date modified"), (Sort::Size, "Size")];
 
-/// A column of the list after the name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Column {
-    Location,
-    Modified,
-    Kind,
-    Size,
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum View {
+    Icons,
+    List,
+    Columns,
+    Gallery,
 }
 
-impl Column {
-    pub fn label(self) -> &'static str {
-        ["Location", "Modified", "Kind", "Size"][self as usize]
-    }
-    pub fn sort(self) -> Option<Sort> {
-        [None, Some(Sort::UpdatedAt), Some(Sort::Kind), Some(Sort::Size)][self as usize]
-    }
-    /// Below this width of the list it is left out, so the name keeps its room.
-    pub fn least(self) -> f32 {
-        [420., 480., 600., 0.][self as usize]
-    }
-}
+pub const VIEWS: [(View, &str, Glyph, &str); 4] = [
+    (View::Icons, "as-icons", i!("layout-grid"), "Icons"),
+    (View::List, "as-list", i!("list"), "List"),
+    (View::Columns, "as-columns", i!("columns-3"), "Columns"),
+    (View::Gallery, "as-gallery", i!("image"), "Gallery"),
+];
 
-pub const TILES: std::ops::RangeInclusive<f32> = 72. ..=280.;
-pub const TILE_STEP: f32 = 8.;
-pub const COLUMN: std::ops::RangeInclusive<f32> = 64. ..=480.;
-pub const TREE: std::ops::RangeInclusive<f32> = 140. ..=480.;
-pub const INFO: std::ops::RangeInclusive<f32> = 220. ..=1600.;
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Columns {
-    pub updated_at: bool,
-    pub kind: bool,
-    pub size: bool,
-}
-
-impl Default for Columns {
-    fn default() -> Self {
-        Self { updated_at: true, kind: true, size: true }
-    }
-}
-
-impl Columns {
-    pub fn turn(&mut self, column: Column) {
-        let on = match column {
-            Column::Modified => &mut self.updated_at,
-            Column::Kind => &mut self.kind,
-            Column::Size => &mut self.size,
-            Column::Location => return,
-        };
-        *on = !*on;
-    }
-    pub fn has(&self, column: Column) -> bool {
-        match column {
-            Column::Modified => self.updated_at,
-            Column::Kind => self.kind,
-            Column::Size => self.size,
-            Column::Location => false,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Widths {
-    pub location: f32,
-    pub updated_at: f32,
-    pub kind: f32,
-    pub size: f32,
-}
-
-impl Default for Widths {
-    fn default() -> Self {
-        Self { location: 200., updated_at: 150., kind: 120., size: 88. }
-    }
-}
-
-impl Widths {
-    pub fn of(&mut self, column: Column) -> &mut f32 {
-        match column {
-            Column::Location => &mut self.location,
-            Column::Modified => &mut self.updated_at,
-            Column::Kind => &mut self.kind,
-            Column::Size => &mut self.size,
-        }
-    }
-}
+pub const ICONS: std::ops::RangeInclusive<f32> = 48. ..=176.;
+pub const ICON_STEP: f32 = 8.;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Look {
-    pub view: String,
+    pub view: View,
     pub sort: Sort,
     pub desc: bool,
-    pub folders_first: bool,
-    pub tree: bool,
-    pub info: bool,
-    pub tree_width: f32,
-    pub info_width: f32,
-    pub grid_size: f32,
-    pub grid_labels: bool,
-    pub crop_thumbs: bool,
-    pub list_thumbs: bool,
-    pub columns: Columns,
-    pub column_widths: Widths,
+    /// How large an icon is.
+    pub size: f32,
+    pub sidebar: bool,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self {
-            view: "list".into(),
-            sort: Sort::Name,
-            desc: false,
-            folders_first: true,
-            tree: true,
-            info: true,
-            tree_width: 208.,
-            info_width: 380.,
-            grid_size: 120.,
-            grid_labels: true,
-            crop_thumbs: true,
-            list_thumbs: false,
-            columns: Columns::default(),
-            column_widths: Widths::default(),
-        }
+        Self { view: View::Icons, sort: Sort::Name, desc: false, size: 88., sidebar: true }
     }
 }
 
-const LOOK: &str = "daedalus.files.explorer";
+const LOOK: &str = "daedalus.files.finder";
 
 impl Look {
     pub fn load() -> Self {
@@ -337,33 +251,25 @@ impl Look {
     pub fn save(&self) {
         save_json(LOOK, self);
     }
-    pub fn grid(&self) -> bool {
-        self.view == "grid"
-    }
-    /// Whatever was kept or dragged, within what can be drawn.
+    /// Whatever was kept, within what can be drawn.
     pub fn fitted(mut self) -> Self {
-        let fit = |n: &mut f32, range: &std::ops::RangeInclusive<f32>| *n = n.round().clamp(*range.start(), *range.end());
-        fit(&mut self.tree_width, &TREE);
-        fit(&mut self.info_width, &INFO);
-        fit(&mut self.grid_size, &TILES);
-        for column in [Column::Location, Column::Modified, Column::Kind, Column::Size] {
-            fit(self.column_widths.of(column), &COLUMN);
-        }
+        self.size = self.size.round().clamp(*ICONS.start(), *ICONS.end());
         self
     }
 }
 
+/// Folders first, whatever the order.
 pub fn sorted(mut items: Vec<Record>, look: &Look) -> Vec<Record> {
     items.sort_by(|a, b| {
-        if look.folders_first && a.folder != b.folder {
+        if a.folder != b.folder {
             return b.folder.cmp(&a.folder);
         }
         let names = natural(&a.name, &b.name);
         let order = match look.sort {
             Sort::Name => names,
             Sort::Kind => a.kind().to_lowercase().cmp(&b.kind().to_lowercase()),
-            // A folder is weighed by how much is in it, which no file is, so the two never mix.
-            Sort::Size => (!a.folder, if a.folder { a.count } else { a.size }).cmp(&(!b.folder, if b.folder { b.count } else { b.size })),
+            Sort::Size if a.folder => a.count.cmp(&b.count),
+            Sort::Size => a.size.cmp(&b.size),
             Sort::UpdatedAt => a.updated.cmp(&b.updated),
         }
         .then(names);
@@ -448,8 +354,8 @@ mod tests {
         let folder = Record { folder: true, count: 3, ..file("zoo", "inode/directory", 0) };
         let items = vec![file("b10.txt", "text/plain", 5), file("B2.txt", "text/plain", 9), folder, file("a.png", "image/png", 7)];
         assert_eq!(names(&sorted(items.clone(), &Look::default())), ["zoo", "a.png", "B2.txt", "b10.txt"]);
-        let look = Look { sort: Sort::Size, desc: true, folders_first: false, ..Look::default() };
-        assert_eq!(names(&sorted(items, &look)), ["B2.txt", "a.png", "b10.txt", "zoo"]);
+        let look = Look { sort: Sort::Size, desc: true, ..Look::default() };
+        assert_eq!(names(&sorted(items, &look)), ["zoo", "B2.txt", "a.png", "b10.txt"]);
         assert_eq!(natural("file 007", "file 7"), Ordering::Equal);
         assert_eq!(natural("a", "ab"), Ordering::Less);
     }
@@ -500,9 +406,8 @@ mod tests {
 
     #[test]
     fn a_look_kept_by_another_build_is_brought_within_bounds() {
-        let look: Look = serde_json::from_str(r#"{"view":"grid","sort":"updatedAt","gridSize":9000,"columns":{"kind":false},"columnWidths":{"size":1}}"#).unwrap();
+        let look: Look = serde_json::from_str(r#"{"view":"columns","sort":"updatedAt","size":9000,"crop":true}"#).unwrap();
         let look = look.fitted();
-        assert_eq!((look.grid(), look.sort, look.grid_size, look.column_widths.size), (true, Sort::UpdatedAt, 280., 64.));
-        assert!(!look.columns.kind && look.columns.size);
+        assert_eq!((look.view, look.sort, look.size, look.sidebar), (View::Columns, Sort::UpdatedAt, 176., true));
     }
 }

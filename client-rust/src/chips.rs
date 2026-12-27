@@ -5,6 +5,7 @@
 //! A new kind of mention is a line in KINDS here and one in the server's grammar.
 
 mod card;
+pub mod press;
 pub mod sent;
 
 use crate::{
@@ -35,21 +36,23 @@ use std::{
 /// A thing that is mentioned as @kind:ref. The names are the server's (mentions/grammar.ts).
 pub struct Kind {
     pub name: &'static str,
+    /// What a list of them is called.
+    pub label: &'static str,
     pub glyph: Glyph,
     pub hint: &'static str,
-    tone: fn(&Colors) -> Hsla,
+    pub tone: fn(&Colors) -> Hsla,
 }
 
 pub const KINDS: [Kind; 9] = [
-    Kind { name: "thread", glyph: i!("messages-square"), hint: "Another thread's transcript", tone: |c| c.kind_harness },
-    Kind { name: "commit", glyph: i!("git-commit-horizontal"), hint: "A commit: message and patch", tone: |c| c.kind_edit },
-    Kind { name: "branch", glyph: i!("git-branch"), hint: "A branch: its commits and diff", tone: |c| c.kind_edit },
-    Kind { name: "tag", glyph: i!("tag"), hint: "A tag: message and commit", tone: |c| c.kind_edit },
-    Kind { name: "git", glyph: i!("git-compare"), hint: "Changes, staged, last turn, stash", tone: |c| c.kind_edit },
-    Kind { name: "run", glyph: i!("play"), hint: "A workflow run's result", tone: |c| c.kind_harness },
-    Kind { name: "kb", glyph: i!("book-open"), hint: "A knowledge-base entry", tone: |c| c.kind_think },
-    Kind { name: "term", glyph: i!("terminal"), hint: "Output of a recent ! command", tone: |c| c.kind_execute },
-    Kind { name: "mcp", glyph: i!("plug"), hint: "A resource an MCP server serves", tone: |c| c.kind_fetch },
+    Kind { name: "thread", label: "Threads", glyph: i!("messages-square"), hint: "Another thread's transcript", tone: |c| c.kind_harness },
+    Kind { name: "commit", label: "Commits", glyph: i!("git-commit-horizontal"), hint: "A commit: message and patch", tone: |c| c.kind_edit },
+    Kind { name: "branch", label: "Branches", glyph: i!("git-branch"), hint: "A branch: its commits and diff", tone: |c| c.kind_edit },
+    Kind { name: "tag", label: "Tags", glyph: i!("tag"), hint: "A tag: message and commit", tone: |c| c.kind_edit },
+    Kind { name: "git", label: "Changes", glyph: i!("git-compare"), hint: "Changes, staged, last turn, stash", tone: |c| c.kind_edit },
+    Kind { name: "run", label: "Runs", glyph: i!("play"), hint: "A workflow run's result", tone: |c| c.kind_harness },
+    Kind { name: "kb", label: "Knowledge", glyph: i!("book-open"), hint: "A knowledge-base entry", tone: |c| c.kind_think },
+    Kind { name: "term", label: "Output", glyph: i!("terminal"), hint: "Output of a recent ! command", tone: |c| c.kind_execute },
+    Kind { name: "mcp", label: "MCP", glyph: i!("plug"), hint: "A resource an MCP server serves", tone: |c| c.kind_fetch },
 ];
 
 impl PartialEq for Kind {
@@ -184,7 +187,7 @@ fn base(path: &str) -> &str {
     path.rsplit('/').next().filter(|b| !b.is_empty()).unwrap_or(path)
 }
 
-fn file_glyph(path: &str) -> Glyph {
+pub fn file_glyph(path: &str) -> Glyph {
     let name = base(path);
     match name.rsplit_once('.').map(|(_, end)| end.to_lowercase()).as_deref() {
         None => if path.contains('/') || path.starts_with('~') { i!("folder") } else { i!("file") },
@@ -374,6 +377,8 @@ pub struct Pill {
     pub picked: bool,
     /// In the composer: what can be done to it. A press picks it there and leads nowhere.
     pub hands: Option<Vec<Hand>>,
+    /// Its name alone, as wide as its place lets it be: for a place that has a width of its own.
+    pub brief: bool,
 }
 
 impl Pill {
@@ -383,18 +388,25 @@ impl Pill {
 
     pub fn draw(self, cx: &App) -> Stateful<Div> {
         let c = colors(cx);
-        let Self { id, chip, label, still, scope, size, picked, hands } = self;
-        let face = face(&chip, label.as_deref(), still, &scope, cx);
+        let Self { id, chip, label, still, scope, size, picked, hands, brief } = self;
+        let mut face = face(&chip, label.as_deref(), still, &scope, cx);
+        if brief {
+            face.aside = None;
+        }
         let words = size * 0.91;
         let mark = f32::from(words) / crate::theme::scale();
         let ground = |a: f32| face.tone.opacity(if c.dark { a * 1.35 } else { a });
         let (rest, over) = if picked { (ground(0.26), ground(0.3)) } else { (ground(0.1), ground(0.19)) };
         let held = card::Held { chip: chip.clone(), label, scope: scope.clone(), hands: hands.clone().unwrap_or_default() };
         let shown = held.clone();
+        // In a message that is being written the keys are the message's.
+        let stops = hands.is_none();
         row()
             .id(id)
+            .when(stops, |d| press::stop(d, &c).role(Role::Link))
             .h(Self::tall(size))
-            .max_w(px(290.))
+            .min_w_0()
+            .when(!brief, |d| d.max_w(px(290.)))
             .pl(px(5.))
             .pr(px(6.))
             .gap(px(4.))
@@ -496,6 +508,7 @@ impl MarkdownPlugin for Chips {
             size,
             picked: false,
             hands: None,
+            brief: false,
         };
         // Its words stand on the line the others stand on.
         let (tall, words) = (Pill::tall(size), size * 0.91);

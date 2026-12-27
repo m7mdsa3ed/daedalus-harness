@@ -265,6 +265,15 @@ export const CHIP =
 export const LABEL =
   "text-xs font-medium text-muted-foreground"
 
+/** The line a view opens on when it has something the row does not say: a
+    pattern and its flags, a page's address. Mono drops to the code size, since
+    at the same number it reads larger than the words beside it. */
+export const SUBJECT =
+  "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm leading-5 [&_.font-mono]:text-xs"
+
+/** A `Table` inside a step: the registry's page-sized cells at a pane's density. */
+export const TOOL_TABLE = "text-xs [&_td]:py-1.5 [&_th]:h-8"
+
 /** The "Show details" / "Hide result" line every card folds its payload behind.
     One component rather than three copies of the same flex row, so the chevron
     turns the same way and sits at the same size wherever it is drawn. */
@@ -391,15 +400,15 @@ export function DetailSection({ label, children }: { label: string; children: Re
 
 /** A record as a key/value grid — keys in their own column so the eye reads
     down the values, the way a table reads down a column. Shared because a
-    structured result is drawn this way by more than one view: the harness's
-    operation fields and an MCP server's answer are the same reading. */
+    call's arguments and a structured result are the same reading, at the size
+    the JSON tree draws the same bytes. */
 export function FieldList({ fields }: { fields: { key: string; value: string }[] }) {
   return (
-    <dl className={cn(PANE_PAD, "grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm")}>
+    <dl className={cn(PANE_PAD, "grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 font-mono text-xs leading-5")}>
       {fields.map((field) => (
         <React.Fragment key={field.key}>
-          <dt className="font-mono text-muted-foreground">{field.key}</dt>
-          <dd className="min-w-0 break-words text-foreground">{field.value}</dd>
+          <dt className="text-muted-foreground">{field.key}</dt>
+          <dd className="min-w-0 break-words whitespace-pre-wrap text-foreground">{field.value}</dd>
         </React.Fragment>
       ))}
     </dl>
@@ -437,21 +446,7 @@ export function ToolInput({ item }: { item: ToolItem }) {
       ? Object.entries(input as Record<string, unknown>)
       : null
   if (entries && entries.length > 0 && entries.every(([, value]) => isScalar(value))) {
-    return (
-      /* Body tier, not caption tier: these are the tool's actual arguments —
-         the thing you read — so they match message prose. `text-xs` is for
-         labels and counters. */
-      <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-sm">
-        {entries.map(([key, value]) => (
-          <React.Fragment key={key}>
-            <dt className="text-muted-foreground">{key}</dt>
-            <dd className="min-w-0 break-words whitespace-pre-wrap text-foreground">
-              {value === null ? "null" : String(value)}
-            </dd>
-          </React.Fragment>
-        ))}
-      </dl>
-    )
+    return <FieldList fields={entries.map(([key, value]) => ({ key, value: String(value) }))} />
   }
   return <JsonView value={input} text={safeJson(input)} preview={JSON_INPUT_PREVIEW} />
 }

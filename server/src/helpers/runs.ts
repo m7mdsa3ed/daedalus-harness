@@ -207,7 +207,7 @@ export async function startHelperTurn(args: {
   const run = new HelperRun(session.id);
   runs.set(run.id, run);
   bySession.set(session.id, run);
-  await setActiveRun(session.id, run.id);
+  await setActiveRun(session.id, run.id, { profileId: target.profile.id, model: target.model });
   const overrides = session.overrides ?? {};
   void execute(run, { ...def, ...(overrides.system ? { system: overrides.system } : {}), ...(overrides.output ? { output: overrides.output } : {}) }, target, ctx);
   return run;

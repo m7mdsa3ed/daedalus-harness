@@ -7,10 +7,12 @@ use super::{
     lanes::{self, Row},
     parts::{self, counts, mark_tone, tag, toolbar, trouble},
     scm::{CommitFile, Log, Place, Scm, ScmEvent, step_in},
+    walk::{self, Walked as _},
     working::{Twig, twigs},
 };
 use crate::{
-    float::{Contextual as _, Item},
+    cursor::Step,
+    float::Item,
     i,
     pages::{failed, fetch},
     theme::{Colors, MONO, colors, px},
@@ -99,6 +101,21 @@ enum Line {
     File { depth: usize, file: CommitFile, added: Option<i64>, removed: Option<i64>, binary: bool },
 }
 
+impl Line {
+    /// Whether it is a folder, and its path.
+    fn spot(&self) -> (bool, String) {
+        match self {
+            Line::Dir { path, .. } => (true, path.clone()),
+            Line::File { file, .. } => (false, file.path.clone()),
+        }
+    }
+    fn depth(&self) -> usize {
+        match self {
+            Line::Dir { depth, .. } | Line::File { depth, .. } => *depth,
+        }
+    }
+}
+
 /// The lines of a commit's files as they were last laid out, and from what.
 pub struct Laid {
     from: Rc<Value>,
@@ -119,6 +136,15 @@ fn lay_out(files: &[Value], folded: &BTreeSet<String>, tree: bool) -> Vec<Line> 
             Twig::File { at, depth } => line(&files[at], depth),
         })
         .collect()
+}
+
+/// What a row of the history is. The first is the working directory, which has no hash.
+fn row_hash(commits: &[Value], n: usize) -> String {
+    n.checked_sub(1).and_then(|n| commits.get(n)).map_or(String::new(), |commit| text(commit, "hash").into())
+}
+
+fn file_line(lines: &[Line], open: &CommitFile) -> usize {
+    lines.iter().position(|l| matches!(l, Line::File { file, .. } if file.path == open.path)).unwrap_or(0)
 }
 
 impl Scm {
@@ -153,14 +179,42 @@ impl Scm {
         }
         if self.selected != hash {
             self.commit_folded.clear();
+            self.commit_files.forget();
         }
         self.selected = hash;
         self.commit_file = None;
         cx.notify();
     }
 
-    pub(super) fn history_pane(&mut self, changes: usize, branch: Option<String>, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+    /// Where the commit that is open stands in the list, under the working directory.
+    fn open_commit(&self, commits: &[Value]) -> usize {
+        self.selected.as_ref().and_then(|hash| commits.iter().position(|x| text(x, "hash") == hash)).map_or(0, |n| n + 1)
+    }
+
+    fn history_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (commits, ..) = self.log(cx);
+        let (len, first) = (commits.len() + 1, self.open_commit(&commits));
+        let spot = |n: usize| row_hash(&commits, n);
+        let Some(at) = self.commits.at(window, len, spot, first) else { return };
+        if walk::held(e) {
+            return cx.stop_propagation();
+        }
+        match self.commits.step(e, at, len, spot, false, cx) {
+            Some(Step::To(to)) => self.history_scroll.scroll_to_item(to, ScrollStrategy::Nearest),
+            Some(Step::Open) => self.choose(Some(spot(at)).filter(|hash| !hash.is_empty()), cx),
+            Some(Step::Menu) => self.commits.menu(window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn history_pane(&mut self, changes: usize, branch: Option<String>, c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (commits, more, loading) = self.log(cx);
+        let first = self.open_commit(&commits);
+        if let Some(at) = self.commits.look(window, commits.len() + 1, |n| row_hash(&commits, n), first) {
+            self.history_scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        }
         let rows = self.log_held.borrow().rows.clone();
         let lanes_wide = lanes::width(&rows) + 4.;
         let room = self.history_room.width();
@@ -187,7 +241,7 @@ impl Scm {
             }
             range
                 .map(|n| {
-                    let line = row().id(("commit", n)).w_full().h(px(ROW)).cursor_pointer().text_size(px(14.));
+                    let line = row().id(("commit", n)).role(Role::ListItem).w_full().h(px(ROW)).cursor_pointer().text_size(px(14.));
                     if n == 0 {
                         let on = this.selected.is_none();
                         let says = match changes {
@@ -198,14 +252,18 @@ impl Scm {
                         return line
                             .child(lanes_of(None, lanes_wide, c))
                             .child(row().flex_1().min_w_0().h_full().gap(px(8.)).pl(px(4.)).pr(px(12.)).map(|d| if on { d.bg(c.lift) } else { d.hover(|s| s.bg(c.hover)) }).child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).italic().child("Working Directory")).child(div().truncate().text_size(px(12.)).text_color(c.muted_fg).child(says)))
-                            .on_click(cx.listener(|this, _, _, cx| this.choose(None, cx)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.commits.on = Some(String::new());
+                                this.choose(None, cx)
+                            }))
+                            .row_of(&this.commits, &String::new(), &c)
                             .into_any_element();
                     }
                     let Some(commit) = commits.get(n - 1) else { return line.pl(px(lanes_wide)).child(crate::ui::skeleton("more-commits", 200., 12., &c)).into_any_element() };
                     let hash = text(commit, "hash").to_string();
                     let on = this.selected.as_ref() == Some(&hash);
                     let refs = commit["refs"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|r| badge(r, branch.as_deref(), &c)).collect::<Vec<_>>();
-                    let (take, subject) = (hash.clone(), text(commit, "subject").to_string());
+                    let (spot, take, subject) = (hash.clone(), hash.clone(), text(commit, "subject").to_string());
                     let (short, message) = (text(commit, "short").to_string(), subject.clone());
                     line.child(lanes_of(rows.get(n - 1).cloned(), lanes_wide, c))
                         .child(
@@ -225,8 +283,11 @@ impl Scm {
                                 })
                                 .when(wide, |d| d.child(div().flex_shrink_0().w(px(56.)).font_family(MONO).text_size(px(12.)).text_color(c.muted_fg).child(short.clone()))),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose(Some(hash.clone()), cx)))
-                        .context(move |menu, _, _| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.commits.on = Some(hash.clone());
+                            this.choose(Some(hash.clone()), cx)
+                        }))
+                        .row_with(&this.commits, &spot, &c, move |menu, _, _| {
                             let (a, b, said) = (take.clone(), message.clone(), format!("Copied {short}"));
                             menu.width(200.)
                                 .item(Item::new("Copy hash").glyph(i!("copy")).on_click(move |_, _, cx| parts::copy(a.clone(), &said, cx)))
@@ -260,12 +321,12 @@ impl Scm {
                     .when(roomy, |d| d.child(head(div().w(px(112.)), "Author")).child(head(div().w(px(56.)).text_right(), "Date")))
                     .when(wide, |d| d.child(head(div().w(px(56.)), "Commit"))),
             )
-            .child(div().flex_1().min_h_0().w_full().child(list))
+            .child(self.commits.hold(div().id("history").flex_1().min_h_0().w_full().role(Role::List).aria_label("Commits"), true).on_key_down(cx.listener(Self::history_key)).child(list))
             .into_any_element()
     }
 
     /// One commit: its whole message, who and when, and every file it changed.
-    pub(super) fn commit_pane(&mut self, hash: &str, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn commit_pane(&mut self, hash: &str, c: &Colors, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let route = self.route(&format!("commit?hash={hash}"), cx);
         let detail = fetch(&route, cx);
         let (log, ..) = self.log(cx);
@@ -305,13 +366,20 @@ impl Scm {
                     lines
                 }
             };
+            let first = self.commit_file.as_ref().map_or(0, |open| file_line(&lines, open));
+            if let Some(at) = self.commit_files.look(window, lines.len(), |n| lines[n].spot(), first) {
+                self.commit_scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+            }
             let (hash, high) = (hash.to_string(), if crate::ui::narrow() { 40. } else { 28. });
-            uniform_list("commit-files", lines.len(), cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+            let (own, over) = (hash.clone(), parent.clone());
+            let hold = self.commit_files.hold(div().id("commit-lines").size_full().role(Role::Tree).aria_label("Files of the commit"), !lines.is_empty()).on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| this.commit_key(e, &own, &over, window, cx)));
+            let list = uniform_list("commit-files", lines.len(), cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 let c = colors(cx);
                 range.filter_map(|n| Some((n, lines.get(n)?))).map(|(n, line)| div().w_full().h(px(high)).px(px(4.)).child(this.commit_line(n, line, tree, &hash, &parent, &c, cx))).collect::<Vec<_>>()
             }))
-            .size_full()
-            .into_any_element()
+            .track_scroll(&self.commit_scroll)
+            .size_full();
+            hold.child(list).into_any_element()
         } else {
             parts::rows_coming("files-coming", count.clamp(1, 6), 8., c).into_any_element()
         };
@@ -320,8 +388,7 @@ impl Scm {
             .min_h_0()
             .child(toolbar(c).child(div().flex_1()).child(div().font_family(MONO).text_size(px(12.)).text_color(c.muted_fg).child(text(&commit, "short").to_string())).child(key("copy-hash", i!("copy"), "Copy the hash").dim(Dim::Xs).on_click(move |_, _, cx| parts::copy(take.clone(), &said, cx))))
             .child(
-                div()
-                    .id("commit-detail")
+                self.facts.hold(div().id("commit-detail"), c)
                     .flex_shrink_0()
                     .max_h(relative(0.5))
                     .w_full()
@@ -334,7 +401,7 @@ impl Scm {
                             .border_b_1()
                             .border_color(c.border)
                             .child(div().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(subject))
-                            .when(!body.is_empty(), |d| d.child(div().id("commit-body").max_h(px(192.)).overflow_y_scroll().text_size(px(12.)).line_height(px(17.)).text_color(c.muted_fg).child(body)))
+                            .when(!body.is_empty(), |d| d.child(self.message.hold(div().id("commit-body"), c).max_h(px(192.)).overflow_y_scroll().text_size(px(12.)).line_height(px(17.)).text_color(c.muted_fg).child(body)))
                             .when(!refs.is_empty(), |d| d.child(div().flex().flex_wrap().gap(px(4.)).children(refs)))
                             .child(
                                 col()
@@ -366,14 +433,59 @@ impl Scm {
             .into_any_element()
     }
 
+    fn fold_in_commit(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.commit_folded.remove(path) {
+            self.commit_folded.insert(path.into());
+        }
+        cx.notify();
+    }
+
+    fn commit_key(&mut self, e: &KeyDownEvent, hash: &str, parent: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(lines) = self.commit_laid.as_ref().map(|l| l.lines.clone()) else { return };
+        let (len, first) = (lines.len(), self.commit_file.as_ref().map_or(0, |open| file_line(&lines, open)));
+        let spot = |n: usize| lines[n].spot();
+        let Some(at) = self.commit_files.at(window, len, spot, first) else { return };
+        if walk::held(e) {
+            return cx.stop_propagation();
+        }
+        let Some(step) = self.commit_files.step(e, at, len, spot, false, cx) else { return };
+        let to = match (step, &lines[at]) {
+            (Step::Leave, _) => return,
+            (Step::To(to), _) => Some(to),
+            (Step::Menu, _) => {
+                self.commit_files.menu(window, cx);
+                None
+            }
+            (Step::In, Line::Dir { shut: false, .. }) => Some((at + 1).min(len - 1)),
+            (Step::Out, Line::File { .. } | Line::Dir { shut: true, .. }) => walk::above(at, |n| lines[n].depth()),
+            (_, Line::Dir { path, .. }) => {
+                self.fold_in_commit(path, cx);
+                None
+            }
+            (Step::Open | Step::OpenNew, Line::File { file, .. }) => {
+                let place = Place::Commit { repo: self.repo.clone(), hash: hash.into(), parent: parent.into(), file: file.clone() };
+                self.commit_file = Some(file.clone());
+                if step == Step::Open { cx.emit(ScmEvent::Open(place)) } else { self.full_diff(place, cx) }
+                None
+            }
+            _ => None,
+        };
+        if let Some(to) = to {
+            self.commit_files.to(to, len, spot);
+            self.commit_scroll.scroll_to_item(to, ScrollStrategy::Nearest);
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn commit_line(&self, n: usize, line: &Line, tree: bool, hash: &str, parent: &str, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
-        let base = row().id(("commit-file", n)).h_full().w_full().px(px(8.)).gap(px(8.)).rounded(px(8.)).cursor_pointer().text_size(px(14.));
+        let spot = line.spot();
+        let base = row().id(("commit-file", n)).role(Role::TreeItem).h_full().w_full().px(px(8.)).gap(px(8.)).rounded(px(8.)).cursor_pointer().text_size(px(14.));
         let (file, depth, added, removed, binary) = match line {
             Line::Dir { path, name, depth, count, shut } => {
                 let turned = path.clone();
                 return base
-                    .role(Role::TreeItem)
                     .aria_label(name.clone())
                     .aria_expanded(!*shut)
                     .gap(px(6.))
@@ -384,11 +496,10 @@ impl Scm {
                     .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                     .child(div().flex_shrink_0().font_family(MONO).text_size(px(12.)).text_color(c.muted_fg).child(count.to_string()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.commit_folded.remove(&turned) {
-                            this.commit_folded.insert(turned.clone());
-                        }
-                        cx.notify();
+                        this.commit_files.on = Some((true, turned.clone()));
+                        this.fold_in_commit(&turned, cx)
                     }))
+                    .row_of(&self.commit_files, &spot, c)
                     .into_any_element();
             }
             Line::File { depth, file, added, removed, binary } => (file, *depth, *added, *removed, *binary),
@@ -405,11 +516,12 @@ impl Scm {
             .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c.muted_fg).when(!tree, |d| d.child(super::nav::folder(&file.path).to_string())))
             .map(|d| if binary { d.child(div().flex_shrink_0().text_size(px(12.)).text_color(c.muted_fg).child("binary")) } else { d.children(counts(added, removed, c)) })
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.commit_files.on = Some((false, pick.path.clone()));
                 this.commit_file = Some(pick.clone());
                 cx.emit(ScmEvent::Open(place.clone()));
                 cx.notify();
             }))
-            .context(move |menu, _, cx| {
+            .row_with(&self.commit_files, &spot, c, move |menu, _, cx| {
                 let (path, project, taken) = (path.clone(), project.clone(), taken.clone());
                 menu.width(200.)
                     .item(Item::new("Copy path").glyph(i!("copy")).on_click(move |_, _, cx| parts::copy(path.clone(), "Copied the path", cx)))

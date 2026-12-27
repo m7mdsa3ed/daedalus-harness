@@ -393,10 +393,20 @@ impl Colors {
     }
 }
 
+fn named<'a>(id: &str, saved: &'a [Value]) -> Option<&'a Value> {
+    BUILTIN.iter().chain(saved).find(|t| t["id"] == *id)
+}
+
+/// What a theme says beside its colours (`look`).
+pub fn base_of(id: &str) -> Value {
+    let saved: Vec<Value> = crate::platform::load_json("daedalus.themes").unwrap_or_default();
+    named(id, &saved).map_or(Value::Null, |t| t["base"].clone())
+}
+
 /// The theme that is on: a built-in's id, or a saved one's.
 fn worn(id: &str, dark: bool, saved: &[Value]) -> Colors {
     let base = if dark { Colors::dark() } else { Colors::light() };
-    match BUILTIN.iter().chain(saved).find(|t| t["id"] == *id) {
+    match named(id, saved) {
         Some(theme) => base.wearing(&theme[if dark { "dark" } else { "light" }]),
         None => base,
     }

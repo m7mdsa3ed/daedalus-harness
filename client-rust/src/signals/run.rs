@@ -6,6 +6,7 @@ use super::{
     ask::{Asks, age},
     home,
     kit::{self, Head, Section, Tone, Width},
+    rows::{self, Row},
     signal,
     steps,
     trace,
@@ -13,8 +14,9 @@ use super::{
     words::{lasted, live, minutes, run_status, seconds, stamp, text, until, wait_sentence},
 };
 use crate::{
+    coming,
     dock::go,
-    float::Item,
+    float::{self, Contextual as _, Item},
     i,
     pages::fetch,
     platform::now_ms,
@@ -74,7 +76,7 @@ fn notice(id: String, n: &Value, step: Option<String>, meant: bool, c: &Colors, 
                         .child(div().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(n["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("Notification").to_string()))
                         .child(kit::small(says, c).id(SharedString::from(format!("{id}-at"))).when(!meant, |d| d.tooltip(ui::tip_of(stamp(at))))),
                 )
-                .when(!meant, |d| d.child(kit::small("Inbox", c).id(SharedString::from(format!("{id}-inbox"))).flex_shrink_0().cursor_pointer().hover(move |s| s.text_color(fg)).on_click(|e, window, cx| go(Route::Inbox, e, window, cx)))),
+                .when(!meant, |d| d.child(rows::stop(kit::small("Inbox", c).id(SharedString::from(format!("{id}-inbox"))), c).role(Role::Link).flex_shrink_0().cursor_pointer().hover(move |s| s.text_color(fg)).on_click(|e, window, cx| go(Route::Inbox, e, window, cx)))),
         )
         .when(!body.is_empty(), |d| d.child(div().mt(px(8.)).child(words(format!("{id}-body"), &body, cx))))
         .when(held, |d| d.child(kit::inset(c).mt(px(12.)).p(px(12.)).child(trace::value(&format!("{id}-data"), data, c, cx))))
@@ -169,12 +171,7 @@ impl Run {
 
     fn turn(&self, slot: &str, says: String, c: &Colors, cx: &Context<Self>) -> Stateful<Div> {
         let key = slot.to_string();
-        kit::opener(SharedString::from(slot.to_string()), self.open.contains(slot), says, c, cx.listener(move |this, _, _, cx| {
-            if !this.open.remove(&key) {
-                this.open.insert(key.clone());
-            }
-            cx.notify();
-        }))
+        kit::opener(SharedString::from(slot.to_string()), self.open.contains(slot), says, c, cx.listener(move |this, _, _, cx| this.unfold(&key, cx)))
     }
 
     fn step(&self, s: Step, c: &Colors, cx: &Context<Self>) -> AnyElement {
@@ -238,7 +235,7 @@ impl Run {
         let fg = c.foreground;
         let thread = s.thread.map(|t| {
             let route = Route::Thread(t);
-            div().flex().mt(px(8.)).child(row().id(SharedString::from(format!("{id}-thread"))).role(Role::Button).gap(px(6.)).cursor_pointer().text_size(px(12.)).text_color(c.muted_fg).hover(move |s| s.text_color(fg)).child(icon(i!("messages-square"), 14., c.muted_fg)).child("Open the thread").on_click(move |e, window, cx| go(route.clone(), e, window, cx)))
+            div().flex().mt(px(8.)).child(rows::stop(row().id(SharedString::from(format!("{id}-thread"))), c).role(Role::Button).gap(px(6.)).cursor_pointer().text_size(px(12.)).text_color(c.muted_fg).hover(move |s| s.text_color(fg)).child(icon(i!("messages-square"), 14., c.muted_fg)).child("Open the thread").on_click(move |e, window, cx| go(route.clone(), e, window, cx)))
         });
         let mut sent: Vec<AnyElement> = s.notices.iter().map(|n| div().mt(px(8.)).child(notice(format!("notice-{}", text(&n["id"])), n, None, false, c, cx)).into_any_element()).collect();
         if let Some(Message { title, body, level, data }) = message.filter(|_| s.notices.is_empty()) {
@@ -268,14 +265,15 @@ impl Run {
             .into_any_element()
     }
 
-    fn event(&self, e: &Value, name: Option<String>, c: &Colors, cx: &Context<Self>) -> AnyElement {
+    fn event(&self, e: &Value, name: Option<String>, c: &Colors, cx: &Context<Self>) -> Row {
         let slot = format!("event-{}", e["id"]);
         let (data, at) = (&e["data"], e["at"].as_i64().unwrap_or(0));
         let detail = trace::has_detail(data);
         let open = detail && self.open.contains(&slot);
-        let (key, fg) = (slot.clone(), c.foreground);
+        let (key, fold, fg) = (slot.clone(), slot.clone(), c.foreground);
         let line = row()
             .id(SharedString::from(slot.clone()))
+            .when(detail, |d| d.role(Role::Button).aria_expanded(open))
             .w_full()
             .min_w_0()
             .gap(px(12.))
@@ -287,14 +285,25 @@ impl Run {
             .children(name.map(|n| div().flex_shrink_0().max_w(px(220.)).truncate().child(n)))
             .child(div().flex_1().min_w_0().truncate().text_color(c.muted_fg).when(!open, |d| d.child(trace::brief(data))))
             .when(detail, |d| {
-                d.cursor_pointer().hover(move |s| s.text_color(fg)).on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.open.remove(&key) {
-                        this.open.insert(key.clone());
-                    }
-                    cx.notify();
-                }))
+                d.cursor_pointer().hover(move |s| s.text_color(fg)).on_click(cx.listener(move |this, _, _, cx| this.unfold(&key, cx)))
             });
-        col().w_full().min_w_0().py(px(8.)).child(line).when(open, |d| d.child(div().pl(px(20.)).pt(px(6.)).child(kit::inset(c).p(px(12.)).child(trace::value(&format!("{slot}-data"), data, c, cx))))).into_any_element()
+        let under = open.then(|| div().pl(px(20.)).pt(px(6.)).child(kit::inset(c).p(px(12.)).child(trace::value(&format!("{slot}-data"), data, c, cx))));
+        let this = cx.entity().downgrade();
+        let line = if detail {
+            rows::row(slot, line).folds(open, move |_, cx| {
+                let _ = this.update(cx, |this, cx| this.unfold(&fold, cx));
+            })
+        } else {
+            rows::still(line)
+        };
+        line.within(move |line| col().w_full().min_w_0().py(px(8.)).child(line).children(under).into_any_element())
+    }
+
+    fn unfold(&mut self, slot: &str, cx: &mut Context<Self>) {
+        if !self.open.remove(slot) {
+            self.open.insert(slot.to_string());
+        }
+        cx.notify();
     }
 
     fn goto(&self, steps: &[Value], c: &Colors, cx: &Context<Self>) -> AnyElement {
@@ -327,9 +336,18 @@ impl Run {
 }
 
 /// Rows in a card with room at their sides, a rule between each.
-fn group(rows: Vec<AnyElement>, c: &Colors) -> AnyElement {
-    let last = rows.len().saturating_sub(1);
-    kit::card(c).px(px(16.)).children(rows.into_iter().enumerate().map(|(n, r)| div().w_full().when(n < last, |d| d.border_b_1().border_color(c.border)).child(r))).into_any_element()
+fn group(id: &'static str, lines: Vec<Row>, c: &Colors) -> AnyElement {
+    let (last, c) = (lines.len().saturating_sub(1), *c);
+    rows::list(id, lines, move |lines| kit::card(&c).px(px(16.)).children(lines.into_iter().enumerate().map(move |(n, r)| div().w_full().when(n < last, |d| d.border_b_1().border_color(c.border)).child(r)))).into_any_element()
+}
+
+/// The figures and the steps of a run that has not been read.
+fn shape(narrow: bool, c: &Colors) -> AnyElement {
+    let figure = |label: &'static str| {
+        col().min_w_0().px(px(12.)).py(px(10.)).rounded(px(12.)).bg(c.well).child(kit::eyebrow(label, c)).child(row().mt(px(2.)).h(px(24.)).child(ui::skeleton(label, 54., 14., c))).into_any_element()
+    };
+    let figures = ["Duration", "Steps", "Notified", "Errors"].map(figure);
+    col().child(kit::tiles(if narrow { 2 } else { 4 }, 8., figures.into()).mb(px(32.))).child(kit::card(c).children(coming::rows("step-coming", 6, px(56.), c))).into_any_element()
 }
 
 impl Render for Run {
@@ -342,7 +360,7 @@ impl Render for Run {
         let answer = fetch(&self.path, cx).filter(|_| trouble.is_none());
         let Some(answer) = answer else {
             let head = kit::header(Head { title: "Run".into(), back: Some(back), ..Default::default() }, narrow, &c);
-            let body = trouble.unwrap_or_else(|| ui::skeleton("run", 900., 160., &c).into_any_element());
+            let body = trouble.unwrap_or_else(|| shape(narrow, &c));
             return kit::frame("run", &self.width, vec![head, body]);
         };
         let now = now_ms();
@@ -369,7 +387,7 @@ impl Render for Run {
             facts.push(kit::status("dry run", Tone::Info, false, &c).into_any_element());
         }
         let to = home_.clone();
-        facts.push(row().id("run-signal").gap(px(6.)).cursor_pointer().hover(move |s| s.text_color(fg)).child(icon(i!("radio-tower"), 14., c.muted_fg)).child(text(&r["signalSlug"])).tooltip(ui::tip_of("Signal")).on_click(move |e, window, cx| go(to.clone(), e, window, cx)).into_any_element());
+        facts.push(rows::stop(row().id("run-signal"), &c).role(Role::Link).gap(px(6.)).cursor_pointer().hover(move |s| s.text_color(fg)).child(icon(i!("radio-tower"), 14., c.muted_fg)).child(text(&r["signalSlug"])).tooltip(ui::tip_of("Signal")).on_click(move |e, window, cx| go(to.clone(), e, window, cx)).into_any_element());
         let fact = |id: &'static str, says: String, tip: String| div().id(id).tooltip(ui::tip_of(tip)).child(says).into_any_element();
         if headline.is_some() {
             facts.push(fact("run-subject", subject.clone(), "Subject".into()));
@@ -432,24 +450,26 @@ impl Render for Run {
             col().w_full().children(steps).when(nobody, |d| d.text_size(px(14.)).text_color(c.muted_fg).child("No step has run yet.")),
         ));
         if !threads.is_empty() {
-            let rows = threads.iter().enumerate().map(|(n, t)| {
+            let lines = threads.iter().enumerate().map(|(n, t)| {
                 let id = text(&t["sessionId"]);
                 let title = store(cx).read(cx).session(&id).map_or_else(|| id.chars().take(8).collect(), |s| s.title.clone());
                 let doing = if t["turnId"].is_string() { "turn running".into() } else if t["settledAt"].is_i64() { format!("settled {} ago", age(&t["settledAt"])) } else { "idle".to_string() };
                 let step = text(&t["nodeId"]);
-                let route = Route::Thread(id);
-                row().id(("run-thread", n)).w_full().py(px(8.)).gap(px(12.)).cursor_pointer().hover(|s| s.bg(c.hover)).child(icon(i!("messages-square"), 16., c.muted_fg)).child(col().flex_1().min_w_0().child(div().truncate().text_size(px(14.)).line_height(px(20.)).child(title)).child(kit::small(format!("{} \u{b7} {} \u{b7} {doing}", name(&step).unwrap_or(step.clone()), text(&t["mode"])), &c))).on_click(move |e, window, cx| go(route.clone(), e, window, cx)).into_any_element()
+                let route = Route::Thread(id.clone());
+                let (menu, to) = (route.clone(), route.clone());
+                let el = row().id(("run-thread", n)).role(Role::Link).aria_label(title.clone()).w_full().py(px(8.)).gap(px(12.)).cursor_pointer().hover(|s| s.bg(c.hover)).child(icon(i!("messages-square"), 16., c.muted_fg)).child(col().flex_1().min_w_0().child(div().truncate().text_size(px(14.)).line_height(px(20.)).child(title)).child(kit::small(format!("{} \u{b7} {} \u{b7} {doing}", name(&step).unwrap_or(step.clone()), text(&t["mode"])), &c))).on_click(move |e, window, cx| go(route.clone(), e, window, cx)).context(move |m, _, _| float::opens(m, menu.clone()));
+                rows::row(format!("{n}-{id}"), el).to(to)
             }).collect();
-            out.push(kit::section(Section { label: "Threads", count: Some(threads.len()), ..Default::default() }, &c, group(rows, &c)));
+            out.push(kit::section(Section { label: "Threads", count: Some(threads.len()), ..Default::default() }, &c, group("run-threads", lines, &c)));
         }
         if !jobs.is_empty() {
-            let rows = jobs.iter().map(|j| {
+            let lines = jobs.iter().map(|j| {
                 let (id, waits) = (text(&j["id"]), j["status"] == "pending");
                 let when = if waits { until(j["at"].as_i64().unwrap_or(0), now) } else { text(&j["status"]) };
                 let path = format!("{}/jobs/{}", self.path, crate::net::encode(&id));
-                row().w_full().py(px(8.)).gap(px(12.)).child(col().flex_1().min_w_0().child(div().text_size(px(14.)).line_height(px(20.)).child(text(&j["action"]))).child(kit::small(format!("{when} \u{b7} {}", text(&j["source"])), &c))).when(waits, |d| d.child(button(SharedString::from(format!("job-{id}")), "Cancel").look(Look::Ghost).tint(c.foreground).on_click(move |_, _, cx| act("DELETE", path.clone(), None, "Job cancelled".to_string(), "Couldn't cancel the job", cx)))).into_any_element()
+                rows::still(row().w_full().py(px(8.)).gap(px(12.)).child(col().flex_1().min_w_0().child(div().text_size(px(14.)).line_height(px(20.)).child(text(&j["action"]))).child(kit::small(format!("{when} \u{b7} {}", text(&j["source"])), &c))).when(waits, |d| d.child(button(SharedString::from(format!("job-{id}")), "Cancel").look(Look::Ghost).tint(c.foreground).on_click(move |_, _, cx| act("DELETE", path.clone(), None, "Job cancelled".to_string(), "Couldn't cancel the job", cx)))))
             }).collect();
-            out.push(kit::section(Section { label: "Scheduled", count: Some(jobs.iter().filter(|j| j["status"] == "pending").count()), ..Default::default() }, &c, group(rows, &c)));
+            out.push(kit::section(Section { label: "Scheduled", count: Some(jobs.iter().filter(|j| j["status"] == "pending").count()), ..Default::default() }, &c, group("run-jobs", lines, &c)));
         }
         if trace::has_detail(&r["state"]) {
             out.push(kit::section(Section { label: "State", ..Default::default() }, &c, kit::inset(&c).p(px(12.)).child(trace::value("run-state", &r["state"], &c, cx))));
@@ -457,8 +477,8 @@ impl Render for Run {
         let unfolded = self.open.contains("log");
         let log = self.turn("log", format!("Event log \u{b7} {}", timeline.len()), &c, cx).text_size(px(14.)).line_height(px(20.)).gap(px(6.));
         out.push(col().w_full().child(div().flex().child(log)).when(unfolded, |d| {
-            let rows: Vec<AnyElement> = timeline.iter().rev().map(|e| self.event(e, e["nodeId"].as_str().filter(|n| !n.is_empty()).map(|n| name(n).unwrap_or(n.into())), &c, cx)).collect();
-            d.child(div().mt(px(8.)).child(group(rows, &c)))
+            let lines: Vec<Row> = timeline.iter().rev().map(|e| self.event(e, e["nodeId"].as_str().filter(|n| !n.is_empty()).map(|n| name(n).unwrap_or(n.into())), &c, cx)).collect();
+            d.child(div().mt(px(8.)).child(group("run-log", lines, &c)))
         }).into_any_element());
         out.push(div().flex().mt(px(24.)).child(button("all-runs", "All runs").look(Look::Ghost).tint(c.foreground).on_click(|e, window, cx| go(home("runs"), e, window, cx))).into_any_element());
         kit::frame("run", &self.width, out)

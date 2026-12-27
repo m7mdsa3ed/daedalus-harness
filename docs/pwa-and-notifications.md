@@ -233,6 +233,48 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   tag replaces the last one of its kind on its thread.
 - **The kinds the reader turned off are dropped on the phone**, from a copy of the settings the
   wrapper keeps. Turning notifications off, or forgetting a server, also takes the token off it.
+- **An alert and the Now Bar are two notifications.** Every channel is made `IMPORTANCE_HIGH` with
+  `lockscreenVisibility` PUBLIC, and the alert is a plain HIGH notification with `VISIBILITY_PUBLIC`:
+  a promoted ongoing one (Android 16 Live Update) is drawn as a chip and a card and loses its
+  heads-up popup. A channel's importance and visibility are fixed when it is made, the system never
+  raises the importance, and a deleted channel recreated under the same id returns with the
+  settings it had — so the channels are versioned by id (`DONE.high`, `NEEDS.high`, `OTHER.high`)
+  and the old ids are deleted once, behind a flag in the wrapper's `notices` preferences.
+- **The live card is what is at work now, not an event, and the server says it**
+  (`server/src/live-card.ts`, `Push.sendLive`, `Notices.bar`, `Bar.java`). It comes through Firebase
+  like an alert, because Android stops the page soon after the reader leaves it: a card the page wrote
+  stood still on the lock screen. The state is absolute (`""` takes it away), sent on change at most
+  every 2 s, and again every 15 minutes while something works; the phone drops one that nobody renewed
+  for 40 minutes, and one that is older than what it shows (`at`). One thread says its workflow's or
+  plan's `done/total` and the step it is on, or that it needs the reader; several say how many, and
+  which one is stuck. A list that is all ticked is not shown as progress. As in an alert, the title is
+  the state (`Working`, `Step 2/5`) and the thread's name is the text: a title has one line, and a name
+  put there was cut off.
+- **Only a token registered with `live: true` is sent the card** (`push_tokens.live`). A browser's
+  worker shows every push as a notification, so it must never get one. The app asks only where
+  `GET /api/push/config` says `liveCard` and its wrapper has `DaedalusPhone.live()`. The card has one
+  tag, so two servers on one phone replace each other's.
+- **On the phone the card is one silent ongoing notification** on its own low-importance channel
+  (`bar.v1`), requested as an Android 16 Live Update, with no extras of Samsung's.
+  On Samsung only while **Developer options, Live notifications for all apps** is on (`promotes`, which
+  reads `Settings.Secure` `enable_notification_nowbar_test`): with it off One UI keeps the card out of its
+  Now Bar and still draws it always open, with a large one-line title and no way to fold it.
+  `android.ongoingActivityNoti.style=1` made One UI 9 draw the app's name in near black on the dark
+  card (`#242428` on `#1d1d1d`), and did not get the card into the Now Bar either (next point).
+- **One UI 9 has its own gate on the Now Bar, and neither `PROMOTED_ONGOING` nor `style=1` passes it**
+  (`NotificationEntry.isPromotedState` in its SystemUI). A `style=1` card needs `allowOngoingActivity=1`
+  on the app's `AppSettings` line in `dumpsys notification`, which starts from a list Samsung downloads
+  to the phone (Google Maps and FotMob are on it, this app is not) and which only the system may set.
+  Without it logcat says `shouldHide() -> true (Reason: Not promoted state)` once the app is left, and
+  the card stays an ordinary notification. The app-op `POST_PROMOTED_NOTIFICATIONS` does not change that,
+  at `allow` either. A `NowBarItem` in logcat proves nothing: hidden cards get one too. A plain Live
+  Update without any Samsung extra does not pass either: sent to an S24 Ultra on One UI 9 it was never
+  taken as an ongoing activity, so the list is enforced there (policy `usingAllowList`).
+  **That developer switch turns the list off for every app**, and the plain Live Update is then in the Now
+  Bar under the app's own name: `shouldHide() -> false (Reason: Keep showing)` on the same phone. While
+  the app itself is in front the card is hidden (`Base component package match`), which is meant. Turning
+  Developer options off turns the switch off. `automation` needs no switch, but labels the card "Gemini
+  Intelligence". `mIsPromotion` is Samsung's advert filter, not this.
 - **The page says `background` as soon as it is hidden**, not only when frozen as the PWA does:
   it cannot raise a notification itself, so there is no second one to avoid.
 - **A tap carries a path, and the page asks for it** (`DaedalusPhone.opened`), so it is not lost

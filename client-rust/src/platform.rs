@@ -246,7 +246,9 @@ mod imp {
         }
         if let Ok(history) = window.history() {
             let path = if popped() { format!("{path}?popout=1") } else { path.into() };
-            let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&path));
+            // What `web::backs` keeps with an entry stays with it.
+            let state = history.state().unwrap_or(wasm_bindgen::JsValue::NULL);
+            let _ = history.replace_state_with_url(&state, "", Some(&path));
         }
     }
 

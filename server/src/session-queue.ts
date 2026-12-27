@@ -91,6 +91,8 @@ export class SessionQueue {
     emitTickets.set(session, ticket);
     const items = await queueItems(session);
     if (emitTickets.get(session) !== ticket) return;
+    // The stored rows only: held steers are the bridge's, and read off it live.
+    session.queued = items.filter((item) => !item.steer).length;
     this.host.emit(session, { ev: "queue", items });
   }
 

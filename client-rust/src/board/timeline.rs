@@ -87,8 +87,9 @@ impl Board {
             .enumerate()
             .map(|(n, b)| {
                 let id = b.task.id.clone();
-                row()
-                    .id(SharedString::from(format!("chart-name-{id}")))
+                let key = super::row_id("chart", &id);
+                self.rows.borrow_mut().push(key.clone());
+                self.walk.row(&key, row().id(SharedString::from(format!("chart-name-{id}"))), &c, window)
                     .w_full()
                     .h(px(LINE))
                     .pl(px(if b.under { 28. } else { 12. }))
@@ -102,7 +103,10 @@ impl Board {
                     .child(type_icon(&b.task.kind, &c))
                     .when(!small, |d| d.child(key_badge(&b.task, &page.scope.board.key, &c)))
                     .child(div().min_w_0().truncate().when(b.task.done(), |d| d.text_color(c.muted_fg).line_through()).child(b.task.title.clone()))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_task(&id, window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.walk.stand(&key);
+                        this.open_task(&id, window, cx)
+                    }))
                     .into_any_element()
             })
             .collect();
@@ -141,7 +145,10 @@ impl Board {
                             .tooltip(ui::tip_of(format!("{} \u{b7} {} \u{2013} {}", b.task.title, model::plain_day(b.from), model::plain_day(b.to))))
                             .when(!b.point && wide > 80., |d| d.child(div().flex_1().min_w_0().truncate().child(b.task.title.clone())))
                             .when_some(b.task.assignee.as_deref().filter(|_| wide > 120.), |d, name| d.child(avatar(Some(name), 16., &c)))
-                            .on_click(cx.listener(move |this, _, window, cx| this.open_task(&id, window, cx))),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.walk.stand(&super::row_id("chart", &id));
+                                this.open_task(&id, window, cx)
+                            })),
                     )
                     .into_any_element()
             })
@@ -170,11 +177,11 @@ impl Board {
         let loose: Vec<&Task> = page.shown.iter().filter(|t| t.start_at.is_none() && t.due_at.is_none()).collect();
         let mut out = vec![if bars.is_empty() { card::nothing("Nothing scheduled \u{2014} give a task a start or due date to see it here.", None, None, &c).into_any_element() } else { chart.into_any_element() }];
         if !loose.is_empty() {
-            let lines: Vec<AnyElement> = loose.iter().map(|t| self.line(t, page, false, None, cx)).collect();
-            let section = Section { id: "unscheduled".into(), title: "Unscheduled".into(), count: loose.len(), color: None, points: 0, meta: None, action: None, open: false };
+            let lines: Vec<AnyElement> = loose.iter().map(|t| self.line(t, page, false, "unscheduled", None, window, cx)).collect();
+            let section = Section { tasks: loose.iter().map(|t| t.id.clone()).collect(), id: "unscheduled".into(), title: "Unscheduled".into(), count: loose.len(), color: None, points: 0, meta: None, action: None, open: false };
             out.push(self.section(section, page, || card::rows(lines, &c).into_any_element(), window, cx));
         }
-        self.scroller("timeline", page, out)
+        self.scroller("timeline", page, out, window, cx)
     }
 }
 

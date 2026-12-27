@@ -58,6 +58,22 @@ pub fn moment(key: &str, now: i64, ink: &Ink, put: impl Fn(i64, &mut Window, &mu
         .into_any_element()
 }
 
+/// The day a key leads to.
+fn stepped(day: NaiveDate, key: &Keystroke) -> Option<NaiveDate> {
+    if key.modifiers.modified() {
+        return None;
+    }
+    match key.key.as_str() {
+        "left" => day.checked_sub_days(Days::new(1)),
+        "right" => day.checked_add_days(Days::new(1)),
+        "up" => day.checked_sub_days(Days::new(7)),
+        "down" => day.checked_add_days(Days::new(7)),
+        "pageup" => day.checked_sub_months(Months::new(1)),
+        "pagedown" => day.checked_add_months(Months::new(1)),
+        _ => None,
+    }
+}
+
 fn open(from: Bounds<Pixels>, start: i64, put: Rc<dyn Fn(i64, &mut Window, &mut App)>, window: &mut Window, cx: &mut App) {
     let first = local(start);
     // The month that is looked at, and what is picked so far.
@@ -75,6 +91,17 @@ fn open(from: Bounds<Pixels>, start: i64, put: Rc<dyn Fn(i64, &mut Window, &mut 
                 }
             };
             let today = Local::now().date_naive();
+            // One stop of the Tab key: across a day, down a week.
+            let days = {
+                let (state, put, ring) = (state.clone(), put.clone(), ui::ring_in(&c));
+                div().id("days").role(Role::Group).aria_label(day.format("%A %-d %B %Y").to_string()).focusable().tab_stop(true).rounded(px(7.)).focus_visible(move |s| s.shadow(ring)).on_any_mouse_down(|_, window, _| window.prevent_default()).on_key_down(move |e, window, cx| {
+                    let Some(to) = stepped(day, &e.keystroke) else { return };
+                    cx.stop_propagation();
+                    state.update(cx, |s, _| (s.0, s.1) = (to, to));
+                    put(at(to, minute), window, cx);
+                    window.refresh();
+                })
+            };
             let time = {
                 let (state, put) = (state.clone(), put.clone());
                 form::line("moment-time", &typed, Style::hint("09:00").small().bad(minutes(&typed).is_none()), Rc::new(move |t, window, cx| {
@@ -96,7 +123,7 @@ fn open(from: Bounds<Pixels>, start: i64, put: Rc<dyn Fn(i64, &mut Window, &mut 
                         .gap(px(6.))
                         .p(px(12.))
                         .child(row().child(ui::key("month-before", i!("chevron-left"), "Month before").dim(Dim::Xs).on_click(turn(true))).child(div().flex_1().text_center().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(month.format("%B %Y").to_string())).child(ui::key("month-after", i!("chevron-right"), "Month after").dim(Dim::Xs).on_click(turn(false))))
-                        .child(div().grid().grid_cols(7).gap(px(2.)).children(["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map(|d| hint(d, &ink).text_center().text_size(px(11.)))).children(weeks(month).into_iter().enumerate().map(|(n, d)| {
+                        .child(days.grid().grid_cols(7).gap(px(2.)).children(["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map(|d| hint(d, &ink).text_center().text_size(px(11.)))).children(weeks(month).into_iter().enumerate().map(|(n, d)| {
                             let (on, out) = (d == day, d.month() != month.month());
                             let (state, put) = (state.clone(), put.clone());
                             row()
@@ -127,6 +154,14 @@ fn open(from: Bounds<Pixels>, start: i64, put: Rc<dyn Fn(i64, &mut Window, &mut 
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn the_arrows_go_a_day_across_and_a_week_down() {
+        let day = NaiveDate::from_ymd_opt(2026, 1, 31).unwrap();
+        let to = |key: &'static str| stepped(day, &Keystroke::parse(key).unwrap()).map(|d| d.to_string());
+        assert_eq!([to("left"), to("right"), to("up"), to("down")], ["2026-01-30", "2026-02-01", "2026-01-24", "2026-02-07"].map(|d| Some(d.to_string())));
+        assert_eq!((to("pagedown").as_deref(), to("enter"), to("shift-left")), (Some("2026-02-28"), None, None));
+    }
 
     #[test]
     fn a_month_is_six_weeks_from_a_sunday() {

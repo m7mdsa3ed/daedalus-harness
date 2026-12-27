@@ -3,16 +3,20 @@
 
 use crate::theme::px;
 use crate::{
+    coming,
+    float::{Contextual as _, Item},
     folder::FolderInput,
     i,
-    pages::{failed, fetch},
+    model_list::{FetchModels, LogoInput, ModelList},
+    pages::{failed, fetch, waiting},
+    signals::{kit, rows::{self, Row}},
     store::store,
-    theme::{Colors, MONO, colors},
+    theme::{Colors, colors},
     ui::{self, Dim, Glyph, Look, button, col, key, row},
 };
-use crate::ui::{Input, Switch};
+use crate::ui::{Area, Input, Switch};
 use gpui_kit::{
-    component::input::{InputState, Textarea, TextareaState},
+    component::input::{InputEvent, InputState, TextareaState},
     prelude::FluentBuilder as _,
     *,
 };
@@ -21,6 +25,49 @@ use std::{
     collections::{BTreeSet, HashMap},
     rc::Rc,
 };
+
+type Act = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Something that can be done to a row: a key in it, and a line of its menu.
+#[derive(Clone)]
+struct Deed {
+    label: SharedString,
+    glyph: Glyph,
+    look: Look,
+    /// Not while another of them is under way.
+    waits: bool,
+    run: Act,
+}
+
+impl Deed {
+    fn item(&self, busy: bool) -> Item {
+        let run = self.run.clone();
+        Item::new(self.label.clone()).glyph(self.glyph).disabled(busy && self.waits).on_click(move |e, window, cx| run(e, window, cx))
+    }
+}
+
+enum Deeds {
+    /// Which there are depends on an answer that has not come.
+    Asking,
+    /// The ways to sign in, under one key.
+    SignIn(Vec<Deed>),
+    Are(Vec<Deed>),
+}
+
+impl Deeds {
+    fn all(&self) -> &[Deed] {
+        match self {
+            Self::Asking => &[],
+            Self::SignIn(all) | Self::Are(all) => all,
+        }
+    }
+}
+
+/// What a server's tools are listed under, and what Enter does on one that cannot be changed.
+const TOOLS: &str = "Tools";
+
+/// Whether each agent is there, and signed in. The server asks every one of them, which takes a while.
+const STATUS: &str = "/api/agents/status";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -34,19 +81,27 @@ pub enum Kind {
     Env,
     /// `Name: value` per line, kept as a list of { name, value }.
     Headers,
-    /// `id | label | context window` per line. What else a model's row holds is kept.
+    /// A profile's models, each on a line of its own that opens.
     Models,
+    /// One of those, by its id.
+    Model,
     Tags,
     Number,
     Toggle,
     Choice(&'static [(&'static str, &'static str)]),
     /// Which agents a profile can spawn.
     Agents,
+    /// A whole number; blank is null.
+    Whole,
+    /// A choice too long for a track or a pill row, drawn as a dropdown.
+    Pick(&'static [(&'static str, &'static str)]),
     Project,
     /// An agent row's own declared switches.
     Behavior,
     /// A directory on the server, completed as it is typed.
     Folder,
+    /// A logo URL with a live preview and searchable models.dev provider logos.
+    Logo,
 }
 
 pub struct Field {
@@ -57,16 +112,22 @@ pub struct Field {
     pub required: bool,
     /// Drawn only while another field holds this value.
     pub when: Option<(&'static str, &'static str)>,
+    /// Drawn only while another field does not hold this value.
+    pub unless: Option<(&'static str, &'static str)>,
 }
 
 const fn field(key: &'static str, label: &'static str, hint: &'static str, kind: Kind) -> Field {
-    Field { key, label, hint, kind, required: false, when: None }
+    Field { key, label, hint, kind, required: false, when: None, unless: None }
 }
 const fn must(key: &'static str, label: &'static str, hint: &'static str, kind: Kind) -> Field {
-    Field { key, label, hint, kind, required: true, when: None }
+    Field { key, label, hint, kind, required: true, when: None, unless: None }
 }
 const fn only(mut field: Field, key: &'static str, value: &'static str) -> Field {
     field.when = Some((key, value));
+    field
+}
+const fn except(mut field: Field, key: &'static str, value: &'static str) -> Field {
+    field.unless = Some((key, value));
     field
 }
 
@@ -91,6 +152,25 @@ const SOURCE: Kind = Kind::Choice(&[("managed", "Written here"), ("external", "A
 const AUTH: Kind = Kind::Choice(&[("none", "None"), ("oauth", "OAuth")]);
 const SEARCH: Kind = Kind::Choice(&[("brave", "Brave"), ("tavily", "Tavily"), ("firecrawl", "Firecrawl"), ("searxng", "SearXNG"), ("custom", "Custom gateway")]);
 
+/// What a profile's plan-usage reader can be (server/src/db/schema.ts `USAGE_KINDS`): no reader, or one adapter.
+const USAGE: Kind = Kind::Pick(&[
+    ("none", "None"),
+    ("zai", "Z.AI / Zhipu — GLM Coding Plan"),
+    ("minimax", "MiniMax — Coding Plan"),
+    ("kimi", "Moonshot — Kimi For Coding"),
+    ("synthetic", "Synthetic"),
+    ("deepseek", "DeepSeek — account balance"),
+    ("openrouter", "OpenRouter — key limit and credits"),
+    ("command-code", "Command Code — plan credits"),
+    ("9router", "9Router — every linked account"),
+]);
+
+/// The wire protocol the Daedalus agent speaks to an endpoint; every other runtime has its own fixed one.
+const PROTOCOL: Kind = Kind::Choice(&[("openai", "OpenAI chat"), ("anthropic", "Anthropic messages")]);
+
+/// The agent ids whose per-profile link picks a wire protocol (client/src/components/settings/profiles.tsx `PROTOCOL_AGENT`).
+const PROTOCOL_AGENT: &str = "daedalus";
+
 pub const SECTIONS: &[Section] = &[
     Section {
         id: "projects", title: "Projects", lead: "Folders on the server that agents work in", glyph: i!("folder"), path: "/api/projects", one: "project", name: "name",
@@ -106,15 +186,23 @@ pub const SECTIONS: &[Section] = &[
         id: "profiles", title: "Profiles", lead: "Where models come from: a provider, its key, and the agents that may use it", glyph: i!("key-round"), path: "/api/profiles", one: "profile", name: "name",
         fields: &[
             must("name", "Name", "", Kind::Line),
-            must("agents", "Agents", "Which runtimes can start a thread on this provider", Kind::Agents),
-            field("baseUrl", "Base URL", "The provider's API address", Kind::Line),
+            must("agents", "Agents", "Which runtimes can start a thread on this provider. Each may point at its own base URL when the provider serves it at a different path.", Kind::Agents),
+            field("baseUrl", "Base URL", "The provider's API address. An agent of this profile may override it.", Kind::Line),
             field("apiKey", "API key", "Kept on the server and never shown again. Blank keeps the stored one.", Kind::Secret),
-            field("models", "Models", "One per line: id | label | context window", Kind::Models),
-            field("defaultModel", "Default model", "A model id from the list", Kind::Line),
-            field("smallModel", "Small model", "For an agent's cheap side jobs", Kind::Line),
-            field("headers", "Extra headers", "Name: value, one per line", Kind::Headers),
+            field("logoUrl", "Logo", "Search models.dev provider logos or paste an image URL. Shown next to this profile in pickers and the profile list.", Kind::Logo),
+            field("models", "Models", "", Kind::Models),
+            field("defaultModel", "Default model", "What a new thread starts on", Kind::Model),
+            field("smallModel", "Small model", "The id of one for an agent's cheap side jobs. Empty uses the thread's own.", Kind::Line),
+            field("usageKind", "Plan usage", "Which provider's plan the threads on this profile spend. Set here, it outranks the agent's own /usage reading.", USAGE),
+            except(field("usageBaseUrl", "Usage host", "Optional — the provider's default unless it is served somewhere else.", Kind::Line), "usageKind", "none"),
+            except(field("usageApiKey", "Usage API key", "Optional — stored on the server and never shown again. Blank keeps the stored one, or uses this profile's own key when there is none.", Kind::Secret), "usageKind", "none"),
+            field("hidden", "Hidden", "Offered when starting a thread. On, the profile is kept but out of the pickers; its credentials, catalog and linked tools stay, its threads keep running, and the usage page keeps tracking its plan.", Kind::Toggle),
+            field("disabled", "Disabled", "Closed everywhere: out of the pickers and off the usage page too, for when a plan is paused. Threads already on it keep running — move them to another profile to close it fully.", Kind::Toggle),
+            field("suppressModelMetadataWarning", "Quiet Codex's model-metadata notice", "On, a custom model id with no built-in metadata no longer gets Codex's \"Model metadata … not found. Defaulting to fallback metadata\" notice in the transcript.", Kind::Toggle),
+            field("upstreamTimeoutSeconds", "Response timeout (seconds)", "How long the server waits for this provider to start answering before the agent retries. Blank uses the default (600). Allowed: 10 to 3600.", Kind::Whole),
+            field("headers", "Extra headers", "Sent with every request to the provider. Name: value, one per line — a relay that only accepts the official client's User-Agent is fixed here.", Kind::Headers),
         ],
-        creates: true, deletes: true, stale: &["/api/profiles", "catalog"],
+        creates: true, deletes: true, stale: &["/api/profiles", "options:", "catalog"],
     },
     Section {
         id: "agents", title: "Agents", lead: "The runtimes this server can start, and how it starts them", glyph: i!("bot"), path: "/api/agents", one: "agent", name: "name",
@@ -125,7 +213,7 @@ pub const SECTIONS: &[Section] = &[
             field("env", "Environment", "NAME=value, one per line. {model}, {apiKey} and the rest are filled in from the profile.", Kind::Env),
             field("behaviorValues", "Behaviour", "", Kind::Behavior),
         ],
-        creates: false, deletes: true, stale: &["/api/agents", "catalog"],
+        creates: false, deletes: true, stale: &["/api/agents", "options:", "catalog"],
     },
     Section {
         id: "mcp", title: "MCP servers", lead: "Tools a thread can be given", glyph: i!("plug"), path: "/api/mcp-servers", one: "server", name: "name",
@@ -223,6 +311,60 @@ pub fn section(id: &str) -> Option<&'static Section> {
     SECTIONS.iter().find(|s| s.id == id)
 }
 
+/// Some of a form's fields under a name of their own.
+struct Part {
+    title: &'static str,
+    hint: &'static str,
+    fields: Vec<&'static str>,
+}
+
+/// How a section's form is laid out. A short one is a single card without a name.
+fn parts(section: &Section) -> Vec<Part> {
+    let list: &[(&'static str, &'static str, &[&'static str])] = match section.id {
+        "projects" => &[("Project", "What it is called, and where its files are.", &["name", "cwd"]), ("How it looks", "What tells it from the others in a list.", &["description", "logoUrl"])],
+        "profiles" => &[
+            ("Provider", "Where requests go, and the key that pays for them.", &["name", "baseUrl", "apiKey", "logoUrl"]),
+            ("Agents", "", &["agents"]),
+            ("Models", "What a thread on this profile can run on.", &["models", "defaultModel", "smallModel"]),
+            ("Plan usage", "Whose plan the threads on this profile spend. Set here, it outranks the agent's own /usage reading.", &["usageKind", "usageBaseUrl", "usageApiKey"]),
+            ("Behaviour", "Where the profile is offered, and the limits and notices every thread on it lives with.", &["hidden", "disabled", "suppressModelMetadataWarning", "upstreamTimeoutSeconds"]),
+            ("Extra headers", "", &["headers"]),
+        ],
+        "agents" => &[("Agent", "What it is called, and the program that is started.", &["name", "command"]), ("How it starts", "What the program is given each time.", &["args", "env"]), ("Behaviour", "What it does when nobody says otherwise.", &["behaviorValues"])],
+        "mcp" => &[("Server", "What it is called, and where it runs.", &["name", "type"]), ("Connection", "How a thread reaches it.", &["url", "headers", "auth", "command", "args", "env"])],
+        "skills" => &[("Skill", "What an agent sees before it loads it.", &["name", "description", "source"]), ("Instructions", "", &["path", "content"])],
+        "commands" => &[("Command", "What you type, and what the list says about it.", &["name", "description", "argumentHint"]), ("Prompt", "", &["content"])],
+        "personas" => &[("Persona", "How you find it.", &["name", "description"]), ("Instructions", "", &["prompt"])],
+        "rules" => &[("Rule", "What it is called, and where it holds.", &["title", "projectId"]), ("What it says", "Every thread it applies to is told this.", &["content"])],
+        "knowledge" => &[("Entry", "How an agent finds it.", &["title", "projectId", "tags"]), ("Content", "What the agent reads.", &["content"])],
+        "search" => &[("Service", "Who searches, and the key for it.", &["name", "kind", "apiKey", "baseUrl"]), ("Results", "How it is used.", &["maxResults", "isDefault"])],
+        _ => return vec![Part { title: "", hint: "", fields: section.fields.iter().map(|f| f.key).collect() }],
+    };
+    list.iter().map(|(title, hint, fields)| Part { title, hint, fields: fields.to_vec() }).collect()
+}
+
+/// Whether the control stands beside its words where there is room for both. What is long has a line of its own.
+fn beside(kind: Kind) -> bool {
+    match kind {
+        Kind::Line | Kind::Secret | Kind::Number | Kind::Whole | Kind::Tags | Kind::Model | Kind::Pick(_) => true,
+        Kind::Choice(choices) => choices.len() <= FEW,
+        _ => false,
+    }
+}
+
+/// This many choices stand in one track. More of them are on as many lines as they need.
+const FEW: usize = 3;
+
+/// What an empty box of this kind shows.
+fn example(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Env => "NAME=value",
+        Kind::Headers => "Name: value",
+        Kind::Lines => "--flag",
+        _ => "",
+    }
+}
+
 // ---- a field's value as text, and back ----
 
 fn pair_lines(value: &Value, sep: &str) -> String {
@@ -241,27 +383,12 @@ pub fn to_text(kind: Kind, value: &Value) -> String {
         Kind::Tags => value.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
         Kind::Env => pair_lines(value, "="),
         Kind::Headers => pair_lines(value, ": "),
-        Kind::Models => value
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|m| {
-                let mut line = m["id"].as_str().unwrap_or_default().to_string();
-                let label = m["label"].as_str().unwrap_or_default();
-                let window = m["contextWindow"].as_i64();
-                if window.is_some() || (label != line && !label.is_empty()) {
-                    line += &format!(" | {label}");
-                }
-                window.map_or(line.clone(), |n| format!("{line} | {n}"))
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
         _ => value.as_str().map_or_else(|| if value.is_null() { String::new() } else { value.to_string() }, str::to_string),
     }
 }
 
-/// What a field's text means. `old` is the stored value, for a kind whose text says only part of it.
-pub fn from_text(kind: Kind, text: &str, old: &Value) -> Result<Value, String> {
+/// What a field's text means.
+pub fn from_text(kind: Kind, text: &str) -> Result<Value, String> {
     let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty());
     let pairs = |sep: char| {
         lines()
@@ -274,33 +401,22 @@ pub fn from_text(kind: Kind, text: &str, old: &Value) -> Result<Value, String> {
         Kind::Env => Value::Object(pairs('=')?.into_iter().map(|(k, v)| (k, Value::from(v))).collect()),
         Kind::Headers => pairs(':')?.into_iter().map(|(name, value)| json!({"name": name, "value": value})).collect(),
         Kind::Number => text.trim().parse::<i64>().map(Value::from).or_else(|_| if text.trim().is_empty() { Ok(json!(0)) } else { Err(format!("\"{}\" is not a number", text.trim())) })?,
-        Kind::Models => lines()
-            .map(|line| {
-                let mut parts = line.split('|').map(str::trim);
-                let id = parts.next().unwrap_or_default().to_string();
-                let label = parts.next().filter(|l| !l.is_empty()).unwrap_or(&id).to_string();
-                let window = match parts.next().filter(|w| !w.is_empty()) {
-                    Some(w) => Some(w.replace([',', '_'], "").parse::<i64>().map_err(|_| format!("{id}: \"{w}\" is not a context window"))?),
-                    None => None,
-                };
-                let stored = old.as_array().into_iter().flatten().find(|m| m["id"] == *id).cloned();
-                let mut model = stored.unwrap_or_else(|| json!({}));
-                model["id"] = json!(id);
-                model["label"] = json!(label);
-                match window {
-                    Some(n) => model["contextWindow"] = json!(n),
-                    None => {
-                        model.as_object_mut().map(|m| m.shift_remove("contextWindow"));
-                    }
-                }
-                Ok(model)
-            })
-            .collect::<Result<Vec<_>, String>>()?
-            .into(),
+        // A whole number or nothing: an empty box is "the server's own default", sent as null so it is dropped.
+        Kind::Whole if text.trim().is_empty() => Value::Null,
+        Kind::Whole => text
+            .trim()
+            .parse::<i64>()
+            .map(Value::from)
+            .map_err(|_| format!("\"{}\" is not a whole number", text.trim()))?,
         // A picked folder ends in a slash, so that what is in it is offered next. It is not part of the name.
         Kind::Folder if text.trim().ends_with('/') => json!(Some(text.trim().trim_end_matches('/')).filter(|t| !t.is_empty()).unwrap_or("/")),
         _ => json!(text.trim()),
     })
+}
+
+/// A key is never sent back, only that there is one.
+fn has_key(row: &Value) -> bool {
+    row["hasApiKey"] == true || row["hasKey"] == true
 }
 
 // ---- the page ----
@@ -309,15 +425,22 @@ enum Control {
     Line(Entity<InputState>),
     Area(Entity<TextareaState>),
     Folder(Entity<FolderInput>),
+    Models(Entity<ModelList>),
+    Logo(Entity<LogoInput>),
 }
+
+/// Why it was not saved, and the field that is about when it is about one.
+type Trouble = (Option<&'static str>, String);
 
 struct Form {
     /// Nothing for a row that does not exist yet.
     id: Option<String>,
     stored: Value,
     controls: HashMap<&'static str, Control>,
+    /// A profile's per-agent base URL, by agent id. A text box is its own control, so it is kept apart from `controls`.
+    overrides: HashMap<String, Entity<InputState>>,
     picked: Map<String, Value>,
-    error: Option<String>,
+    error: Option<Trouble>,
     saving: bool,
 }
 
@@ -342,8 +465,13 @@ pub struct Records {
     catalog: Option<(String, Entity<crate::mcp::Catalog>)>,
     /// What the list is narrowed to.
     query: Option<Entity<InputState>>,
+    /// The row that was left for what stands in the list's place, so the keyboard can come back to it. Empty for
+    /// what was opened from over the list.
+    was: Option<String>,
     /// Who is told of a new row, when the form was opened to make just the one.
     made: Option<Rc<dyn Fn(String, &mut App)>>,
+    /// How the list comes: it stands at first, and slides back in once something was opened from it.
+    way: f32,
 }
 
 /// The form for a new row on its own, over whatever page asked for one. `done` hears its id.
@@ -382,7 +510,7 @@ impl Render for Adding {
         div()
             .id("adding")
             .w_full()
-            .max_h(crate::platform::room(window).height * 0.8)
+            .max_h((crate::platform::room(window).height - gpui_kit::px(crate::platform::covered(window).0)) * 0.8)
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .p(px(20.))
@@ -397,7 +525,7 @@ impl Render for Adding {
 impl Records {
     pub fn new(section: &'static Section, cx: &mut Context<Self>) -> Self {
         cx.observe(&store(cx), |_, _, cx| cx.notify()).detach();
-        Self { section, form: None, browsing: None, busy: BTreeSet::new(), said: HashMap::new(), catalog: None, query: None, made: None }
+        Self { section, form: None, browsing: None, busy: BTreeSet::new(), said: HashMap::new(), catalog: None, query: None, was: None, made: None, way: ui::STAY }
     }
 
     /// With a box to look for a row in.
@@ -408,46 +536,105 @@ impl Records {
         self
     }
 
+    /// Whether something opened from the list stands in its place.
+    pub fn deep(&self) -> bool {
+        self.form.is_some() || self.browsing.is_some() || self.catalog.is_some()
+    }
+
     fn edit(&mut self, stored: Value, window: &mut Window, cx: &mut Context<Self>) {
         let id = stored["id"].as_str().map(str::to_string);
         let mut picked = Map::new();
         let mut controls = HashMap::new();
+        let kind = self.section.id == "profiles";
+        let mut overrides: HashMap<String, Entity<InputState>> = HashMap::new();
+        let links = stored["agents"].as_object().cloned().unwrap_or_default();
+        if kind {
+            // One box per agent, holding its own base URL — kept apart from `picked` because a text box is its own state.
+            let mut ids: Vec<String> = store(cx).read(cx).agents.iter().map(|a| a.id.clone()).collect();
+            for id in links.keys() {
+                if !ids.contains(id) {
+                    ids.push(id.clone());
+                }
+            }
+            for id in ids {
+                let text = links.get(&id).and_then(|l| l["baseUrl"].as_str()).unwrap_or_default().to_string();
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder("Base URL override (optional)").default_value(text));
+                overrides.insert(id, input);
+            }
+        }
         for field in self.section.fields {
-            let value = &stored[field.key];
+            let value = match (kind, field.key) {
+                (true, "usageKind") => stored["usage"]["kind"].clone(),
+                (true, "usageBaseUrl") => stored["usage"]["baseUrl"].clone(),
+                (true, "usageApiKey") => Value::Null,
+                _ => stored[field.key].clone(),
+            };
+            let value = &value;
             match field.kind {
-                Kind::Toggle | Kind::Agents | Kind::Project => {
+                Kind::Toggle | Kind::Agents | Kind::Project | Kind::Model => {
                     picked.insert(field.key.into(), value.clone());
                 }
                 Kind::Behavior => {
                     picked.insert(field.key.into(), stored["behavior"]["values"].clone());
                 }
-                Kind::Choice(choices) => {
+                Kind::Choice(choices) | Kind::Pick(choices) => {
                     let fallback = json!(choices.first().map(|c| c.0));
                     picked.insert(field.key.into(), if value.is_string() { value.clone() } else { fallback });
                 }
-                Kind::Long | Kind::Lines | Kind::Env | Kind::Headers | Kind::Models => {
-                    let (text, rows) = (to_text(field.kind, value), if field.kind == Kind::Long { 10 } else { 3 });
-                    let hint = field.hint;
-                    controls.insert(field.key, Control::Area(cx.new(|cx| TextareaState::new(window, cx).auto_grow(rows, 24).placeholder(hint).default_value(text))));
+                Kind::Models => {
+                    let list = cx.new(|cx| ModelList::new(value, window, cx));
+                    // The default is picked from what it holds.
+                    cx.observe(&list, |this, _, cx| {
+                        this.settle("models");
+                        cx.notify();
+                    })
+                    .detach();
+                    cx.subscribe(&list, |this, list, _: &FetchModels, cx| this.fetch_models(list, cx)).detach();
+                    controls.insert(field.key, Control::Models(list));
+                }
+                Kind::Long | Kind::Lines | Kind::Env | Kind::Headers => {
+                    let (text, rows) = (to_text(field.kind, value), if field.kind == Kind::Long { 10 } else { 2 });
+                    let (key, hint) = (field.key, example(field.kind));
+                    let area = cx.new(|cx| TextareaState::new(window, cx).auto_grow(rows, 24).placeholder(hint).default_value(text));
+                    cx.subscribe(&area, move |this, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) && this.settle(key) { cx.notify() }).detach();
+                    controls.insert(key, Control::Area(area));
                 }
                 Kind::Folder => {
                     let text = to_text(field.kind, value);
                     controls.insert(field.key, Control::Folder(cx.new(|cx| FolderInput::new(text, window, cx))));
                 }
+                Kind::Logo => {
+                    let text = to_text(field.kind, value);
+                    let fallback = stored["name"].as_str().unwrap_or_default().to_string();
+                    let logo = cx.new(|cx| LogoInput::new(text, fallback, "https://models.dev/logos/anthropic.svg", window, cx));
+                    controls.insert(field.key, Control::Logo(logo));
+                }
                 _ => {
                     let text = to_text(field.kind, value);
                     let secret = field.kind == Kind::Secret;
-                    let hint = if secret && stored["hasApiKey"] == true || stored["hasKey"] == true { "Stored. Type to replace it." } else { "" };
+                    let hint = if secret && has_key(&stored) { "Type to replace it" } else { "" };
+                    let key = field.key;
                     let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(secret).default_value(text));
-                    controls.insert(field.key, Control::Line(input));
+                    cx.subscribe(&input, move |this, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) && this.settle(key) { cx.notify() }).detach();
+                    controls.insert(key, Control::Line(input));
                 }
             }
         }
-        self.form = Some(Form { id, stored, controls, picked, error: None, saving: false });
+        // Asked for with a key, it is written in next.
+        if window.last_input_was_keyboard()
+            && let Some(line) = self.section.fields.iter().find_map(|f| match controls.get(f.key) {
+                Some(Control::Line(line)) => Some(line.clone()),
+                _ => None,
+            })
+        {
+            line.update(cx, |line, cx| line.focus(window, cx));
+        }
+        self.form = Some(Form { id, stored, controls, overrides, picked, error: None, saving: false });
         cx.notify();
     }
 
     fn open(&mut self, row: Value, window: &mut Window, cx: &mut Context<Self>) {
+        self.was = row["id"].as_str().map(str::to_string);
         // The list leaves a skill's text out, so its form waits for the whole row.
         if self.section.id == "skills" {
             let id = row["id"].as_str().unwrap_or_default().to_string();
@@ -465,42 +652,121 @@ impl Records {
         }
     }
 
-    fn shown(form: &Form, field: &Field) -> bool {
-        field.when.is_none_or(|(key, value)| form.picked.get(key).and_then(Value::as_str) == Some(value))
+    /// What was wrong with this field has been seen to. Says whether anything was.
+    fn settle(&mut self, key: &str) -> bool {
+        let Some(form) = self.form.as_mut().filter(|f| f.error.as_ref().is_some_and(|e| e.0 == Some(key))) else { return false };
+        form.error = None;
+        true
     }
 
-    fn body(&self, cx: &App) -> Result<Value, String> {
-        let Some(form) = &self.form else { return Err("Nothing is open.".into()) };
+    fn pick(&mut self, key: &'static str, value: Value, cx: &mut Context<Self>) {
+        self.settle(key);
+        if let Some(form) = &mut self.form {
+            form.picked.insert(key.into(), value);
+        }
+        cx.notify();
+    }
+
+    fn shown(form: &Form, field: &Field) -> bool {
+        let holds = |key: &'static str, value: &'static str| form.picked.get(key).and_then(Value::as_str) == Some(value);
+        field.when.is_none_or(|(key, value)| holds(key, value)) && field.unless.is_none_or(|(key, value)| !holds(key, value))
+    }
+
+    /// A profile's usage block, from the three fields the form shows: absent when no reader is chosen, and a blank
+    /// key left out so the server keeps the stored one (or falls back to the profile's own key).
+    fn usage_of(form: &Form, cx: &App) -> Result<Value, Trouble> {
+        let kind = form.picked.get("usageKind").and_then(Value::as_str).unwrap_or("none").to_string();
+        if kind == "none" {
+            return Ok(Value::Null);
+        }
+        let text = |key: &str| form.controls.get(key).map(|c| match c {
+            Control::Line(input) => input.read(cx).value().trim().to_string(),
+            Control::Area(input) => input.read(cx).value().trim().to_string(),
+            Control::Folder(input) => input.read(cx).text(cx),
+            Control::Logo(input) => input.read(cx).text(cx),
+            Control::Models(_) => String::new(),
+        });
+        let base = text("usageBaseUrl").unwrap_or_default();
+        let key = text("usageApiKey").unwrap_or_default();
+        if key.is_empty() {
+            return Ok(json!({"kind": kind, "baseUrl": base}));
+        }
+        Ok(json!({"kind": kind, "baseUrl": base, "apiKey": key}))
+    }
+
+    /// A profile's agent links, from what is ticked and each agent's own box: an empty override is left out, and the
+    /// OpenAI protocol is the default and is left out too — the server reads an absent URL as the shared one and an
+    /// absent protocol as OpenAI.
+    fn links_of(form: &Form, cx: &App) -> Value {
+        let mut links = form.picked.get("agents").and_then(Value::as_object).cloned().unwrap_or_default();
+        for (id, link) in links.iter_mut() {
+            let base = form.overrides.get(id).map(|i| i.read(cx).value().trim().to_string()).unwrap_or_default();
+            let mut next = link.as_object().cloned().unwrap_or_default();
+            if base.is_empty() {
+                next.shift_remove("baseUrl");
+            } else {
+                next.insert("baseUrl".into(), json!(base));
+            }
+            if next.get("protocol") == Some(&json!("openai")) {
+                next.shift_remove("protocol");
+            }
+            *link = Value::Object(next);
+        }
+        Value::Object(links)
+    }
+
+    /// The fields a profile's form shows under flattened names, and how the server expects them nested. Their
+    /// flat keys never travel: the server's schema strips what it does not know, and `usage` is one object.
+    fn flattened(section: &str, key: &str) -> bool {
+        section == "profiles" && matches!(key, "usageKind" | "usageBaseUrl" | "usageApiKey" | "usage")
+    }
+
+    fn body(&self, cx: &App) -> Result<Value, Trouble> {
+        let Some(form) = &self.form else { return Err((None, "Nothing is open.".into())) };
+        let profile = self.section.id == "profiles";
         // A PUT replaces the row, so what the form does not draw goes back as it was.
         let mut body = form.stored.as_object().cloned().unwrap_or_default();
         for gone in ["id", "createdAt", "updatedAt", "authState", "behavior"] {
             body.shift_remove(gone);
         }
+        for key in ["usageKind", "usageBaseUrl", "usageApiKey", "usage"] {
+            body.shift_remove(key);
+        }
         for field in self.section.fields {
+            if Self::flattened(self.section.id, field.key) {
+                continue;
+            }
             if !Self::shown(form, field) {
                 body.shift_remove(field.key);
                 continue;
             }
+            let wrong = |why: String| (Some(field.key), why);
             let value = match form.controls.get(field.key) {
+                Some(Control::Models(list)) => list.read(cx).value().map_err(wrong)?,
                 Some(control) => {
                     let text = match control {
+                        Control::Models(_) => String::new(),
                         Control::Line(input) => input.read(cx).value().to_string(),
                         Control::Area(input) => input.read(cx).value().to_string(),
                         Control::Folder(input) => input.read(cx).text(cx),
+                        Control::Logo(input) => input.read(cx).text(cx),
                     };
+                    // The usage key is a `Kind::Secret` too, and its own rule is `usage_of`. Every other secret: blank
+                    // keeps the stored one.
                     if field.kind == Kind::Secret && text.trim().is_empty() {
                         body.shift_remove(field.key);
                         continue;
                     }
                     if field.required && text.trim().is_empty() {
-                        return Err(format!("{} is needed.", field.label));
+                        return Err(wrong(format!("{} is needed.", field.label)));
                     }
-                    from_text(field.kind, &text, &form.stored[field.key]).map_err(|e| format!("{}: {e}", field.label))?
+                    from_text(field.kind, &text).map_err(|e| wrong(format!("{}: {e}", field.label)))?
                 }
+                None if profile && field.key == "agents" => Self::links_of(form, cx),
                 None => form.picked.get(field.key).cloned().unwrap_or(Value::Null),
             };
             if field.required && (value.is_null() || value.as_object().is_some_and(Map::is_empty)) {
-                return Err(format!("{} is needed.", field.label));
+                return Err(wrong(if field.kind == Kind::Agents { "Pick at least one agent.".into() } else { format!("{} is needed.", field.label) }));
             }
             if value.is_null() && matches!(field.kind, Kind::Toggle | Kind::Behavior) {
                 body.shift_remove(field.key);
@@ -510,15 +776,24 @@ impl Records {
             let blank = value.as_str() == Some("") && (form.stored[field.key].is_null() && field.key != "description" || field.key == "argumentHint");
             body.insert(field.key.into(), if blank && field.key != "logoUrl" && field.key != "baseUrl" { Value::Null } else { value });
         }
+        if profile {
+            body.insert("usage".into(), Self::usage_of(form, cx)?);
+        }
         body.retain(|key, value| !value.is_null() || matches!(key.as_str(), "projectId" | "argumentHint"));
         Ok(Value::Object(body))
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let body = match self.body(cx) {
             Ok(body) => body,
             Err(error) => {
                 if let Some(form) = &mut self.form {
+                    // The caret goes to what has to be put right.
+                    match error.0.and_then(|key| form.controls.get(key)) {
+                        Some(Control::Line(input)) => input.update(cx, |i, cx| i.focus(window, cx)),
+                        Some(Control::Area(input)) => input.update(cx, |i, cx| i.focus(window, cx)),
+                        _ => {}
+                    }
                     form.error = Some(error);
                 }
                 return cx.notify();
@@ -554,7 +829,7 @@ impl Records {
                     Err(error) => {
                         if let Some(form) = &mut this.form {
                             form.saving = false;
-                            form.error = Some(error.to_string());
+                            form.error = Some((None, error.to_string()));
                         }
                     }
                 }
@@ -632,7 +907,7 @@ impl Records {
             let _ = this.update(cx, |this, cx| {
                 this.busy.remove(&id);
                 this.said.insert(id, ended);
-                store(cx).update(cx, |s, cx| s.invalidate(&["/api/agents/status"], cx));
+                store(cx).update(cx, |s, cx| s.invalidate(&[STATUS], cx));
                 cx.notify();
             });
         })
@@ -688,7 +963,7 @@ impl Records {
         cx.notify();
     }
 
-    fn fetch_models(&mut self, cx: &mut Context<Self>) {
+    fn fetch_models(&mut self, list: Entity<ModelList>, cx: &mut Context<Self>) {
         let Some(form) = &self.form else { return };
         let text = |key: &str| match form.controls.get(key) {
             Some(Control::Line(input)) => input.read(cx).value().trim().to_string(),
@@ -698,28 +973,10 @@ impl Records {
         // The route reads the form's own credentials first, so an unsaved profile can ask too.
         let id = form.id.clone().unwrap_or_else(|| "new".into());
         let call = store(cx).update(cx, |s, cx| s.call("POST", &format!("/api/profiles/{}/fetch-models", crate::net::encode(&id)), Some(body), cx));
-        cx.spawn(async move |this, cx| {
-            let result = call.await;
-            let _ = this.update(cx, |this, cx| {
-                let Some(form) = &mut this.form else { return };
-                match result {
-                    Ok(answer) => {
-                        let found = to_text(Kind::Models, &answer["models"]);
-                        // Kept whole, so prices and windows the provider named survive the save.
-                        form.stored["models"] = answer["models"].clone();
-                        if let Some(Control::Area(input)) = form.controls.get("models") {
-                            let input = input.clone();
-                            cx.defer(move |cx| {
-                                if let Some(window) = cx.active_window() {
-                                    let _ = window.update(cx, |_, window, cx| input.update(cx, |i, cx| i.set_value(found, window, cx)));
-                                }
-                            });
-                        }
-                    }
-                    Err(error) => form.error = Some(error.to_string()),
-                }
-                cx.notify();
-            });
+        cx.spawn(async move |_, cx| {
+            let answer = call.await.map(|mut answer| answer["models"].take()).map_err(|e| e.to_string());
+            // The list is its form's, so an answer for a form that was left goes nowhere.
+            list.update(cx, |list, cx| list.fetched(answer, cx));
         })
         .detach();
     }
@@ -739,6 +996,7 @@ impl Records {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         cx.subscribe(&query, |_, _, event: &gpui_kit::component::input::InputEvent, cx| if matches!(event, gpui_kit::component::input::InputEvent::Change) { cx.notify() }).detach();
         query.update(cx, |q, cx| q.focus(window, cx));
+        self.was = Some(String::new());
         self.browsing = Some((source, query));
         cx.notify();
     }
@@ -756,11 +1014,12 @@ impl Records {
             _ => ("/api/import".into(), "commands"),
         };
         let words = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        let look = *c;
         let have: Vec<String> = store(cx).read(cx).agents.iter().map(|a| a.id.clone()).collect();
         let body = match fetch(&path, cx) {
-            None => crate::pages::waiting(&path, c, cx),
+            None => waiting(&path, ui::rows(c, coming::rows("offer-coming", 6, px(56.), c)), c, cx),
             Some(answer) => {
-                let lines: Vec<AnyElement> = if list.is_empty() { &*answer } else { &answer[list] }
+                let lines: Vec<Row> = if list.is_empty() { &*answer } else { &answer[list] }
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -776,7 +1035,34 @@ impl Records {
                         let cannot = entry["unsupported"].as_str().map(str::to_string);
                         let (row_id, taken) = (id.clone(), entry.clone());
                         let busy = self.busy.contains(&id);
-                        row()
+                        let take: Act = Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            if this.section.id == "agents" {
+                                return this.run(row_id.clone(), "POST", "/api/agents".into(), Some(json!({"registryId": row_id, "install": true})), |v| if v["install"]["ok"] == false { "Added, but its install failed. Its Install button tries again.".into() } else { "Installed.".into() }, cx);
+                            }
+                            // Never a one-click install: half of what is published needs a value only the reader has.
+                            if source == Source::Templates {
+                                this.browsing = None;
+                                // The server writes the scaffold as it makes the project.
+                                return this.edit(json!({"template": taken["id"], "description": taken["description"]}), window, cx);
+                            }
+                            let mut start = if taken["server"].is_object() { taken["server"].clone() } else { taken.clone() };
+                            if let Some(map) = start.as_object_mut() {
+                                for extra in ["id", "foundIn", "description"] {
+                                    if this.section.id != "skills" && this.section.id != "commands" || extra != "description" {
+                                        map.shift_remove(extra);
+                                    }
+                                }
+                            }
+                            this.browsing = None;
+                            this.edit(start, window, cx);
+                        }));
+                        let (can, by_key) = (!there && cannot.is_none(), take.clone());
+                        // By what it is and by its place: not every list gives its entries an id.
+                        let stop = format!("{n}-{id}");
+                        let el = row()
+                            .id(("offer", n))
+                            .role(Role::Button)
+                            .aria_label(name.clone())
                             .px(px(14.))
                             .py(px(9.))
                             .gap(px(12.))
@@ -787,32 +1073,13 @@ impl Records {
                             .child(if there {
                                 ui::badge("Added", c.success.opacity(0.12), c.success).into_any_element()
                             } else {
-                                button(("take", n), if agent { "Install" } else { "Use" }).look(Look::Outline).busy(busy).disabled(cannot.is_some()).on_click(cx.listener(move |this, _, window, cx| {
-                                    if this.section.id == "agents" {
-                                        return this.run(row_id.clone(), "POST", "/api/agents".into(), Some(json!({"registryId": row_id, "install": true})), |v| if v["install"]["ok"] == false { "Added, but its install failed. Its Install button tries again.".into() } else { "Installed.".into() }, cx);
-                                    }
-                                    // Never a one-click install: half of what is published needs a value only the reader has.
-                                    if source == Source::Templates {
-                                        this.browsing = None;
-                                        // The server writes the scaffold as it makes the project.
-                                        return this.edit(json!({"template": taken["id"], "description": taken["description"]}), window, cx);
-                                    }
-                                    let mut start = if taken["server"].is_object() { taken["server"].clone() } else { taken.clone() };
-                                    if let Some(map) = start.as_object_mut() {
-                                        for extra in ["id", "foundIn", "description"] {
-                                            if this.section.id != "skills" && this.section.id != "commands" || extra != "description" {
-                                                map.shift_remove(extra);
-                                            }
-                                        }
-                                    }
-                                    this.browsing = None;
-                                    this.edit(start, window, cx);
-                                })).into_any_element()
-                            })
-                            .into_any_element()
+                                button(("take", n), if agent { "Install" } else { "Use" }).skip().look(Look::Outline).busy(busy).disabled(cannot.is_some()).on_click(move |e, window, cx| take(e, window, cx)).into_any_element()
+                            });
+                        let line = rows::row(stop, el);
+                        if can { line.opens(move |window, cx| by_key(&ClickEvent::default(), window, cx)) } else { line }
                     })
                     .collect();
-                if lines.is_empty() { ui::empty(i!("search"), "Nothing matches", "Try another word.", c).into_any_element() } else { ui::rows(c, lines).into_any_element() }
+                if lines.is_empty() { ui::empty(i!("search"), "Nothing matches", "Try another word.", c).into_any_element() } else { rows::list("offers", lines, move |lines| ui::rows(&look, lines)).into_any_element() }
             }
         };
         let said: Vec<AnyElement> = self.said.values().map(|(ok, text)| div().text_size(px(12.5)).text_color(if *ok { c.success } else { c.destructive }).child(text.clone()).into_any_element()).collect();
@@ -835,8 +1102,11 @@ impl Records {
         let name = field.key;
         let current = form.picked.get(name).cloned().unwrap_or(Value::Null);
         let pill = |n: usize, label: String, on: bool, value: Value| {
-            row()
+            let el = row()
                 .id((name, n))
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .aria_selected(on)
                 .h(px(28.))
                 .px(px(12.))
                 .rounded_full()
@@ -847,23 +1117,74 @@ impl Records {
                 .cursor_pointer()
                 .when(!on, |d| d.hover(|s| s.text_color(c.foreground)))
                 .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(form) = &mut this.form {
-                        form.picked.insert(name.into(), value.clone());
-                    }
-                    cx.notify();
-                }))
-                .into_any_element()
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(name, value.clone(), cx)));
+            rows::row(n.to_string(), el)
         };
-        let pills = |items: Vec<AnyElement>| row().flex_wrap().gap(px(6.)).children(items).into_any_element();
+        let pills = |items: Vec<Row>| rows::list(name, items, |items| row().flex_wrap().gap(px(6.)).children(items)).across().round().into_any_element();
         match (form.controls.get(name), field.kind) {
             (Some(Control::Folder(input)), _) => input.clone().into_any_element(),
+            (Some(Control::Logo(input)), _) => input.clone().into_any_element(),
             (Some(Control::Line(input)), kind) => {
                 let input = Input::new(input);
                 if kind == Kind::Secret { input.mask_toggle().into_any_element() } else { input.into_any_element() }
             }
-            (Some(Control::Area(input)), kind) => div().when(kind != Kind::Long, |d| d.font_family(MONO).text_size(px(12.5))).child(Textarea::new(input)).into_any_element(),
+            (Some(Control::Area(input)), kind) => Area::new(input).mono(kind != Kind::Long).into_any_element(),
+            (Some(Control::Models(list)), _) => list.clone().into_any_element(),
+            (None, Kind::Model) => {
+                let now = current.as_str().unwrap_or_default().to_string();
+                let (models, called) = match form.controls.get("models") {
+                    Some(Control::Models(list)) => (list.read(cx).offers(), list.read(cx).name(&now)),
+                    _ => (Vec::new(), None),
+                };
+                let says = match called.filter(|_| !now.is_empty()) {
+                    Some(label) if models.iter().any(|m| m.0 == now) => label,
+                    // Set before this list left them out.
+                    Some(label) => format!("{label} (not a chat model)"),
+                    None if now.is_empty() => "Not set".into(),
+                    None => format!("{now} (not in the list)"),
+                };
+                let this = cx.entity().downgrade();
+                kit::select(name, says, !now.is_empty(), c)
+                    .w_full()
+                    .disabled(models.is_empty() && now.is_empty())
+                    .menu(move |menu, _, _| {
+                        let menu = if models.len() > 9 { menu.search("Find a model") } else { menu };
+                        let line = |item: Item, id: String| {
+                            let (this, on) = (this.clone(), id == now);
+                            item.checked(on).on_click(move |_, _, cx| {
+                                let _ = this.update(cx, |this, cx| this.pick(name, json!(id), cx));
+                            })
+                        };
+                        let menu = menu.width(320.).item(line(Item::new("Not set"), String::new()));
+                        models.iter().fold(menu, |menu, (id, label)| menu.item(line(Item::new(label.clone()).known_as(id.clone()).find(id.clone()), id.clone())))
+                    })
+                    .into_any_element()
+            }
+            (None, Kind::Choice(choices)) if choices.len() <= FEW => {
+                let on = choices.iter().position(|(value, _)| current == *value).unwrap_or(usize::MAX);
+                let this = cx.entity().downgrade();
+                let track = ui::segmented(name, choices.iter().map(|(_, label)| *label), on, move |n, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.pick(name, json!(choices[n].0), cx));
+                });
+                // A finger has all of the line. A pointer finds it at the end, where every other setting has its own.
+                row().w_full().justify_end().child(if ui::narrow() { track.fill() } else { track }).into_any_element()
+            }
             (None, Kind::Choice(choices)) => pills(choices.iter().enumerate().map(|(n, (value, label))| pill(n, (*label).into(), current == *value, json!(value))).collect()),
+            (None, Kind::Pick(choices)) => {
+                let chosen = current.as_str().and_then(|now| choices.iter().find(|(value, _)| *value == now)).map(|(_, label)| *label).unwrap_or_else(|| choices.first().map_or("Pick one", |c| c.1));
+                let this = cx.entity().downgrade();
+                kit::select(name, chosen, current.is_string(), c)
+                    .w_full()
+                    .menu(move |menu, _, _| {
+                        choices.iter().fold(menu.width(320.), |menu, (value, label)| {
+                            let (this, on, value) = (this.clone(), current == *value, *value);
+                            menu.item(Item::new(*label).checked(on).on_click(move |_, _, cx| {
+                                let _ = this.update(cx, |this, cx| this.pick(name, json!(value), cx));
+                            }))
+                        })
+                    })
+                    .into_any_element()
+            }
             (None, Kind::Project) => {
                 let shared = store(cx);
                 let mut items = Vec::new();
@@ -873,83 +1194,202 @@ impl Records {
                 items.extend(shared.read(cx).projects.iter().enumerate().map(|(n, p)| pill(n + 1, p.name.clone(), current == *p.id, json!(p.id))));
                 pills(items)
             }
-            (None, Kind::Agents) => {
-                let shared = store(cx);
-                pills(
-                    shared
-                        .read(cx)
-                        .agents
-                        .iter()
-                        .enumerate()
-                        .map(|(n, agent)| {
-                            let mut next = current.as_object().cloned().unwrap_or_default();
-                            let on = next.contains_key(&agent.id);
-                            if on {
-                                next.shift_remove(&agent.id);
-                            } else {
-                                next.insert(agent.id.clone(), json!({}));
-                            }
-                            pill(n, agent.name.clone(), on, Value::Object(next))
-                        })
-                        .collect(),
-                )
-            }
-            (None, Kind::Toggle) => Switch::new(name)
-                .checked(current == true)
-                .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                    if let Some(form) = &mut this.form {
-                        form.picked.insert(name.into(), json!(on));
-                    }
-                    cx.notify();
-                }))
-                .into_any_element(),
-            (None, Kind::Behavior) => {
-                let switches: Vec<AnyElement> = form.stored["behavior"]["switches"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|s| {
-                        let key = s["key"].as_str()?.to_string();
-                        // Untouched, a switch is on the runtime's own default.
-                        let on = current[&key].as_bool().or(s["fallback"].as_bool()).unwrap_or(false);
-                        let title = s["label"].as_str().unwrap_or(&key).to_string();
-                        let detail = s["description"].as_str().unwrap_or_default().to_string();
-                        let id = SharedString::from(format!("switch-{key}"));
-                        Some(
-                            ui::setting(title, detail, c, Switch::new(id).checked(on).on_click(cx.listener(move |this, on: &bool, _, cx| {
-                                if let Some(form) = &mut this.form {
-                                    let mut values = form.picked.get("behaviorValues").and_then(Value::as_object).cloned().unwrap_or_default();
-                                    values.insert(key.clone(), json!(on));
-                                    form.picked.insert("behaviorValues".into(), Value::Object(values));
-                                }
-                                cx.notify();
-                            })))
-                            .into_any_element(),
-                        )
-                    })
-                    .collect();
-                if switches.is_empty() { div().text_size(px(13.)).text_color(c.muted_fg).child("This agent declares no switches.").into_any_element() } else { ui::rows(c, switches).into_any_element() }
-            }
+            (None, Kind::Agents) => self.agents_control(form, field, &current, c, cx),
             _ => Empty.into_any_element(),
         }
     }
 
+    /// The agents a profile serves, each a tile with its mark and a tick, and — once ticked — its own base URL and,
+    /// for the one runtime that picks a wire protocol, that choice too.
+    fn agents_control(&self, form: &Form, field: &'static Field, current: &Value, c: &Colors, cx: &Context<Self>) -> AnyElement {
+        let name = field.key;
+        let profile = self.section.id == "profiles";
+        let cols = if ui::narrow() { 1 } else { 2 };
+        let known = store(cx).read(cx).agents.clone();
+        // An agent this profile names that the server no longer registers is kept and shown by id, or editing
+        // anything else would silently drop it.
+        let mut rows_data: Vec<(String, String, String)> = known.iter().map(|a| (a.id.clone(), a.name.clone(), a.icon.clone())).collect();
+        for id in current.as_object().into_iter().flat_map(|m| m.keys()) {
+            if !rows_data.iter().any(|(known_id, ..)| known_id == id) {
+                rows_data.push((id.clone(), id.clone(), String::new()));
+            }
+        }
+        let tiles = rows_data
+            .into_iter()
+            .enumerate()
+            .map(|(n, (id, label, icon))| {
+                let mut next = current.as_object().cloned().unwrap_or_default();
+                let on = next.contains_key(&id);
+                if on {
+                    next.shift_remove(&id);
+                } else {
+                    // Taken off and put back, it has the address of its own that it had.
+                    let link = Some(form.stored["agents"][&id].clone()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+                    next.insert(id.clone(), link);
+                }
+                let next = Value::Object(next);
+                let link = current[&id].clone();
+                let protocol = if link["protocol"].as_str() == Some("anthropic") { "anthropic" } else { "openai" };
+                let pick = cx.listener(move |this, _, _, cx| this.pick(name, next.clone(), cx));
+                let header = row()
+                    .id((name, n))
+                    .role(Role::CheckBox)
+                    .aria_label(label.clone())
+                    .aria_toggled(on.into())
+                    .min_w_0()
+                    .h(px(44.))
+                    .px(px(12.))
+                    .gap(px(10.))
+                    .child(ui::agent_mark(&icon, 18., c.foreground))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(label.clone()))
+                    .child(ui::tick(("tick", n), on, c))
+                    .cursor_pointer()
+                    .on_click(pick);
+                let overrides = (on && profile).then(|| {
+                    let input = form.overrides.get(&id).cloned();
+                    let base = div().w_full().when_some(input, |d, input| d.child(Input::new(&input)));
+                    let protocol = (id == PROTOCOL_AGENT).then(|| {
+                        let (id_now, on_now) = (id.clone(), protocol.to_string());
+                        let this = cx.entity().downgrade();
+                        let current_agents = current.clone();
+                        kit::select(SharedString::from(format!("agent-protocol-{n}")), if on_now == "anthropic" { "Anthropic messages" } else { "OpenAI chat" }, true, c)
+                            .w_full()
+                            .menu(move |menu, _, _| {
+                                [("openai", "OpenAI chat"), ("anthropic", "Anthropic messages")].into_iter().fold(menu.width(220.), |menu, (value, label)| {
+                                    let (this, on_option, value, agents, id) = (this.clone(), value == on_now, value, current_agents.clone(), id_now.clone());
+                                    menu.item(Item::new(label).checked(on_option).on_click(move |_, _, cx| {
+                                        let mut links = agents.as_object().cloned().unwrap_or_default();
+                                        let mut link = links.get(&id).and_then(Value::as_object).cloned().unwrap_or_default();
+                                        if value == "openai" {
+                                            link.remove("protocol");
+                                        } else {
+                                            link.insert("protocol".into(), json!(value));
+                                        }
+                                        links.insert(id.clone(), Value::Object(link));
+                                        let _ = this.update(cx, |this, cx| this.pick(name, Value::Object(links), cx));
+                                    }))
+                                })
+                            })
+                    });
+                    col().w_full().px(px(12.)).pb(px(10.)).gap(px(8.)).child(base).children(protocol)
+                });
+                let tile = col()
+                    .id(("agent-tile", n))
+                    .min_w_0()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(if on { c.primary.opacity(0.45) } else { c.rim })
+                    .bg(if on { c.primary.opacity(0.06) } else { c.well })
+                    .when(!on, |d| d.hover(|s| s.bg(c.lift)))
+                    .child(header)
+                    .children(overrides);
+                rows::row(id, tile)
+            })
+            .collect();
+        rows::list(name, tiles, move |tiles| kit::tiles(cols, 8., tiles)).grid(cols).round().into_any_element()
+    }
+
+    /// The switches an agent says it has.
+    fn switches(&self, form: &Form, c: &Colors, cx: &Context<Self>) -> Vec<AnyElement> {
+        let current = form.picked.get("behaviorValues").cloned().unwrap_or(Value::Null);
+        let lines: Vec<AnyElement> = form.stored["behavior"]["switches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| {
+                let key = s["key"].as_str()?.to_string();
+                // Untouched, a switch is on the runtime's own default.
+                let on = current[&key].as_bool().or(s["fallback"].as_bool()).unwrap_or(false);
+                let title = s["label"].as_str().unwrap_or(&key).to_string();
+                let detail = s["description"].as_str().unwrap_or_default().to_string();
+                let id = SharedString::from(format!("switch-{key}"));
+                let turn = cx.listener(move |this, on: &bool, _, cx| {
+                    let mut values = this.form.as_ref().and_then(|f| f.picked.get("behaviorValues")).and_then(Value::as_object).cloned().unwrap_or_default();
+                    values.insert(key.clone(), json!(on));
+                    this.pick("behaviorValues", Value::Object(values), cx);
+                });
+                Some(ui::setting(title, detail, c, Switch::new(id).checked(on).on_click(turn)))
+            })
+            .collect();
+        if lines.is_empty() { vec![ui::setting("No switches", "This agent declares none.", c, Empty)] } else { lines }
+    }
+
+    /// A field as the lines of its card. `bare` is one whose part has said what it is.
+    fn lines(&self, form: &Form, field: &'static Field, bare: bool, c: &Colors, cx: &Context<Self>) -> Vec<AnyElement> {
+        let name = field.key;
+        let wrong = form.error.as_ref().filter(|e| e.0 == Some(name)).map(|e| div().id("wrong").role(Role::Alert).text_size(px(12.5)).line_height(px(18.)).text_color(c.destructive).child(e.1.clone()));
+        match field.kind {
+            Kind::Behavior => return self.switches(form, c, cx),
+            Kind::Toggle => {
+                let on = form.picked.get(name).is_some_and(|v| *v == true);
+                return vec![ui::setting(field.label, field.hint, c, Switch::new(name).checked(on).on_click(cx.listener(move |this, on: &bool, _, cx| this.pick(name, json!(on), cx))))];
+            }
+            // It has lines of its own, from edge to edge.
+            Kind::Models => return vec![col().w_full().child(self.control(form, field, c, cx)).children(wrong.map(|w| w.px(px(if ui::narrow() { 12. } else { 16. })).pb(px(12.)))).into_any_element()],
+            _ => {}
+        }
+        let optional = !field.required && !matches!(field.kind, Kind::Choice(_) | Kind::Project);
+        let stored = field.kind == Kind::Secret && has_key(&form.stored);
+        let words = col()
+            .gap(px(2.))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap_x(px(8.))
+                    .gap_y(px(4.))
+                    .min_h(px(22.))
+                    .child(div().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(field.label))
+                    .when(optional && !stored, |d| d.child(div().text_size(px(12.5)).text_color(c.muted_fg).child("Optional")))
+                    .when(stored, |d| d.child(ui::state("Stored", c.success))),
+            )
+            .when(!field.hint.is_empty(), |d| d.child(div().max_w(px(560.)).text_size(px(13.)).line_height(px(19.)).text_color(c.muted_fg).child(field.hint)));
+        let body = col().min_w_0().gap(px(6.)).child(self.control(form, field, c, cx)).children(wrong);
+        let line = div().id(SharedString::from(format!("field-{name}"))).role(Role::Group).aria_label(field.label).w_full().px(px(if ui::narrow() { 12. } else { 16. })).py(px(14.));
+        let line = if bare {
+            line.child(body)
+        } else if beside(field.kind) {
+            line.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .w_full()
+                    .gap_x(px(24.))
+                    .gap_y(px(8.))
+                    .child(words.flex_grow(1.).flex_shrink_1().flex_basis(px(180.)).min_w_0().pt(px(4.)))
+                    // It takes most of what is left over, and all of a line that it has to itself.
+                    .child(body.flex_grow(3.).flex_shrink_1().flex_basis(px(290.))),
+            )
+        } else {
+            line.child(col().w_full().gap(px(10.)).child(words).child(body))
+        };
+        vec![line.into_any_element()]
+    }
+
+    fn part(&self, form: &Form, part: &Part, c: &Colors, cx: &Context<Self>) -> Option<AnyElement> {
+        let fields: Vec<&'static Field> = part.fields.iter().filter_map(|key| self.section.fields.iter().find(|f| f.key == *key)).filter(|f| Self::shown(form, f)).collect();
+        let first = *fields.first()?;
+        let bare = fields.len() == 1 && !part.title.is_empty();
+        let card = ui::rows(c, fields.iter().flat_map(|field| self.lines(form, field, bare, c, cx)).collect());
+        if part.title.is_empty() {
+            return Some(card.into_any_element());
+        }
+        let hint = if part.hint.is_empty() { first.hint } else { part.hint };
+        Some(ui::block(part.title, hint, c, card).into_any_element())
+    }
+
     fn form_view(&self, form: &Form, c: &Colors, cx: &Context<Self>) -> AnyElement {
         let section = self.section;
-        let back = |id: &'static str, label: &'static str| {
-            button(id, label).look(Look::Ghost).dim(Dim::Md).on_click(cx.listener(|this, _, _, cx| {
-                this.form = None;
-                cx.notify();
-            }))
-        };
-        let title = match &form.id {
-            Some(_) => form.stored[section.name].as_str().unwrap_or(section.one).to_string(),
-            None => format!("New {}", section.one),
+        let (title, lead) = match &form.id {
+            Some(_) => (form.stored[section.name].as_str().unwrap_or(section.one).to_string(), self.detail(&form.stored, cx)),
+            None => (format!("New {}", section.one), section.lead.to_string()),
         };
         // In a panel of its own it is the panel's; on the page it is a page.
         let head = match self.made {
-            Some(_) => div().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(title),
+            Some(_) => ui::heading(section.glyph, c.tint, title, c),
             None => ui::Head::new(title)
+                .glyph(section.glyph)
+                .lead(lead)
                 .back("back", cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.form = None;
                     cx.notify();
@@ -957,36 +1397,20 @@ impl Records {
                 .draw(c)
                 .mb(px(0.)),
         };
-        let fields = col()
-            .gap(px(18.))
-            .children(section.fields.iter().filter(|f| Self::shown(form, f)).map(|field| {
-                col()
-                    .gap(px(6.))
-                    .child(
-                        row()
-                            .gap(px(6.))
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(field.label)
-                            .when(!field.required && matches!(field.kind, Kind::Line | Kind::Long), |d| d.child(div().text_color(c.muted_fg).font_weight(FontWeight::NORMAL).child("optional")))
-                            .when(field.kind == Kind::Models, |d| {
-                                d.child(div().flex_1()).child(button("fetch-models", "Fetch from the provider").dim(Dim::Xs).glyph(i!("refresh-cw")).on_click(cx.listener(|this, _, _, cx| this.fetch_models(cx))))
-                            }),
-                    )
-                    .child(self.control(form, field, c, cx))
-                    .when(!field.hint.is_empty(), |d| d.child(div().text_size(px(13.)).text_color(c.muted_fg).child(field.hint)))
-            }));
+        // Under a thumb the two share the line.
+        let thumb = ui::narrow();
+        let cancel = button("cancel", "Cancel").look(Look::Ghost).dim(Dim::Md).when(thumb, |b| b.flex_1().h(px(40.))).on_click(cx.listener(|this, _, _, cx| {
+            this.form = None;
+            cx.notify();
+        }));
+        let save = button("save", if form.id.is_some() { "Save" } else { "Create" }).look(Look::Primary).dim(Dim::Md).when(thumb, |b| b.flex_1().h(px(40.))).busy(form.saving).on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
         col()
-            .gap(px(20.))
+            .w_full()
+            .gap(px(if self.made.is_some() { 22. } else { 32. }))
             .child(head)
-            .child(if self.made.is_some() { fields } else { ui::card(c).p(px(if ui::narrow() { 12. } else { 20. })).child(fields) })
-            .when_some(form.error.clone(), |d, e| d.child(ui::notice(i!("circle-alert"), c.destructive, "Not saved", e, c)))
-            .child(
-                row()
-                    .gap(px(8.))
-                    .child(button("save", if form.id.is_some() { "Save" } else { "Create" }).look(Look::Primary).dim(Dim::Md).busy(form.saving).on_click(cx.listener(|this, _, _, cx| this.save(cx))))
-                    .child(back("cancel", "Cancel")),
-            )
+            .children(parts(section).iter().filter_map(|part| self.part(form, part, c, cx)))
+            .when_some(form.error.clone(), |d, (_, says)| d.child(ui::notice(i!("circle-alert"), c.destructive, "Not saved", says, c)))
+            .child(row().w_full().justify_end().gap(px(8.)).child(cancel).child(save))
             .into_any_element()
     }
 
@@ -1017,54 +1441,85 @@ impl Records {
         }
     }
 
-    fn actions(&self, item: &Value, c: &Colors, cx: &Context<Self>) -> Div {
+    /// What can be done to a row besides opening and deleting it.
+    fn deeds(&self, item: &Value, cx: &Context<Self>) -> Deeds {
         let id = item["id"].as_str().unwrap_or_default().to_string();
-        let busy = self.busy.contains(&id);
         let encoded = crate::net::encode(&id);
-        let act = |label: &'static str, method: &'static str, path: String, tell: fn(&Value) -> String| {
+        let act = |label: &'static str, glyph: Glyph, method: &'static str, path: String, tell: fn(&Value) -> String| {
             let id = id.clone();
-            button(SharedString::from(format!("{label}-{id}")), label).look(Look::Outline).busy(busy).on_click(cx.listener(move |this, _, _, cx| this.run(id.clone(), method, path.clone(), None, tell, cx)))
+            Deed { label: label.into(), glyph, look: Look::Outline, waits: true, run: Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| this.run(id.clone(), method, path.clone(), None, tell, cx))) }
         };
-        let mcp = (self.section.id == "mcp").then(|| {
-            let (own, auth) = (id.clone(), item["authState"].clone());
-            let sign = (auth["kind"] == "oauth").then(|| {
-                let id = id.clone();
-                if auth["state"] == "connected" {
-                    act("Disconnect", "DELETE", format!("/api/mcp-servers/{encoded}/authorize"), |_| "Signed out.".into())
-                } else {
-                    button(SharedString::from(format!("connect-{id}")), "Connect").look(Look::Primary).on_click(cx.listener(move |this, _, _, cx| this.connect(id.clone(), cx)))
+        let check = |path: String, tell: fn(&Value) -> String| act("Check", i!("circle-check"), "POST", path, tell);
+        match self.section.id {
+            "mcp" => {
+                let mut all = Vec::new();
+                let auth = &item["authState"];
+                if auth["kind"] == "oauth" {
+                    all.push(if auth["state"] == "connected" {
+                        act("Disconnect", i!("unplug"), "DELETE", format!("/api/mcp-servers/{encoded}/authorize"), |_| "Signed out.".into())
+                    } else {
+                        let id = id.clone();
+                        Deed { label: "Connect".into(), glyph: i!("link"), look: Look::Primary, waits: false, run: Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| this.connect(id.clone(), cx))) }
+                    });
                 }
-            });
-            row().gap(px(4.)).children(sign).when(item["threadScoped"] != true, |d| {
-                d.child(button(SharedString::from(format!("tools-{own}")), "Tools").look(Look::Ghost).on_click(cx.listener(move |this, _, window, cx| {
-                    let id = own.clone();
-                    this.catalog = Some((own.clone(), cx.new(|cx| crate::mcp::Catalog::new(id, window, cx))));
-                    cx.notify();
-                })))
-            })
-        });
-        let own = match self.section.id {
-            "mcp" if item["threadScoped"] != true => Some(act("Check", "POST", format!("/api/mcp-servers/{encoded}/check"), |v| match v["error"].as_str() {
-                Some(error) => error.into(),
-                None => format!("Connected in {}: {}, {}", ui::elapsed(v["ms"].as_i64().unwrap_or(0)), ui::plural(v["tools"].as_array().map_or(0, Vec::len), "tool"), ui::plural(v["prompts"].as_array().map_or(0, Vec::len), "prompt")),
-            })),
-            "search" => Some(act("Check", "POST", format!("/api/search-providers/{encoded}/check"), |v| v["error"].as_str().unwrap_or("It answered.").into())),
-            "agents" => {
-                let status = fetch("/api/agents/status", cx);
-                let missing = status.as_ref().and_then(|v| v["agents"].as_array()?.iter().find(|a| a["agentId"] == *id).cloned()).is_some_and(|a| a["installed"] == false && a["install"].is_string());
-                if missing {
-                    Some(act("Install", "POST", format!("/api/agents/{encoded}/install"), |_| "Installed.".into()))
-                } else if let Some(methods) = status.as_ref().and_then(|v| v["agents"].as_array()?.iter().find(|a| a["agentId"] == *id).cloned()).filter(|a| a["authenticated"] != true).and_then(|a| a["login"].as_array().cloned()).filter(|l| !l.is_empty()) {
+                if item["threadScoped"] != true {
                     let own = id.clone();
-                    let choices = methods.iter().map(|m| (m["name"].as_str().unwrap_or("Sign in").to_string().into(), m.clone(), false)).collect();
-                    return row().gap(px(4.)).when(busy, |d| d.child(ui::spinner(14., c.muted_fg))).child(crate::pages::picker(SharedString::from(format!("sign-in-{id}")), "Sign in", None, choices, cx, move |this: &mut Self, m, window, cx| this.sign_in(own.clone(), m, window, cx)));
-                } else {
-                    Some(act("Reset", "POST", format!("/api/agents/{encoded}/reset"), |_| "Back to how it shipped.".into()))
+                    let tools = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        let id = own.clone();
+                        this.was = Some(own.clone());
+                        this.catalog = Some((own.clone(), cx.new(|cx| crate::mcp::Catalog::new(id, window, cx))));
+                        cx.notify();
+                    });
+                    all.push(Deed { label: TOOLS.into(), glyph: i!("wrench"), look: Look::Ghost, waits: false, run: Rc::new(tools) });
+                    all.push(check(format!("/api/mcp-servers/{encoded}/check"), |v| match v["error"].as_str() {
+                        Some(error) => error.into(),
+                        None => format!("Connected in {}: {}, {}", ui::elapsed(v["ms"].as_i64().unwrap_or(0)), ui::plural(v["tools"].as_array().map_or(0, Vec::len), "tool"), ui::plural(v["prompts"].as_array().map_or(0, Vec::len), "prompt")),
+                    }));
                 }
+                Deeds::Are(all)
             }
-            _ => None,
-        };
-        row().gap(px(4.)).children(mcp).children(own)
+            "search" => Deeds::Are(vec![check(format!("/api/search-providers/{encoded}/check"), |v| v["error"].as_str().unwrap_or("It answered.").into())]),
+            "agents" => {
+                let status = fetch(STATUS, cx);
+                // Which key it gets depends on the answer, and one that turned into another would be pressed for it.
+                if status.is_none() && failed(STATUS, cx).is_none() {
+                    return Deeds::Asking;
+                }
+                let found = status.as_ref().and_then(|v| v["agents"].as_array()?.iter().find(|a| a["agentId"] == *id).cloned()).unwrap_or_default();
+                if found["installed"] == false && found["install"].is_string() {
+                    return Deeds::Are(vec![act("Install", i!("download"), "POST", format!("/api/agents/{encoded}/install"), |_| "Installed.".into())]);
+                }
+                let ways = found["login"].as_array().filter(|ways| found["authenticated"] != true && !ways.is_empty());
+                let Some(ways) = ways else {
+                    return Deeds::Are(vec![act("Reset", i!("undo-2"), "POST", format!("/api/agents/{encoded}/reset"), |_| "Back to how it shipped.".into())]);
+                };
+                Deeds::SignIn(
+                    ways.iter()
+                        .map(|way| {
+                            let (own, way) = (id.clone(), way.clone());
+                            Deed { label: way["name"].as_str().unwrap_or("Sign in").to_string().into(), glyph: i!("user"), look: Look::Ghost, waits: false, run: Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.sign_in(own.clone(), &way, window, cx))) }
+                        })
+                        .collect(),
+                )
+            }
+            _ => Deeds::Are(Vec::new()),
+        }
+    }
+
+    /// The same as keys at the end of the row. The row is one stop of the Tab key, so its menu says them too.
+    fn actions(id: &str, deeds: &Deeds, busy: bool, c: &Colors) -> Div {
+        let line = row().gap(px(4.));
+        match deeds {
+            Deeds::Asking => line.child(ui::skeleton(SharedString::from(format!("act-{id}")), 58., 28., c)),
+            Deeds::SignIn(ways) => {
+                let ways = ways.clone();
+                line.when(busy, |d| d.child(ui::spinner(14., c.muted_fg))).child(button(SharedString::from(format!("sign-in-{id}")), "Sign in").skip().max_w_full().look(Look::Ghost).trailing(i!("chevron-down")).menu(move |menu, _, _| ways.iter().fold(menu, |menu, way| menu.item(way.item(false)))))
+            }
+            Deeds::Are(all) => line.children(all.iter().map(|deed| {
+                let run = deed.run.clone();
+                button(SharedString::from(format!("{}-{id}", deed.label)), deed.label.clone()).skip().look(deed.look).busy(busy && deed.waits).on_click(move |e, window, cx| run(e, window, cx))
+            })),
+        }
     }
 
     fn list_view(&self, c: &Colors, cx: &Context<Self>) -> AnyElement {
@@ -1076,58 +1531,153 @@ impl Records {
         });
         let sources: Vec<_> = sources.collect();
         let add = section.creates.then(|| {
-            button("add", format!("New {}", section.one)).look(Look::Primary).dim(Dim::Md).glyph(i!("plus")).on_click(cx.listener(|this, _, window, cx| this.edit(json!({}), window, cx)))
+            button("add", format!("New {}", section.one)).look(Look::Primary).dim(Dim::Md).glyph(i!("plus")).on_click(cx.listener(|this, _, window, cx| {
+                this.was = Some(String::new());
+                this.edit(json!({}), window, cx)
+            }))
         });
         let head = ui::Head::new(section.title).glyph(section.glyph).lead(section.lead).actions(add).actions(sources).draw(c);
         let Some(value) = answer else {
             return match failed(section.path, cx) {
                 Some(error) => col().child(head).child(ui::notice(i!("circle-alert"), c.destructive, "Couldn't load this list", error, c)).into_any_element(),
-                None => col().child(head).child(col().gap(px(8.)).children((0..4usize).map(|n| ui::skeleton(("line", n), 960., 52., c)))).into_any_element(),
+                None => col().child(head).child(ui::rows(c, coming::rows("record-coming", 6, crate::theme::fit(58., 63.), c))).into_any_element(),
             };
         };
-        let status = (section.id == "agents").then(|| fetch("/api/agents/status", cx)).flatten();
+        let status = (section.id == "agents").then(|| fetch(STATUS, cx)).flatten();
+        let asking = section.id == "agents" && status.is_none() && failed(STATUS, cx).is_none();
         let items: Vec<&Value> = value.as_array().into_iter().flatten().filter(|v| section.id != "profiles" || v["virtual"] != true).collect();
         if items.is_empty() {
             return col().child(head).child(ui::card(c).child(ui::empty(section.glyph, format!("No {}s yet", section.one), "Make the first one with the button above.", c))).into_any_element();
         }
         let figures = (section.id == "profiles").then(|| {
             let models: usize = items.iter().map(|p| p["models"].as_array().map_or(0, Vec::len)).sum();
-            let bare = items.iter().filter(|p| p["apiKey"].as_str().is_none_or(str::is_empty) && !p["baseUrl"].as_str().is_none_or(str::is_empty)).count();
+            let bare = items.iter().filter(|p| !has_key(p) && !p["baseUrl"].as_str().is_none_or(str::is_empty)).count();
             ui::stats(vec![("Profiles", items.len().to_string()), ("Models", models.to_string()), ("Without a key", bare.to_string())], c).mb(px(32.))
         });
         let needle = self.query.as_ref().map(|q| q.read(cx).value().trim().to_lowercase()).unwrap_or_default();
         let search = self.query.as_ref().filter(|_| items.len() > 5 || !needle.is_empty()).map(|q| div().mb(px(14.)).max_w(px(360.)).child(Input::new(q).cleanable(true)));
-        let rows: Vec<AnyElement> = items
+        let lines: Vec<Row> = items
             .into_iter()
             .filter(|item| needle.is_empty() || format!("{} {}", item[section.name].as_str().unwrap_or_default(), self.detail(item, cx)).to_lowercase().contains(&needle))
             .map(|item| {
                 let id = item["id"].as_str().unwrap_or_default().to_string();
                 let fixed = item["builtin"] == true || item["type"] == "builtin";
+                let opens = !fixed || section.id == "personas";
+                let deletes = section.deletes && !(fixed && matches!(section.id, "tags" | "personas"));
                 let (row_open, row_drop) = (item.clone(), item.clone());
+                let open: Act = Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.open(row_open.clone(), window, cx)));
+                let drop: Act = Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.remove(&row_drop, window, cx)));
+                let (deeds, busy) = (self.deeds(item, cx), self.busy.contains(&id));
+                let (press, by_key) = (open.clone(), open.clone());
+                let at_corner = drop.clone();
+                // One that cannot be changed shows what it offers, if it offers anything.
+                let instead = deeds.all().iter().find(|d| !opens && &*d.label == TOOLS).map(|d| d.run.clone());
                 let name = item[section.name].as_str().unwrap_or("Untitled").to_string();
+                let is_profile = section.id == "profiles";
+                let profile_badges = is_profile.then(|| {
+                    let disabled = item["disabled"] == true;
+                    let hidden = item["hidden"] == true;
+                    let keyed = has_key(item);
+                    let usage_kind = item["usage"]["kind"].as_str().filter(|k| !k.is_empty() && *k != "none").map(|k| k.to_string());
+                    (disabled, hidden, keyed, usage_kind)
+                });
+                let profile_meta = is_profile.then(|| {
+                    let host = match item["baseUrl"].as_str().filter(|s| !s.is_empty()) {
+                        Some(url) => crate::net::host_of(url),
+                        None => "The agent's own sign-in".into(),
+                    };
+                    let default_model = item["defaultModel"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+                    let mut chat = 0usize;
+                    let mut decision = 0usize;
+                    let mut completion = 0usize;
+                    let mut transcription = 0usize;
+                    for m in item["models"].as_array().into_iter().flatten() {
+                        match m["kind"].as_str() {
+                            Some("decision") => decision += 1,
+                            Some("completion") => completion += 1,
+                            Some("transcription") => transcription += 1,
+                            _ => chat += 1,
+                        }
+                    }
+                    let mut kinds = Vec::new();
+                    if chat > 0 {
+                        kinds.push(format!("{chat} chat"));
+                    }
+                    if decision > 0 {
+                        kinds.push(format!("{decision} decision"));
+                    }
+                    if completion > 0 {
+                        kinds.push(format!("{completion} completion"));
+                    }
+                    if transcription > 0 {
+                        kinds.push(format!("{transcription} transcription"));
+                    }
+                    if kinds.is_empty() {
+                        kinds.push("0 models".into());
+                    }
+                    let known_agents = store(cx).read(cx).agents.clone();
+                    let agents: Vec<(String, String)> = item["agents"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|m| m.keys())
+                        .map(|aid| match known_agents.iter().find(|a| a.id == *aid) {
+                            Some(a) => (a.name.clone(), a.icon.clone()),
+                            None => (aid.clone(), String::new()),
+                        })
+                        .collect();
+                    (host, default_model, kinds, agents)
+                });
+                let mark = if section.id == "projects" {
+                    ui::project_mark(&name, item["logoUrl"].as_str().unwrap_or_default(), 24., cx)
+                } else if is_profile {
+                    ui::project_mark(&name, item["logoUrl"].as_str().unwrap_or_default(), 28., cx)
+                } else if section.id == "agents" {
+                    ui::agent_mark(item["icon"].as_str().unwrap_or_default(), 20., c.foreground)
+                } else {
+                    ui::icon(section.glyph, 18., c.muted_fg).into_any_element()
+                };
                 let state = status.as_ref().and_then(|v| v["agents"].as_array()?.iter().find(|a| a["agentId"] == *id).cloned());
                 let said = self.said.get(&id).cloned();
-                col()
+                let keys = Self::actions(&id, &deeds, busy, c);
+                let el = col()
                     .id(SharedString::from(format!("row-{id}")))
+                    .role(Role::Button)
+                    .aria_label(name.clone())
                     .group("record")
                     .w_full()
                     .px(px(if ui::narrow() { 12. } else { 16. }))
                     .py(crate::theme::fit(10., 12.))
                     .gap(px(6.))
-                    .when(!fixed || section.id == "personas", |d| d.cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(move |this, _, window, cx| this.open(row_open.clone(), window, cx))))
+                    .when(opens, |d| d.cursor_pointer().hover(|s| s.bg(c.hover)).on_click(move |e, window, cx| press(e, window, cx)))
+                    .when(opens || deletes || !deeds.all().is_empty(), |d| {
+                        d.context(move |menu, _, _| {
+                            let (open, drop) = (by_key.clone(), drop.clone());
+                            let menu = if opens { menu.item(Item::new("Open").glyph(i!("pencil")).on_click(move |e, window, cx| open(e, window, cx))) } else { menu };
+                            let menu = deeds.all().iter().fold(menu, |menu, deed| menu.item(deed.item(busy)));
+                            if deletes { menu.separator().item(Item::new("Delete").glyph(i!("trash")).danger().on_click(move |e, window, cx| drop(e, window, cx))) } else { menu }
+                        })
+                    })
                     .child(
                         row()
                             .gap(px(12.))
-                            .child(if section.id == "projects" { ui::project_mark(&name, item["logoUrl"].as_str().unwrap_or_default(), 22., cx) } else if section.id == "agents" { ui::agent_mark(item["icon"].as_str().unwrap_or_default(), 20., c.foreground) } else { ui::icon(section.glyph, 18., c.muted_fg).into_any_element() })
+                            .child(mark)
                             .child(
                                 col()
                                     .flex_1()
                                     .min_w_0()
+                                    .gap(px(3.))
                                     .child(
                                         row()
-                                            .gap(px(8.))
+                                            .flex_wrap()
+                                            .gap(px(6.))
                                             .child(div().truncate().text_size(crate::theme::fit(13.5, 14.)).font_weight(FontWeight::MEDIUM).child(name))
                                             .when(fixed, |d| d.child(ui::badge("Built in", c.muted, c.muted_fg)))
+                                            .when_some(profile_badges, |d, (disabled, hidden, keyed, usage_kind)| {
+                                                d.when(disabled, |d| d.child(ui::state("Disabled", c.destructive)))
+                                                    .when(!disabled && hidden, |d| d.child(ui::badge("Hidden", c.muted, c.muted_fg)))
+                                                    .child(ui::state(if keyed { "Key set" } else { "No key" }, if keyed { c.success } else { c.warning }))
+                                                    .when_some(usage_kind, |d, kind| d.child(ui::badge(format!("Usage: {kind}"), c.tint.opacity(0.12), c.tint)))
+                                            })
                                             .when_some(state, |d, s| {
                                                 let (text, tone) = if s["installed"] == false {
                                                     ("Not installed".to_string(), c.warning)
@@ -1137,43 +1687,75 @@ impl Records {
                                                     (s["agent"]["version"].as_str().map_or("Installed".into(), |v| format!("v{v}")), c.success)
                                                 };
                                                 d.child(ui::state(text, tone))
-                                            }),
+                                            })
+                                            .when(asking, |d| d.child(ui::skeleton(SharedString::from(format!("state-{id}")), 64., 20., c))),
                                     )
-                                    .child(div().truncate().text_size(px(13.)).text_color(c.muted_fg).child(self.detail(item, cx))),
+                                    .when_some(profile_meta, |d, (host, default_model, kinds, agents)| {
+                                        let extra = agents.len().saturating_sub(4);
+                                        d.child(
+                                            row()
+                                                .flex_wrap()
+                                                .gap(px(6.))
+                                                .child(div().truncate().text_size(px(12.5)).text_color(c.muted_fg).child(host))
+                                                .when_some(default_model, |d, model| d.child(div().text_size(px(12.5)).text_color(c.muted_fg).child(format!("· default: {model}"))))
+                                                .children(kinds.into_iter().map(|k| ui::chip(k, c)))
+                                                .children(agents.into_iter().take(4).map(|(aname, aicon)| {
+                                                    row()
+                                                        .h(px(20.))
+                                                        .px(px(6.))
+                                                        .gap(px(4.))
+                                                        .rounded(px(6.))
+                                                        .border_1()
+                                                        .border_color(c.rim)
+                                                        .bg(c.well)
+                                                        .child(ui::agent_mark(&aicon, 12., c.muted_fg))
+                                                        .child(div().text_size(px(11.5)).text_color(c.muted_fg).child(aname))
+                                                }))
+                                                .when(extra > 0, |d| d.child(ui::chip(format!("+{extra}"), c))),
+                                        )
+                                    })
+                                    .when(!is_profile, |d| d.child(div().truncate().text_size(px(13.)).text_color(c.muted_fg).child(self.detail(item, cx)))),
                             )
-                            .child(self.actions(item, c, cx))
-                            .when(section.deletes && !(fixed && matches!(section.id, "tags" | "personas")), |d| {
+                            .child(keys)
+                            .when(deletes, |d| {
                                 d.child(
                                     div().opacity(ui::resting()).group_hover("record", |s| s.opacity(1.)).child(
-                                        key(SharedString::from(format!("drop-{id}")), i!("trash"), "Delete").on_click(cx.listener(move |this, _, window, cx| this.remove(&row_drop, window, cx))),
+                                        key(SharedString::from(format!("drop-{id}")), i!("trash"), "Delete").skip().on_click(move |e, window, cx| at_corner(e, window, cx)),
                                     ),
                                 )
                             }),
                     )
-                    .when_some(said, |d, (ok, text)| d.child(div().pl(px(30.)).text_size(px(12.5)).text_color(if ok { c.success } else { c.destructive }).child(text)))
-                    .into_any_element()
+                    .when_some(said, |d, (ok, text)| d.child(div().pl(px(30.)).text_size(px(12.5)).text_color(if ok { c.success } else { c.destructive }).child(text)));
+                let line = rows::row(id, el);
+                match instead {
+                    Some(run) => line.opens(move |window, cx| run(&ClickEvent::default(), window, cx)),
+                    None => line,
+                }
             })
             .collect();
-        let none = rows.is_empty();
-        col().child(head).children(figures).children(search).child(if none { ui::empty(i!("search"), "Nothing matches", "Try another word.", c) } else { ui::rows(c, rows) }).into_any_element()
+        let (none, look) = (lines.is_empty(), *c);
+        col().child(head).children(figures).children(search).child(if none { ui::empty(i!("search"), "Nothing matches", "Try another word.", c).into_any_element() } else { rows::list("records", lines, move |lines| ui::rows(&look, lines)).from(self.was.clone()).into_any_element() }).into_any_element()
     }
 }
 
 impl Render for Records {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
+        if self.deep() {
+            self.way = -1.;
+        }
         if let Some((id, catalog)) = &self.catalog {
             let name = fetch(self.section.path, cx).and_then(|v| v.as_array()?.iter().find(|s| s["id"] == **id).and_then(|s| s["name"].as_str().map(str::to_string))).unwrap_or_default();
             let head = ui::Head::new(name).back("back-from-tools", cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.catalog = None;
                 cx.notify();
             })).draw(&c).mb(px(8.));
-            return ui::enter("catalog", 200, col().relative().w_full().gap(px(14.)).child(head).child(catalog.clone())).into_any_element();
+            return ui::arrive("catalog", 1., col().relative().w_full().gap(px(14.)).child(head).child(catalog.clone())).into_any_element();
         }
         match (&self.form, &self.browsing) {
-            (Some(form), _) => ui::enter("form", 200, div().relative().w_full().child(self.form_view(form, &c, cx))).into_any_element(),
-            (_, Some((source, query))) => ui::enter("browse", 200, div().relative().w_full().child(self.browser(*source, query, &c, cx))).into_any_element(),
-            _ => self.list_view(&c, cx),
+            (Some(form), _) => ui::arrive("form", if self.made.is_some() { 0. } else { 1. }, div().relative().w_full().child(self.form_view(form, &c, cx))).into_any_element(),
+            (_, Some((source, query))) => ui::arrive("browse", 1., div().relative().w_full().child(self.browser(*source, query, &c, cx))).into_any_element(),
+            _ => ui::arrive("list", self.way, div().relative().w_full().child(self.list_view(&c, cx))).into_any_element(),
         }
     }
 }
@@ -1184,28 +1766,28 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
-    fn a_models_line_keeps_what_it_does_not_say() {
-        let old = json!([{"id": "a", "label": "A", "contextWindow": 1000, "pricing": {"input": 1, "output": 2}}, {"id": "b", "label": "b"}]);
-        let text = to_text(Kind::Models, &old);
-        assert_eq!(text, "a | A | 1000\nb");
-        assert_eq!(from_text(Kind::Models, &text, &old).unwrap(), old);
-        let edited = from_text(Kind::Models, "a | Alpha | 200_000\nc", &old).unwrap();
-        assert_eq!(edited, json!([{"id": "a", "label": "Alpha", "contextWindow": 200000, "pricing": {"input": 1, "output": 2}}, {"id": "c", "label": "c"}]));
-        assert!(from_text(Kind::Models, "a | A | lots", &old).is_err());
+    fn every_field_stands_in_one_part_of_its_form() {
+        for section in SECTIONS {
+            let mut laid: Vec<&str> = parts(section).iter().flat_map(|p| p.fields.clone()).collect();
+            let mut fields: Vec<&str> = section.fields.iter().map(|f| f.key).collect();
+            laid.sort_unstable();
+            fields.sort_unstable();
+            assert_eq!(laid, fields, "{}", section.id);
+        }
     }
 
     #[test]
     fn pairs_round_trip_in_both_shapes() {
         let env = json!({"A": "1", "B": "x=y"});
-        assert_eq!(from_text(Kind::Env, &to_text(Kind::Env, &env), &Value::Null).unwrap(), env);
+        assert_eq!(from_text(Kind::Env, &to_text(Kind::Env, &env)).unwrap(), env);
         let headers = json!([{"name": "Authorization", "value": "Bearer a:b"}]);
-        assert_eq!(from_text(Kind::Headers, &to_text(Kind::Headers, &headers), &Value::Null).unwrap(), headers);
-        assert!(from_text(Kind::Env, "NOPE", &Value::Null).is_err());
+        assert_eq!(from_text(Kind::Headers, &to_text(Kind::Headers, &headers)).unwrap(), headers);
+        assert!(from_text(Kind::Env, "NOPE").is_err());
     }
 
     #[test]
     fn a_folder_is_kept_without_the_slash_it_was_picked_with() {
-        let kept = |text: &str| from_text(Kind::Folder, text, &Value::Null).unwrap();
+        let kept = |text: &str| from_text(Kind::Folder, text).unwrap();
         assert_eq!(kept("/srv/app/"), "/srv/app");
         assert_eq!(kept(" /srv/app "), "/srv/app");
         assert_eq!(kept("/"), "/");

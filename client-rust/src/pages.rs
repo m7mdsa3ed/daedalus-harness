@@ -22,6 +22,7 @@ pub fn view(route: &Route, window: &mut Window, cx: &mut App) -> AnyView {
         Route::Board(id) => cx.new(|cx| crate::board::Board::new(id, window, cx)).into(),
         Route::Signals(place) => cx.new(|cx| crate::signals::Signals::new(place, cx)).into(),
         Route::Inbox => cx.new(|cx| crate::inbox::Inbox::new(cx)).into(),
+        Route::Notice(id) => cx.new(|cx| crate::signals::notice::Notice::new(id, cx)).into(),
         Route::Report(key) => cx.new(|cx| crate::inbox::Report::new(key, cx)).into(),
         Route::Graph => cx.new(|cx| crate::graph::Graph::new(window, cx)).into(),
         Route::Files(project, file) => cx.new(|cx| crate::ide::Ide::page(project, crate::ide::Section::Files(file), window, cx)).into(),
@@ -39,6 +40,16 @@ pub fn view(route: &Route, window: &mut Window, cx: &mut App) -> AnyView {
 /// how far down it starts.
 pub fn runs_under(route: &Route) -> bool {
     matches!(route, Route::Thread(_) | Route::Settings(_) | Route::Project(_) | Route::Inbox | Route::Report(_))
+}
+
+/// Whether a finger can pull a page down to have it read again. In a shell, a browser, the graph and the
+/// builder a finger moves what is in them, and a thread is pulled part by part.
+pub fn pulls(route: &Route) -> bool {
+    match route {
+        Route::Thread(_) | Route::Terminal(_) | Route::Shell(..) | Route::Browser(_) | Route::Graph | Route::Missing(_) => false,
+        Route::Signals(place) => !crate::signals::builds(place.as_deref()),
+        _ => true,
+    }
 }
 
 /// Move a page that stands for several paths, without rebuilding it.
@@ -141,23 +152,30 @@ pub fn failed(path: &str, cx: &App) -> Option<String> {
     store(cx).read(cx).peek(path).and_then(|q| q.error.clone())
 }
 
-/// What stands in for a list that has not arrived, or will not.
-pub fn waiting(path: &str, c: &Colors, cx: &App) -> AnyElement {
+/// What stands in for a list that has not arrived, or will not. `shape` is the bars of one that is on its way
+/// (`coming`), as what comes will stand there.
+pub fn waiting(path: &str, shape: impl IntoElement, c: &Colors, cx: &App) -> AnyElement {
     match failed(path, cx) {
         Some(error) => {
-            let retry = path.to_string();
-            col()
-                .items_center()
-                .gap(px(4.))
-                .child(ui::empty(i!("circle-alert"), "Couldn't load this", error, c))
-                .child(button("retry", "Try again").look(Look::Outline).on_click(move |_, _, cx| {
-                    let path = retry.clone();
-                    store(cx).update(cx, |s, cx| s.invalidate(&[&path], cx))
-                }))
-                .into_any_element()
+            let path = path.to_string();
+            lost("Couldn't load this", error, c, move |cx| store(cx).update(cx, |s, cx| s.invalidate(&[&path], cx)))
         }
-        None => row().w_full().justify_center().py(px(56.)).child(ui::spinner(18., c.muted_fg)).into_any_element(),
+        None => shape.into_any_element(),
     }
+}
+
+/// What stands where threads would when the list of them did not load.
+pub fn unlisted(c: &Colors) -> AnyElement {
+    lost("Couldn't load the threads", String::new(), c, |cx| store(cx).update(cx, |s, cx| s.refresh_sessions(cx)))
+}
+
+fn lost(title: &'static str, why: String, c: &Colors, again: impl Fn(&mut App) + 'static) -> AnyElement {
+    col()
+        .items_center()
+        .gap(px(4.))
+        .child(ui::empty(i!("circle-alert"), title, why, c))
+        .child(button("retry", "Try again").look(Look::Outline).on_click(move |_, _, cx| again(cx)))
+        .into_any_element()
 }
 
 /// A band of controls over a page that fills its tab.

@@ -1,16 +1,21 @@
-//! How the dock is drawn: its strips and what each tab says, the menus on them, the list of every tab,
-//! and the marks that say where a carried one would land.
+//! How the dock is drawn: its strips and what each tab says, the menus on them, and the marks that say
+//! where a carried one would land. The list of every tab is in `list`, and what a strip does with more tabs
+//! than it has room for in `strip`.
+
+mod list;
+mod strip;
 
 use crate::{
     caption,
-    dock::{self, Aim, Dock, DockEvent, Pane, Preset, Pull, Side, Tab, presets},
+    dock::{self, Afloat, Aim, Dock, DockEvent, Load, Pane, Preset, Pull, Side, Tab, presets},
     float::{self, Contextual as _, From, Item, Menu},
     i, keys,
-    motion::{self, Ground},
-    pages, panel, platform, prefs,
+    motion,
+    pages, panel, platform, prefs, refresh,
     route::Route,
     splits::{self, Node, side_at},
     store::{Activity, Tone, store},
+    tab_groups::{self, Piece},
     theme::{Colors, colors, header_h, px},
     ui::{self, Dim, Glyph, Look, button, col, icon, key, row},
 };
@@ -24,10 +29,19 @@ const FRONT: f32 = 228.;
 const WIDE: f32 = 164.;
 const THIN: f32 = 116.;
 const PIN: f32 = 38.;
+/// A pinned one that wears its project too: the second mark's 16, less the 4 it lies over the first.
+const PIN_PAIR: f32 = PIN + 12.;
+/// How much of its colour the ground under a group's run has.
+const WASH: f32 = 0.08;
 
 /// The row of tabs, with the air around it that a page drawn as a card has on its other sides.
 pub fn strip_h(cx: &App) -> Pixels {
     header_h() + air(cx) + air(cx) / 2.
+}
+
+/// How tall a tab is in that row, and the chip of a group.
+fn tall() -> f32 {
+    f32::from(header_h()) / crate::theme::scale() - 6.
 }
 
 pub fn air(cx: &App) -> Pixels {
@@ -48,7 +62,7 @@ const LIST_FROM: usize = 3;
 
 #[derive(Clone)]
 struct Carried {
-    tab: u64,
+    load: Load,
     title: SharedString,
 }
 impl Render for Carried {
@@ -90,6 +104,49 @@ struct Face {
     copy: usize,
 }
 
+/// A group on its way into its strip.
+struct Run {
+    id: u64,
+    name: SharedString,
+    tone: Hsla,
+    folded: bool,
+    /// How much of its tabs is seen: all of them, none, or something between while it folds.
+    open: f32,
+    tray: Tray,
+}
+
+/// The ground under a run. What stands on it says where it is as it is placed, and the ground is painted
+/// after that, so it keeps to the run whatever moves it.
+#[derive(Default)]
+struct Tray(Rc<std::cell::Cell<Option<Bounds<Pixels>>>>);
+
+impl Tray {
+    /// Worn by the chip and by each tab.
+    fn mark(&self) -> impl IntoElement + use<> {
+        let under = self.0.clone();
+        canvas(move |bounds, _, _| under.set(Some(under.get().map_or(bounds, |b| b.union(&bounds)))), |_, _, _, _| {}).absolute().inset_0()
+    }
+
+    /// It lies behind the strip and not in it, so it is cut off where the strip is.
+    fn ground(&self, tone: Hsla) -> AnyElement {
+        let under = self.0.clone();
+        canvas(|_, _, _| {}, move |strip, _, window, _| {
+            let Some(at) = under.take() else { return };
+            window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
+                window.paint_quad(quad(at, Corners::all(px(10.)), tone.opacity(WASH), gpui_kit::px(1.), tone.opacity(0.2), BorderStyle::Solid));
+            });
+        })
+        .absolute()
+        .inset_0()
+        .into_any_element()
+    }
+}
+
+/// A small number beside a name.
+fn number(n: usize, c: &Colors) -> Div {
+    div().flex_shrink_0().px(px(6.)).rounded_full().bg(c.foreground.opacity(0.08)).text_size(px(10.)).line_height(px(15.)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child(n.to_string())
+}
+
 /// Where a pane stands: in the window's top left, along its top edge, and in its top right.
 #[derive(Clone, Copy, Default)]
 struct Place {
@@ -114,27 +171,39 @@ impl Dock {
         })
     }
 
-    fn face(&self, tab: &Tab, cx: &App) -> Face {
+    /// How a tab is doing: at work, at work in the background, waiting, failed, or done with something nobody has read.
+    fn status(&self, tab: &Tab, cx: &App) -> Option<(panel::Tone, SharedString)> {
+        let shared = store(cx);
+        let s = shared.read(cx);
+        let thread = if let Route::Thread(id) = &tab.route { s.session(id) } else { None };
+        let Some(t) = thread else { return tab.view.as_ref().and_then(|v| panel::said(v, cx).status) };
+        let (tone, says) = match s.activity(t, cx) {
+            Activity::Running | Activity::Opening => (panel::Tone::Running, "Working"),
+            Activity::Background => (panel::Tone::Background, "Working in the background"),
+            Activity::Waiting => (panel::Tone::Attention, "Waiting on you"),
+            Activity::Failed => (panel::Tone::Warn, "The last turn failed"),
+            Activity::Idle if !t.draft && s.unread(t, cx) => (panel::Tone::Unread, "Unread"),
+            Activity::Idle => return None,
+        };
+        Some((tone, says.into()))
+    }
+
+    /// `said_over` is the name of the group it is in, which is not said again.
+    fn face(&self, tab: &Tab, said_over: &str, cx: &App) -> Face {
         let title = self.name(tab, cx);
         let shared = store(cx);
         let s = shared.read(cx);
         let said = tab.view.as_ref().map(|v| panel::said(v, cx)).unwrap_or_default();
-        let mut face = Face { title: title.clone(), detail: tab.route.label(s).1, age: String::new(), tip: String::new(), status: said.status, copy: 0 };
+        let mut face = Face { title: title.clone(), detail: tab.route.label(s).1, age: String::new(), tip: String::new(), status: self.status(tab, cx), copy: 0 };
         let mut tip = vec![title.to_string()];
         let project = self.project_of(&tab.route, cx).and_then(|id| s.project(&id)).cloned();
         let session = if let Route::Thread(id) = &tab.route { s.session(id) } else { None };
         if let Some(t) = session {
-            let parts = [t.draft.then_some("Draft"), project.as_ref().map(|p| p.name.as_str()), Some(leaf(&t.model))];
+            let parts = [t.draft.then_some("Draft"), project.as_ref().map(|p| p.name.as_str()).filter(|p| *p != said_over), Some(leaf(&t.model))];
             face.detail = parts.into_iter().flatten().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
             if !t.draft {
                 face.age = ui::time::age(t.activity_at());
             }
-            face.status = match s.activity(t, cx) {
-                Activity::Running | Activity::Opening => Some((panel::Tone::Running, "Working".into())),
-                Activity::Waiting => Some((panel::Tone::Attention, "Waiting on you".into())),
-                Activity::Failed => Some((panel::Tone::Warn, "The last turn failed".into())),
-                _ => None,
-            };
             let mut same = self.panes.iter().flat_map(|p| &p.tabs).filter(|o| o.route == tab.route);
             let at = same.clone().position(|o| o.id == tab.id).unwrap_or(0);
             if same.nth(1).is_some() {
@@ -179,7 +248,7 @@ impl Dock {
         }
     }
 
-    /// The same in a list, where a thread has the room to wear its project too.
+    /// The same with a thread's project beside its agent, for a tab when it is asked for.
     fn pair(&self, tab: &Tab, tone: Hsla, cx: &App) -> AnyElement {
         let mark = self.mark(tab, tone, cx);
         match &tab.route {
@@ -191,42 +260,188 @@ impl Dock {
         }
     }
 
-    fn tab_view(&self, pane: &Pane, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// A tab as a line of a menu: its mark, its name and what it is doing.
+    pub(crate) fn tab_line(&self, tab: &Tab, cx: &App) -> Item {
+        let face = self.face(tab, "", cx);
+        let (this, id) = (self.me.clone(), tab.id);
+        Item::new(face.title)
+            .known_as(format!("tab-{id}"))
+            .lead(move |_, cx| {
+                let Some(dock) = this.upgrade() else { return Empty.into_any_element() };
+                let d = dock.read(cx);
+                d.tab(id).map_or_else(|| Empty.into_any_element(), |t| d.mark(t, colors(cx).muted_fg, cx))
+            })
+            .when_some(face.status, |item, status| {
+                item.trail(move |_, cx| {
+                    let c = colors(cx);
+                    // One that is working has no dot.
+                    panel::dot(&Some(status.clone()), &c).map_or_else(|| ui::spinner(13., c.muted_fg).into_any_element(), IntoElement::into_any_element)
+                })
+            })
+    }
+
+    /// What a strip is drawn of, left to right: its tabs, with a chip ahead of each group's run. Then the
+    /// ground under each run, which goes behind them all.
+    pub(crate) fn pieces(&self, pane: &Pane, window: &mut Window, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<AnyElement>) {
+        let c = colors(cx);
+        let (mut drawn, mut grounds, mut pieces) = (Vec::new(), Vec::new(), Vec::new());
+        let mut run: Option<Run> = None;
+        for (n, tab) in pane.tabs.iter().enumerate() {
+            if run.as_ref().map(|r| r.id) != tab.group {
+                run = tab.group.and_then(|g| pane.group(g)).map(|g| Run {
+                    id: g.id,
+                    name: self.called(g.id, cx),
+                    tone: tab_groups::tone(g.hue, &c),
+                    folded: g.folded,
+                    open: motion::follow(("group-open", g.id), if g.folded { 0. } else { 1. }, motion::GLIDE, window, cx).clamp(0., 1.),
+                    tray: Tray::default(),
+                });
+                if let Some(run) = &run {
+                    grounds.push(run.tray.ground(run.tone));
+                    drawn.push(self.chip(pane, run, pieces.len(), window, cx));
+                    pieces.push(Piece::Chip(run.id));
+                }
+            }
+            if run.as_ref().is_some_and(|r| r.open < 0.01) {
+                continue;
+            }
+            drawn.push(self.tab_view(pane, n, pieces.len(), run.as_ref(), window, cx));
+            pieces.push(Piece::Tab(tab.id));
+        }
+        *pane.pieces.borrow_mut() = pieces;
+        (drawn, grounds)
+    }
+
+    /// The head of a run: the group's colour and its name. Pressing it folds the tabs away behind it and
+    /// brings them back. Folded over the tab in front, it stands in for that tab and names it too.
+    fn chip(&self, pane: &Pane, run: &Run, slot: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let c = colors(cx);
+        let (id, folded, name) = (run.id, run.folded, run.name.clone());
+        let count = pane.run(id).count();
+        let tabs = if count == 1 { "1 tab".to_string() } else { format!("{count} tabs") };
+        let front = pane.front().filter(|t| folded && t.group == Some(id)).map(|t| self.name(t, cx));
+        let stands = front.is_some();
+        // Folded, it speaks for the tabs behind it.
+        let news = self.news(pane, Piece::Chip(id), cx);
+        let wants: Vec<String> = news.iter().take(strip::NAMED).map(|(_, says)| says.to_string()).collect();
+        let says = format!(
+            "{name}, {tabs}{}{}. {} group",
+            front.as_ref().map_or(String::new(), |t| format!(", showing {t}")),
+            wants.iter().map(|w| format!(", {w}")).collect::<String>(),
+            if folded { "Expand" } else { "Collapse" }
+        );
+        let finger = ui::finger(window);
+        let place = window.use_keyed_state(("group-place", id), cx, |_, _| Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()))).read(cx).clone();
+        let held = float::holds(place.get());
+        let seen = place.clone();
+        let this = cx.entity().downgrade();
+        let open = move |window: &mut Window, cx: &mut App| tab_groups::open(this.clone(), id, place.get(), window, cx);
+        let press = open.clone();
+        let arrow = key(("group-menu", id), if held { i!("chevron-up") } else { i!("chevron-down") }, format!("{name}: tabs and options")).held(held).skip().dim(Dim::Xs).size(px(if finger { 28. } else { 20. })).rounded_full().on_click(move |_, window, cx| press(window, cx));
+        // The number makes way for the arrow when the pointer comes. A finger has both.
+        let end = if finger {
+            row().flex_shrink_0().gap(px(4.)).when(folded, |d| d.child(number(count, &c))).child(arrow)
+        } else {
+            row()
+                .relative()
+                .flex_shrink_0()
+                .justify_center()
+                .size(px(20.))
+                .when(folded && !held, |d| d.child(number(count, &c).group_hover("chip", |s| s.opacity(0.))))
+                .child(row().absolute().inset_0().justify_center().opacity(if held { 1. } else { 0. }).group_hover("chip", |s| s.opacity(1.)).child(arrow))
+        };
+        let over = c.foreground.opacity(if stands { 0. } else { 0.05 });
+        let shell = row()
+            .id(("group-chip", id))
+            .role(Role::Button)
+            .aria_label(says)
+            .aria_expanded(!folded)
+            .group("chip")
+            .relative()
+            .h(px(tall()))
+            .pl(px(11.))
+            .pr(px(5.))
+            .gap(px(7.))
+            .rounded(px(10.))
+            .cursor_pointer()
+            .text_size(px(13.5))
+            .line_height(px(17.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(c.muted_fg)
+            .hover(move |s| s.bg(over).text_color(c.foreground))
+            .on_click(cx.listener(move |this, _, _, cx| this.edit_group(id, |g| g.folded = !g.folded, cx)))
+            .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                cx.stop_propagation();
+                open(window, cx)
+            })
+            .on_drag(Carried { load: Load::Group(id), title: name.clone() }, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            .when(!float::busy(), |d| {
+                // In the words for when it is shown: the group may have been pressed since the pointer came.
+                let (dock, name, wants) = (self.me.clone(), name.clone(), wants.iter().map(|w| format!("\n{w}")).collect::<String>());
+                d.tooltip(move |window, cx| {
+                    let folded = dock.upgrade().and_then(|d| Some(d.read(cx).group(id)?.folded)).unwrap_or(folded);
+                    let does = if folded { format!("Show {tabs}") } else { "Collapse group".into() };
+                    ui::tip_of(format!("{name}\n{does}{wants}"))(window, cx)
+                })
+            })
+            .child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().inset_0())
+            .child(run.tray.mark())
+            .when(stands, |d| d.child(pane.glider.mark(("chip", id))))
+            .when(pane.lit.get() == Some(Piece::Chip(id)), |d| d.aria_active_descendant().shadow(ui::ring_in(&c)))
+            .child(div().flex_shrink_0().size(px(8.)).rounded_full().bg(run.tone))
+            .child(div().min_w_0().max_w(px(if stands { 104. } else { 148. })).truncate().child(name))
+            .children(front.map(|title| div().min_w_0().max_w(px(168.)).truncate().text_color(c.foreground).child(title)))
+            .children(panel::dot(&news.first().cloned(), &c))
+            .child(end);
+        let shown = motion::arrive(("group-shown", id), 0., 1., motion::GLIDE, window, cx).clamp(0., 1.);
+        div().flex_shrink_0().opacity(shown).child(motion::shared(("group-chip", id), (pane.id, slot), shell)).into_any_element()
+    }
+
+    /// `slot` is its place among what the strip is drawn of, and `run` the group it is in.
+    fn tab_view(&self, pane: &Pane, index: usize, slot: usize, run: Option<&Run>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let c = colors(cx);
         let p = prefs::get(cx);
         let (details, marks) = (p.tab_details, p.tab_marks);
         let tab = &pane.tabs[index];
         let (id, pane_id, active, pinned) = (tab.id, pane.id, index == pane.active, tab.pinned);
-        let face = self.face(tab, cx);
+        // A project that is not known has no mark to stand beside the agent's.
+        let paired = marks && p.tab_projects && matches!(tab.route, Route::Thread(_)) && self.project_of(&tab.route, cx).is_some_and(|id| store(cx).read(cx).project(&id).is_some());
+        let face = self.face(tab, run.map_or("", |r| &*r.name), cx);
         let title = face.title.clone();
+        let spoken: SharedString = face.status.as_ref().map_or_else(|| title.clone(), |(_, says)| format!("{title}, {says}").into());
         let bare = pinned;
-        let tone = if active { c.foreground } else { c.muted_fg };
-        let mark = (marks || bare).then(|| self.mark(tab, tone, cx));
+        let fresh = matches!(face.status, Some((panel::Tone::Unread, _)));
+        let tone = if active || fresh { c.foreground } else { c.muted_fg };
+        let mark = (marks || bare).then(|| if paired { self.pair(tab, tone, cx) } else { self.mark(tab, tone, cx) });
         let running = matches!(face.status, Some((panel::Tone::Running, _)));
         // It opens out of nothing.
-        let width = motion::arrive(("tab-width", id), 34., if bare { PIN } else if active { FRONT } else { WIDE }, motion::GLIDE, window, cx);
-        let tall = f32::from(header_h()) / crate::theme::scale() - 6.;
+        let width = motion::arrive(("tab-width", id), 34., if bare && paired { PIN_PAIR } else if bare { PIN } else if active { FRONT } else { WIDE }, motion::GLIDE, window, cx);
+        // The tabs of a run that folds close up towards its chip.
+        let open = run.map_or(1., |r| r.open);
+        let width = width * open;
         let this = cx.entity().downgrade();
         let menu = { let this = this.clone(); move |menu: Menu, _: &mut Window, cx: &mut App| tab_menu(menu, &this, id, cx) };
         let strip = if self.flush(self.afloat(pane_id), cx) { c.background } else { c.chrome };
+        let strip = run.map_or(strip, |r| ui::blend(strip, r.tone, WASH));
         let under = if active { c.background } else { ui::blend(strip, c.foreground, 0.05) };
         let flashed = (self.flash.0 == id).then_some(self.flash.1);
-        let keys = row()
-            .absolute()
-            .right(px(5.))
-            .rounded_full()
-            .child(row().opacity(0.).group_hover("tab", move |s| s.opacity(1.).bg(under)).rounded_full().child(key(("tab-menu", id), i!("ellipsis-vertical"), format!("Actions for {title}")).dim(Dim::Xs).size(px(24.)).rounded_full().menu_from(From::TopRight, menu.clone())))
-            .child(if pinned {
-                let pin = key(("tab-pin", id), i!("pin"), format!("Unpin {title}")).dim(Dim::Xs).size(px(24.)).rounded_full().on_click(cx.listener(move |this, _, _, cx| this.pin(id, cx)));
-                match flashed {
-                    // Asked to show something else, it says why it did not.
-                    Some(n) => div().rounded_full().child(pin).with_animation(("pin-flash", n), Animation::new(std::time::Duration::from_millis(900)), move |d, t| d.bg(c.tint.opacity(0.45 * (t * std::f32::consts::PI).sin()))).into_any_element(),
-                    None => pin.into_any_element(),
-                }
-            } else {
-                row().opacity(0.).group_hover("tab", move |s| s.opacity(1.).bg(under)).rounded_full().child(key(("tab-close", id), i!("x"), format!("Close {title}")).dim(Dim::Xs).size(px(24.)).rounded_full().on_click(cx.listener(move |this, _, window, cx| this.close(id, window, cx)))).into_any_element()
-            });
-        let name = div().flex_1().min_w_0().truncate().text_size(px(13.5)).line_height(px(17.)).when(active, |d| d.font_weight(FontWeight::MEDIUM)).text_color(tone);
+        // The pointer brings the keys out over the end of the words. A finger brings nothing out: the tab in front has
+        // them in sight beside its words, and the others have none that it could press unseen.
+        let finger = ui::finger(window);
+        let shy = move |key: ui::Button| {
+            // The strip is one stop, and its own keys do what these do.
+            let key = row().rounded_full().child(key.skip().dim(Dim::Xs).size(px(if finger { 30. } else { 24. })).rounded_full());
+            if finger { key } else { key.opacity(0.).group_hover("tab", move |s| s.opacity(1.).bg(under)) }
+        };
+        let keys = (!bare && (active || !finger)).then(|| {
+            row()
+                .flex_shrink_0()
+                .rounded_full()
+                .map(|d| if finger { d.mr(px(-8.)) } else { d.absolute().right(px(5.)) })
+                .child(shy(key(("tab-menu", id), i!("ellipsis-vertical"), format!("Actions for {title}")).menu_from(From::TopRight, menu.clone())))
+                .child(shy(key(("tab-close", id), i!("x"), format!("Close {title}")).on_click(cx.listener(move |this, _, window, cx| this.close(id, window, cx)))))
+        });
+        let name = div().flex_1().min_w_0().truncate().text_size(px(13.5)).line_height(px(17.)).when(active || fresh, |d| d.font_weight(FontWeight::MEDIUM)).text_color(tone);
         let words = col()
             .flex_1()
             .min_w_0()
@@ -234,7 +449,7 @@ impl Dock {
                 row()
                     .gap(px(6.))
                     .child(if running { name.child(ui::shimmer(("tab-name", id), title.clone(), c.foreground)) } else { name.child(title.clone()) })
-                    .when(face.copy > 1, |d| d.child(div().flex_shrink_0().px(px(6.)).rounded_full().bg(c.foreground.opacity(0.08)).text_size(px(10.)).line_height(px(15.)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child(face.copy.to_string())))
+                    .when(face.copy > 1, |d| d.child(number(face.copy, &c)))
                     .children(panel::dot(&face.status, &c)),
             )
             .when(details && !face.detail.is_empty(), |d| {
@@ -243,16 +458,16 @@ impl Dock {
         let shell = row()
             .id(("tab", id))
             .role(Role::Tab)
-            .aria_label(title.clone())
+            .aria_label(spoken)
             .aria_selected(active)
+            .when(pane.lit.get() == Some(Piece::Tab(id)), |d| d.aria_active_descendant().shadow(ui::ring_in(&c)))
             .group("tab")
             .relative()
-            .h(px(tall))
+            .h(px(tall()))
             .w_full()
             .overflow_hidden()
             .gap(px(8.))
             .when(bare, |d| d.justify_center())
-            // The keys lie over the end of the words where a pointer brings them out.
             .when(!bare, |d| d.px(px(11.)))
             .rounded(px(10.))
             // Only the one in front is a shape. The rest are a mark and a name until they are pointed at.
@@ -260,15 +475,18 @@ impl Dock {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.activate(pane_id, index, window, cx)))
             .when(!pinned, |d| d.on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close(id, window, cx))))
-            .on_drag(Carried { tab: id, title: title.clone() }, |drag, _, _, cx| cx.new(|_| drag.clone()))
-            .when(active, |d| d.child(pane.glider.mark(id)))
+            .on_drag(Carried { load: Load::Tab(id), title: title.clone() }, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            .children(run.map(|r| r.tray.mark()))
+            // Folded away, it leaves the highlight to its group's chip.
+            .when(active && run.is_none_or(|r| !r.folded), |d| d.child(pane.glider.mark(id)))
             .when(!float::busy(), |d| d.tooltip(ui::tip_of(face.tip.clone())))
             .children(mark.map(|m| {
                 let mark = div().relative().flex_shrink_0().child(m).when(bare, |d| d.children(panel::dot(&face.status, &c).map(|dot| div().absolute().top(px(-3.)).right(px(-3.)).child(dot))));
                 // With no name to light up, its mark says it is at work.
                 if bare && running && !motion::calm() { motion::round(1_600, |t| mark.opacity(0.4 + 0.6 * (t * std::f32::consts::PI).sin())).into_any_element() } else { mark.into_any_element() }
             }))
-            .when(!bare, |d| d.child(words).child(keys))
+            .when(!bare, |d| d.child(words))
+            .children(keys)
             .when_some(flashed.filter(|_| bare), |d, n| {
                 d.child(div().absolute().inset_0().rounded(px(10.)).with_animation(("pin-flash", n), Animation::new(std::time::Duration::from_millis(900)), move |d, t| d.bg(c.tint.opacity(0.3 * (t * std::f32::consts::PI).sin()))))
             })
@@ -276,7 +494,9 @@ impl Dock {
         div()
             .w(px(width))
             .map(|d| if active || bare { d.flex_shrink_0() } else { d.flex_shrink(1.).min_w(px(width.min(THIN))) })
-            .child(motion::shared(("tab", id), (pane_id, index), shell))
+            // The gap beside it goes with it.
+            .when(open < 1., |d| d.ml(px(2. * (open - 1.))).opacity(open))
+            .child(motion::shared(("tab", id), (pane_id, slot), shell))
             .into_any_element()
     }
 
@@ -345,28 +565,26 @@ impl Dock {
         let Some(pane) = self.at(pane_id) else { return Empty.into_any_element() };
         let count = pane.tabs.len();
         let front = pane.front();
-        let (view, key_of, turn) = (front.and_then(|t| t.view.clone()), front.map_or(0, |t| t.id), front.map_or(0, |t| t.turn));
-        let (glider, way, strip) = (pane.glider.clone(), pane.way, pane.strip.clone());
+        let way = pane.way;
         // A tab widens as it comes, so its end moves out of sight until it has settled.
         let shown = front.map(|t| t.id);
         if pane.shown.get().0 != shown {
             pane.shown.set((shown, 40));
         }
+        let strip = (!bare).then(|| self.strip_view(pane, window, cx));
         // Counted in frames: a page that is still loading draws its first few far apart.
         let left = pane.shown.get().1;
         if left > 0 && !narrow {
             pane.shown.set((shown, left - 1));
-            strip.scroll_to_item(pane.active);
+            if let Some(at) = pane.shown_at() {
+                // Clear of where the strip fades, and in sight at least while it is not laid out yet.
+                pane.reveal(at);
+                pane.strip.scroll_to_item(at);
+            }
             window.request_animation_frame();
         }
-        let tabs: Vec<AnyElement> = if bare {
-            Vec::new()
-        } else {
-            (0..count).map(|n| self.tab_view(pane, n, window, cx)).collect()
-        };
         let folded = place.under && self.bottom.is_some_and(|b| !b.open);
         let lit = motion::follow(("pane-lit", pane_id), if self.panes.len() > 1 && self.focused == pane_id { 1. } else { 0. }, motion::QUICK, window, cx);
-        let ground = Ground::new(c.background, 10.).line(c.foreground.opacity(if c.dark { 0.13 } else { 0.1 })).shadow(ui::shadow_edge());
         let air = air(cx);
         let (round, line) = (14., ui::blend(c.rim, c.foreground.opacity(0.2), lit));
         let rects = self.rects.clone();
@@ -382,11 +600,34 @@ impl Dock {
         let laid = self.flush(place.over, cx) && !folded;
         let bar = if place.top { under_bar(window) } else { Pixels::ZERO };
         let covered = if laid && (!bare || place.top) { header_h() + bar } else { Pixels::ZERO };
+        let ends = window.use_keyed_state(("page-ends", pane_id), cx, |_, cx| [cx.focus_handle(), cx.focus_handle()]).read(cx).clone();
+        pane.ends.replace(Some(ends.clone()));
+        let [first, last] = ends;
+        // The keyboard came to a page that has nothing to put it on.
+        let whole = first.is_focused(window) && window.last_input_was_keyboard();
         let runs = laid && front.is_some_and(|t| pages::runs_under(&t.route));
-        if let Some(view) = &view {
-            panel::set_cover(view.entity_id(), if runs { covered } else { Pixels::ZERO }, cx);
-        }
+        let slide = self.slide.filter(|s| shown == Some(s.front));
+        let (at, past) = slide.map_or((0., 0.), |s| s.places());
+        // One conversation in two tabs is one page, which cannot be in two places.
+        let beside = slide.and_then(|s| pane.tabs.iter().find(|t| t.id == s.beside)).filter(|t| front.is_some_and(|f| !f.route.same_place(&t.route)));
+        let across = f32::from(self.bounds.size.width);
+        let pages: Vec<AnyElement> = beside
+            .map(|t| (t, past, ui::STAY))
+            .into_iter()
+            .chain(front.map(|t| (t, at, way)))
+            .filter_map(|(tab, at, way)| {
+                let view = tab.view.clone()?;
+                let runs = laid && pages::runs_under(&tab.route);
+                let under = if runs { covered } else { Pixels::ZERO };
+                panel::set_cover(view.entity_id(), under, cx);
+                let page = ui::arrive(("page", tab.id * 1_000 + tab.turn), way, div().relative().size_full().child(view.cached(StyleRefinement::default().size_full())));
+                let page = if pages::pulls(&tab.route) { refresh::pulled(("pull", tab.id), page).under(under).into_any_element() } else { page.into_any_element() };
+                let [left, ..] = motion::whole([at * across, 0., 0., 0.], window);
+                Some(div().absolute().top_0().left(gpui_kit::px(left)).size_full().when(!runs, |d| d.pt(covered)).child(page).into_any_element())
+            })
+            .collect();
         let blurs = runs && covered > Pixels::ZERO;
+        let every = (!bare && count >= LIST_FROM).then(|| list::arrow(cx.entity().downgrade(), pane_id, count, window, cx));
         let mut head = (!bare || place.top).then(|| {
             row()
                 .when(laid, |d| d.absolute().top_0().left_0().block_mouse_except_scroll())
@@ -398,26 +639,22 @@ impl Dock {
                 // A phone's stand on the edges of the box at the foot of the page.
                 .px(px(if narrow { 16. } else if card { 8. } else { 6. }))
                 .gap(px(if card { 6. } else { 4. }))
+                // A press leaves the keys with the dock. Only the Tab key brings them to what stands in here.
+                .when(!narrow, |d| {
+                    d.capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                        if e.button != MouseButton::Right {
+                            this.focus.focus(window, cx);
+                        }
+                    }))
+                })
                 .when(place.first && !narrow, |d| d.child(self.corner(cx)))
-                .when(!bare, |d| {
-                    d.child(
-                        div().relative().min_w_0().child(glider.ground(ground)).child(
-                            row()
-                                .id(("strip", pane_id))
-                                .role(Role::TabList)
-                                .min_w_0()
-                                .gap(px(2.))
-                                .py(px(3.))
-                                .overflow_x_scroll()
-                                .track_scroll(&strip)
-                                .children(tabs),
-                        ),
-                    )
-                    .child(key(("new-tab", pane_id), i!("plus"), format!("New tab ({})", ui::chord(&keys::spoken("new-tab", cx)))).on_click(cx.listener(move |this, _, window, cx| {
+                .when_some(strip, |d, strip| {
+                    d.child(strip)
+                    .child(key(("new-tab", pane_id), i!("plus"), format!("New tab ({})", ui::chord(&keys::spoken("new-tab", cx)))).stop().on_click(cx.listener(move |this, _, window, cx| {
                         this.focused = pane_id;
                         this.open(Route::NewTab, window, cx)
                     })))
-                    .when(count >= LIST_FROM, |d| d.child(key(("tab-list", pane_id), i!("chevron-down"), format!("Switch tabs ({count})")).on_click(cx.listener(move |_, _, window, cx| tab_list(cx.entity().downgrade(), pane_id, window, cx)))))
+                    .children(every)
                 })
                 .map(|d| if narrow { d.children(self.pills(shown, rest, cx)) } else { d.child(rest) })
                 .when(place.under, |d| d.child(key("bottom-fold", if folded { i!("chevron-up") } else { i!("chevron-down") }, if folded { "Show the bottom panel" } else { "Hide the bottom panel" }).on_click(cx.listener(|this, _, _, cx| this.toggle_bottom(cx)))))
@@ -444,8 +681,10 @@ impl Dock {
                             .overflow_hidden()
                             .when(card, |d| d.rounded(px(round)).border_1().border_color(line).shadow(ui::shadow_card(&c)))
                             .when(!card && !(laid && place.top), |d| d.border_t_1().border_color(c.border))
-                            .when(!runs, |d| d.pt(covered))
-                            .when_some(view, |d, v| d.child(ui::arrive(("page", key_of * 1_000 + turn), way, div().relative().size_full().child(v.cached(StyleRefinement::default().size_full()))))),
+                            .child(div().absolute().size_0().track_focus(&first))
+                            .children(pages)
+                            .child(div().absolute().size_0().track_focus(&last))
+                            .when(whole, |d| d.child(div().absolute().inset_0().when(card, |d| d.rounded(px(round))).shadow(ui::ring_in(&c)))),
                     )
                     .when(card, |d| d.children(panel::corners(c.chrome, c.background.blend(line), round))),
                 )
@@ -519,8 +758,8 @@ impl Dock {
             .into_any_element()
     }
 
-    /// Where a tab let go of here would go.
-    fn aim_at(&self, at: Point<Pixels>) -> Option<Aim> {
+    /// Where what is carried would go, let go of here.
+    fn aim_at(&self, at: Point<Pixels>, load: Load) -> Option<Aim> {
         let rects = self.rects.borrow();
         let docked = self.filled.map_or_else(|| self.order(), |p| vec![p]);
         let all = self.floats.iter().rev().map(|f| f.pane).chain(self.bottom.map(|b| b.pane)).chain(docked);
@@ -529,10 +768,8 @@ impl Dock {
         let bare = self.bare.get() && !self.afloat(pane);
         let head = if bare { Pixels::ZERO } else { self.head.get() };
         if at.y < rect.top() + head {
-            let along = own.strip.offset().x;
-            let middle = |n: usize| own.strip.bounds_for_item(n).map(|b| b.center().x + along);
-            let slot = (0..own.tabs.len()).find(|n| middle(*n).is_some_and(|x| at.x < x)).unwrap_or(own.tabs.len());
-            return Some(Aim::Slot(pane, slot));
+            let (slot, group) = own.slot(at.x, load);
+            return Some(Aim::Slot(pane, slot, group));
         }
         let body = Bounds::from_corners(point(rect.left(), rect.top() + head), rect.bottom_right());
         Some(Aim::Pane(pane, side_at(body, at).filter(|_| self.docked(pane))))
@@ -543,17 +780,17 @@ impl Dock {
         let origin = self.bounds.origin;
         let rects = self.rects.borrow();
         let mark = self.aim.and_then(|aim| {
-            let (Aim::Pane(pane, _) | Aim::Slot(pane, _)) = aim;
+            let (Aim::Pane(pane, _) | Aim::Slot(pane, ..)) = aim;
             let (rect, own) = (*rects.get(&pane)?, self.at(pane)?);
             let head = if self.bare.get() && !self.afloat(pane) { Pixels::ZERO } else { self.head.get() };
             Some(match aim {
                 Aim::Pane(_, side) => div().absolute().left(rect.left() - origin.x).top(rect.top() - origin.y + head).w(rect.size.width).h(rect.size.height - head).child(dock::landing(side, c)),
-                Aim::Slot(_, at) => {
-                    let along = own.strip.offset().x;
-                    let left = own.strip.bounds_for_item(at).map(|b| b.left()).or_else(|| own.strip.bounds_for_item(at.checked_sub(1)?).map(|b| b.right() + px(4.)))?;
+                Aim::Slot(_, at, group) => {
                     let within = own.strip.bounds();
-                    let x = (left + along - px(3.)).clamp(within.left() - px(3.), within.right() + px(1.));
-                    div().absolute().left(x - origin.x).top(rect.top() - origin.y + px(6.)).w(px(2.)).h(head - px(12.)).rounded_full().bg(c.tint)
+                    let x = own.gap(at, group)?.clamp(within.left() - px(3.), within.right() + px(1.));
+                    // In a run it is the group's own colour that says the tab stays in it.
+                    let tone = group.and_then(|g| own.group(g)).map_or(c.tint, |g| tab_groups::tone(g.hue, c));
+                    div().absolute().left(x - origin.x).top(rect.top() - origin.y + px(6.)).w(px(2.)).h(head - px(12.)).rounded_full().bg(tone)
                 }
             })
         });
@@ -562,14 +799,20 @@ impl Dock {
             .absolute()
             .inset_0()
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Carried>, _, cx| {
-                let next = this.aim_at(e.event.position);
-                if std::mem::replace(&mut this.aim, next) != next {
+                let (at, load) = (e.event.position, e.drag(cx).load);
+                this.load = Some(load);
+                let next = this.aim_at(at, load);
+                // Held at an end of a strip it may not move again, and the strip is still to go on under it.
+                if std::mem::replace(&mut this.aim, next) != next || this.pull_at(at) != 0. {
                     cx.notify();
                 }
             }))
             .on_drop(cx.listener(|this, drag: &Carried, window, cx| {
                 if let Some(aim) = this.aim.take() {
-                    this.drop_at(drag.tab, aim, window, cx);
+                    match drag.load {
+                        Load::Tab(id) => this.drop_at(id, aim, window, cx),
+                        Load::Group(id) => this.drop_group(id, aim, window, cx),
+                    }
                 }
             }))
             .children(mark)
@@ -614,12 +857,7 @@ impl Dock {
         };
         let (dx, dy) = (f32::from(at.x - from.x), f32::from(at.y - from.y));
         let (wide, tall) = (f32::from(self.bounds.size.width), f32::from(self.bounds.size.height));
-        let next = if sizing {
-            [was[0], was[1], (was[2] + dx).clamp(280., (wide - was[0]).max(280.)), (was[3] + dy).clamp(180., (tall - was[1]).max(180.))]
-        } else {
-            // Never so far out that it cannot be taken hold of again.
-            [(was[0] + dx).clamp(0., (wide - was[2]).max(0.)), (was[1] + dy).clamp(0., (tall - was[3]).max(0.)), was[2], was[3]]
-        };
+        let next = Afloat::hauled(was, sizing, (dx, dy), (wide, tall));
         if let Some(f) = self.floats.iter_mut().find(|f| f.pane == pane) {
             f.at = next;
         }
@@ -629,12 +867,16 @@ impl Dock {
 
     /// A finger on the top of a phone's page, or on the head of the list that came down over it. The
     /// list lies over the pills as soon as it moves, so this hears the pan before either of them. Across,
-    /// it is the tab beside, once it is let go of. `bare` is false under the drawer or a sheet.
+    /// the page goes with it and the tab beside comes after, to stay once it is let go of. `bare` is false under the drawer or a sheet.
     fn pulled(&mut self, e: &ScrollEvent, bare: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let gone = crate::wheel::whole(e);
         match e.touch_phase {
             TouchPhase::Started => {
-                let head = if self.overview { px(52.) } else { header_h() };
+                // A finger whose end was never heard leaves no page halfway.
+                if self.slide.is_some() {
+                    cx.notify();
+                }
+                let head = if self.overview { px(list::HEAD) } else { header_h() };
                 self.pull = (bare && e.position.y < self.bounds.top() + under_bar(window) + head).then(|| Pull::new(self.overview));
             }
             TouchPhase::Moved if self.pull.is_some_and(|p| p.spent) => return e.source == ScrollSource::Touch,
@@ -642,10 +884,12 @@ impl Dock {
             TouchPhase::Ended | TouchPhase::Cancelled => {
                 let Some(pull) = self.pull.take().filter(|p| p.ours) else { return false };
                 if pull.across {
+                    // Whichever way it ends, the pages are on their own from here.
+                    cx.notify();
                     if e.touch_phase == TouchPhase::Ended {
                         self.pull = Some(Pull { ours: false, spent: true, ..pull });
                         if let Some(by) = pull.turns().filter(|_| self.pane().tabs.len() > 1) {
-                            self.step(by, window, cx);
+                            self.slide_to(by, window, cx);
                         }
                     }
                     return true;
@@ -657,142 +901,18 @@ impl Dock {
         }
         let Some(pull) = &mut self.pull else { return false };
         let scale = crate::theme::scale();
+        let held = pull.ours;
         if !pull.go(f32::from(gone.x) / scale, f32::from(gone.y) / scale) {
             self.pull = None;
             return false;
         }
-        let ours = pull.ours;
-        if ours && !pull.across {
+        let (ours, across, aside) = (pull.ours, pull.across, pull.aside() * scale);
+        if ours && across {
+            self.slide_by(aside / f32::from(self.bounds.size.width).max(1.), !held, cx);
+        } else if ours {
             cx.notify();
         }
         ours
-    }
-
-    /// Every tab, over the whole of a phone's screen. It comes down from the top of it.
-    fn curtain(&mut self, open: f32, c: &Colors, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let full = self.bounds.size.height;
-        let bar = under_bar(window);
-        let head = header_h() + bar;
-        let shut = cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| {
-            this.overview = false;
-            cx.notify();
-        });
-        let count = self.pane().tabs.len();
-        let pane = self.pane().id;
-        let this = cx.entity().downgrade();
-        let done: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_, cx| {
-            let _ = this.update(cx, |d, cx| {
-                d.overview = false;
-                cx.notify();
-            });
-        });
-        let fresh = done.clone();
-        div()
-            .id("tab-overview")
-            .role(Role::Dialog)
-            .aria_label(format!("Tabs, {count} open"))
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(head + (full - head) * open)
-            .overflow_hidden()
-            .occlude()
-            .bg(c.chrome)
-            .opacity((open * 4.).min(1.))
-            .shadow(ui::shadow_float(c))
-            .child(
-                col()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(full)
-                    .pt(bar)
-                    .opacity(((open - 0.2) / 0.8).clamp(0., 1.))
-                    .child(
-                        row()
-                            .h(px(52.))
-                            .px(px(16.))
-                            .gap(px(8.))
-                            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("Tabs"))
-                            .child(ui::chip(count.to_string(), c))
-                            .child(div().flex_1())
-                            .when(count > 1, |d| d.child(button("overview-close-all", "Close all").look(Look::Ghost).on_click(cx.listener(move |this, _, window, cx| {
-                                all_shut(this, pane, window, cx);
-                                this.overview = false;
-                            }))))
-                            .child(button("overview-done", "Done").look(Look::Outline).glyph(i!("chevron-up")).on_click(shut)),
-                    )
-                    .child(div().id("overview-rows").flex_1().min_h_0().overflow_y_scroll().px(px(8.)).pb(px(16.)).child(self.every(pane, 44., c, done, cx)))
-                    .child(div().px(px(12.)).py(px(8.)).border_t_1().border_color(c.border).child(button("overview-new", "New tab").look(Look::Outline).dim(Dim::Md).glyph(i!("plus")).w_full().on_click(cx.listener(move |this, _, window, cx| {
-                        this.open(Route::NewTab, window, cx);
-                        let fresh = fresh.clone();
-                        window.defer(cx, move |window, cx| fresh(window, cx));
-                    })))),
-            )
-            .into_any_element()
-    }
-
-    /// The tabs of a strip as a list, and the threads that were last at work and have none.
-    fn every(&self, pane: u64, tall: f32, c: &Colors, done: Rc<dyn Fn(&mut Window, &mut App)>, cx: &App) -> Div {
-        let this = self.me.clone();
-        let Some(own) = self.at(pane) else { return div() };
-        let line = |id: ElementId| row().id(id).group("line").relative().h(px(tall)).w_full().px(px(12.)).gap(px(10.)).rounded(px(if ui::narrow() { 10. } else { 14. })).cursor_pointer().text_size(px(14.)).hover(|s| s.bg(c.hover));
-        let tabs = own.tabs.iter().enumerate().map(|(n, tab)| {
-            let face = self.face(tab, cx);
-            let (id, front) = (tab.id, n == own.active);
-            let waits = matches!(face.status, Some((panel::Tone::Attention, _)));
-            let (go, shut, done) = (this.clone(), this.clone(), done.clone());
-            let name = div().flex_1().min_w_0().truncate().when(front, |d| d.font_weight(FontWeight::MEDIUM)).when(waits, |d| d.text_color(c.warning));
-            line(("every", id).into())
-                .aria_label(face.title.clone())
-                .when(front, |d| d.bg(c.hover))
-                .when(waits && !front, |d| d.bg(c.warning.opacity(0.1)))
-                .on_click(move |_, window, cx| {
-                    let _ = go.update(cx, |d, cx| d.activate(pane, n, window, cx));
-                    done(window, cx);
-                })
-                .child(self.pair(tab, if front { c.foreground } else { c.muted_fg }, cx))
-                .child(if matches!(face.status, Some((panel::Tone::Running, _))) { name.child(ui::shimmer(("every-name", id), face.title.clone(), c.foreground)) } else { name.child(face.title.clone()) })
-                .when(!waits || !ui::narrow(), |d| d.children(panel::dot(&face.status, c)))
-                .child(if tab.pinned {
-                    row().size(px(28.)).justify_center().child(icon(i!("pin"), 14., c.muted_fg)).into_any_element()
-                } else {
-                    key(("every-close", id), i!("x"), format!("Close {}", face.title)).dim(Dim::Xs).size(px(28.)).on_click(move |_, window, cx| {
-                        // Closing one is not going to it.
-                        cx.stop_propagation();
-                        let _ = shut.update(cx, |d, cx| d.close(id, window, cx));
-                    }).into_any_element()
-                })
-        });
-        let shared = store(cx);
-        let s = shared.read(cx);
-        let open = |id: &str| self.panes.iter().flat_map(|p| &p.tabs).any(|t| matches!(&t.route, Route::Thread(own) if own == id));
-        let mut recent: Vec<_> = s.sessions.iter().filter(|t| t.is_listed() && t.deleted_at.is_none() && t.hidden_at.is_none() && t.closed_at.is_none() && !open(&t.id)).collect();
-        recent.sort_by_key(|t| std::cmp::Reverse(t.activity_at()));
-        recent.truncate(6);
-        let head = (!recent.is_empty()).then(|| row().h(px(32.)).mt(px(12.)).px(px(12.)).gap(px(10.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child(icon(i!("rotate-ccw-clock"), 16., c.muted_fg)).child("Recent"));
-        let recent = recent.into_iter().enumerate().map(|(n, t)| {
-            let (go, done, id) = (this.clone(), done.clone(), t.id.clone());
-            line(("recent", n).into())
-                .on_click(move |_, window, cx| {
-                    let _ = go.update(cx, |d, cx| {
-                        d.front_pane(pane, window, cx);
-                        d.open(Route::Thread(id.clone()), window, cx)
-                    });
-                    done(window, cx);
-                })
-                .child(match s.agent(&t.agent_id) {
-                    Some(agent) => ui::agent_mark(&agent.icon, 16., c.muted_fg),
-                    None => icon(i!("daedalus"), 16., c.muted_fg).into_any_element(),
-                })
-                // Over a phone's whole screen there is room for its project as well.
-                .when(ui::narrow(), |d| d.child(div().ml(px(-14.)).child(ui::project_face(&t.project_id, 16., cx))))
-                .child(div().flex_1().min_w_0().truncate().child(if t.title.is_empty() { "Untitled thread".to_string() } else { t.title.clone() }))
-                .child(div().flex_shrink_0().text_size(px(12.)).text_color(c.muted_fg).child(ui::time::age(t.activity_at())))
-        });
-        col().gap(px(2.)).children(tabs).children(head).children(recent)
     }
 }
 
@@ -819,11 +939,6 @@ fn arrange(dock: &WeakEntity<Dock>, preset: Preset, window: &mut Window, cx: &mu
     let _ = dock.update(cx, |d, cx| d.arrange(preset, window, cx));
 }
 
-fn all_shut(dock: &mut Dock, pane: u64, window: &mut Window, cx: &mut Context<Dock>) {
-    let ids = dock.at(pane).map(|p| p.tabs.iter().map(|t| t.id).collect()).unwrap_or_default();
-    dock.close_each(ids, true, window, cx);
-}
-
 /// Ask for a name and keep the arrangement under it.
 pub fn keep_layout(window: &mut Window, cx: &mut App) {
     crate::sidebar::prompt("Save this layout", "Review", "", "Save", window, cx, |name, window, cx| {
@@ -832,37 +947,6 @@ pub fn keep_layout(window: &mut Window, cx: &mut App) {
             store(cx).update(cx, |s, cx| s.toast(Tone::Success, &format!("Saved \u{201c}{name}\u{201d}"), "", cx));
         });
     });
-}
-
-/// The list of a strip's tabs, in the middle of the window.
-fn tab_list(dock: WeakEntity<Dock>, pane: u64, window: &mut Window, cx: &mut App) {
-    float::dialog(448., None, move |_, cx| {
-        let c = colors(cx);
-        let Some(own) = dock.upgrade() else { return Empty.into_any_element() };
-        let count = own.read(cx).at(pane).map_or(0, |p| p.tabs.len());
-        let rows = own.read(cx).every(pane, 44., &c, Rc::new(float::close), cx);
-        let (all, new) = (dock.clone(), dock.clone());
-        col()
-            .p(px(8.))
-            .gap(px(4.))
-            .child(
-                row().h(px(40.)).px(px(12.)).gap(px(8.)).child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("Tabs")).child(ui::chip(count.to_string(), &c)).child(div().flex_1()).when(count > 1, |d| {
-                    d.child(button("close-all", "Close all").look(Look::Ghost).on_click(move |_, window, cx| {
-                        float::close(window, cx);
-                        let _ = all.update(cx, |d, cx| all_shut(d, pane, window, cx));
-                    }))
-                }),
-            )
-            .child(div().id("tab-rows").max_h(px(460.)).overflow_y_scroll().child(rows))
-            .child(div().pt(px(4.)).child(button("list-new", "New tab").look(Look::Outline).dim(Dim::Md).glyph(i!("plus")).w_full().on_click(move |_, window, cx| {
-                float::close(window, cx);
-                let _ = new.update(cx, |d, cx| {
-                    d.front_pane(pane, window, cx);
-                    d.open(Route::NewTab, window, cx)
-                });
-            })))
-            .into_any_element()
-    }, window, cx);
 }
 
 /// Run one of a project's saved commands in a terminal, asking first where it says to.
@@ -996,6 +1080,11 @@ fn tab_menu(menu: Menu, this: &WeakEntity<Dock>, id: u64, cx: &mut App) -> Menu 
             .item(l("Previous tab", "previous-tab", others, cx, |d, id, window, cx| d.step_from(id, -1, window, cx)).glyph(i!("arrow-left")))
     }) };
     menu = menu.separator().item(line(if pinned { "Unpin" } else { "Pin" }, "", true, cx, |d, id, _, cx| d.pin(id, cx)).glyph(if pinned { i!("pin-off") } else { i!("pin") }));
+    // A phone has no strip to show a group on.
+    if !narrow {
+        let this = this.clone();
+        menu = menu.page(Item::new("Tab group").glyph(i!("group")), move |menu, _, cx| tab_groups::tab_menu(menu, &this, id, cx));
+    }
     if let Some(project) = project {
         let this = this.clone();
         menu = menu.page(Item::new("Open with this tab").glyph(i!("square-plus")), move |menu, _, cx| {
@@ -1024,9 +1113,20 @@ fn tab_menu(menu: Menu, this: &WeakEntity<Dock>, id: u64, cx: &mut App) -> Menu 
         });
     }
     let l = line.clone();
+    // The other floating windows, each by what is in front in it.
+    let windows: Vec<(u64, SharedString)> = dock.floats.iter().filter(|f| f.pane != pane).filter_map(|f| Some((f.pane, dock.name(dock.at(f.pane)?.front()?, cx)))).collect();
+    let over = this.clone();
     menu = if narrow { menu } else { menu.page(Item::new("Move to").glyph(i!("move-right")), move |menu, _, cx| {
         menu.item(if under { l("The main area", "", true, cx, |d, id, window, cx| d.to_main(id, window, cx)).glyph(i!("panel-top")) } else { l("The bottom panel", "", true, cx, |d, id, window, cx| d.to_bottom(id, window, cx)).glyph(i!("panel-bottom")) })
             .item(if floats { l("The main area", "", true, cx, |d, id, window, cx| d.to_main(id, window, cx)).glyph(i!("panel-top")) } else { l("A floating window", "", true, cx, |d, id, window, cx| d.toggle_float(id, window, cx)).glyph(i!("app-window")) })
+            .map(|m| {
+                windows.iter().fold(m, |m, (to, name)| {
+                    let (over, to) = (over.clone(), *to);
+                    m.item(Item::new(format!("The window with {name}")).known_as(format!("window-{to}")).glyph(i!("app-window")).on_click(move |_, window, cx| {
+                        let _ = over.update(cx, |d, cx| d.lift(id, to, window, cx));
+                    }))
+                })
+            })
             .when(platform::IS_WEB, |m| m.item(l("A new window", "", true, cx, |d, id, _, cx| d.pop_out(id, cx)).glyph(i!("external-link"))))
     }) };
     let saved = own_project.and_then(|p| Some((p.clone(), pages::fetch(&format!("/api/projects/{p}/helpers"), cx)?.as_array().filter(|a| !a.is_empty())?.clone())));
@@ -1081,6 +1181,14 @@ impl Render for Dock {
         if self.elsewhere(cx) {
             cx.defer_in(window, |this, window, cx| this.follow_space(window, cx));
         }
+        // Here and not where tabs move: a project or an agent that has only now been heard of, or the setting
+        // itself, is as good a reason.
+        if !narrow
+            && let Some(by) = prefs::get(cx).filing()
+            && self.file(None, by, cx)
+        {
+            self.save();
+        }
         // The window may be let out of full screen by its own key, which nobody tells the app about.
         if let Some(full) = &mut self.full {
             if window.is_fullscreen() {
@@ -1088,6 +1196,11 @@ impl Render for Dock {
             } else if full.seen {
                 cx.defer_in(window, |this, _, cx| this.leave_full(cx));
             }
+        }
+        let (held, front) = (self.pull.is_some_and(|p| p.ours && p.across), self.pane().front().map(|t| t.id));
+        self.slide.take_if(|s| !narrow || Some(s.front) != front || !held && !s.settles());
+        if self.slide.is_some() && !held {
+            window.request_animation_frame();
         }
         // Asked ahead of the key and the menus that need to know.
         crate::browser::available(cx);
@@ -1097,7 +1210,12 @@ impl Render for Dock {
         let card = p.floating && !narrow;
         let carried = cx.has_active_drag();
         if !carried {
-            (self.aim, self.grab) = (None, None);
+            (self.aim, self.grab, self.load) = (None, None, None);
+        }
+        if carried && !narrow {
+            self.creep(window);
+        } else {
+            self.creeping.stop();
         }
         let whole = Place { first: true, top: true, corner: true, ..Default::default() };
         let body = match self.filled.filter(|p| self.at(*p).is_some()) {
@@ -1152,6 +1270,7 @@ impl Render for Dock {
                 }
             }))
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Haul>, _, cx| this.hauled(e, cx)))
+            .when(narrow && self.overview, |d| list::escapes(d, cx))
             .child(col().size_full().child(div().flex_1().min_h_0().w_full().child(body)).children(bottom))
             .child(canvas(move |bounds, _, cx| this.update(cx, |dock, _| dock.bounds = bounds), |_, _, _, _| {}).absolute().inset_0())
             .children(floats)

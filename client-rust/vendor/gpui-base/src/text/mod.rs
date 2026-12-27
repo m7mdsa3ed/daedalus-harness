@@ -10,6 +10,7 @@ mod inline;
 mod inline_element;
 mod inline_flow;
 mod inline_object;
+mod kept_blocks;
 #[cfg(test)]
 mod inline_virtual_tests;
 mod markdown_ext;

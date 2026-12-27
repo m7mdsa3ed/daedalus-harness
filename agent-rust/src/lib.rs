@@ -1,4 +1,4 @@
-//! The Daedalus agent: the runtime `agent/` is in TypeScript, in Rust.
+//! The Daedalus agent. `agent/` is the same runtime in TypeScript, deprecated.
 //!
 //! One agent (`app.rs`) speaks ACP. It is served over stdio to the harness or
 //! an editor (`daedalus acp`), and in process to the one-shot command
@@ -23,6 +23,7 @@ pub mod goal;
 pub mod instructions;
 pub mod mcp;
 pub mod mcp_hooks;
+pub mod media;
 pub mod messages;
 pub mod metering;
 pub mod permissions;

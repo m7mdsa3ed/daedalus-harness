@@ -13,6 +13,7 @@ import {
 } from "ai";
 import { makeRepairToolCall } from "./tools/repair.js";
 import { expandCommand } from "./commands.js";
+import { takeImages } from "./mcp.js";
 import { compact, needsCompaction, windowFor, type SummarizerRequest } from "./compaction.js";
 import type { AgentEnv } from "./env.js";
 import { findInstructionFiles, readInstructions } from "./instructions.js";
@@ -500,6 +501,7 @@ export async function handlePrompt(
           deps.env,
           session.modelId,
           session,
+          (callId) => takeImages(session.mcp, callId),
           subagentsNegotiated(deps),
           { cwd: session.cwd, model: session.modelId },
           meter.take,
@@ -734,6 +736,7 @@ export async function handlePrompt(
     void clearRetry();
     /* Media from a tool the model never got another step to look at. */
     session.mcp?.media.splice(0);
+    session.mcp?.images.clear();
     /* Steering that arrived too late to join a step still becomes context the
        next turn sees, rather than words that vanish. */
     if (session.steerQueue.length) {
@@ -975,6 +978,8 @@ async function pumpStream(
      carry a window, and it runs on the same session's model. */
   modelId: string,
   contextOf: Session | null,
+  /* The images a finished call returned, for its own row. */
+  imagesOf: (callId: string) => acp.ToolCallContent[],
   /* Whether the client negotiated the subagent RFD — the one thing that
      decides if `announcesOwnSession` has anything to defer to. */
   subagentsRfd = false,
@@ -1130,7 +1135,7 @@ async function pumpStream(
             sessionUpdate: "tool_call_update",
             toolCallId: part.toolCallId,
             status: "completed",
-            content: [{ type: "content", content: { type: "text", text } }],
+            content: [{ type: "content", content: { type: "text", text } }, ...imagesOf(part.toolCallId)],
             rawOutput: rawOutputOf(part.output),
           });
           break;
@@ -1434,6 +1439,7 @@ async function runSubagent(
           deps.env,
           childModel,
           null,
+          (callId) => takeImages(session.mcp, callId),
           rfd,
           { cwd: session.cwd, model: childModel },
         );

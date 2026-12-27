@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Client, FULL_CAPS } from "./client.mjs";
+import { differ, namer, plain, told } from "./compare.mjs";
 import { startProvider } from "./provider.mjs";
 import { SCENARIOS } from "./scenarios.mjs";
 import { known } from "./known.mjs";
@@ -21,36 +22,6 @@ import { known } from "./known.mjs";
 const args = process.argv.slice(2);
 const show = args.includes("--show");
 const wanted = args.filter((a) => !a.startsWith("--"));
-
-function namer(cwd, home, url) {
-  const ids = new Map();
-  const name = (kind, id) => {
-    if (!ids.has(id)) ids.set(id, `<${kind}${[...ids.keys()].filter((k) => ids.get(k).startsWith(`<${kind}`)).length + 1}>`);
-    return ids.get(id);
-  };
-  return (text) =>
-    text
-      .replaceAll(cwd, "<cwd>")
-      .replaceAll(home, "<home>")
-      .replaceAll(url, "<url>")
-      .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, (id) => name("id", id))
-      .replace(/\bcall-[0-9a-zA-Z]{20,}/g, "<call>")
-      .replace(/\b20\d\d-\d\d-\d\dT[\d:.]+Z/g, "<time>")
-      .replace(/\b\d+(\.\d+)?(ms|s)\b/g, "<took>")
-      .replace(/<duration_ms>\d+/g, "<duration_ms><n>");
-}
-
-/** Figures a clock wrote. Whether one is there is compared, not what it says. */
-const CLOCKED = /^(.*(Ms|At|_ms|_at|Seconds|seconds)|at|ms|tps|time|startTime|endTime|updated|created|timestamp|pid)$/;
-
-function plain(value, rename, key = "") {
-  if (typeof value === "string") return rename(value);
-  if (typeof value === "number") return CLOCKED.test(key) ? "<n>" : value;
-  if (Array.isArray(value)) return value.map((v) => plain(v, rename));
-  if (value && typeof value === "object")
-    return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).map(([k, v]) => [rename(k), plain(v, rename, k)]));
-  return value;
-}
 
 /** Updates as the conversations they are: text in one piece, each tool call its
     own list, so two things that ran beside each other may finish either way. */
@@ -119,7 +90,7 @@ async function record(runtime, scenario) {
     await Promise.all(clients.map((c) => c.close()));
     await provider.close();
   }
-  const rename = namer(cwd, home, provider.url);
+  const rename = namer([[cwd, "<cwd>"], [home, "<home>"], [provider.url, "<url>"]]);
   const log = [];
   const sessions = join(home, "sessions");
   for (const file of existsSync(sessions) ? readdirSync(sessions).sort() : [])
@@ -153,31 +124,6 @@ async function record(runtime, scenario) {
   return { seen: known(plain(seen, rename), scenario), stderr: clients.map((c) => c.stderr).join("") };
 }
 
-/** Every place two values part, as `path: a / b`. */
-function differ(a, b, path = "", out = []) {
-  if (Object.is(a, b)) return out;
-  const both = [a, b];
-  if (both.every(Array.isArray) || both.every((v) => v && typeof v === "object" && !Array.isArray(v))) {
-    for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) differ(a[key], b[key], path ? `${path}.${key}` : key, out);
-    return out;
-  }
-  out.push([path, a, b]);
-  return out;
-}
-
-const clip = (v) => {
-  const text = v === undefined ? "(absent)" : JSON.stringify(v);
-  return text.length > 600 ? `${text.slice(0, 600)}... (${text.length})` : text;
-};
-/** Two long strings are shown from where they part. */
-function pair(a, b) {
-  if (typeof a !== "string" || typeof b !== "string" || a.length + b.length < 300) return [clip(a), clip(b)];
-  let at = 0;
-  while (a[at] === b[at]) at += 1;
-  const from = Math.max(0, at - 60);
-  return [`...${clip(a.slice(from, at + 240))}`, `...${clip(b.slice(from, at + 240))}`];
-}
-
 let failed = 0;
 for (const scenario of SCENARIOS) {
   if (wanted.length && !wanted.includes(scenario.name)) continue;
@@ -195,11 +141,7 @@ for (const scenario of SCENARIOS) {
   }
   failed += 1;
   console.log(`FAIL  ${scenario.name}${unspent.length ? ` (${unspent})` : ""}`);
-  for (const [path, a, b] of parts.slice(0, 40)) {
-    const [left, right] = pair(a, b);
-    console.log(`      ${path}\n        ts   ${left}\n        rust ${right}`);
-  }
-  if (parts.length > 40) console.log(`      and ${parts.length - 40} more`);
+  for (const line of told(parts, ["ts", "rust"])) console.log(line);
   if (broke) console.log(`      ts: ${ts.seen.broke}\n      rust: ${rust.seen.broke}`);
   if (show) console.log(`      ts stderr: ${ts.stderr}\n      rust stderr: ${rust.stderr}`);
 }

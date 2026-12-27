@@ -20,12 +20,18 @@ use gpui_kit::*;
 use serde_json::Value;
 use std::rc::Rc;
 
+const PERSONAS: &str = "/api/personas";
+
 /// What can be chosen, and what to say when that is nothing.
 #[derive(Default)]
 pub struct Found {
     pub all: Vec<Opt>,
     pub none: String,
+    /// The server has not said all of it yet, and this looks again.
+    pub coming: Option<Again>,
 }
+
+pub type Again = Rc<dyn Fn(&App) -> Found>;
 
 pub fn agent_mark(agent: Option<&Agent>, size: f32, cx: &App) -> AnyElement {
     let c = colors(cx);
@@ -86,7 +92,10 @@ pub fn tool(server: Option<&Value>, tool: Option<&Value>, settings: &Value, cx: 
     let (all, loading, trouble) = match &builtin {
         Some(b) => (list(b, "tools").to_vec(), false, None),
         None => match server_row(&server, cx) {
-            None if fetch(SERVERS, cx).is_none() => (Vec::new(), true, None),
+            None if fetch(SERVERS, cx).is_none() => {
+                let broken = failed(SERVERS, cx).is_some();
+                (Vec::new(), !broken, broken.then(|| "Could not read the list of MCP servers.".to_string()))
+            }
             None => return Tool { problem: Some(format!("No MCP server named \"{server}\".")), ..Default::default() },
             Some(row) => {
                 let path = format!("/api/mcp-servers/{}/catalog", crate::net::encode(text(&row, "id")));
@@ -115,7 +124,7 @@ fn modes(agent: &str, cx: &App) -> Vec<Opt> {
     let shared = store(cx);
     let store = shared.read(cx);
     let ids = std::iter::once(format!("default:{agent}")).chain(store.profiles.iter().map(|p| p.id.clone()));
-    ids.filter_map(|p| store.peek(&crate::config::options_path(&p, agent))?.value.clone())
+    ids.filter_map(|p| store.told(&p, agent))
         .map(|v| read::<Modes>(&v["modes"]))
         .find(|m| !m.available_modes.is_empty())
         .map(|m| m.available_modes.into_iter().map(|m| Opt::new(m.id, m.name, m.description.unwrap_or_default())).collect())
@@ -124,8 +133,25 @@ fn modes(agent: &str, cx: &App) -> Vec<Opt> {
 
 /// `on` is the value of the field these depend on.
 pub fn options(source: &str, on: Option<&Value>, ctx: &Ctx, cx: &App) -> Found {
+    let out = |path: &str| fetch(path, cx).is_none() && failed(path, cx).is_none();
+    let coming = match source {
+        "personas" => out(PERSONAS),
+        "mcpServers" => out(META) || out(SERVERS),
+        "mcpTools" => tool(on, None, &ctx.env.settings, cx).loading,
+        "workflows" | "signals" | "resources" | "events" => out(CATALOG),
+        _ => false,
+    };
+    let coming = coming.then(|| -> Again {
+        let (source, on, ctx) = (source.to_string(), on.cloned(), ctx.clone());
+        Rc::new(move |cx: &App| options(&source, on.as_ref(), &ctx, cx))
+    });
+    Found { coming, ..known(source, on, ctx, cx) }
+}
+
+/// The same, as far as the server has said.
+fn known(source: &str, on: Option<&Value>, ctx: &Ctx, cx: &App) -> Found {
     let shared = store(cx);
-    let all = |all: Vec<Opt>| Found { all, none: String::new() };
+    let all = |all: Vec<Opt>| Found { all, ..Default::default() };
     match source {
         "profiles" => {
             let agent = fixed(on);
@@ -158,13 +184,13 @@ pub fn options(source: &str, on: Option<&Value>, ctx: &Ctx, cx: &App) -> Found {
                 })
                 .collect())
         }
-        "personas" => all(fetch("/api/personas", cx).map(|v| rows(&v).iter().map(|p| Opt::new(text(p, "id"), text(p, "name"), text(p, "description"))).collect()).unwrap_or_default()),
+        "personas" => all(fetch(PERSONAS, cx).map(|v| rows(&v).iter().map(|p| Opt::new(text(p, "id"), text(p, "name"), text(p, "description"))).collect()).unwrap_or_default()),
         "agentModes" => {
             let agent = fixed(on);
             if agent.is_empty() {
                 return Found { none: "Pick an Agent first, or type a mode id.".into(), ..Default::default() };
             }
-            Found { all: modes(&agent, cx), none: "This agent's modes are not known yet: start a thread with it once, or type a mode id.".into() }
+            Found { all: modes(&agent, cx), none: "This agent's modes are not known yet: start a thread with it once, or type a mode id.".into(), ..Default::default() }
         }
         "mcpServers" => {
             let builtin = fetch(META, cx).map(|m| list(&m, "builtinMcp").iter().map(|s| Opt::new(text(s, "name"), text(s, "name"), text(s, "description"))).collect::<Vec<_>>()).unwrap_or_default();
@@ -182,17 +208,17 @@ pub fn options(source: &str, on: Option<&Value>, ctx: &Ctx, cx: &App) -> Found {
                     })
                     .collect::<Vec<_>>()
             });
-            Found { all: builtin.into_iter().chain(own.unwrap_or_default()).collect(), none: "Add MCP servers in Settings > MCP servers, or type a name.".into() }
+            Found { all: builtin.into_iter().chain(own.unwrap_or_default()).collect(), none: "Add MCP servers in Settings > MCP servers, or type a name.".into(), ..Default::default() }
         }
         "mcpTools" => {
             let t = tool(on, None, &ctx.env.settings, cx);
             let made: Vec<Opt> = t.all.iter().map(|t| Opt::new(text(t, "name"), text(t, "name"), text(t, "description"))).collect();
             // That no tool is chosen yet is not something in the way of choosing one.
-            let none = if t.loading { "Loading\u{2026}".into() } else { t.problem.filter(|p| !p.starts_with("Can't resolve the tool")).unwrap_or_default() };
-            Found { all: made, none }
+            let none = t.problem.filter(|p| !p.starts_with("Can't resolve the tool")).unwrap_or_default();
+            Found { all: made, none, ..Default::default() }
         }
         "workflows" | "signals" | "resources" | "events" => {
-            let Some(d) = fetch(CATALOG, cx) else { return Found { none: "Loading\u{2026}".into(), ..Default::default() } };
+            let Some(d) = fetch(CATALOG, cx) else { return Found::default() };
             all(match source {
                 "resources" => list(&d, "resources").iter().map(|r| Opt::new(text(r, "name"), text(r, "name"), r["description"].as_str().map(str::to_string).unwrap_or_else(|| format!("capacity {}", r["capacity"])))).collect(),
                 "events" => events(&d, cx),

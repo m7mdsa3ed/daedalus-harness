@@ -179,9 +179,32 @@ struct Drawn {
     cursor: Option<(u16, u16, Caret)>,
 }
 
+/// The Tab key goes from one control to the next, but a shell and a page have a use for it themselves. Both are left
+/// with F6 or Shift+Escape.
+pub(crate) fn own_tab_key(cx: &mut App) {
+    struct Said;
+    impl Global for Said {}
+    if !cx.has_global::<Said>() {
+        cx.set_global(Said);
+        cx.bind_keys(["Shell", "Page"].into_iter().flat_map(|own| ["tab", "shift-tab"].map(|chord| KeyBinding::new(chord, NoAction, Some(own)))));
+    }
+}
+
+/// A key that goes back through what was said, by how many screens.
+fn pages(stroke: &Keystroke) -> Option<i64> {
+    let m = &stroke.modifiers;
+    match stroke.key.as_str() {
+        _ if !m.shift || m.number_of_modifiers() != 1 => None,
+        "pageup" => Some(1),
+        "pagedown" => Some(-1),
+        _ => None,
+    }
+}
+
 impl Terminal {
     pub fn new(spec: Spec, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
+        own_tab_key(cx);
+        let focus = cx.focus_handle().tab_stop(true);
         focus.focus(window, cx);
         cx.on_focus(&focus, window, |this, _, cx| {
             this.lit = true;
@@ -593,7 +616,19 @@ impl Terminal {
         }
         let (stroke, m) = (&e.keystroke, &e.keystroke.modifiers);
         let app = m.platform || m.control;
+        // A pager has nothing to go back through, and may have a use for these.
+        if let Some(by) = pages(stroke).filter(|_| !self.screen.screen().alternate_screen()) {
+            let at = self.screen.screen().scrollback() as i64;
+            self.screen.screen_mut().set_scrollback((at + by * (self.size.0 as i64 - 1).max(1)).max(0) as usize);
+            cx.notify();
+            return cx.stop_propagation();
+        }
         match stroke.key.as_str() {
+            // Out to the controls over it. In here every other key is the shell's.
+            "escape" if m.shift && m.number_of_modifiers() == 1 => {
+                window.focus_prev(cx);
+                return cx.stop_propagation();
+            }
             // Copy where something is picked, and the interrupt it always was where nothing is. A copy
             // spends what was picked, or the next one could never be the interrupt.
             "c" if app && (m.platform || m.shift || self.picked.is_some()) => {
@@ -1284,6 +1319,49 @@ mod tests {
         assert_eq!(color(vt100::Color::Idx(196), black, true), rgb(0xff0000).into());
         assert_eq!(color(vt100::Color::Idx(232), black, true), rgb(0x080808).into());
         assert_eq!(color(vt100::Color::Default, black, true), black);
+    }
+
+    #[test]
+    fn only_shift_goes_back_through_what_was_said() {
+        let by = |chord: &'static str| pages(&Keystroke::parse(chord).unwrap());
+        assert_eq!([by("shift-pageup"), by("shift-pagedown"), by("pageup"), by("ctrl-shift-pageup"), by("shift-up")], [Some(1), Some(-1), None, None, None]);
+    }
+
+    struct Typed {
+        over: FocusHandle,
+        shell: FocusHandle,
+        context: &'static str,
+        heard: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Render for Typed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let heard = self.heard.clone();
+            col().child(div().track_focus(&self.over).child("over")).child(div().key_context(self.context).track_focus(&self.shell).on_key_down(move |_, _, _| heard.set(heard.get() + 1)).child("typed into"))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_tab_key_comes_to_a_shell_and_is_its_own_there(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            own_tab_key(cx);
+            own_tab_key(cx);
+        });
+        for (context, stays) in [("Shell", true), ("Page", true), ("Elsewhere", false)] {
+            let heard = std::rc::Rc::new(std::cell::Cell::new(0));
+            let (over, shell) = cx.update(|cx| (cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)));
+            let (first, own, told) = (over.clone(), shell.clone(), heard.clone());
+            let (_, cx) = cx.add_window_view(move |window, cx| {
+                let typed = cx.new(|_| Typed { over: first, shell: own, context, heard: told });
+                gpui_kit::base::Root::new(typed, window, cx)
+            });
+            cx.update(|window, cx| over.focus(window, cx));
+            cx.simulate_keystrokes("tab");
+            assert!(cx.update(|window, _| shell.is_focused(window)), "{context}");
+            cx.simulate_keystrokes("tab");
+            assert_eq!((cx.update(|window, _| shell.is_focused(window)), heard.get() > 0), (stays, stays), "{context}");
+        }
     }
 
     #[test]

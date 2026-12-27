@@ -13,6 +13,7 @@ use super::{
     values::{Put, data, flag, flip, number_of},
 };
 use crate::{
+    chips::press,
     i,
     platform::now_ms,
     theme::{MONO, px},
@@ -112,7 +113,7 @@ pub fn setup(key: &str, now: &Value, def: &Value, put: Set, input: AnyElement, i
         }
     }
     let on = *open.read(cx);
-    let head = row().id(id("more-head")).gap(px(4.)).text_size(px(12.)).text_color(ink.c.muted_fg).cursor_pointer().hover({ let c = ink.c; move |s| s.text_color(c.foreground) }).child(form::arrow(on, 12., ink)).child("Starting state, events on the way, limits").on_click(move |_, _, cx| flip(&open, !on, cx));
+    let head = press::stop(row().id(id("more-head")), &ink.c).role(Role::Button).aria_expanded(on).gap(px(4.)).text_size(px(12.)).text_color(ink.c.muted_fg).cursor_pointer().hover({ let c = ink.c; move |s| s.text_color(c.foreground) }).child(form::arrow(on, 12., ink)).child("Starting state, events on the way, limits").on_click(move |_, _, cx| flip(&open, !on, cx));
     let body = ui::fold(id("more-body"), on, window, cx, |window, cx| {
         let (a, b, c, d) = (patch("state"), patch("events"), patch("entry"), patch("maxDays"));
         let state = data(&id("state"), now.get("state"), "{\n  \"tz\": \"Africa/Cairo\"\n}", 3, Rc::new(move |v, window, cx| a(v.filter(Value::is_object), window, cx)), ink, window, cx);
@@ -292,8 +293,9 @@ pub fn scripts(key: &str, def: &Value, types: &Types, now: &Value, forms: bool, 
         let said = script_summary(&now[&id], answers).join(" \u{b7} ");
         let on = current.as_ref() == Some(&id);
         let (open, this, pick) = (open.clone(), id.clone(), pick.clone());
-        let line = row()
-            .id(SharedString::from(format!("{key}-{id}")))
+        let line = press::stop(row().id(SharedString::from(format!("{key}-{id}"))), &c)
+            .role(Role::Button)
+            .aria_expanded(on)
             .min_w_0()
             .gap(px(6.))
             .px(px(6.))

@@ -716,6 +716,16 @@ test("foldNineRouterQuota names every account the gateway holds, in its own orde
   assert.equal(snap.planName, "9Router · 1 account (1 off, 1 not reporting)");
 });
 
+test("foldNineRouterQuota says which model ids spend an account", () => {
+  const { accounts } = foldNineRouterQuota([
+    { connection: { id: "c1", provider: "commandcode", name: "a" }, usage: {} },
+    { connection: { id: "c2", provider: "Brand-New", name: "b" }, usage: {} },
+    { connection: { id: "c3", name: "c" }, usage: {} },
+  ]);
+  assert.deepEqual(accounts.map((a) => a.serves), [["commandcode", "cmc"], ["brand-new"], []]);
+  assert.deepEqual(accounts.map((a) => a.logoUrl), ["https://models.dev/logos/commandcode.svg", null, null]);
+});
+
 /* ── Many accounts: one section each, never pooled ──
    A five-hour window is a *different* five hours per account, and a Max
    subscription and a GLM key are not interchangeable capacity. Pooling was

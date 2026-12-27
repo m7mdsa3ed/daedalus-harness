@@ -46,6 +46,8 @@ import { configureGatewayShim } from "./gateway-shim.js";
 import { configureMcpShim } from "./mcp-shim.js";
 import { configurePauseHooks } from "./pause-hooks.js";
 import { configureOtlp } from "./model-calls/sources/otlp.js";
+import { atWork, LiveCard } from "./live-card.js";
+import { getPlan } from "./plan-board.js";
 import { Push } from "./push.js";
 import { addNotification } from "./notifications.js";
 import { backfillSearchIndex } from "./search.js";
@@ -69,7 +71,9 @@ import { sessionRoutes } from "./routes/sessions.js";
 import { perfRoutes } from "./routes/perf.js";
 import { prewarmRoutes } from "./routes/prewarm.js";
 import { classifyRoutes } from "./routes/classify.js";
+import { classifyLongCommand } from "./classify/long-command.js";
 import { classifyTurnEnd } from "./classify/turn-end.js";
+import { readLongCommandAdvice } from "./side-models.js";
 import { taskRoutes } from "./routes/tasks.js";
 import { mentionRoutes } from "./routes/mentions.js";
 import { browserRoutes } from "./routes/browser.js";
@@ -211,6 +215,21 @@ const sessions = new SessionManager(
         })
         .catch(console.error);
     },
+    canGoToBackground: async (s, command) => {
+      if (!threadNotifies(s) || !(await readLongCommandAdvice())) return false;
+      const verdict = await classifyLongCommand(command);
+      if (verdict.failed) console.warn(`[classify] long command on ${s.id}: ${verdict.reason}`);
+      return verdict.background;
+    },
+    /* Said as a question, because it is one: the turn waits until the command
+       ends or the reader moves it. */
+    onBackgroundSuggested: async (s, label) => {
+      const line = `This can go on in the background: ${label}`;
+      await addNotification("question", s, line);
+      push
+        .send("Move a command to the background?", notifyBody(s.title, label), { sessionId: s.id, event: "questionAsked" })
+        .catch(console.error);
+    },
     // A thread whose process went away cannot be waiting on a workflow answer.
     // Guarded: the manager's own boot (a purge of an expired trash row) can
     // retire a thread before the engine below exists.
@@ -290,6 +309,30 @@ workflows.resumeRecovered();
 mark("workflow runs resumed");
 signals.start();
 mark("signals started");
+/* What is at work now, for the phones that draw it (live-card.ts). It moves on
+   what the events socket is told, of which only these hints can change it. */
+const liveCard = new LiveCard({
+  wanted: () => push.wantsLive(),
+  threads: () =>
+    Object.entries(sessions.threadStatuses())
+      .flatMap(([id, status]) => {
+        const s = atWork(status) ? sessions.get(id) : undefined;
+        return s && !s.parentSessionId && s.closedAt === null && threadNotifies(s) ? [{ id, title: s.title, status, createdAt: s.createdAt }] : [];
+      })
+      .sort((a, b) => a.createdAt - b.createdAt),
+  progress: async (id) => {
+    const run = workflowEngine.liveProgress(id);
+    const s = sessions.get(id);
+    if (run || !s) return run;
+    const { todos, progress } = await getPlan(s);
+    const current = (todos.find((t) => t.status === "in_progress") ?? todos.find((t) => t.status === "pending"))?.text;
+    return { name: "Step", ...progress, ...(current ? { current } : {}) };
+  },
+  send: (state) => push.sendLive(state),
+});
+serverEvents.onMoved = (hint) => {
+  if (!hint || hint.key === "tasks" || hint.key === "workflowRun" || hint.key === "sessions") liveCard.changed();
+};
 // Tails background-task journals (files an agent disclosed in a tool result)
 // and fans each new line out to the owning thread's peers — see tasks.ts.
 const tasks = new TaskTailer((sessionId, transcriptDir, event) =>
@@ -367,7 +410,7 @@ app.use("/api/sessions/:id/earlier", compress());
    (an authorization server redirects a browser there and no bearer survives
    that hop; its `state` is the credential instead, see routes/library.ts). The
    backup route additionally refuses `?token=` — see routes/misc.ts. */
-miscRoutes(app, { config, sessions, push });
+miscRoutes(app, { config, sessions, push, liveCard });
 fimRoutes(app);
 aiHelperRoutes(app);
 bindApiApp(app);
@@ -623,6 +666,8 @@ async function shutdown(code: number): Promise<never> {
     // what writes tabs.json, and it runs beside the agents' retirement.
     const browsersClosed = killProjectBrowsers();
     clearInterval(heartbeat);
+    // The card stays as it is: a restart is over before the phone drops it.
+    liveCard.stop();
     workflows?.shutdown();
     await sessions.shutdown();
     lap("sessions shut down");

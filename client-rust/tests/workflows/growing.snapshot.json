@@ -1,0 +1,78 @@
+{
+ "runs": [
+  {
+   "id": "r",
+   "name": "Ship it",
+   "finished": true,
+   "phases": [
+    {
+     "name": "one",
+     "steps": [
+      {
+       "key": "subagent:s0",
+       "name": "Find",
+       "state": "failed",
+       "now": null,
+       "result": null,
+       "tokens": 0,
+       "said": null
+      }
+     ]
+    },
+    {
+     "name": "two",
+     "steps": [
+      {
+       "key": "plan:1:0",
+       "name": "Fix the first",
+       "state": "pending",
+       "now": null,
+       "result": null,
+       "tokens": 0,
+       "said": null
+      },
+      {
+       "key": "subagent:s1",
+       "name": "Fix b",
+       "state": "completed",
+       "now": null,
+       "result": "1 result",
+       "tokens": 0,
+       "said": null
+      },
+      {
+       "key": "subagent:s2",
+       "name": "Extra",
+       "state": "completed",
+       "now": null,
+       "result": "All of it",
+       "tokens": 700,
+       "said": null
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "second",
+   "name": "Another",
+   "finished": false,
+   "phases": [
+    {
+     "name": null,
+     "steps": [
+      {
+       "key": "subagent:o1",
+       "name": "Only",
+       "state": "completed",
+       "now": null,
+       "result": null,
+       "tokens": 0,
+       "said": null
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

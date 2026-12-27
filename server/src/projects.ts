@@ -6,7 +6,10 @@ import { db, projectSpaces, projects as projectsTable, spaces as spacesTable } f
 import { helpersByProject, listHelpers, type HelperCommand } from "./project-helpers.js";
 import { ensureTemplate, installTemplate } from "./project-templates.js";
 import { DEFAULT_SUGGEST_KINDS, normalizeSuggestKinds, normalizeUiGroups, suggestKindsOf, UI_GROUP_IDS, uiGroupsOf } from "./personas.js";
+import { serverEvents } from "./server-events.js";
 import { defaultSpaceId } from "./spaces.js";
+
+const catalogChanged = () => serverEvents.invalidate({ key: "catalog" });
 
 // A project is the WORKSPACE a session runs in — a directory and a name. What
 // a thread brings into it (MCP servers, skills, commands) is the profile's
@@ -57,6 +60,10 @@ export type Project = ProjectInput & {
   defaults?: ProjectDefaults;
 };
 
+/** One role of a thread's helper models; `""` is the session's own model. */
+export const HelperModelsSchema = z.array(z.object({ role: z.string(), model: z.string() }));
+export type HelperModel = z.infer<typeof HelperModelsSchema>[number];
+
 /**
  * What a thread started in this project opens on.
  *
@@ -96,6 +103,8 @@ export interface ProjectDefaults {
   /** "" = no say: the thread's profile, then the global default, picks. */
   /** Profile per agent id a new thread's `ask_agent` starts with. */
   askProfiles: Record<string, { profileId: string; model?: string }>;
+  /** The role → model map a new thread starts with (`docs/model-roles.md`). */
+  helperModels: HelperModel[];
 }
 
 /** An empty set of defaults — a project nobody has worked in yet. Every field
@@ -116,6 +125,7 @@ export const emptyDefaults = (): ProjectDefaults => ({
   classifyPersona: true,
   classifyModel: true,
   askProfiles: {},
+  helperModels: [],
 });
 
 /**
@@ -141,6 +151,7 @@ export const ProjectDefaultsPatchSchema = z.object({
   classifyPersona: z.boolean().optional(),
   classifyModel: z.boolean().optional(),
   askProfiles: z.record(z.string(), z.object({ profileId: z.string(), model: z.string().optional() })).optional(),
+  helperModels: HelperModelsSchema.optional(),
 });
 
 export type ProjectDefaultsPatch = z.infer<typeof ProjectDefaultsPatchSchema>;
@@ -148,7 +159,7 @@ export type ProjectDefaultsPatch = z.infer<typeof ProjectDefaultsPatchSchema>;
 /** The column value for each field, in one place so the two writers — the
     patch route and a backup import, both of which can move a single setting
     — cannot drift. Only the keys a patch names are present; a whole defaults
-    object names all eleven, which is what an import wants. */
+    object names all of them, which is what an import wants. */
 export function projectDefaultsColumns(patch: ProjectDefaultsPatch) {
   const out: Record<string, unknown> = {};
   if (patch.profileId !== undefined) out.defaultProfileId = patch.profileId || null;
@@ -166,6 +177,7 @@ export function projectDefaultsColumns(patch: ProjectDefaultsPatch) {
   if (patch.classifyPersona !== undefined) out.defaultClassifyPersona = patch.classifyPersona;
   if (patch.classifyModel !== undefined) out.defaultClassifyModel = patch.classifyModel;
   if (patch.askProfiles !== undefined) out.defaultAskProfiles = Object.keys(patch.askProfiles).length ? patch.askProfiles : null;
+  if (patch.helperModels !== undefined) out.defaultHelperModels = patch.helperModels.length ? patch.helperModels : null;
   return out;
 }
 
@@ -188,6 +200,7 @@ export const projectDefaultsOf = (row: typeof projectsTable.$inferSelect): Proje
   classifyPersona: row.defaultClassifyPersona ?? true,
   classifyModel: row.defaultClassifyModel ?? true,
   askProfiles: row.defaultAskProfiles ?? {},
+  helperModels: row.defaultHelperModels ?? [],
 });
 
 /** A project row with the start-default columns taken off it.
@@ -216,6 +229,8 @@ export function withoutDefaults(row: typeof projectsTable.$inferSelect) {
     defaultPersonaId: _persona,
     defaultClassifyPersona: _classify,
     defaultClassifyModel: _classifyModel,
+    defaultAskProfiles: _asks,
+    defaultHelperModels: _helpers,
     spaceId: _space,
     ...rest
   } = row;
@@ -331,6 +346,7 @@ export async function createProject(input: ProjectCreateInput): Promise<Project>
     await db.delete(projectsTable).where(eq(projectsTable.id, id));
     throw error;
   }
+  catalogChanged();
   return (await getProject(id))!;
 }
 
@@ -348,6 +364,7 @@ export async function reorderProjects(ids: string[]): Promise<Project[]> {
         await tx.update(projectsTable).set({ sortOrder: i }).where(eq(projectsTable.id, id));
       }
     });
+    catalogChanged();
   }
   return await listProjects();
 }
@@ -361,6 +378,7 @@ export async function updateProject(id: string, input: ProjectInput): Promise<Pr
   if (changed === 0) return undefined;
   const spaceIds = inputSpaceIds(input);
   if (spaceIds) await setProjectSpaces(id, spaceIds);
+  catalogChanged();
   return await getProject(id);
 }
 
@@ -388,6 +406,7 @@ export async function setProjectDefaults(
       .where(eq(projectsTable.id, id))
       ).rowCount ?? 0);
     if (changed === 0) return undefined;
+    catalogChanged();
   }
   return await getProject(id);
 }
@@ -395,5 +414,7 @@ export async function setProjectDefaults(
 /** Everything keyed to the project (knowledge, sessions' rows) goes with it —
     that is the cascades' job, not this function's. */
 export async function deleteProject(id: string): Promise<boolean> {
-  return ((await db.delete(projectsTable).where(eq(projectsTable.id, id))).rowCount ?? 0) > 0;
+  const gone = ((await db.delete(projectsTable).where(eq(projectsTable.id, id))).rowCount ?? 0) > 0;
+  if (gone) catalogChanged();
+  return gone;
 }

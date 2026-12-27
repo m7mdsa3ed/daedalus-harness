@@ -250,6 +250,7 @@ function replResult(updates: { update: unknown }[]): string {
         out.answer = answer.answer;
         out.prose = await mcp__full__prose({});
         out.proseType = typeof out.prose;
+        await mcp__full__pic({});
         return out;
       `),
       textScript("done "),
@@ -269,6 +270,9 @@ function replResult(updates: { update: unknown }[]): string {
     assert.equal(out.answer, 42);
     assert.equal(out.proseType, "string", "prose is not guessed at");
     assert.equal(out.prose, "plain words, not JSON");
+    const pictured = harness.updates.filter((u) => JSON.stringify(u.update).includes('"type":"image"'));
+    assert.equal(pictured.length, 1, "an image is on the row of the call that returned it");
+    assert.match((pictured[0]!.update as { toolCallId: string }).toolCallId, /:3$/);
   });
   console.log("repl: mcp answers ok");
 }

@@ -9,6 +9,10 @@
  * the run (`instanceId`), so a turn that ends before the step parked is mail
  * the park takes at once instead of an event nobody was waiting for.
  *
+ * - **Open.** A thread made here is born open like any other. A thread a person
+ *   closes stays closed: the signal's own turns pass `keepClosed` and do not
+ *   reopen it. Somebody's own thread (`session`) is a message into it like any
+ *   other, which reopens it.
  * - **Cap.** `resource` names the engine resource `agent.run` queues on
  *   (`signal:threads`, capacity `SIGNAL_LIMITS.liveThreads`): the queue is the
  *   engine's, visible on the Resources tab, ordered by priority and pausable.
@@ -178,7 +182,7 @@ export class SignalThreads implements ThreadCapability {
       const unlisten = this.watch(session, acc);
       let turnId: string;
       try {
-        const reply = await this.manager.prompt(session.id, text);
+        const reply = await this.manager.prompt(session.id, text, undefined, { keepClosed: input.thread !== "session" });
         if (!("turnId" in reply)) {
           unlisten();
           return { skipped: "the thread was busy and queued the message" };
@@ -378,6 +382,8 @@ export class SignalThreads implements ThreadCapability {
       const reply = await this.manager.prompt(
         session.id,
         `Your previous reply did not validate against the required JSON schema: ${issue}\nReply with only a single JSON value in a \`\`\`json fence, nothing else.`,
+        undefined,
+        { keepClosed: true },
       );
       if (!("turnId" in reply)) return { ...base, status: "failed", error: "the repair turn was queued behind another message" };
       current = reply.turnId;

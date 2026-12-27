@@ -1,7 +1,7 @@
 //! The small things every part of the panel is made of.
 
 use crate::{
-    float, i,
+    coming, float, i,
     theme::{Colors, MONO, colors, px},
     ui::{self, Dim, Glyph, Look, button, col, icon, key, row},
 };
@@ -72,7 +72,7 @@ pub fn trouble(id: impl Into<ElementId>, words: impl Into<String>, c: &Colors) -
 
 /// Rows that are on their way.
 pub fn rows_coming(id: &'static str, count: usize, left: f32, c: &Colors) -> Div {
-    col().gap(px(8.)).py(px(8.)).pl(px(left)).pr(px(8.)).children((0..count).map(|n| ui::skeleton((id, n), 90. + ((n * 53) % 90) as f32, 12., c)))
+    coming::lines(id, count, 180., c).py(px(8.)).pl(px(left)).pr(px(8.))
 }
 
 /// A box to tick. `None` is some of them.
@@ -165,6 +165,73 @@ pub fn sheet(glyph: Glyph, tone: Hsla, title: impl Into<SharedString>, c: &Color
 /// A dialog's last line: the way out, and what it is for.
 pub fn keys(submit: impl IntoElement) -> Div {
     row().w_full().justify_end().gap(px(8.)).child(button("cancel", "Cancel").look(Look::Outline).dim(Dim::Md).on_click(|_, window, cx| float::close(window, cx))).child(submit)
+}
+
+/// Something to press that is no `Button`: the Tab key comes to it, and a ring says so.
+pub fn stop(el: Stateful<Div>, c: &Colors) -> Stateful<Div> {
+    let ring = ui::ring_in(c);
+    el.focusable().tab_stop(true).focus_visible(move |s| s.shadow(ring))
+}
+
+/// A line that is dragged. The arrows move it too, once the Tab key has come to it (`slid`).
+pub fn grip(el: Stateful<Div>, c: &Colors) -> Stateful<Div> {
+    let tone = c.tint.opacity(0.5);
+    el.role(Role::Splitter).focusable().tab_stop(true).focus_visible(move |s| s.bg(tone))
+}
+
+/// Which way an arrow moves a line: one step back or on. `across` is for a line between two columns.
+pub fn slid(key: &Keystroke, across: bool) -> Option<f32> {
+    if key.modifiers.modified() {
+        return None;
+    }
+    match (key.key.as_str(), across) {
+        ("left", true) | ("up", false) => Some(-1.),
+        ("right", true) | ("down", false) => Some(1.),
+        _ => None,
+    }
+}
+
+/// How far a key scrolls a box that is this tall: to the side, and down.
+pub fn rolled(key: &Keystroke, tall: f32) -> Option<(f32, f32)> {
+    if key.modifiers.modified() {
+        return None;
+    }
+    Some(match key.key.as_str() {
+        "down" => (0., 40.),
+        "up" => (0., -40.),
+        "right" => (40., 0.),
+        "left" => (-40., 0.),
+        "pagedown" => (0., tall * 0.9),
+        "pageup" => (0., -tall * 0.9),
+        "home" => (0., f32::NEG_INFINITY),
+        "end" => (0., f32::INFINITY),
+        _ => return None,
+    })
+}
+
+/// A box that scrolls, for whoever has no wheel. The Tab key comes to it only where there is more than it shows.
+pub struct Rolls {
+    pub scroll: ScrollHandle,
+    pub focus: FocusHandle,
+}
+
+impl Rolls {
+    pub fn new(cx: &mut App) -> Self {
+        Self { scroll: ScrollHandle::new(), focus: cx.focus_handle() }
+    }
+
+    pub fn hold(&self, el: Stateful<Div>, c: &Colors) -> Stateful<Div> {
+        let (scroll, ring, most) = (self.scroll.clone(), ui::ring_in(c), self.scroll.max_offset());
+        let more = most.x > Pixels::ZERO || most.y > Pixels::ZERO;
+        el.track_scroll(&self.scroll).track_focus(&self.focus.clone().tab_stop(more)).focus_visible(move |s| s.shadow(ring)).on_key_down(move |e, window, cx| {
+            let Some((x, y)) = rolled(&e.keystroke, scroll.bounds().size.height.into()) else { return };
+            let (at, most) = (scroll.offset(), scroll.max_offset());
+            let to = |at: Pixels, by: f32, most: Pixels| gpui_kit::px((f32::from(at) - by).clamp(-f32::from(most).max(0.), 0.));
+            scroll.set_offset(point(to(at.x, x, most.x), to(at.y, y, most.y)));
+            window.refresh();
+            cx.stop_propagation();
+        })
+    }
 }
 
 /// How wide something was when it was last laid out. What fits in a panel is asked of the panel and
@@ -260,4 +327,18 @@ pub fn prompt(title: impl Into<SharedString>, value: &str, verb: &'static str, w
     );
     // Opening takes the caret for the panel; this hands it on to the line in it.
     input.update(cx, |i, cx| i.focus(window, cx));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_line_and_a_box_hear_only_the_arrows_that_are_theirs() {
+        let key = |chord: &'static str| Keystroke::parse(chord).unwrap();
+        assert_eq!([slid(&key("left"), true), slid(&key("down"), false), slid(&key("down"), true), slid(&key("alt-left"), true)], [Some(-1.), Some(1.), None, None]);
+        assert_eq!((rolled(&key("pagedown"), 100.), rolled(&key("up"), 100.)), (Some((0., 90.)), Some((0., -40.))));
+        assert!(["space", "shift-down", "a"].into_iter().all(|chord| rolled(&key(chord), 100.).is_none()));
+    }
 }

@@ -143,7 +143,7 @@ pub fn link(key: &str, ctx: &Ctx, small: bool, pick: impl Fn(String, &mut Window
     div().relative().flex_shrink_0().child(canvas(move |b, _, _| place.set(b), |_, _, _, _| {}).absolute().inset_0()).child(b.on_click(move |_, window, cx| {
         let all: Vec<Opt> = completion::references(&env).into_iter().map(|r| Opt { mono: true, ..Opt::new(r.path.clone(), r.path, r.detail).group(r.group) }).collect();
         let pick = pick.clone();
-        let ask = Ask { all, chosen: String::new(), free: false, none: "Nothing to link to. Add steps before this one, or settings.".into(), width: 340. };
+        let ask = Ask { all, chosen: String::new(), free: false, none: "Nothing to link to. Add steps before this one, or settings.".into(), coming: None, width: 340. };
         chooser::open(from.get(), ask, Rc::new(move |v, window, cx| if let Some(v) = v { pick(v, window, cx) }), window, cx)
     }))
 }

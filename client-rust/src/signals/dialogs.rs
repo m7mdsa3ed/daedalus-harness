@@ -1,6 +1,6 @@
 //! Deleting a signal.
 
-use super::{STALE, home, signal, words::text};
+use super::{STALE, home, rows, signal, words::text};
 use crate::{
     dock, float, i,
     pages::fetch,
@@ -125,7 +125,7 @@ impl Render for Delete {
                 let live = (why.live > 0).then(|| warn(format!("{} ({} running, {} waiting) will be cancelled and their resources released.", ui::plural(why.live as usize, "live run"), n("running"), n("waiting")).into_any_element()));
                 let used = why.used_by.iter().enumerate().map(|(at, (id, name))| {
                     let route = signal(id);
-                    warn(col().child(div().id(("used-by", at)).font_weight(FontWeight::MEDIUM).underline().cursor_pointer().child(name.clone()).on_click(move |_, window, cx| {
+                    warn(col().child(rows::stop(div().id(("used-by", at)), &c).role(Role::Link).font_weight(FontWeight::MEDIUM).underline().cursor_pointer().child(name.clone()).on_click(move |_, window, cx| {
                         float::close(window, cx);
                         dock::navigate(route.clone(), false, window, cx);
                     })).child("runs it from its definition. That step will fail until you change it.").into_any_element())

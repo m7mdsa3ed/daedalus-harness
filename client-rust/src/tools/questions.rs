@@ -1,5 +1,5 @@
 //! The questions a call asked and what was answered. A port of extractQuestions in
-//! client/src/lib/tools/structured.ts: a new place for an answer is read there first.
+//! client/src/lib/tools/structured.ts.
 
 use super::{Tool, answer, bare};
 use crate::fold::{text, vendor};
@@ -189,6 +189,13 @@ mod tests {
         assert_eq!(given(&asked(name, list.clone(), json!({"answers": [{"answer": ["A", "B"]}]}))), both);
         assert_eq!(given(&asked(name, list.clone(), json!("User has answered your questions: \"Which?\"=\"A, B\". You can now continue"))), both);
         assert_eq!(given(&asked(name, list, json!("The user skipped the question."))), [Vec::<String>::new()]);
+    }
+
+    #[test]
+    fn a_folded_call_says_what_it_asked() {
+        let detail = |list: Value| super::super::heading(&asked("ask_user", list, Value::Null)).detail;
+        assert_eq!(detail(json!([{"question": "Which one?\n\nMore on it."}])).as_deref(), Some("Which one?\n\nMore on it."));
+        assert_eq!(detail(json!([{"question": "A"}, {"question": "B"}])).as_deref(), Some("2 questions"));
     }
 
     #[test]

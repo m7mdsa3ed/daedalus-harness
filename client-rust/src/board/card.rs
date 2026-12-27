@@ -15,7 +15,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use std::rc::Rc;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 /// Where the workspace changes shape, in its own width and not the window's.
 pub const SMALL: f32 = 640.;
@@ -65,9 +65,13 @@ pub fn face(task: &Task, scope: &Scope, today: Day, lead: Option<AnyElement>, c:
         })
 }
 
-/// The frame a card's face lies in.
-pub fn frame(picked: bool, c: &Colors) -> Div {
-    div().w_full().rounded(px(12.)).bg(c.card).when(picked, |d| d.shadow(vec![BoxShadow::new(px(0.), px(0.), c.primary).spread_radius(px(1.))])).when(!picked, |d| d.shadow(ui::shadow_edge()))
+/// The frame a card's face lies in. `here` is a card the keyboard is on.
+pub fn frame(picked: bool, here: bool, c: &Colors) -> Div {
+    let mut edge = if picked { vec![BoxShadow::new(px(0.), px(0.), c.primary).spread_radius(px(1.))] } else { ui::shadow_edge() };
+    if here {
+        edge.extend(ui::ring(c));
+    }
+    div().w_full().rounded(px(12.)).bg(c.card).shadow(edge)
 }
 
 /// What a line says besides its title.
@@ -156,7 +160,17 @@ type Added<V> = Rc<dyn Fn(&mut V, String, &mut Window, &mut Context<V>)>;
 
 /// The one box that is open for a new thing, and where. Enter adds and leaves it open for the next.
 #[derive(Default)]
-pub struct Adder(Option<(String, Entity<InputState>)>);
+pub struct Adder {
+    open: Option<(String, Entity<InputState>)>,
+    /// What each key that opens it has the keyboard with, so it can be given back.
+    keys: RefCell<HashMap<String, FocusHandle>>,
+}
+
+impl Adder {
+    fn key(&self, place: &str, cx: &App) -> FocusHandle {
+        self.keys.borrow_mut().entry(place.into()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone()
+    }
+}
 
 pub fn open_adder<V: 'static>(this: &mut V, get: fn(&mut V) -> &mut Adder, place: &str, hint: &'static str, done: Added<V>, window: &mut Window, cx: &mut Context<V>) {
     let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
@@ -165,15 +179,15 @@ pub fn open_adder<V: 'static>(this: &mut V, get: fn(&mut V) -> &mut Adder, place
         InputEvent::Blur if input.read(cx).value().trim().is_empty() => {
             // Another may have been opened in its place, and that one stays.
             let held = get(this);
-            if held.0.as_ref().is_some_and(|(_, own)| own == input) {
-                held.0 = None;
+            if held.open.as_ref().is_some_and(|(_, own)| own == input) {
+                held.open = None;
             }
             cx.notify();
         }
         _ => cx.notify(),
     })
     .detach();
-    get(this).0 = Some((place.into(), input.clone()));
+    get(this).open = Some((place.into(), input.clone()));
     let own = input.clone();
     window.defer(cx, move |window, cx| own.update(cx, |i, cx| i.focus(window, cx)));
     cx.notify();
@@ -195,9 +209,10 @@ fn add_typed<V: 'static>(this: &mut V, input: &Entity<InputState>, done: &Added<
 pub fn adder<V: 'static>(adder: &Adder, get: fn(&mut V) -> &mut Adder, place: impl Into<String>, label: &'static str, hint: &'static str, c: &Colors, cx: &Context<V>, done: impl Fn(&mut V, String, &mut Window, &mut Context<V>) + 'static) -> AnyElement {
     let place: String = place.into();
     let done: Added<V> = Rc::new(done);
-    let Some((_, input)) = adder.0.as_ref().filter(|(at, _)| *at == place) else {
-        return row()
+    let Some((_, input)) = adder.open.as_ref().filter(|(at, _)| *at == place) else {
+        let key = row()
             .id(SharedString::from(format!("add-{place}")))
+            .track_focus(&adder.key(&place, cx))
             .role(Role::Button)
             .aria_label(label)
             .w_full()
@@ -214,21 +229,23 @@ pub fn adder<V: 'static>(adder: &Adder, get: fn(&mut V) -> &mut Adder, place: im
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 open_adder(this, get, &place, hint, done.clone(), window, cx)
-            }))
-            .into_any_element();
+            }));
+        return stop(key, c).into_any_element();
     };
     let empty = input.read(cx).value().trim().is_empty();
     let own = input.clone();
-    let close = cx.entity().downgrade();
+    let (close, back) = (cx.entity().downgrade(), adder.key(&place, cx));
     div()
         .relative()
         .w_full()
-        .capture_action(move |_: &input::Escape, _, cx: &mut App| {
+        .capture_action(move |_: &input::Escape, window: &mut Window, cx: &mut App| {
             cx.stop_propagation();
             let _ = close.update(cx, |this, cx| {
-                get(this).0 = None;
+                get(this).open = None;
                 cx.notify();
             });
+            // The key that opened it stands here again.
+            window.focus(&back, cx);
         })
         .child(Input::new(input).pr(px(58.)))
         .child(div().absolute().right(px(4.)).top_0().bottom_0().flex().items_center().child(

@@ -1,5 +1,8 @@
 # Managing the agent from the harness
 
+> This guide is for both runtimes. The one that is worked on is [`agent-rust/`](../../agent-rust/README.md); the
+> paths under `src/` here are those of `agent/`, the deprecated Node one.
+
 Short answer: **yes — everything except the base prompt.** How a thread uses the
 runtime (profile, model, effort, mode, persona, tools) is managed per thread;
 how the runtime is *launched* (command, args, env) is managed on the agent row
@@ -231,7 +234,7 @@ and no hooks, so that call is neither metered nor recorded.
 ## What is still not editable
 
 **The base system prompt and the tool descriptions**, which live in the agent's
-own `src/turn.ts` and `src/tools/*.ts`. A persona appends to the first; nothing
+own source (`agent-rust/assets/`). A persona appends to the first; nothing
 replaces either. That is the intended line — a persona can say anything a
 preference needs to say, and the base prompt is what the runtime *is*.
 

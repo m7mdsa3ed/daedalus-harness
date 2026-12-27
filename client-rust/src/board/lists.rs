@@ -22,6 +22,8 @@ pub(super) struct Section {
     pub action: Option<AnyElement>,
     /// Whether it is open before anybody has touched it.
     pub open: bool,
+    /// The tasks under it, which the arrows come to while it is open.
+    pub tasks: Vec<String>,
 }
 
 impl Board {
@@ -29,13 +31,20 @@ impl Board {
         let c = &page.c;
         let open = self.folds.get(&s.id).copied().unwrap_or(s.open);
         let id = s.id.clone();
+        let own = format!("{}{id}", super::FOLD);
+        self.opens.borrow_mut().insert(id.clone(), open);
+        self.rows.borrow_mut().push(own.clone());
+        if open {
+            self.rows.borrow_mut().extend(s.tasks.iter().map(|t| super::row_id(&id, t)));
+        }
         let mark = motion::turning(SharedString::from(format!("fold-mark-{id}")), if open { i!("chevron-down") } else { i!("chevron-right") }, 15., c.muted_fg, window, cx);
         col()
             .w_full()
             .gap(px(8.))
             .child(
-                row()
+                self.walk.row(&own, row(), c, window)
                     .w_full()
+                    .rounded(px(10.))
                     .min_h(px(36.))
                     .px(px(4.))
                     .gap(px(8.))
@@ -68,20 +77,26 @@ impl Board {
             .into_any_element()
     }
 
-    /// One task as a line of a list. `by_status` is a list that already says the column.
-    pub(super) fn line(&self, task: &Task, page: &Page, by_status: bool, trail: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+    /// One task as a line of a list. `by_status` is a list that already says the column, `place` the part of the page it is in.
+    pub(super) fn line(&self, task: &Task, page: &Page, by_status: bool, place: &str, trail: Option<AnyElement>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let id = task.id.clone();
-        card::line(
+        let key = super::row_id(place, &id);
+        let line = card::line(
             task,
             card::Line { scope: &page.scope, status: (!by_status).then(|| page.scope.status(&task.status_id)), wide: page.inner(), today: page.today, picked: self.picked.contains(&id), lead: Some(self.tick(task, "line", &page.c, cx)), trail },
             &page.c,
-        )
-        .on_click(cx.listener(move |this, _, window, cx| this.open_task(&id, window, cx)))
-        .into_any_element()
+        );
+        self.walk
+            .row(&key, line, &page.c, window)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.walk.stand(&key);
+                this.open_task(&id, window, cx)
+            }))
+            .into_any_element()
     }
 
-    pub(super) fn scroller(&self, id: &'static str, page: &Page, children: Vec<AnyElement>) -> AnyElement {
-        div().id(id).size_full().overflow_y_scroll().child(col().w_full().gap(px(24.)).px(card::inset(page.wide)).pt(px(8.)).pb(self.foot()).children(children)).into_any_element()
+    pub(super) fn scroller(&self, id: &'static str, page: &Page, children: Vec<AnyElement>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        self.listed(div().id(id), Some(&self.down), window, cx).size_full().overflow_y_scroll().track_scroll(&self.down).child(col().w_full().gap(px(24.)).px(card::inset(page.wide)).pt(px(8.)).pb(self.foot()).children(children)).into_any_element()
     }
 
     pub(super) fn list(&mut self, page: &Page, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -99,19 +114,19 @@ impl Board {
                     this.folds.insert(at.clone(), true);
                     card::open_adder(this, |b| &mut b.adder, &at, "What needs doing?", Rc::new(head.clone()), window, cx)
                 }));
-                let mut lines: Vec<AnyElement> = g.tasks.iter().map(|t| self.line(t, page, by == "status", None, cx)).collect();
+                let mut lines: Vec<AnyElement> = g.tasks.iter().map(|t| self.line(t, page, by == "status", &place, None, window, cx)).collect();
                 lines.push(div().p(px(6.)).child(card::adder(&self.adder, |b| &mut b.adder, place.clone(), "Add task", "What needs doing?", &c, cx, add)).into_any_element());
-                let section = Section { id: place, count: g.tasks.len(), color: g.color.as_deref().map(|n| dot_color(Some(n), &c)), points: model::points(&g.tasks), title: g.label, meta: None, action: Some(action.into_any_element()), open: true };
+                let section = Section { tasks: g.tasks.iter().map(|t| t.id.clone()).collect(), id: place, count: g.tasks.len(), color: g.color.as_deref().map(|n| dot_color(Some(n), &c)), points: model::points(&g.tasks), title: g.label, meta: None, action: Some(action.into_any_element()), open: true };
                 self.section(section, page, || card::rows(lines, &c).into_any_element(), window, cx)
             })
             .collect();
-        self.scroller("list", page, sections)
+        self.scroller("list", page, sections, window, cx)
     }
 
     /// The sprint a task is in, at the end of its line.
     fn sprint_key(&self, task: &Task, page: &Page) -> AnyElement {
         let (id, c) = (task.id.clone(), &page.c);
-        press(SharedString::from(format!("to-sprint-{id}")), Shape::Bare, "Move to sprint", sprint_menu(&page.scope, Some(task.sprint_id.clone()), Rc::new(move |sprint, _, cx| data::patch(&id, json!({"sprintId": sprint}), cx)))).child(icon(i!("rocket"), 15., c.muted_fg)).into_any_element()
+        press(SharedString::from(format!("to-sprint-{id}")), Shape::Bare, "Move to sprint", sprint_menu(&page.scope, Some(task.sprint_id.clone()), Rc::new(move |sprint, _, cx| data::patch(&id, json!({"sprintId": sprint}), cx)))).skip().child(icon(i!("rocket"), 15., c.muted_fg)).into_any_element()
     }
 
     fn sprint(&self, sprint: &Sprint, page: &Page, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -179,14 +194,14 @@ impl Board {
             });
         let place = format!("sprint-{id}");
         let mut lines = vec![facts.into_any_element()];
-        lines.extend(own.iter().map(|t| self.line(t, page, false, Some(self.sprint_key(t, page)), cx)));
+        lines.extend(own.iter().map(|t| self.line(t, page, false, &place, Some(self.sprint_key(t, page)), window, cx)));
         if own.is_empty() {
             lines.push(div().p(px(8.)).child(card::nothing("Nothing planned yet \u{2014} move tasks here from the backlog.", None, None, &c)).into_any_element());
         }
         if sprint.state != "closed" {
             lines.push(div().p(px(6.)).child(card::adder(&self.adder, |b| &mut b.adder, place.clone(), "Add task", "What needs doing?", &c, cx, move |this, title, window, cx| this.add(json!({"title": title, "sprintId": id}), window, cx))).into_any_element());
         }
-        let section = Section { id: place, title: name, count: own.len(), color: None, points: model::points(own.iter().copied()), meta: Some(badge.into_any_element()), action: Some(action.into_any_element()), open: sprint.state != "closed" };
+        let section = Section { tasks: own.iter().map(|t| t.id.clone()).collect(), id: place, title: name, count: own.len(), color: None, points: model::points(own.iter().copied()), meta: Some(badge.into_any_element()), action: Some(action.into_any_element()), open: sprint.state != "closed" };
         self.section(section, page, || card::rows(lines, &c).into_any_element(), window, cx)
     }
 
@@ -208,15 +223,15 @@ impl Board {
         let of = |state: &'static str| page.scope.sprints.iter().filter(move |s| s.state == state);
         out.extend(of("active").chain(of("planned")).map(|s| self.sprint(s, page, window, cx)));
         let rest: Vec<&Task> = page.shown.iter().filter(|t| t.sprint_id.is_none()).collect();
-        let mut lines: Vec<AnyElement> = rest.iter().map(|t| self.line(t, page, false, Some(self.sprint_key(t, page)), cx)).collect();
+        let mut lines: Vec<AnyElement> = rest.iter().map(|t| self.line(t, page, false, "backlog", Some(self.sprint_key(t, page)), window, cx)).collect();
         if rest.is_empty() {
             lines.push(div().p(px(8.)).child(card::nothing("The backlog is empty.", None, None, &c)).into_any_element());
         }
         lines.push(div().p(px(6.)).child(card::adder(&self.adder, |b| &mut b.adder, "backlog", "Add task", "What needs doing?", &c, cx, |this, title, window, cx| this.add(json!({"title": title}), window, cx))).into_any_element());
-        let backlog = Section { id: "backlog".into(), title: "Backlog".into(), count: rest.len(), color: None, points: model::points(rest.iter().copied()), meta: None, action: None, open: true };
+        let backlog = Section { tasks: rest.iter().map(|t| t.id.clone()).collect(), id: "backlog".into(), title: "Backlog".into(), count: rest.len(), color: None, points: model::points(rest.iter().copied()), meta: None, action: None, open: true };
         out.push(self.section(backlog, page, || card::rows(lines, &c).into_any_element(), window, cx));
         out.extend(of("closed").map(|s| self.sprint(s, page, window, cx)));
-        self.scroller("sprints", page, out)
+        self.scroller("sprints", page, out, window, cx)
     }
 }
 

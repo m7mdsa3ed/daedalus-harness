@@ -48,7 +48,9 @@ summoned from anywhere: a chord on desktop, a shake or a twist on a phone.
    beside `completion`, `decision` and `transcription`, over chat-capable models. One key store,
    one editor, and `sideDefault` falls back to the first chat-capable profile. The focused
    thread's model was rejected because it makes the assistant unusable with no thread open, and
-   that case is the point.
+   that case is the point. It is read again for every message (`HelperDef.modelPerTurn`), never
+   kept from the start of the conversation: `client-rust` reopens the last one, and on a model its
+   provider had retired it went on failing after another was picked.
 5. **Two tools over the catalog, the MCP's shape.** `harness_help` (list, search, or one
    operation's fields) and `harness_run` (operation plus a flat `args`), with the descriptions
    `harness-mcp.ts` already registers. The model never sees 126 schemas, which keeps a small or

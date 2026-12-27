@@ -101,8 +101,9 @@ export async function appendHelperMessage(sessionId: string, message: UIMessage)
   await db.update(helperSessions).set({ updatedAt: now, followedUp: followUp }).where(eq(helperSessions.id, sessionId));
 }
 
-export async function setActiveRun(sessionId: string, runId: string | null): Promise<void> {
-  await db.update(helperSessions).set({ activeRunId: runId }).where(eq(helperSessions.id, sessionId));
+/** A turn started: the run that streams it, and the pair that answers it. */
+export async function setActiveRun(sessionId: string, runId: string, pair: { profileId: string; model: string }): Promise<void> {
+  await db.update(helperSessions).set({ activeRunId: runId, ...pair }).where(eq(helperSessions.id, sessionId));
 }
 
 /** Clear only if it is still this run: a newer turn owns the column otherwise. */

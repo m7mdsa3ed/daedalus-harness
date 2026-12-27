@@ -87,6 +87,7 @@ async function seed() {
     defaultUiGroups: ["layout", "numbers"],
     defaultPersonaId: "persona1",
     defaultAskProfiles: { fake: { profileId: "p1", model: "m1" } },
+    defaultHelperModels: [{ role: "review", model: "m1" }],
   });
   /* One project in two spaces: the join table is what the bundle has to carry. */
   await db.insert(spacesTable).values([
@@ -331,6 +332,7 @@ await test("a project's start defaults survive export and import", async () => {
     classifyPersona: true,
     classifyModel: true,
     askProfiles: { fake: { profileId: "p1", model: "m1" } },
+    helperModels: [{ role: "review", model: "m1" }],
   });
   // Both classifier switches travel too, off as well as on.
   const noClassify = JSON.parse(JSON.stringify(bundle)) as typeof bundle;
@@ -359,6 +361,7 @@ await test("a project's start defaults survive export and import", async () => {
   assert.deepEqual(round.defaultUiGroups, ["layout", "numbers"]);
   assert.equal(round.defaultPersonaId, "persona1");
   assert.deepEqual(round.defaultAskProfiles, { fake: { profileId: "p1", model: "m1" } });
+  assert.deepEqual(round.defaultHelperModels, [{ role: "review", model: "m1" }]);
 
   // A bundle from before the set carried only the legacy switch: off is the empty set.
   const old = JSON.parse(JSON.stringify(bundle)) as { projects: { defaults: Record<string, unknown> }[] };

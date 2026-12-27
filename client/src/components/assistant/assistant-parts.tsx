@@ -7,6 +7,7 @@ import { CheckIcon, CircleSlashIcon, Loader2Icon, ShieldAlertIcon, XIcon } from 
 
 import { Button } from "@/components/ui/button"
 import type { AssistantStep } from "@/lib/assistant-steps"
+import { isTypingTarget } from "@/lib/shortcuts"
 import { cn } from "@/lib/utils"
 
 /** A short pulse, where the device has one. A pattern is milliseconds on/off. */
@@ -245,7 +246,15 @@ export function ConfirmCard({
   phone: boolean
 }) {
   const denyRef = React.useRef<HTMLButtonElement>(null)
-  React.useEffect(() => denyRef.current?.focus(), [approval.toolCallId])
+  /* Deny takes the caret from the assistant's own box, but not from one that is
+     being written in elsewhere: the approval arrives when it arrives, and the
+     rest of a message to an agent would go to this button. */
+  React.useEffect(() => {
+    const deny = denyRef.current
+    const active = document.activeElement
+    if (isTypingTarget(active) && !deny?.closest(".assistant-island")?.contains(active)) return
+    deny?.focus()
+  }, [approval.toolCallId])
   return (
     <div role="alertdialog" aria-label="Approve this operation" className="rounded-lg border border-warning/40 bg-warning/10 p-3">
       <div className="flex items-start gap-2">

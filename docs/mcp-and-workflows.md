@@ -948,10 +948,13 @@ an external row's text is read off disk and is `editable: false`), and the gener
 content` still answers a "Load skill" row, and resolves a managed skill to its derived
 directory.
 
-## Two owners: profile and thread
+## Link owners: thread, signal, and project defaults
 
 - **MCP servers and skills are selected; library slash commands are globally available.**
-  Profiles and threads link MCP servers and skills. MCP servers are picked in the thread's
+  Profiles carry no MCP-server or skill links (there is no `profile_skills` table). Threads
+  and signals link skills via `session_skills` and `signal_skills`, and projects store
+  default selections in `projects.default_skill_ids` (exposed as `defaults.skillIds` and
+  updated via `PATCH /api/projects/:id/defaults`). MCP servers are picked in the thread's
   session settings menu, beside model and effort (`McpSection`,
   `components/thread-tools/mcp-section.tsx`) — a link is a spawn input like the pair, so it
   belongs with the pair and not on a chip of its own; skills are picked in the thread
@@ -963,8 +966,9 @@ directory.
   only the selected command's content applies. Deleting a library command removes it from
   future materializations. The old `session_commands` links and `commandIds` request fields
   remain for stored-data/API compatibility but no longer gate command availability.
-  MCP-server and skill links use join tables with `ON DELETE CASCADE`, read and written through
-  `server/src/db/links.ts` (`readLinks`/`writeLinks`/`unionLinks`). `SessionManager.effectiveLinks`
+  Thread and signal MCP-server and skill links use join tables with `ON DELETE CASCADE`
+  (`session_skills` and `signal_skills` for skills; no `profile_skills`), read and written
+  through `server/src/db/links.ts` (`readLinks`/`writeLinks`/`unionLinks`). `SessionManager.effectiveLinks`
   supplies the thread's own MCP servers to `session/new`; skills and slash commands are
   materialised into the project's cwd, which every thread of the project shares. The
   materialiser sweeps what it did not write, so `materializeFor` hands `materializeWorkspace`

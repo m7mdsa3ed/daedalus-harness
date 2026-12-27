@@ -4,8 +4,10 @@
 use crate::theme::px;
 use crate::{
     i,
+    steps::title_size,
     theme::{Colors, FONT, MONO, colors},
     tools::{self, Edit},
+    transcript::brief,
     ui::{self, Dim, Look, col, key, row},
 };
 use gpui_kit::{
@@ -20,9 +22,12 @@ use std::ops::Range;
 pub mod brought;
 pub mod browser;
 pub mod handed;
+pub mod harness;
 pub mod json;
+pub mod knowledge;
 pub mod media;
 pub mod questions;
+pub mod script;
 pub mod served;
 pub mod web;
 
@@ -32,6 +37,17 @@ const TALL: f32 = 448.;
 const SHORT: f32 = 320.;
 /// More than this is cut, with a button for the rest: every line of a long log costs its layout.
 const CUT: usize = 8_000;
+
+/// Words in an opened step: the size of its own title, under the answer's. Names, fields, tables, code
+/// and captions are 12, and no pane has a size of its own.
+pub fn worded<T: Styled>(it: T) -> T {
+    it.text_size(title_size()).line_height(px(LINE))
+}
+
+/// Markdown in an opened step, its headings hardly larger than its words.
+pub fn reading(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &App) -> TextView {
+    brief(id, text, cx).text_size(title_size()).line_height(px(21.))
+}
 
 fn name(id: &str, part: &str) -> SharedString {
     format!("{id}-{part}").into()
@@ -303,12 +319,12 @@ pub fn matches(id: &str, tool: &tools::ToolRef, output: &str, window: &mut Windo
             None => base.child(div().flex_1().min_w_0().truncate().text_color(c.muted_fg).child(line.to_string())),
         }
     });
-    let mono = |text: String, tone: Hsla| div().font_family(MONO).text_color(tone).child(text);
+    let mono = |text: String, tone: Hsla| div().font_family(MONO).text_size(px(12.)).text_color(tone).child(text);
     col()
         .w_full()
         .gap(px(8.))
         .child(
-            row().flex_wrap().gap_x(px(8.)).gap_y(px(4.)).text_size(px(14.)).children(pattern.map(|p| mono(p, c.foreground))).children(scope.map(|s| mono(format!("in {}", tools::short_path(&s, 44)), c.muted_fg))).child(div().text_color(c.muted_fg).child(if lines.len() == 1 { "1 match".into() } else { format!("{} matches", lines.len()) })).children(
+            worded(row()).flex_wrap().gap_x(px(8.)).gap_y(px(4.)).children(pattern.map(|p| mono(p, c.foreground))).children(scope.map(|s| mono(format!("in {}", tools::short_path(&s, 44)), c.muted_fg))).child(div().text_color(c.muted_fg).child(if lines.len() == 1 { "1 match".into() } else { format!("{} matches", lines.len()) })).children(
                 tools::flags(tool).into_iter().map(|flag| tag(flag, &c)),
             ),
         )
@@ -405,7 +421,7 @@ fn change(id: SharedString, edit: &Edit, bare: bool, split: bool, c: &Colors) ->
                 .py(px(4.))
                 .font_family(MONO)
                 .text_size(px(12.))
-                .child(div().flex_1().min_w_0().truncate().text_color(c.muted_fg).children(edit.path.as_ref().map(|p| tools::short_path(p, 80))))
+                .child(div().flex_1().min_w_0().text_color(c.muted_fg).children(edit.path.clone()))
                 .child(div().flex_shrink_0().text_color(c.success).child(format!("+{added}")))
                 .child(div().flex_shrink_0().text_color(c.destructive).child(format!("\u{2212}{removed}"))),
         )
@@ -478,8 +494,8 @@ mod tests {
         let marks = |pattern: &str, text: &str| found_in(pattern_of(pattern).as_ref(), text);
         assert_eq!(marks("web_?(search|fetch)", "WebSearch, web_fetch"), [0..9, 11..20]);
         assert_eq!(marks("x*", "axb"), [1..2]);
-        assert_eq!(marks("(", "f("), []);
-        assert_eq!(marks("", "f("), []);
+        assert!(marks("(", "f(").is_empty());
+        assert!(marks("", "f(").is_empty());
     }
 
     #[test]

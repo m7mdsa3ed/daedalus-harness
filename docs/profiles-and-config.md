@@ -67,6 +67,15 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   permission mode and every non-model/effort option from the live bridge, kills the process,
   spawns, `session/load`s, and puts the settings back before it answers, skipping whatever
   the new session already agrees with (`AcpBridge.captureRestoreState` / `applyRestore`).
+  **The live bridge is read only once its handshake finished (`AcpBridge.settled`); before that
+  the row is what knows.** A failed revive leaves a bridge holding the agent's defaults or
+  less, and reading it brought a thread in plan mode back in the default one. For the same
+  reason nothing the handshake says reaches the row until the settings are back on
+  (`reportState`), and a spawn that fails puts back everything it moved (`spawnSettings`) and
+  re-stages the patch it had taken. An option only some models offer keeps its last value in
+  `config_choices` while it is out of sight and gets it back when it returns (`takeOptions`).
+  A saved mode, model or option the agent will not take is said once in the transcript
+  (`refuse`), and the row moves to what the thread runs on.
   Driving that from the browser is what used to leave a half-restored thread when a tab
   closed halfway through. Both menus read Profile → Model → Effort, with mode and the rest
   under "Agent options", because the profile decides what the two lists below it can contain.
@@ -188,7 +197,9 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   thread a second time. Staged, the pick costs nothing and the send costs one spawn.
 
   So `applyConfig` puts it in `session.stagedConfig` (in memory, never a column: a server
-  that restarts has already lost the process the patch was picked against, and `caught_up`
+  that restarts has already lost the process the patch was picked against — unless the
+  sandbox outlives it, where the patch is saved with the process, `SavedSession.staged`, and
+  put back at adoption — and `caught_up`
   normalises `staged ?? null` so a reattach clears the banner rather than leaving a ghost),
   and **two mechanisms take it, no third and no timer**:
 
@@ -589,8 +600,17 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   `session/new`, and kills it (`server/src/probe.ts`). The answer is cached **in the
   database**, keyed `profileId:agentId:cwd` (cwd is in the key because it changes the answer),
   with an in-flight map so two tabs asking at once spawn one agent, not two — so it is one
-  spawn ever, not one per page-load, and `?refresh=1` is the escape hatch for an upgraded
-  binary or a changed gateway catalog. Picks are held on the draft, sent as `configChoices`
+  spawn ever, not one per page-load, and `?refresh=1` is the escape hatch for a changed
+  gateway catalog or a binary upgraded outside the harness (its own Install evicts).
+  **Every eviction goes through `server/src/option-cache.ts`, because deleting the row is
+  half of it**: a probe takes seconds, and one already running when the profile was saved,
+  the agent upgraded or the cache cleared used to file the old answer over the empty place.
+  So an eviction also moves a generation and a probe files only into the one it started in;
+  one overtaken still answers who asked, with an `expiresAt` already past. The profile's own
+  settings are hashed into the key, for a request that read the row just before a save, and a
+  refresh joins only another refresh. **The model sweep has a budget inside the probe's**
+  (`SWEEP_MARGIN_MS`): what it did not reach, for time or past `MAX_MODEL_SWEEP`, is named in
+  `unswept`, so a client shows no effort list for it rather than another model's. Picks are held on the draft, sent as `configChoices`
   in `POST /api/sessions`, and applied by the bridge right after `session/new`. The probe's
   answer also carries the agent's **`modes`** — which daedalus advertises only on that
   channel, so without storing it the one runtime you own would be the one you cannot start
@@ -631,6 +651,11 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   same (profile, agent) pair was set to. A thread on another server probes *its own*
   install (`learnAgentOptions`'s `askOn`, passed by both menus from the server provider they
   sit under) rather than resolving a project the primary may not have cached.
+  **`client-rust` keeps the answers in its store** (`options_path` in `config.rs`), keyed by
+  profile, agent *and project*, since the answer is the folder's. `Query::due` decides when one
+  is asked for again: past `expiresAt`, after the `agentOptions` hint of `/events`, or after a
+  refusal, waiting 15 s and twice as long each time. Another profile's answer is lent without
+  its model and effort (`borrowed`), which are that profile's.
   A profile write invalidates the **agent registry along with the profiles**
   (`useInvalidateProfileCatalog`), since every agent's virtual Default is synthesized from
   it — an agent the client last read at boot leaves a Default profile in the list that no

@@ -64,6 +64,43 @@ export async function materializeWorkspace(
   if (layout.commands) await materializeCommands(join(cwd, layout.dir, layout.commands), layout);
 }
 
+/** Group a cwd's link sets by runtime layout, preserving each layout's union. */
+function workspaceUnions(entries: { layout: WorkspaceLayout; links: Pick<LinkSet, "skillIds"> }[]) {
+  const layouts = new Map<string, { layout: WorkspaceLayout; sets: Pick<LinkSet, "skillIds">[] }>();
+  for (const { layout, links } of entries) {
+    const key = JSON.stringify(layout);
+    const entry = layouts.get(key) ?? { layout, sets: [] };
+    entry.sets.push(links);
+    layouts.set(key, entry);
+  }
+  return [...layouts.values()].map(({ layout, sets }) => ({
+    layout,
+    skillIds: [...new Set(sets.flatMap((set) => set.skillIds))],
+  }));
+}
+
+/** Refresh only skill projections, leaving commands and other workspace files alone. */
+export async function materializeSkillsUnion(
+  cwd: string,
+  entries: { layout: WorkspaceLayout; links: Pick<LinkSet, "skillIds"> }[],
+): Promise<void> {
+  const ids = new Set((await skillLibrary.list()).map((skill) => skill.id));
+  for (const { layout, skillIds } of workspaceUnions(entries)) {
+    if (layout.skills) await materializeSkills(join(cwd, layout.dir, layout.skills), skillIds.filter((id) => ids.has(id)));
+  }
+}
+
+/** Sweep skills and commands in a cwd with their full per-layout link unions. */
+export async function materializeWorkspaceUnion(
+  cwd: string,
+  entries: { layout: WorkspaceLayout; links: Pick<LinkSet, "skillIds"> }[],
+): Promise<void> {
+  await materializeSkillsUnion(cwd, entries);
+  for (const { layout } of workspaceUnions(entries)) {
+    if (layout.commands) await materializeCommands(join(cwd, layout.dir, layout.commands), layout);
+  }
+}
+
 /* ── The model allowlist ──
  *
  * Claude Code's ACP adapter builds its model picker from `availableModels` in

@@ -1,6 +1,6 @@
 //! A question a run waits on, with its form and a button for each way on.
 
-use super::{act, kit, run_of, words::text};
+use super::{act, kit, rows, run_of, words::text};
 use crate::{
     dock::go,
     platform::now_ms,
@@ -61,7 +61,7 @@ impl Asks {
                     .gap(px(12.))
                     .child(
                         col().min_w_0().gap(px(4.)).child(div().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(text(&ask["title"]))).child(
-                            kit::small(format!("{from} \u{b7} {} ago", age(&ask["createdAt"])), c).id(SharedString::from(format!("run-of-{id}"))).cursor_pointer().hover(move |s| s.text_color(fg)).on_click(move |e, window, cx| go(route.clone(), e, window, cx)),
+                            rows::stop(kit::small(format!("{from} \u{b7} {} ago", age(&ask["createdAt"])), c).id(SharedString::from(format!("run-of-{id}"))), c).role(Role::Link).aria_label(format!("The run of {from}")).cursor_pointer().hover(move |s| s.text_color(fg)).on_click(move |e, window, cx| go(route.clone(), e, window, cx)),
                         ),
                     )
                     .when_some(ask["assignee"].as_str().filter(|a| !a.is_empty()), |d, who| d.child(kit::status(who.to_string(), kit::Tone::Neutral, false, c))),

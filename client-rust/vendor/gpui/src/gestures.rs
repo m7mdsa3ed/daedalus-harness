@@ -537,6 +537,8 @@ pub(crate) struct TouchGestureRecognizer {
     state: TouchGestureState,
     momentum: Option<Momentum>,
     last_tap: Option<CompletedTap>,
+    /// Not in upstream: the touches that are down, those that are ignored included.
+    fingers: SmallVec<[TouchId; 2]>,
 }
 
 /// A semantic event recognized from raw touches, ready to dispatch through
@@ -637,6 +639,7 @@ impl TouchGestureRecognizer {
             state: TouchGestureState::Idle,
             momentum: None,
             last_tap: None,
+            fingers: SmallVec::new(),
         }
     }
 
@@ -653,6 +656,19 @@ impl TouchGestureRecognizer {
         now: Instant,
     ) -> SmallVec<[RecognizedTouchGesture; 2]> {
         let mut recognized = SmallVec::new();
+        match event.phase {
+            TouchPhase::Started => {
+                // One whose end was never heard is not counted for good.
+                if matches!(self.state, TouchGestureState::Idle) {
+                    self.fingers.clear();
+                }
+                self.fingers.push(event.id);
+            }
+            TouchPhase::Moved => {}
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                self.fingers.retain(|id| *id != event.id);
+            }
+        }
         match event.phase {
             TouchPhase::Started => {
                 let caught_fling = if let Some(momentum) = self.momentum.take() {
@@ -1043,6 +1059,29 @@ impl TouchGestureRecognizer {
 
     pub(crate) fn has_momentum(&self) -> bool {
         self.momentum.is_some()
+    }
+
+    /// Not in upstream: the touches gestures are being made of.
+    pub(crate) fn touches(&self) -> SmallVec<[TouchId; 2]> {
+        self.fingers.iter().copied().collect()
+    }
+
+    /// Not in upstream: how many touches are down.
+    pub(crate) fn fingers(&self) -> usize {
+        self.fingers.len()
+    }
+
+    /// Not in upstream: a finger is down that may still turn out to scroll.
+    pub(crate) fn is_undecided(&self) -> bool {
+        matches!(
+            self.state,
+            TouchGestureState::Pending { .. } | TouchGestureState::Caught(_)
+        )
+    }
+
+    /// Not in upstream: a finger scrolls, or what it threw is still on its way.
+    pub(crate) fn is_scrolling(&self) -> bool {
+        self.momentum.is_some() || matches!(self.state, TouchGestureState::Panning { .. })
     }
 
     /// Advances post-fling momentum by one frame, returning the scroll step
@@ -2384,6 +2423,27 @@ mod tests {
 
         assert!(recognizer.offer_long_press(completed_touch).is_none());
         assert!(recognizer.offer_long_press(replacement_touch).is_some());
+    }
+
+    #[test]
+    fn every_finger_that_is_down_is_counted() {
+        let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
+        let [first, second, third] = [1, 2, 3].map(TouchId);
+        recognizer.handle_event(&touch_event(first, TouchPhase::Started, 0., 0.));
+        recognizer.handle_event(&touch_event(second, TouchPhase::Started, 50., 0.));
+        recognizer.handle_event(&touch_event(first, TouchPhase::Moved, 0., 30.));
+        assert_eq!(recognizer.fingers(), 2);
+        recognizer.handle_event(&touch_event(second, TouchPhase::Ended, 50., 0.));
+        assert_eq!(recognizer.fingers(), 1);
+        recognizer.handle_event(&touch_event(first, TouchPhase::Cancelled, 0., 30.));
+        assert_eq!(recognizer.fingers(), 0);
+
+        // The end of the second is never heard.
+        recognizer.handle_event(&touch_event(first, TouchPhase::Started, 0., 0.));
+        recognizer.handle_event(&touch_event(second, TouchPhase::Started, 50., 0.));
+        recognizer.handle_event(&touch_event(first, TouchPhase::Ended, 0., 0.));
+        recognizer.handle_event(&touch_event(third, TouchPhase::Started, 0., 0.));
+        assert_eq!(recognizer.fingers(), 1);
     }
 
     fn touch_event(id: TouchId, phase: TouchPhase, x: f32, y: f32) -> TouchEvent {

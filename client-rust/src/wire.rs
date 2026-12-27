@@ -28,7 +28,7 @@ row!(Session {
     persona_id: Option<String>, title: String, created_at: i64, last_activity_at: Option<i64>,
     last_turn_error: Option<String>, deleted_at: Option<i64>, pinned_at: Option<i64>, hidden_at: Option<i64>,
     notify: Option<bool>, closed_at: Option<i64>, tag_ids: Vec<String>, exited: bool, prompt_active: bool,
-    waiting: bool, held: bool, background_active: bool, context: Option<Context>, cursor: i64, draft: bool,
+    waiting: bool, held: bool, queued: usize, background_active: bool, context: Option<Context>, cursor: i64, draft: bool,
     config_choices: BTreeMap<String, Value>, mode_id: Option<String>, mcp_server_ids: Vec<String>,
     skill_ids: Vec<String>, command_ids: Vec<String>, parent_session_id: Option<String>,
     child_kind: Option<String>, child_run_id: Option<String>, child_run_name: Option<String>,
@@ -59,6 +59,17 @@ impl Session {
     /// What a thread is called until it has a name of its own.
     pub fn title_from(message: &str) -> String {
         one_line(message).chars().take(60).collect()
+    }
+
+    /// The name a person gave it, and not the one it was minted with.
+    pub fn given_name(&self) -> Option<&str> {
+        Some(self.title.as_str()).filter(|t| !t.is_empty() && *t != "New thread")
+    }
+
+    /// What a draft's row says once `message` is on its way.
+    pub fn title_on_send(&self, message: &str) -> String {
+        let cut = Self::title_from(message);
+        if self.given_name().is_some() || cut.is_empty() { self.title.clone() } else { cut }
     }
 
     pub fn activity_at(&self) -> i64 {
@@ -99,7 +110,8 @@ row!(Agent {
 });
 
 row!(LiveStatus {
-    prompt_active: bool, background_active: bool, waiting: bool, held: bool, exited: bool, last_activity_at: i64,
+    prompt_active: bool, background_active: bool, waiting: bool, held: bool, queued: usize, exited: bool,
+    last_activity_at: i64,
 });
 
 row!(SessionPage {

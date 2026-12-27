@@ -1,7 +1,7 @@
 [
  {
   "name": "read_file",
-  "description": "Read a file from the filesystem. Lines come back numbered (`     1\\tcontent`) — the numbers are display only, so strip them before using a line as `old_string` in edit_file. Reads the first 2000 lines unless `offset`/`limit` say otherwise. Prefer this over `cat` in bash. Do not call this for a file already shown in this conversation unless you changed it since — read the earlier result instead, and when you do need part of a large file again, ask for that range with `offset`/`limit` rather than the whole file.",
+  "description": "Read a file from the filesystem. Lines come back numbered (`     1\\tcontent`) — the numbers are display only, so strip them before using a line as `old_string` in edit_file. Reads the first 2000 lines unless `offset`/`limit` say otherwise. Prefer this over `cat` in bash. A PNG, JPEG, GIF or WebP image is shown to you and to the user as a picture. Do not call this for a file already shown in this conversation unless you changed it since — read the earlier result instead, and when you do need part of a large file again, ask for that range with `offset`/`limit` rather than the whole file.",
   "schema": {
    "$schema": "http://json-schema.org/draft-07/schema#",
    "type": "object",

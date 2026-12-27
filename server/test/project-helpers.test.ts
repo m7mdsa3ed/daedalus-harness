@@ -191,7 +191,9 @@ try {
     uiGroups: [...UI_GROUP_IDS],
     personaId: "",
     classifyPersona: true,
+    classifyModel: true,
     askProfiles: {},
+    helperModels: [],
   });
   assert.equal("defaultProfileId" in fresh, false, "the wire folds the columns, not raw");
 

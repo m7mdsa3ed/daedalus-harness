@@ -1,13 +1,13 @@
 //! What a search of the web found and what a page said, and the sites of both on the step's own line.
 //! A port of client/src/components/tool-views/web.tsx.
 
-use super::{TALL, code_pane, failure, name, part, tag, whole};
+use super::{TALL, code_pane, failure, name, part, reading, tag, whole, worded};
 use crate::theme::px;
 use crate::{
     i,
+    steps::{gives_way, reach},
     theme::{Colors, MONO, colors},
     tools::{self, Hit, ToolRef, Web},
-    transcript::prose,
     ui::{self, col, icon, row},
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
@@ -46,7 +46,9 @@ fn favicon(url: &str, size: f32, c: &Colors, cx: &App) -> AnyElement {
 /// Words that open a page.
 pub(super) fn link(id: SharedString, words: &str, url: &str) -> Stateful<Div> {
     let (to, tip) = (url.to_string(), url.to_string());
-    div().id(id).min_w_0().max_w_full().truncate().cursor_pointer().hover(|s| s.underline()).tooltip(ui::tip_of(tip)).child(words.to_string()).on_click(move |_, _, cx| {
+    let words = div().id(id).min_w_0().max_w_full().truncate().cursor_pointer().hover(|s| s.underline()).tooltip(ui::tip_of(tip)).child(words.to_string());
+    // Words that are cut off at their sides have no room for a ring.
+    words.tab_index(0).focus_visible(|s| s.underline()).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()).on_click(move |_, _, cx| {
         cx.stop_propagation();
         if to.starts_with("http") {
             cx.open_url(&to);
@@ -86,6 +88,7 @@ pub fn sites(id: &str, tool: &ToolRef, rtl: bool, window: &mut Window, cx: &mut 
             .border_color(c.border)
             .tooltip(ui::tip_of(if title.is_empty() { host.clone() } else { format!("{host}\n{title}") }))
             .child(face(url, 14., cx, || div().text_size(px(10.)).line_height(px(14.)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child(letter).into_any_element()))
+            .map(|d| reach(d, &c))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 cx.open_url(&to);
@@ -94,8 +97,9 @@ pub fn sites(id: &str, tool: &ToolRef, rtl: bool, window: &mut Window, cx: &mut 
     }).collect();
     let rest = (hosts.len() > shown).then(|| {
         let names: Vec<&str> = hosts[shown..].iter().map(|(host, ..)| host.as_str()).collect();
-        disc(shown).id(name(id, "more-sites")).debug_selector(|| format!("more-sites-{id}")).bg(c.muted).text_size(px(10.)).text_color(c.muted_fg).hover(|s| s.text_color(c.foreground)).tooltip(ui::tip_of(names.join("\n"))).child(format!("+{}", names.len())).on_click(move |_, _, cx| {
+        disc(shown).id(name(id, "more-sites")).debug_selector(|| format!("more-sites-{id}")).bg(c.muted).text_size(px(10.)).text_color(c.muted_fg).hover(|s| s.text_color(c.foreground)).tooltip(ui::tip_of(names.join("\n"))).child(format!("+{}", names.len())).map(|d| reach(d, &c)).on_click(move |e, window, cx| {
             cx.stop_propagation();
+            gives_way(e, window, cx);
             all.update(cx, |all, cx| {
                 *all = true;
                 cx.notify();
@@ -117,7 +121,7 @@ pub fn sites(id: &str, tool: &ToolRef, rtl: bool, window: &mut Window, cx: &mut 
 
 /// Markdown in a box of its own.
 pub(super) fn page(id: SharedString, text: String, cx: &App) -> AnyElement {
-    let words = prose(name(&id, "words"), text, false, cx).text_size(px(14.)).line_height(px(22.75));
+    let words = reading(name(&id, "words"), text, cx);
     div().w_full().rounded(px(9.)).bg(colors(cx).muted).overflow_hidden().child(ui::scroller(id, div().px(px(12.)).py(px(8.)).child(words)).tall(TALL).wraps(true)).into_any_element()
 }
 
@@ -155,7 +159,7 @@ fn result(id: SharedString, n: usize, hit: &Hit, c: &Colors, window: &mut Window
         .py(px(8.))
         .when(n > 0, |d| d.border_t_1().border_color(c.border))
         .child(row().min_w_0().gap(px(4.)).text_size(px(12.)).line_height(px(20.)).text_color(c.muted_fg).child(favicon(&hit.url, 12., c, cx)).child(div().min_w_0().truncate().child(tools::site(&hit.url))))
-        .child(div().flex().w_full().min_w_0().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(c.foreground).child(link(name(&id, "title"), &hit.title, &hit.url)))
+        .child(worded(div()).flex().w_full().min_w_0().font_weight(FontWeight::MEDIUM).text_color(c.foreground).child(link(name(&id, "title"), &hit.title, &hit.url)))
         .children(hit.snippet.clone().map(|snippet| {
             div()
                 .id(name(&id, "snippet"))
@@ -167,6 +171,7 @@ fn result(id: SharedString, n: usize, hit: &Hit, c: &Colors, window: &mut Window
                 .text_color(c.muted_fg)
                 .when(!all, |d| d.line_clamp(3).text_ellipsis())
                 .child(snippet)
+                .map(|d| reach(d, c))
                 .on_click(move |_, _, cx| open.update(cx, |open, cx| {
                     *open = !*open;
                     cx.notify();
@@ -181,17 +186,15 @@ pub fn search(id: &str, tool: &ToolRef, window: &mut Window, cx: &mut App) -> An
     let Some(call) = &web.search else { return Empty.into_any_element() };
     let c = colors(cx);
     let quiet = |text: String| div().flex_shrink_0().text_color(c.muted_fg).child(text);
-    let head = row()
+    let head = worded(row())
         .flex_wrap()
         .w_full()
         .gap_x(px(8.))
         .gap_y(px(4.))
-        .text_size(px(14.))
-        .line_height(px(20.))
         .child(icon(i!("globe"), 14., c.muted_fg))
         .children(call.query.as_ref().map(|q| div().min_w_0().child(format!("\u{201c}{q}\u{201d}"))))
-        .children(call.pattern.as_ref().map(|p| div().min_w_0().font_family(MONO).child(p.clone())))
-        .children(call.url.as_ref().map(|url| link(name(id, "address"), url, url).font_family(MONO).text_color(c.primary)))
+        .children(call.pattern.as_ref().map(|p| div().min_w_0().font_family(MONO).text_size(px(12.)).child(p.clone())))
+        .children(call.url.as_ref().map(|url| link(name(id, "address"), url, url).font_family(MONO).text_size(px(12.)).text_color(c.primary)))
         .children(call.action.as_ref().filter(|a| *a != "search").map(|a| quiet(tools::words(a).to_lowercase())))
         .when(!call.hits.is_empty(), |d| d.child(quiet(ui::plural(call.hits.len(), "result")).ml_auto()));
     let blocked = |d: &String| tag(format!("\u{2212}{d}"), &c).border_color(transparent_black()).bg(c.destructive.opacity(0.1)).text_color(c.destructive);
@@ -218,15 +221,13 @@ pub fn fetch(id: &str, tool: &ToolRef, window: &mut Window, cx: &mut App) -> Any
     let failed = tool.failed() || tools::is_error(&call.text);
     let long = call.text.chars().count();
     let size = if long >= 1_000 { format!("{}k", (long + 500) / 1_000) } else { long.to_string() };
-    let head = row()
+    let head = worded(row())
         .w_full()
         .min_w_0()
         .gap(px(8.))
-        .text_size(px(14.))
-        .line_height(px(20.))
         .child(favicon(&call.url, 14., &c, cx))
         .child(div().flex_shrink_0().text_color(c.muted_fg).child(tools::site(&call.url)))
-        .child(div().flex().flex_1().min_w_0().child(link(name(id, "address"), &call.url, &call.url).font_family(MONO).text_color(c.primary)))
+        .child(div().flex().flex_1().min_w_0().child(link(name(id, "address"), &call.url, &call.url).font_family(MONO).text_size(px(12.)).text_color(c.primary)))
         .when(long > 0 && !failed, |d| d.child(div().flex_shrink_0().text_color(c.muted_fg).child(format!("{size} chars{}", if call.cut { "+" } else { "" }))));
     let body = if call.text.trim().is_empty() {
         tool.active().then(|| waiting(id, &c).into_any_element())
@@ -236,7 +237,7 @@ pub fn fetch(id: &str, tool: &ToolRef, window: &mut Window, cx: &mut App) -> Any
         let (shown, more) = whole(id, call.text.clone(), window, cx);
         Some(col().w_full().child(page(name(id, "page"), shown, cx)).children(more).into_any_element())
     };
-    col().w_full().gap(px(8.)).child(head).children(call.prompt.clone().map(|asked| part("Asked", c.muted_fg, div().w_full().text_size(px(14.)).line_height(px(20.)).child(asked)))).children(body).into_any_element()
+    col().w_full().gap(px(8.)).child(head).children(call.prompt.clone().map(|asked| part("Asked", c.muted_fg, worded(div()).w_full().child(asked)))).children(body).into_any_element()
 }
 
 /// A fetch of something that is not a page on the web.
@@ -254,7 +255,7 @@ pub fn plain_fetch(id: &str, tool: &ToolRef, output: &str, window: &mut Window, 
     col()
         .w_full()
         .gap(px(8.))
-        .children(url.map(|url| row().min_w_0().gap(px(4.)).text_size(px(12.)).line_height(px(20.)).child(icon(i!("globe"), 12., c.primary)).child(div().min_w_0().truncate().font_family(MONO).text_color(c.primary).child(url))))
+        .children(url.map(|url| row().min_w_0().gap(px(4.)).text_size(px(12.)).line_height(px(20.)).child(icon(i!("globe"), 12., c.primary)).child(div().min_w_0().font_family(MONO).text_color(c.primary).child(url))))
         .children(query.map(|q| div().text_size(px(12.)).text_color(c.muted_fg).child(format!("\u{201c}{q}\u{201d}"))))
         .children(body)
         .into_any_element()

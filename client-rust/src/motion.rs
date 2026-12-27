@@ -142,11 +142,16 @@ impl RenderOnce for Round {
 }
 
 /// Words the window lights or moves by itself, so nothing is drawn again for it.
-pub struct Lit(AnyElement, Option<GlyphRoll>);
+pub struct Lit(AnyElement, Option<GlyphRoll>, f32);
 
 /// A light passes through them, over and over.
 pub fn lit(words: impl IntoElement) -> Lit {
-    Lit(words.into_any_element(), None)
+    Lit(words.into_any_element(), None, 0.38)
+}
+
+/// The same for words that have to be read while they are lit: they are hardly dimmer away from the light.
+pub fn lit_softly(words: impl IntoElement) -> Lit {
+    Lit(words.into_any_element(), None, 0.7)
 }
 
 impl Element for Lit {
@@ -172,7 +177,7 @@ impl Element for Lit {
         if let Some(roll) = self.1 {
             return window.with_glyph_motion(GlyphMotion::Roll(roll), |window| self.0.paint(window, cx));
         }
-        let light = GlyphLight { left: bounds.left(), width: bounds.size.width, reach: px(56.), period: Duration::from_millis(1_800), dim: 0.38, interval: Duration::from_millis(BEAT) };
+        let light = GlyphLight { left: bounds.left(), width: bounds.size.width, reach: px(56.), period: Duration::from_millis(1_800), dim: self.2, interval: Duration::from_millis(BEAT) };
         window.with_glyph_motion(GlyphMotion::Light(light), |window| self.0.paint(window, cx));
     }
 }
@@ -556,6 +561,43 @@ impl Element for Opening {
     }
 }
 
+// ---- words that are uncovered ----
+
+/// As much of its child as `part` says, from the side it is read from. It has its whole place all along.
+pub struct Wiped {
+    part: f32,
+    rtl: bool,
+    child: AnyElement,
+}
+
+pub fn wiped(part: f32, rtl: bool, child: impl IntoElement) -> Wiped {
+    Wiped { part: part.clamp(0., 1.), rtl, child: child.into_any_element() }
+}
+
+impl Element for Wiped {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.prepaint(window, cx);
+    }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        let wide = bounds.size.width * self.part;
+        let left = if self.rtl { bounds.right() - wide } else { bounds.left() };
+        let seen = Bounds::new(point(left, bounds.top()), size(wide, bounds.size.height));
+        window.with_content_mask(Some(ContentMask { bounds: seen }), |window| self.child.paint(window, cx));
+    }
+}
+
 // ---- one box handed to another ----
 
 /// What a box looks like while it is nowhere: its ground is the flight's, its words are drawn here.
@@ -879,6 +921,12 @@ pub fn since<T: Clone + PartialEq + 'static>(id: impl Into<ElementId>, now: &T, 
     change((id.into(), "since").into(), now, feel, window, cx).1
 }
 
+/// A colour that turns into the next one.
+pub fn tinting(id: impl Into<ElementId>, color: Hsla, window: &mut Window, cx: &mut App) -> Hsla {
+    let (from, t) = change((id.into(), "tinting").into(), &color, Feel(0.4, 1.), window, cx);
+    from.map_or(color, |from| crate::ui::blend(from, color, t.clamp(0., 1.)))
+}
+
 /// A mark that turns into the next one instead of being replaced by it.
 pub fn turning(id: impl Into<ElementId>, path: &'static str, box_size: f32, color: Hsla, window: &mut Window, cx: &mut App) -> Div {
     let (from, t) = change((id.into(), "turning").into(), &path, MORPH, window, cx);
@@ -964,8 +1012,8 @@ pub fn rolling(id: impl Into<ElementId>, text: &str, line: f32, window: &mut Win
         }
         let far = px(if matches!((from.to_digit(10), to.to_digit(10)), (Some(a), Some(b)) if b > a) { line } else { -line });
         let roll = |below, seen| Some(GlyphRoll { since, lasting: LASTING, below, seen });
-        base.child(Lit(div().child(ch.to_string()).into_any_element(), roll((far, Pixels::ZERO), (0., 1.))))
-            .child(div().absolute().left_0().top_0().child(Lit(div().child(from.to_string()).into_any_element(), roll((Pixels::ZERO, -far), (1., 0.)))))
+        base.child(Lit(div().child(ch.to_string()).into_any_element(), roll((far, Pixels::ZERO), (0., 1.)), 1.))
+            .child(div().absolute().left_0().top_0().child(Lit(div().child(from.to_string()).into_any_element(), roll((Pixels::ZERO, -far), (1., 0.)), 1.)))
     }))
 }
 

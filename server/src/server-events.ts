@@ -43,6 +43,7 @@ const STATUS_KEYS: readonly (keyof ThreadStatus)[] = [
   "backgroundActive",
   "waiting",
   "held",
+  "queued",
   "exited",
   "lastActivityAt",
 ];
@@ -72,6 +73,8 @@ export class ServerEvents {
   private readonly gone = new Set<string>();
   private readonly hints = new Map<string, InvalidateHint>();
   private scheduled = false;
+  /** Told of every mark and hint, subscribers or not: a phone in a pocket has no socket. */
+  onMoved: ((hint: InvalidateHint | null) => void) | null = null;
 
   /** Name the status source. Once, at boot (index.ts); a test binds its own. */
   bind(source: ThreadStatusSource | null): void {
@@ -111,6 +114,7 @@ export class ServerEvents {
 
   /** This thread's status may have moved: read it again at the end of the tick. */
   markDirty(id: string): void {
+    this.onMoved?.(null);
     if (this.subscribers.size === 0) return;
     this.dirty.add(id);
     this.schedule();
@@ -118,6 +122,7 @@ export class ServerEvents {
 
   /** This thread left the list (trashed or purged). */
   markGone(id: string): void {
+    this.onMoved?.(null);
     if (this.subscribers.size === 0) return;
     this.gone.add(id);
     this.dirty.add(id);
@@ -125,6 +130,7 @@ export class ServerEvents {
   }
 
   invalidate(hint: InvalidateHint): void {
+    this.onMoved?.(hint);
     if (this.subscribers.size === 0) return;
     this.hints.set(hintKey(hint), hint);
     this.schedule();

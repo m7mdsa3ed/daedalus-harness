@@ -1,5 +1,4 @@
-//! A search of the web and a page read off it, whoever answered. A port of client/src/lib/tools/web.ts:
-//! change how an answer is read there first.
+//! A search of the web and a page read off it, whoever answered. A port of client/src/lib/tools/web.ts.
 
 use super::{Tool, answer, bare, identity, kind};
 use crate::fold::{text, vendor};
@@ -102,10 +101,8 @@ pub fn web(tool: &Tool) -> Option<(Option<String>, Option<String>)> {
 
 /// A page's address as a row says it: no scheme and no query.
 pub fn display_url(url: &str) -> String {
-    const MOST: usize = 60;
     let bare = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let bare = bare.strip_prefix("www.").unwrap_or(bare).split(['?', '#']).next().unwrap_or(bare).trim_end_matches('/');
-    if bare.chars().count() > MOST { bare.chars().take(MOST - 1).chain(['\u{2026}']).collect() } else { bare.into() }
+    bare.strip_prefix("www.").unwrap_or(bare).split(['?', '#']).next().unwrap_or(bare).trim_end_matches('/').into()
 }
 
 /// The site an address belongs to.
@@ -210,7 +207,8 @@ fn numbered(text: &str) -> Vec<Hit> {
 
 /// A result that is one line: its title and its address.
 fn line_hit(line: &str) -> Option<Hit> {
-    let found = PLAIN.captures(line).or_else(|| LINK.captures(line))?;
+    // The link first: "- [Title](url)" also reads as a plain title, brackets and all.
+    let found = LINK.captures(line).or_else(|| PLAIN.captures(line))?;
     let title = found[1].trim().to_string();
     (!title.is_empty()).then(|| Hit { title, url: found[2].into(), snippet: None })
 }
@@ -355,7 +353,6 @@ mod tests {
         let page = read_web(&call("read_page", json!({"url": "https://www.a.dev/x/?q=1", "prompt": "What is it?"}), json!("\u{e9}".repeat(60_001)))).page.unwrap();
         assert_eq!((page.prompt.as_deref(), page.text.chars().count(), page.cut), (Some("What is it?"), 60_000, true));
         assert_eq!((display_url(&page.url), site("https://www.A.dev:80/x")), ("a.dev/x".into(), "a.dev".into()));
-        assert_eq!(display_url(&format!("https://a.dev/{}", "x".repeat(80))).chars().count(), 60);
         assert_eq!(web(&call("read", json!({"url": "https://a.dev"}), Value::Null)), None);
     }
 }

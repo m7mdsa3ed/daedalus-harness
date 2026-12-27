@@ -1,0 +1,246 @@
+{
+ "live": true,
+ "page": {
+  "status": "running",
+  "steps": [
+   {
+    "name": "read-code",
+    "sessionId": "s0",
+    "status": "completed"
+   },
+   {
+    "name": "read-docs",
+    "sessionId": "s1",
+    "status": "running"
+   },
+   {
+    "name": "draft",
+    "sessionId": null,
+    "status": "awaiting_approval"
+   },
+   {
+    "name": "check_all",
+    "sessionId": null,
+    "status": "pending"
+   }
+  ]
+ },
+ "events": [
+  {
+   "at": 900,
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "I start the run."
+    }
+   }
+  },
+  {
+   "at": 1000,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s0",
+    "title": "read-code",
+    "description": "Do read-code",
+    "capabilities": {},
+    "state": {
+     "state": "running"
+    },
+    "_meta": {
+     "daedalus": {
+      "runId": "r",
+      "workflow": {
+       "runId": "r",
+       "sessionId": "t",
+       "name": "Ship it",
+       "step": "read-code",
+       "index": 0,
+       "total": 4,
+       "plan": [
+        {
+         "name": "gather",
+         "steps": [
+          "read-code",
+          "read-docs"
+         ]
+        },
+        {
+         "name": "Write it",
+         "steps": [
+          "draft",
+          "check_all"
+         ]
+        }
+       ],
+       "titles": {
+        "draft": "Write the draft",
+        "read-docs": "Read the docs"
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 1001,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s1",
+    "title": "read-docs",
+    "description": "Do read-docs",
+    "capabilities": {},
+    "state": {
+     "state": "running"
+    },
+    "_meta": {
+     "daedalus": {
+      "runId": "r",
+      "workflow": {
+       "runId": "r",
+       "sessionId": "t",
+       "name": "Ship it",
+       "step": "read-docs",
+       "index": 1,
+       "total": 4,
+       "plan": [
+        {
+         "name": "gather",
+         "steps": [
+          "read-code",
+          "read-docs"
+         ]
+        },
+        {
+         "name": "Write it",
+         "steps": [
+          "draft",
+          "check_all"
+         ]
+        }
+       ],
+       "titles": {
+        "draft": "Write the draft",
+        "read-docs": "Read the docs"
+       },
+       "title": "Read the docs"
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 1500,
+   "sessionId": "s0",
+   "update": {
+    "sessionUpdate": "agent_thought_chunk",
+    "content": {
+     "type": "text",
+     "text": "Where to begin?"
+    }
+   }
+  },
+  {
+   "at": 2000,
+   "sessionId": "s0",
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "a1",
+    "title": "List the files",
+    "kind": "read",
+    "status": "in_progress"
+   }
+  },
+  {
+   "at": 2500,
+   "sessionId": "s0",
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "a1",
+    "status": "completed"
+   }
+  },
+  {
+   "at": 2600,
+   "sessionId": "s0",
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "a2",
+    "title": "Look for the entry",
+    "kind": "search",
+    "status": "completed"
+   }
+  },
+  {
+   "at": 3000,
+   "sessionId": "s0",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "Found the entry"
+    }
+   }
+  },
+  {
+   "at": 3001,
+   "sessionId": "s0",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " in   main.rs.\n\nIt is small."
+    }
+   }
+  },
+  {
+   "at": 4000,
+   "update": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "s0",
+    "state": {
+     "state": "idle",
+     "stopReason": "end_turn",
+     "usage": {
+      "totalTokens": 12400,
+      "inputTokens": 12300,
+      "outputTokens": 100
+     }
+    }
+   }
+  },
+  {
+   "at": 3500,
+   "sessionId": "s1",
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "b1",
+    "title": "Fetch the manual",
+    "kind": "fetch",
+    "status": "completed"
+   }
+  },
+  {
+   "at": 3600,
+   "sessionId": "s1",
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "b2",
+    "title": "Read the first chapter",
+    "kind": "read",
+    "status": "in_progress"
+   }
+  },
+  {
+   "at": 3700,
+   "sessionId": "s1",
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "b3",
+    "title": "Read the second chapter",
+    "kind": "read",
+    "status": "completed"
+   }
+  }
+ ]
+}

@@ -2,8 +2,11 @@ import { createHash } from "node:crypto";
 import type { LanguageModelV4FilePart, LanguageModelV4Prompt } from "@ai-sdk/provider";
 import sharp from "sharp";
 
-/** The longest side a provider takes. Anthropic refuses the whole request past it. */
-export const MAX_IMAGE_SIDE = 8000;
+/** The longest side a provider takes. Anthropic refuses the whole request past
+    8000, or past 3000 once it holds more than 20 images. The lower one is kept
+    from the first image on: its models see no more than 2576, and a limit that
+    changed at the 21st would send the older images anew and lose the cache. */
+export const MAX_IMAGE_SIDE = 3000;
 
 /* What each oversized image became, by its bytes: the history is sent again on
    every step, and the same picture is in it every time. */

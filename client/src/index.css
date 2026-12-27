@@ -3225,8 +3225,7 @@ html[data-window-controls-overlay="true"] {
 /* Steps are quieter than the answer they serve: a step's line - and a group's
    header, and a worker's - reads a size under the prose (13px against the
    transcript's 15px, 14px against a phone's 16px) and in the muted ink until it
-   is pointed at, opened or at work (`StepRow`). Scoped to the line, so what an
-   opened step shows (a diff, a command's output) keeps its own size. */
+   is pointed at, opened or at work (`StepRow`). */
 .thread-transcript .step-line,
 [data-read-surface] .step-line {
   --text-sm: 0.8125rem;
@@ -3235,6 +3234,20 @@ html[data-window-controls-overlay="true"] {
 @media (width < 48rem) {
   .thread-transcript .step-line,
   [data-read-surface] .step-line {
+    --text-sm: 0.875rem;
+  }
+}
+/* What a step opens onto reads at its line's size, not the answer's: every tool
+   view and a worker's body take their `text-sm` from here, so no view picks a
+   size of its own. Identifiers, code and captions are `text-xs` throughout. */
+.step-detail,
+.step-body-parts {
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+}
+@media (width < 48rem) {
+  .step-detail,
+  .step-body-parts {
     --text-sm: 0.875rem;
   }
 }
@@ -5634,6 +5647,11 @@ html .dock-tab[data-active]:where(:not([data-arriving])) {
     flex-shrink: 0;
     width: 2.375rem;
     min-width: 2.375rem;
+  }
+  /* The second mark's own 12px, so a pair has the same air at both ends. */
+  html .dv-tab[data-pinned="pair"]:not(.dock-nested *) {
+    width: 3.125rem;
+    min-width: 3.125rem;
   }
   html .dock-tab[data-pinned]:not(.dock-nested *) {
     justify-content: center;

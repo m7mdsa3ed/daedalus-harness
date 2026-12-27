@@ -95,11 +95,10 @@ export {
   mcpTintIndex,
 } from "./tools/mcp"
 
-export type { HarnessAction, HarnessCall, HarnessEffect, HarnessTable, HarnessVerb } from "./tools/harness"
+export type { HarnessAction, HarnessCall, HarnessTable, HarnessVerb } from "./tools/harness"
 export {
   extractHarnessCall,
   harnessAction,
-  harnessEffect,
   harnessFields,
   harnessOperationLabel,
   harnessPreview,

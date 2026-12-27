@@ -17,7 +17,8 @@ use super::{
 };
 use crate::{
     dock,
-    float::{self, Item},
+    float::{self, Item, Menu},
+    flow::{READ, Rect, brought, towards},
     i, motion,
     pages::fetch,
     route::Route,
@@ -41,6 +42,8 @@ const LEAST: f32 = 0.05;
 const MOST: f32 = 1.75;
 /// Cards stop on this grid.
 const GRID: f32 = 8.;
+/// How far a key moves the view.
+const PAN: f32 = 90.;
 /// How near a way in a line has to be let go of to be joined to it.
 const JOIN: f32 = 36.;
 /// How long a run's light takes over one link.
@@ -156,6 +159,12 @@ pub struct Canvas {
     reading: HashMap<String, usize>,
     pub map: bool,
     shift: Option<Shift>,
+    /// The card the arrows have come to, which need not be picked.
+    at: Option<String>,
+    /// What was picked when that was last looked at.
+    chosen: Option<String>,
+    /// Whether a frame before the key that is being read showed where the arrows are.
+    keyed: bool,
 }
 
 /// Everything a drawing of the cards needs besides the cards.
@@ -220,9 +229,14 @@ impl Canvas {
     pub fn new(builder: Entity<Builder>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         measure_here(window);
         cx.observe(&builder, |this, b, cx| {
-            if b.read(cx).selected.is_some() {
+            if let Some(card) = &b.read(cx).selected {
                 this.edge = None;
+                // The arrows go on from what was picked last, wherever that was done.
+                if this.chosen.as_ref() != Some(card) {
+                    this.at = Some(card.clone());
+                }
             }
+            this.chosen = b.read(cx).selected.clone();
             cx.notify()
         })
         .detach();
@@ -232,7 +246,7 @@ impl Canvas {
             _ => {}
         })
         .detach();
-        Self { builder, focus: cx.focus_handle(), eye: Eye { x: 0., y: 0., zoom: 1. }, place: Default::default(), fitted: false, going: None, drag: None, over: None, edge: None, note: None, made: None, opened: Some(Instant::now()), reading: HashMap::new(), map: true, shift: None }
+        Self { builder, focus: cx.focus_handle().tab_stop(true), eye: Eye { x: 0., y: 0., zoom: 1. }, place: Default::default(), fitted: false, going: None, drag: None, over: None, edge: None, note: None, made: None, opened: Some(Instant::now()), reading: HashMap::new(), map: true, shift: None, at: None, chosen: None, keyed: false }
     }
 
     fn scene(&mut self, cx: &mut Context<Self>) -> Rc<Scene> {
@@ -373,7 +387,7 @@ impl Canvas {
             }
             Some(Over::Wire(id)) => {
                 self.builder.update(cx, |b, cx| b.select(None, cx));
-                self.edge = Some(id);
+                (self.edge, self.at) = (Some(id), None);
             }
             None if e.click_count == 2 => {
                 self.drag = None;
@@ -431,7 +445,7 @@ impl Canvas {
         cx.notify();
         match self.drag.take() {
             Some(Drag::Pan { moved: false, .. }) => {
-                self.edge = None;
+                (self.edge, self.at) = (None, None);
                 self.builder.update(cx, |b, cx| b.select(None, cx));
             }
             Some(Drag::Cards { moved: true, .. }) => self.builder.update(cx, |b, cx| {
@@ -441,10 +455,8 @@ impl Canvas {
             Some(Drag::Cards { starts, .. }) => {
                 self.edge = None;
                 let Some((card, _)) = starts.into_iter().next() else { return };
-                self.builder.update(cx, |b, cx| match model::handler_of(&card).or(model::interrupt_of(&card)) {
-                    Some(id) => b.open_event(id.to_string(), cx),
-                    None => b.select(Some(card), cx),
-                });
+                self.at = Some(card.clone());
+                self.open(card, cx);
             }
             Some(Drag::Link { card, port, back, onto, moved, .. }) => match onto {
                 Some((other, _)) if !back => self.builder.update(cx, |b, cx| b.connect(&card, &port, &other, cx)),
@@ -493,47 +505,189 @@ impl Canvas {
         cx.notify();
     }
 
+    // ---- the keys ----
+
+    /// What the canvas does with a key while it has them. Everything else is the page's (`Page::key`).
+    fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        // While steps are gone over, the keys that do that are the page's too.
+        if matches!(e.keystroke.key.as_str(), "enter" | "left") && self.builder.read(cx).review.current().is_some() {
+            return;
+        }
+        let m = e.keystroke.modifiers;
+        let scene = self.scene(cx);
+        let at = self.at.clone().filter(|id| scene.card(id).is_some());
+        if float::menu_key(&e.keystroke) {
+            cx.stop_propagation();
+            return self.menu_here(at, window, cx);
+        }
+        if m.alt {
+            return;
+        }
+        let held = m.secondary(cx);
+        let way = match e.keystroke.key.as_str() {
+            "left" => (-1., 0.),
+            "right" => (1., 0.),
+            "up" => (0., -1.),
+            "down" => (0., 1.),
+            key @ ("=" | "+" | "-") if !held => {
+                cx.stop_propagation();
+                return self.zoom_by(if key == "-" { 1. / 1.2 } else { 1.2 }, cx);
+            }
+            "enter" if !m.modified() => {
+                let Some(card) = at else { return };
+                cx.stop_propagation();
+                return self.open(card, cx);
+            }
+            "space" if !m.modified() => {
+                let Some(card) = at.filter(|id| scene.card(id).is_some_and(Card::flows)) else { return };
+                cx.stop_propagation();
+                return self.builder.update(cx, |b, cx| b.toggle(&card, cx));
+            }
+            // Only a card that the last frame showed the cursor on. This key itself makes the ring come out.
+            "delete" | "backspace" if !held && self.keyed && self.edge.is_none() && self.builder.read(cx).picked().is_empty() => {
+                let Some(card) = at else { return };
+                cx.stop_propagation();
+                return self.builder.update(cx, |b, cx| b.remove(vec![card], cx));
+            }
+            _ => return,
+        };
+        cx.stop_propagation();
+        if held {
+            // The paper goes the other way, as under a wheel.
+            let from = self.going.as_ref().map_or(self.eye, |g| g.to);
+            return self.go(Eye { x: from.x - way.0 * PAN, y: from.y - way.1 * PAN, zoom: from.zoom }, 120, cx);
+        }
+        if m.shift {
+            return self.shift_by((way.0 * GRID, way.1 * GRID), at, &scene, cx);
+        }
+        let rects: Vec<Rect> = scene.cards.iter().map(|c| Rect { x: c.rect[0], y: c.rect[1], w: c.rect[2], h: c.rect[3] }).collect();
+        let to = match at.and_then(|at| scene.cards.iter().position(|c| c.id == at)) {
+            Some(n) => towards(&rects[n], rects.iter().copied().enumerate().filter(|(k, _)| *k != n), way),
+            // It comes in at the start of the flow.
+            None => {
+                let order = scene.reading();
+                (0..scene.cards.len()).min_by_key(|n| order.get(&scene.cards[*n].id).copied().unwrap_or(usize::MAX))
+            }
+        };
+        if let Some(n) = to {
+            self.at = Some(scene.cards[n].id.clone());
+            let from = self.going.as_ref().map_or(self.eye, |g| g.to);
+            let near = if from.zoom < READ { from.zoomed((self.size().0 / 2., self.size().1 / 2.), READ) } else { from };
+            self.go(brought(near, &rects[n], self.size(), 0.), 220, cx);
+        }
+    }
+
+    /// What a press on a card does.
+    fn open(&mut self, card: String, cx: &mut Context<Self>) {
+        self.edge = None;
+        self.builder.update(cx, |b, cx| match model::handler_of(&card).or(model::interrupt_of(&card)) {
+            Some(id) => b.open_event(id.to_string(), cx),
+            None => b.select(Some(card), cx),
+        });
+    }
+
+    /// Move what is picked, or the card the arrows are on, by a step of the grid.
+    fn shift_by(&mut self, by: Pt, at: Option<String>, scene: &Scene, cx: &mut Context<Self>) {
+        let picked = self.builder.read(cx).picked();
+        let ids: Vec<String> = if picked.is_empty() || at.as_ref().is_some_and(|at| !picked.contains(at)) { at.into_iter().collect() } else { picked };
+        let places: Vec<(String, Pt)> = ids.into_iter().filter_map(|id| scene.rects.get(&id).map(|r| (id, snapped((r[0] + by.0, r[1] + by.1))))).collect();
+        if !places.is_empty() {
+            self.builder.update(cx, |b, cx| {
+                let next = model::Snapshot { def: Rc::new(model::move_cards(b.def(), &places)), settings: b.settings().clone() };
+                b.set(next, false, cx)
+            });
+        }
+    }
+
+    /// The menu of the card the arrows are on, or of the canvas.
+    fn menu_here(&mut self, at: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.place.get();
+        let scene = self.scene(cx);
+        let Some(card) = at.as_ref().and_then(|at| scene.card(at)) else {
+            let middle = self.eye.flow((self.size().0 / 2., self.size().1 / 2.));
+            let build = self.ground_menu(middle, Bounds::centered_at(place.center(), size(raw(2.), raw(2.))));
+            return float::menu_at(place.center(), build, window, cx);
+        };
+        if !card.flows() {
+            return;
+        }
+        let seat = self.seat_of(card.rect);
+        let build = self.card_menu(card.id.clone(), cx);
+        float::menu_by_key(seat, build, window, cx);
+    }
+
+    /// Where in the window a box of the flow is.
+    fn seat_of(&self, [x, y, w, h]: [f32; 4]) -> Bounds<Pixels> {
+        let origin = self.place.get().origin;
+        let at = |p: Pt| {
+            let p = self.eye.screen(p);
+            origin + point(raw(p.0), raw(p.1))
+        };
+        Bounds::from_corners(at((x, y)), at((x + w, y + h)))
+    }
+
+    /// What can be done with a card and with whatever is picked along with it.
+    fn card_menu(&mut self, card: String, cx: &mut Context<Self>) -> float::Build {
+        let builder = self.builder.clone();
+        if !builder.read(cx).is_picked(&card) {
+            builder.update(cx, |b, cx| b.select(Some(card.clone()), cx));
+        }
+        let picked = builder.read(cx).picked();
+        let (this, scene) = (cx.entity(), self.scene(cx));
+        Rc::new(move |menu, _, cx| {
+            let steps = picked.iter().filter(|c| model::trigger_of(c).is_none()).count();
+            let act = |f: fn(&mut Builder, &[String], &mut Context<Builder>)| {
+                let (b, picked) = (builder.clone(), picked.clone());
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| b.update(cx, |b, cx| f(b, &picked, cx))
+            };
+            let menu = menu
+                .width(208.)
+                .item(Item::new("Copy").glyph(i!("copy")).keys("secondary-c").disabled(steps == 0).on_click(act(|b, c, cx| b.copy(c, cx))))
+                .item(Item::new("Duplicate").glyph(i!("copy-plus")).on_click(act(|b, c, cx| b.duplicate(c, cx))));
+            let menu = match scene.card(&card).filter(|_| picked.len() == 1) {
+                Some(own) => joins(menu.separator(), &this, &builder, &scene, own, cx),
+                None => menu,
+            };
+            menu.separator().item(Item::new("Delete").glyph(i!("trash")).keys("delete").danger().on_click(act(|b, c, cx| b.remove(c.to_vec(), cx))))
+        })
+    }
+
+    /// What can be done where there is no card. `p` is that place on the canvas.
+    fn ground_menu(&self, p: Pt, from: Bounds<Pixels>) -> float::Build {
+        let builder = self.builder.clone();
+        let at = (p.0 - NODE_W / 2., p.1 - 26.);
+        Rc::new(move |menu, _, cx| {
+            let (add, paste, tidy) = (builder.clone(), builder.clone(), builder.clone());
+            menu.width(208.)
+                .item(Item::new("Add step").glyph(i!("plus")).value("Dbl-click").on_click(move |_, window, cx| picker::open(&add, picker::For { at: Some(at), from: None }, from, window, cx)))
+                .item(Item::new("Paste").glyph(i!("clipboard-paste")).keys("secondary-v").disabled(builder.read(cx).copied.is_none()).on_click(move |_, _, cx| paste.update(cx, |b, cx| b.paste(Some(at), cx))))
+                .separator()
+                .item(Item::new("Tidy layout").glyph(i!("network")).keys("l").on_click(move |_, _, cx| tidy.update(cx, |b, cx| b.tidy(model::down(b.def()), cx))))
+        })
+    }
+
     fn menu(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         // Or it would be taken again from what this opens.
         window.prevent_default();
         let p = self.eye.flow(self.here(e.position));
         let over = self.scene(cx).at(p).map(|c| (c.id.clone(), c.flows()));
-        let builder = self.builder.clone();
         match over {
-            Some((_, false)) => {}
+            Some((_, false)) => return,
             Some((card, true)) => {
-                if !builder.read(cx).is_picked(&card) {
-                    builder.update(cx, |b, cx| b.select(Some(card), cx));
-                }
-                let picked = builder.read(cx).picked();
-                float::menu_at(e.position, Rc::new(move |menu, _, cx| {
-                    let steps = picked.iter().filter(|c| model::trigger_of(c).is_none()).count();
-                    let act = |f: fn(&mut Builder, &[String], &mut Context<Builder>)| {
-                        let (b, picked) = (builder.clone(), picked.clone());
-                        move |_: &ClickEvent, _: &mut Window, cx: &mut App| b.update(cx, |b, cx| f(b, &picked, cx))
-                    };
-                    let _ = cx;
-                    menu.width(208.)
-                        .item(Item::new("Copy").glyph(i!("copy")).keys("secondary-c").disabled(steps == 0).on_click(act(|b, c, cx| b.copy(c, cx))))
-                        .item(Item::new("Duplicate").glyph(i!("copy-plus")).on_click(act(|b, c, cx| b.duplicate(c, cx))))
-                        .separator()
-                        .item(Item::new("Delete").glyph(i!("trash")).keys("delete").danger().on_click(act(|b, c, cx| b.remove(c.to_vec(), cx))))
-                }), window, cx);
+                let build = self.card_menu(card, cx);
+                float::menu_at(e.position, build, window, cx);
             }
             None => {
-                let from = Bounds::new(e.position, size(raw(2.), raw(2.)));
-                let at = (p.0 - NODE_W / 2., p.1 - 26.);
-                float::menu_at(e.position, Rc::new(move |menu, _, cx| {
-                    let (add, paste, tidy) = (builder.clone(), builder.clone(), builder.clone());
-                    menu.width(208.)
-                        .item(Item::new("Add step").glyph(i!("plus")).value("Dbl-click").on_click(move |_, window, cx| picker::open(&add, picker::For { at: Some(at), from: None }, from, window, cx)))
-                        .item(Item::new("Paste").glyph(i!("clipboard-paste")).keys("secondary-v").disabled(builder.read(cx).copied.is_none()).on_click(move |_, _, cx| paste.update(cx, |b, cx| b.paste(Some(at), cx))))
-                        .separator()
-                        .item(Item::new("Tidy layout").glyph(i!("network")).keys("l").on_click(move |_, _, cx| tidy.update(cx, |b, cx| b.tidy(model::down(b.def()), cx))))
-                }), window, cx);
+                let build = self.ground_menu(p, Bounds::new(e.position, size(raw(2.), raw(2.))));
+                float::menu_at(e.position, build, window, cx);
             }
         }
+        // It is answered: a finger that was held for this does not also tap.
+        cx.stop_propagation();
     }
 
     /// Take out what is picked: cards, or the line.
@@ -557,8 +711,11 @@ impl Canvas {
     fn describe(&mut self, wire: &Wire, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("What this link means").default_value(wire.note.clone()));
         input.update(cx, |i, cx| i.focus(window, cx));
-        let heard = cx.subscribe_in(&input, window, |this, input, e: &InputEvent, _, cx| {
+        let heard = cx.subscribe_in(&input, window, |this, input, e: &InputEvent, window, cx| {
             if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                if matches!(e, InputEvent::PressEnter { .. }) {
+                    window.focus(&this.focus, cx);
+                }
                 let words = input.read(cx).value().to_string();
                 if let Some(note) = this.note.take() {
                     this.builder.update(cx, |b, cx| b.describe_link(&note.edge, &words, cx));
@@ -1239,8 +1396,107 @@ impl Canvas {
     }
 }
 
-/// A light that runs round the card the run is on.
-pub(crate) fn beam((w, h): Pt, tone: Hsla, z: f32) -> impl IntoElement {
+/// What a pointer does to a card by pulling lines out of it and by resting on it, as lines of its menu: where it
+/// leads to, the links it has, and what can be read of it.
+fn joins(mut menu: Menu, this: &Entity<Canvas>, builder: &Entity<Builder>, scene: &Rc<Scene>, own: &Card, cx: &App) -> Menu {
+    let ways: Vec<(String, String)> = own.ways_out.iter().map(|(id, _)| (id.clone(), own.ports.iter().find(|p| p.id == *id).map_or_else(|| id.replace('_', " "), |p| p.name()))).collect();
+    let to = |port: String| {
+        let (this, builder, scene, card) = (this.clone(), builder.clone(), scene.clone(), own.id.clone());
+        move |menu: Menu, _: &mut Window, _: &mut App| targets(menu, &this, &builder, &scene, &card, &port)
+    };
+    match ways.as_slice() {
+        [] => {}
+        [(only, _)] => menu = menu.page(Item::new("Connect to").glyph(i!("move-right")), to(only.clone())),
+        _ => {
+            let ways: Vec<_> = ways.into_iter().map(|(id, name)| (id.clone(), name, Rc::new(to(id)))).collect();
+            menu = menu.page(Item::new("Connect").glyph(i!("move-right")), move |menu, _, _| {
+                ways.iter().fold(menu.width(232.).label("Which way out"), |menu, (id, name, to)| {
+                    let to = to.clone();
+                    menu.page(Item::new(name.clone()).known_as(id.clone()).glyph(i!("move-right")), move |menu, window, cx| to(menu, window, cx))
+                })
+            });
+        }
+    }
+    let links: Vec<(Wire, String)> = scene
+        .wires
+        .iter()
+        .filter(|w| w.removable() && (w.source == own.id || w.target == own.id))
+        .map(|w| {
+            let (says, other) = if w.source == own.id { ("To", &w.target) } else { ("From", &w.source) };
+            let port = Some(&w.label).filter(|l| !l.is_empty()).map(|l| format!(" ({l})")).unwrap_or_default();
+            (w.clone(), format!("{says} {}{port}", scene.card(other).map_or(other.as_str(), called)))
+        })
+        .collect();
+    if !links.is_empty() {
+        let (this, builder) = (this.clone(), builder.clone());
+        menu = menu.page(Item::new("Links").glyph(i!("workflow")).value(links.len().to_string()), move |menu, _, _| {
+            links.iter().fold(menu.width(260.), |menu, (wire, says)| {
+                let (this, builder, wire) = (this.clone(), builder.clone(), wire.clone());
+                menu.page(Item::new(says.clone()).known_as(wire.id.clone()).glyph(i!("move-right")), move |menu, _, _| {
+                    let (this, builder, own, id) = (this.clone(), builder.clone(), wire.clone(), wire.id.clone());
+                    let describe = Item::new("Describe it").glyph(i!("pencil")).disabled(!wire.notable()).on_click(move |_, window, cx| {
+                        let wire = own.clone();
+                        // The menu gives the keyboard back as it closes, which would end the writing at once.
+                        this.update(cx, |_, cx| cx.defer_in(window, move |t, window, cx| t.describe(&wire, window, cx)))
+                    });
+                    menu.item(describe).item(Item::new("Remove link").glyph(i!("trash")).danger().on_click(move |_, _, cx| builder.update(cx, |b, cx| b.remove_link(&id, cx))))
+                })
+            })
+        });
+    }
+    if let Some((title, all)) = own.reach.as_ref().filter(|(_, all)| !all.is_empty()) {
+        let all = all.clone();
+        menu = menu.page(Item::new(title.clone()).glyph(i!("arrow-up-right")), move |menu, _, _| {
+            all.iter().enumerate().fold(menu.width(288.), |menu, (n, r)| {
+                let goes = r.id.clone().filter(|_| !r.own);
+                menu.item(Item::new(r.name.clone()).known_as(n.to_string()).glyph(i!("workflow")).detail(r.how.clone()).disabled(goes.is_none()).on_click(move |_, window, cx| {
+                    if let Some(id) = goes.clone() {
+                        window.defer(cx, move |window, cx| dock::navigate(Route::Signals(Some(id)), false, window, cx))
+                    }
+                }))
+            })
+        });
+    }
+    let b = builder.read(cx);
+    if own.fires && b.published() {
+        let (builder, id) = (builder.clone(), model::trigger_of(&own.id).unwrap_or_default().to_string());
+        menu = menu.item(Item::new("Run now").glyph(i!("play")).on_click(move |_, _, cx| builder.update(cx, |b, cx| b.run_trigger(&id, cx))));
+    }
+    if let Some(trace) = b.traces.get(&own.id).cloned() {
+        let (this, title, rect) = (this.clone(), own.name.clone(), own.rect);
+        menu = menu.item(Item::new("What it did in the run").glyph(i!("activity")).on_click(move |_, window, cx| {
+            let (title, trace) = (title.clone(), trace.clone());
+            let took = trace.started.zip(trace.ended).map(|(a, b)| readable::duration(b - a));
+            let at = this.read(cx).seat_of(rect).origin;
+            bits::popover(at, 448., move |_, cx| traced(&title, &trace, took.as_deref(), cx), window, cx)
+        }));
+    }
+    menu
+}
+
+fn called(card: &Card) -> &str {
+    if card.name.is_empty() { &card.pill } else { &card.name }
+}
+
+/// The cards a way out can lead to, and a new one.
+fn targets(menu: Menu, this: &Entity<Canvas>, builder: &Entity<Builder>, scene: &Rc<Scene>, card: &str, port: &str) -> Menu {
+    let from = (card.to_string(), port.to_string());
+    let rect = scene.card(card).map_or([0.; 4], |c| c.rect);
+    // Where the flow goes on from it.
+    let at = if scene.down { (rect[0], rect[1] + rect[3] + 64.) } else { (rect[0] + rect[2] + 96., rect[1]) };
+    let (canvas, add, own) = (this.clone(), builder.clone(), from.clone());
+    let menu = menu.width(280.).search("Find a step").item(Item::new("A new step\u{2026}").glyph(i!("plus")).on_click(move |_, window, cx| {
+        let seat = canvas.read(cx).seat_of(rect);
+        picker::open(&add, picker::For { at: Some(at), from: Some(own.clone()) }, Bounds::new(seat.origin, size(raw(2.), raw(2.))), window, cx)
+    }));
+    scene.cards.iter().filter(|c| c.way_in.is_some() && c.id != card).fold(menu.separator(), |menu, to| {
+        let (builder, (card, port), id) = (builder.clone(), from.clone(), to.id.clone());
+        menu.item(Item::new(called(to).to_string()).known_as(to.id.clone()).glyph(to.glyph).detail(to.pill.clone()).on_click(move |_, _, cx| builder.update(cx, |b, cx| b.connect(&card, &port, &id, cx))))
+    })
+}
+
+/// The edge of a card of this size as points, for a light that goes round it.
+pub(crate) fn rim((w, h): Pt) -> Vec<Pt> {
     let round = 14f32;
     let mut edge: Vec<Pt> = Vec::new();
     for (cx, cy, from) in [(w - round, round, -90f32), (w - round, h - round, 0.), (round, h - round, 90.), (round, round, 180.)] {
@@ -1250,6 +1506,12 @@ pub(crate) fn beam((w, h): Pt, tone: Hsla, z: f32) -> impl IntoElement {
         }
     }
     edge.push(edge[0]);
+    edge
+}
+
+/// A light that runs round the card the run is on.
+fn beam(size: Pt, tone: Hsla, z: f32) -> impl IntoElement {
+    let edge = rim(size);
     let whole = wires::long(&edge);
     canvas(|_, _, _| {}, move |bounds, _, window, _| {
         let calm = motion::calm();
@@ -1576,6 +1838,20 @@ impl Render for Canvas {
         let mut order: Vec<&Card> = scene.cards.iter().filter(|c| seen(c.rect)).collect();
         order.sort_by_key(|c| look.picked.contains(&c.id));
         let cards: Vec<AnyElement> = order.into_iter().map(|card| self.draw_card(card, &pen, &look, window, cx)).collect();
+        let keyed = self.focus.is_focused(window) && window.last_input_was_keyboard();
+        // The first key after the mouse has this drawn before it is read itself, and nobody has seen that yet.
+        if !keyed {
+            self.keyed = false;
+        } else if !self.keyed {
+            cx.defer_in(window, |t, _, _| t.keyed = true);
+        }
+        let here = self.at.as_ref().filter(|_| keyed).and_then(|id| scene.card(id)).map(|card| {
+            let [x, y, w, h] = self.stands(card);
+            let (x, y) = self.eye.screen((x, y));
+            div().absolute().left(raw(x - 5.)).top(raw(y - 5.)).w(raw(w * z + 10.)).h(raw(h * z + 10.)).rounded(raw(14. * z + 5.)).border(raw(2.)).border_color(c.tint)
+        });
+        // With the arrows on no card yet they are on all of it.
+        let ring = here.is_none().then(|| ui::ring_in(&c));
         // What was taken away goes where it stood.
         let gone = self.shift.as_ref().map(|s| s.from.clone());
         let ghosts: Vec<AnyElement> = gone.iter().flat_map(|from| from.cards.iter()).filter(|c| scene.card(&c.id).is_none() && seen(c.rect)).map(|card| div().absolute().inset_0().opacity(1. - settled).child(self.draw_card(card, &pen, &look, window, cx)).into_any_element()).collect();
@@ -1618,6 +1894,10 @@ impl Render for Canvas {
             .id("signal-canvas")
             .key_context("SignalCanvas")
             .track_focus(&self.focus)
+            .role(Role::Group)
+            .aria_label("Flow. The arrows go from card to card, Enter opens one")
+            .when_some(ring, |d, ring| d.focus_visible(move |s| s.shadow(ring)))
+            .on_key_down(cx.listener(Self::key))
             .size_full()
             .relative()
             .overflow_hidden()
@@ -1636,7 +1916,7 @@ impl Render for Canvas {
                 this.eye = this.eye.zoomed(this.here(e.position), this.eye.zoom * (1. + e.delta));
                 cx.notify();
             }))
-            .child(div().absolute().inset_0().when(!self.fitted, |d| d.opacity(0.)).children(frames).child(self.ground(&look, &scene, ink, cx)).children(titles).children(labels).children(ghosts).children(cards).children(landmarks).children(cut))
+            .child(div().absolute().inset_0().when(!self.fitted, |d| d.opacity(0.)).children(frames).child(self.ground(&look, &scene, ink, cx)).children(titles).children(labels).children(ghosts).children(cards).children(here).children(landmarks).children(cut))
             .when(map, |d| d.child(self.map(&scene, ink, cx)))
     }
 }
@@ -1645,6 +1925,46 @@ impl Render for Canvas {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn a_card_that_is_let_go_of_is_not_deleted_by_a_key(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let builder = cx.new(|cx| Builder::new("letting-go".into(), &[], cx));
+            Canvas::new(builder, window, cx)
+        });
+        let builder = view.read_with(cx, |t, _| t.builder.clone());
+        builder.update(cx, |b, cx| {
+            b.edit(serde_json::json!({"triggers": [], "nodes": [{"id": "one", "type": "if", "name": "One", "config": {}}], "edges": []}), cx);
+            b.select(Some("one".into()), cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |t, window, cx| {
+            assert_eq!(t.at.as_deref(), Some("one"));
+            t.focus.focus(window, cx);
+            // A press on empty paper.
+            t.drag = Some(Drag::Pan { at: (0., 0.), moved: false });
+            t.release(point(raw(5.), raw(5.)), window, cx);
+            assert_eq!(t.at, None);
+            // Even with the cursor left there, nobody has seen it.
+            t.at = Some("one".into());
+        });
+        cx.run_until_parked();
+        let left = |cx: &mut gpui_kit::VisualTestContext| builder.read_with(cx, |b, _| b.def()["nodes"].as_array().map(Vec::len));
+        cx.simulate_keystrokes("delete");
+        assert_eq!(left(cx), Some(1));
+        // That key has shown where the cursor is, until the mouse is used again.
+        cx.simulate_mouse_move(point(raw(5.), raw(5.)), None, Modifiers::default());
+        cx.simulate_keystrokes("delete");
+        assert_eq!(left(cx), Some(1));
+        cx.simulate_keystrokes("delete");
+        assert_eq!(left(cx), Some(0));
+    }
 
     #[test]
     fn a_place_stays_under_the_pointer_while_it_grows() {

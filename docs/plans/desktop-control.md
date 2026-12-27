@@ -1,6 +1,11 @@
 # Plan: desktop control, the desktop app as an agent's hands
 
-Status: **proposal (2026-12-15), nothing built.** Revised the same day: `desktop_act` takes command
+Status: **replaced on 2026-12-24 by `docs/plans/live-desktop.md`; nothing here was built.** The hands
+move from Electron to the Rust app and now come from Freefall's Rust parts, its brain runs beside our
+server, and NVIDIA's NOCA covers desktops nobody is sitting at. The modes, the presence check, confirming
+on the machine, the claim and one line per step carried over. The rest is the first proposal, as it was.
+
+First status: proposal (2026-12-15). Revised the same day: `desktop_act` takes command
 lines instead of a typed action array, and the voice path gains instant commands and streamed
 dispatch (see "The voice path"). Desktop app only (Electron); the PWA and phones never host it.
 Prior art: Freefall (github.com/walidboulanouar/freefall, MIT), a voice-and-screen agent for macOS.

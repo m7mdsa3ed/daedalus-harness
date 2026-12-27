@@ -66,6 +66,12 @@ Closing sits between shown and trashed (`sessions.closed_at`):
 - Nothing is archived in the runtime (that is Trash's `session/archive`);
   children close/reopen with their parent. A running turn refuses (409) —
   stopping one by surprise is delete's bargain, not this one's.
+- A thread a signal makes is born **open**, like any other. A thread a person
+  closes stays closed: the signal's own later turns pass `keepClosed` and do
+  not reopen it.
+- What the harness itself says to a thread — a signal's turn, a workflow run's
+  or a background job's notice — passes `prompt` `keepClosed` and reopens
+  nothing. A person's message or inbox question does.
 
 ## Signals tag their threads
 

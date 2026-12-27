@@ -1,7 +1,7 @@
-//! What was asked, with the answer marked among the options. A port of QuestionsDetail in
-//! client/src/components/tool-views/structured.tsx. One still waiting is a form, in asks.rs.
+//! What was asked and what was answered: each question over its answer, and under them the options
+//! that were passed over. One still waiting is a form, in asks.rs.
 
-use super::{failure, name};
+use super::{LINE, failure, name, worded};
 use crate::theme::px;
 use crate::{
     i,
@@ -12,61 +12,40 @@ use crate::{
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
-const LINE: f32 = 20.;
-/// The options and the answer hang from the question's first letter.
-const INDENT: f32 = 20.;
-
 pub fn draw(id: &str, tool: &ToolRef, cx: &App) -> AnyElement {
     let c = colors(cx);
     let asked = tools::questions(tool);
     let answered = asked.iter().any(|q| !q.answer.is_empty() || q.notes.is_some());
     let output = tools::output(tool);
-    let words = |part: String, text: &str, tone: Hsla| prose(name(id, &part), text.to_string(), false, cx).text_size(px(14.)).line_height(px(LINE)).text_color(tone);
-    let cell = |inside: AnyElement| row().h(px(LINE)).w(px(12.)).flex_shrink_0().justify_center().child(inside);
-    let check = || icon(i!("check"), 12., c.tint).into_any_element();
+    let words = |part: String, text: &str, tone: Hsla| worded(prose(name(id, &part), text.to_string(), false, cx)).text_color(tone);
     let blocks = asked.iter().enumerate().map(|(n, q)| {
-        let options = q.options.iter().enumerate().map(|(o, (label, about))| {
-            let chosen = q.answer.contains(label);
+        let answers = q.answer.iter().enumerate().map(|(a, answer)| {
+            // What was typed is no option, and has nothing said under it.
+            let about = q.options.iter().find(|(label, _)| label == answer).and_then(|(_, about)| about.as_ref());
             row()
                 .w_full()
                 .items_start()
                 .gap(px(8.))
-                .p(px(8.))
-                .rounded(px(9.))
-                .bg(if chosen { c.tint.opacity(0.1) } else { c.muted })
-                .child(cell(if chosen { check() } else { div().size(px(6.)).rounded_full().bg(c.muted_fg.opacity(0.4)).into_any_element() }))
+                .child(row().h(px(LINE)).flex_shrink_0().child(icon(i!("check"), 14., c.tint)))
                 .child(
                     col()
                         .flex_1()
                         .min_w_0()
-                        .child(words(format!("q{n}-o{o}"), label, c.foreground).font_weight(FontWeight::MEDIUM))
-                        .when_some(about.as_ref(), |d, about| d.child(words(format!("q{n}-d{o}"), about, c.muted_fg))),
+                        .child(words(format!("q{n}-a{a}"), answer, c.foreground).font_weight(FontWeight::MEDIUM))
+                        .when_some(about, |d, about| d.child(words(format!("q{n}-d{a}"), about, c.muted_fg))),
                 )
         });
-        // What was typed has no option to be marked on.
-        let typed = q.answer.iter().filter(|a| !q.options.iter().any(|(label, _)| label == *a)).enumerate().map(|(t, a)| {
-            row().w_full().items_start().gap(px(8.)).px(px(8.)).child(cell(check())).child(div().flex_1().min_w_0().child(words(format!("q{n}-t{t}"), a, c.foreground)))
-        });
+        let passed: Vec<&str> = q.options.iter().map(|(label, _)| label.as_str()).filter(|label| !q.answer.iter().any(|a| a == label)).collect();
+        let lead = if q.answer.is_empty() { "Options" } else { "Not chosen" };
         col()
             .w_full()
             .gap(px(4.))
-            .child(
-                row()
-                    .w_full()
-                    .items_start()
-                    .gap(px(4.))
-                    .child(row().h(px(LINE)).w(px(16.)).flex_shrink_0().child(icon(i!("message-circle-question-mark"), 12., c.muted_fg)))
-                    .child(div().flex_1().min_w_0().child(words(format!("q{n}"), &q.question, c.foreground)))
-                    .when(q.multi, |d| d.child(crate::ui::badge("multi-select", c.lift, c.muted_fg))),
-            )
-            .child(
-                col()
-                    .pl(px(INDENT))
-                    .gap(px(4.))
-                    .children(options)
-                    .children(typed)
-                    .when_some(q.notes.as_ref(), |d, note| d.child(words(format!("q{n}-note"), note, c.muted_fg).px(px(8.)))),
-            )
+            .when(n > 0, |d| d.pt(px(12.)).border_t_1().border_color(c.border))
+            .child(words(format!("q{n}"), &q.question, c.muted_fg))
+            .children(answers)
+            .when(q.answer.is_empty() && !tool.active(), |d| d.child(worded(div()).text_color(c.muted_fg).font_weight(FontWeight::MEDIUM).child("No answer")))
+            .when_some(q.notes.as_ref(), |d, note| d.child(words(format!("q{n}-note"), note, c.foreground)))
+            .when(!passed.is_empty(), |d| d.child(div().text_size(px(12.)).line_height(px(18.)).text_color(c.muted_fg).child(format!("{lead}: {}", passed.join(" \u{b7} ")))))
     });
     col()
         .w_full()
@@ -74,7 +53,7 @@ pub fn draw(id: &str, tool: &ToolRef, cx: &App) -> AnyElement {
         .children(blocks)
         // Skipped, or answered in a way nothing here can read: said as it came.
         .when(!answered && !output.trim().is_empty(), |d| {
-            d.child(if tool.failed() { failure(name(id, "error"), output, &c).into_any_element() } else { div().pl(px(INDENT)).child(words("said".into(), &output, c.muted_fg)).into_any_element() })
+            d.child(if tool.failed() { failure(name(id, "error"), output, &c).into_any_element() } else { words("said".into(), &output, c.muted_fg).into_any_element() })
         })
         .into_any_element()
 }

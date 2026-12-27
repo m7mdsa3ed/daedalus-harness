@@ -3,11 +3,13 @@
 //! has it on the other side, slides along it and is shown each turn as it passes.
 
 use crate::{
+    cursor,
     fold::{Item, Kind, Role},
     motion::{self, MORPH},
     platform, prefs,
     theme::{colors, px},
     thread::ThreadView,
+    transcript::Row,
     ui::{self, col, row},
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
@@ -18,6 +20,44 @@ use std::{cell::Cell, rc::Rc};
 const EDGE: f32 = 4.;
 const LEAN: f32 = 11.;
 
+/// How long the way to a turn may take, and when what is too far to travel is left out, in seconds.
+const SEEK_MOST: f32 = 1.6;
+const SEEK_SKIPS: f32 = 0.24;
+
+/// On its way to a turn.
+pub struct Seeking {
+    clock: motion::Clock,
+    id: String,
+    spent: f32,
+    skipped: bool,
+}
+
+/// Where a turn stands when it is gone to. A message stays there, if they do: any lower, and the one before it
+/// would still stand over it.
+fn lift(cover: Pixels, cx: &App) -> Pixels {
+    cover + if prefs::get(cx).stick_message { px(crate::stuck::AIR + 1.) } else { px(56.) }
+}
+
+/// The turn before or after, of those that stand this far from where a turn is read. `on` is the one that is
+/// being gone to already, so that pressing again goes one further.
+fn turn_from(tops: &[f32], on: Option<usize>, by: isize) -> Option<usize> {
+    match (on, by < 0) {
+        (Some(n), true) => n.checked_sub(1),
+        (Some(n), false) => Some(n + 1).filter(|n| *n < tops.len()),
+        (None, true) => tops.iter().rposition(|t| *t < -2.),
+        (None, false) => tops.iter().position(|t| *t > 2.),
+    }
+}
+
+/// How far a page this tall moves in one frame, with `left` to go. It gathers speed, and slows at the end.
+fn glide(left: f32, spent: f32, passed: f32, tall: f32) -> f32 {
+    let start = (spent / 0.2).min(1.);
+    let most = tall * 8. * start * start * (3. - 2. * start) * passed;
+    let step = (left.abs() * (1. - (-passed / 0.13).exp())).min(most);
+    // Less than a pixel is not seen, and would never arrive.
+    step.max(0.5).min(left.abs()).copysign(left)
+}
+
 #[derive(Default)]
 pub struct Rail {
     ticks: Rc<Vec<Tick>>,
@@ -26,6 +66,9 @@ pub struct Rail {
     over: Option<usize>,
     /// The one under a finger that is held on it.
     held: Option<usize>,
+    /// The keyboard, and the turn it is on.
+    keys: Option<FocusHandle>,
+    at: Option<String>,
     place: Rc<Cell<Bounds<Pixels>>>,
 }
 
@@ -101,11 +144,18 @@ impl ThreadView {
         let tall = (view * 0.7).min(px(448.));
         // Text that is beside it can still be picked from its first letter on.
         let gutter = ((self.place.get().size.width - crate::theme::chat_width()) / 2. + px(16.)).clamp(px(16.), px(24.));
-        let on = self.rail_.held.or(self.rail_.over).filter(|n| *n < ticks.len());
+        let keys = self.rail_.keys.get_or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
+        let typed = keys.is_focused(window).then(|| self.rail_.at.as_ref().and_then(|id| ticks.iter().position(|t| t.id == *id)).unwrap_or_else(|| self.turn_here(cx)));
+        if typed.is_none() {
+            // It starts at the turn that is read whenever the keyboard comes back.
+            self.rail_.at = None;
+        }
+        let on = self.rail_.held.or(self.rail_.over).or(typed).filter(|n| *n < ticks.len());
+        let ring = ui::ring_in(&c);
         let seen = motion::follow("rail-seen", if on.is_some() { 1. } else { 0.6 }, motion::QUICK, window, cx);
         // The marks near the pointer lean out towards it.
         let reach = motion::follow("rail-reach", if on.is_some() { 1. } else { 0. }, MORPH, window, cx).max(0.);
-        let at = motion::follow("rail-at", on.unwrap_or(0) as f32, if self.rail_.over.is_some() || self.rail_.held.is_some() { motion::GLIDE } else { motion::AT_ONCE }, window, cx);
+        let at = motion::follow("rail-at", on.unwrap_or(0) as f32, if on.is_some() { motion::GLIDE } else { motion::AT_ONCE }, window, cx);
         let (place, count) = (self.rail_.place.clone(), ticks.len());
         let longs: Vec<f32> = ticks.iter().map(|t| t.long).collect();
         let (quiet, loud) = (c.muted_fg.opacity(0.45 * seen / 0.6), c.foreground);
@@ -132,7 +182,13 @@ impl ThreadView {
             .top((view - tall) / 2.)
             .h(tall)
             .map(|d| if finger { d.right_0().w(px(24.)) } else { d.left_0().w(gutter) })
+            .role(gpui_kit::Role::Slider)
+            .aria_label("Turns of the conversation")
+            .rounded(px(8.))
             .cursor_pointer()
+            .track_focus(&keys)
+            .focus_visible(move |s| s.shadow(ring))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.rail_key(e, window, cx)))
             .child(strip)
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
                 let n = this.tick_at(e.position.y);
@@ -193,44 +249,103 @@ impl ThreadView {
         Some(div().absolute().inset_0().child(band).children(words).into_any_element())
     }
 
-    /// Glide to what was asked, and ring it once it is there.
-    pub fn go_to_turn(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.seeking = Some((Default::default(), id.to_string(), platform::now_ms()));
+    /// The turns, and how far each stands from where one is read. Out of measure is as far as can be.
+    fn turns(&self, cx: &App) -> (Vec<String>, Vec<f32>) {
+        let items = &self.live.read(cx).data.items;
+        let (line, first) = (self.list.viewport_bounds().top() + lift(self.cover, cx), self.list.logical_scroll_top().item_ix);
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(row, key)| {
+                let Row::Item(n) = key.row else { return None };
+                items.get(n).filter(|i| asked(i).is_some())?;
+                let top = self.list.bounds_for_item(row).map(|b| f32::from(b.top() - line));
+                Some((key.id.clone(), top.unwrap_or(if row < first { f32::MIN } else { f32::MAX })))
+            })
+            .unzip()
+    }
+
+    /// To the message before this one, or the one after it. After the last comes the end.
+    pub fn turn_by(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let (ids, tops) = self.turns(cx);
+        let on = self.seeking.as_ref().and_then(|way| ids.iter().position(|id| *id == way.id));
+        match turn_from(&tops, on, by).filter(|_| by < 0 || self.left() > 2.) {
+            Some(n) => {
+                // The cursor goes with the page it is on, or its next step would lead back.
+                if self.walk.keys.is_focused(window) {
+                    self.stand_on(&ids[n], window, cx);
+                }
+                self.go_to_turn(&ids[n], cx);
+            }
+            None if by > 0 => self.to_end(cx),
+            None => {}
+        }
+    }
+
+    /// The keys on the marks: up and down go along them, Enter goes there.
+    fn rail_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ticks = self.rail_.ticks.clone();
+        let at = self.rail_.at.as_ref().and_then(|id| ticks.iter().position(|t| t.id == *id)).unwrap_or_else(|| self.turn_here(cx));
+        match cursor::step(&e.keystroke, Some(at), ticks.len(), cx) {
+            Some(cursor::Step::To(n)) => self.rail_.at = Some(ticks[n].id.clone()),
+            Some(cursor::Step::Open) => self.go_to_turn(&ticks[at.min(ticks.len() - 1)].id, cx),
+            Some(cursor::Step::Leave) => self.composer.update(cx, |composer, cx| composer.focus(window, cx)),
+            _ => return,
+        }
+        cx.stop_propagation();
         cx.notify();
     }
 
-    /// One frame of the way to a turn.
-    pub fn seek_turn(&mut self, window: &mut Window) {
-        let Some((clock, id, since)) = &mut self.seeking else { return };
-        let Some(row) = self.rows.iter().position(|r| r.id == *id) else {
+    /// The mark of the turn that is being read.
+    fn turn_here(&self, cx: &App) -> usize {
+        let (ids, tops) = self.turns(cx);
+        let id = tops.iter().rposition(|t| *t <= 2.).and_then(|n| ids.get(n));
+        id.and_then(|id| self.rail_.ticks.iter().position(|t| t.id == *id)).unwrap_or(0)
+    }
+
+    /// Glide to what was asked, and ring it once it is there.
+    pub fn go_to_turn(&mut self, id: &str, cx: &mut Context<Self>) {
+        (self.homing, self.paging) = (None, None);
+        self.seeking = Some(Seeking { clock: Default::default(), id: id.to_string(), spent: 0., skipped: false });
+        cx.notify();
+    }
+
+    /// One frame of the way to a turn: off gently, past what lies between, and slower into its place.
+    pub fn seek_turn(&mut self, window: &mut Window, cx: &App) {
+        let Some(way) = &mut self.seeking else { return };
+        let Some(row) = self.rows.iter().position(|r| r.id == way.id) else {
             self.seeking = None;
             return;
         };
+        let passed = way.clock.tick().max(0.008);
+        way.spent += passed;
         let view = self.list.viewport_bounds();
-        let lead = view.size.height * 0.6;
-        let arrive = |this: &mut Option<(String, i64)>, id: &str| *this = Some((id.to_string(), platform::now_ms()));
+        let tall = f32::from(view.size.height);
         self.list.set_follow_mode(FollowMode::Normal);
-        let goal = view.top() + px(56.) + self.cover;
-        match self.list.bounds_for_item(row).map(|b| b.top() - goal) {
-            Some(off) if off.abs() <= lead * 2. => {
-                let step = if motion::calm() { off } else { off * (1. - (-clock.tick().max(0.008) / 0.09).exp()) };
-                let done = off.abs() < gpui_kit::px(1.) || platform::now_ms() - *since > 1_600;
-                // At the end of what there is, nothing moves any more.
-                let left = self.list.max_offset_for_scrollbar().y + self.list.scroll_px_offset_for_scrollbar().y;
-                if done || off > gpui_kit::px(0.) && left < gpui_kit::px(1.) {
-                    let id = id.clone();
-                    arrive(&mut self.rung, &id);
-                    self.seeking = None;
-                } else {
-                    self.list.scroll_by(if step.abs() < gpui_kit::px(0.5) { off } else { step });
-                }
+        let lift = lift(self.cover, cx);
+        let off = |row: usize| self.list.bounds_for_item(row).map(|b| f32::from(b.top() - view.top() - lift));
+        let exact = off(row);
+        // A row over the first in sight has no measure. The one after it says about how far it is.
+        let left = exact.or_else(|| off(row + 1).map(|o| (o - f32::from(px(90.))).min(-2.)));
+        let up = left.map_or(row < self.list.logical_scroll_top().item_ix, |o| o < 0.);
+        // At either end of what there is, nothing moves any more.
+        let gone = -f32::from(self.list.scroll_px_offset_for_scrollbar().y);
+        let room = if up { gone } else { f32::from(self.list.max_offset_for_scrollbar().y) - gone };
+        let there = exact.is_some_and(|o| o.abs() < 1. || room < 1.);
+        if there || motion::calm() || way.spent > SEEK_MOST {
+            if !there {
+                self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: -lift });
             }
-            // Far away: stand a little over half a view short of it, on the side it was come from.
-            off => {
-                let above = off.map_or(row < self.list.logical_scroll_top().item_ix, |o| o < gpui_kit::px(0.));
-                clock.stop();
-                self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: if above { lead } else { -lead } });
-            }
+            self.rung = Some((way.id.clone(), platform::now_ms()));
+            self.seeking = None;
+        } else if !way.skipped && way.spent > SEEK_SKIPS && left.is_none_or(|o| o.abs() > tall * 1.5) {
+            // Too far to travel whole. What is left out goes by while nothing can be read, and it goes on
+            // the same way at the same speed. Come from below, it stands past the row after it, whose measure it has.
+            way.skipped = true;
+            let (item_ix, short) = if up { (row + 1, 0.8) } else { (row, -0.8) };
+            self.list.scroll_to(ListOffset { item_ix, offset_in_item: gpui_kit::px(tall * short) });
+        } else {
+            self.list.scroll_by(gpui_kit::px(glide(left.unwrap_or(if up { f32::MIN } else { f32::MAX }), way.spent, passed, tall)));
         }
         window.request_animation_frame();
     }
@@ -253,6 +368,35 @@ fn pitch(count: usize, tall: Pixels) -> Pixels {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn the_way_to_a_turn_starts_gently_and_never_overshoots() {
+        for far in [-3_000_f32, -300., 900.] {
+            let (mut left, mut spent, mut steps) = (far, 0., Vec::<f32>::new());
+            while left.abs() >= 1. && spent < SEEK_MOST {
+                spent += 0.016;
+                let step = glide(left, spent, 0.016, 700.);
+                assert!(step.signum() == left.signum() && step.abs() <= left.abs());
+                left -= step;
+                steps.push(step.abs());
+            }
+            assert!(left.abs() < 1., "{far} was not reached: {left}");
+            let most = steps.iter().copied().fold(0., f32::max);
+            assert!(steps[0] < most * 0.2 && steps[steps.len() - 1] < most * 0.2);
+        }
+    }
+
+    #[test]
+    fn the_keys_go_from_turn_to_turn() {
+        // The third is being read: the first two have gone up, and the last is not measured.
+        let tops = [f32::MIN, -800., 0., 600., f32::MAX];
+        assert_eq!((turn_from(&tops, None, -1), turn_from(&tops, None, 1)), (Some(1), Some(3)));
+        // Read half way, the one it belongs to comes first.
+        assert_eq!(turn_from(&[-900., -200., 700.], None, -1), Some(1));
+        // Pressed again on the way, it goes one further.
+        assert_eq!((turn_from(&tops, Some(1), -1), turn_from(&tops, Some(3), 1)), (Some(0), Some(4)));
+        assert_eq!((turn_from(&tops, Some(0), -1), turn_from(&tops, Some(4), 1), turn_from(&[], None, 1)), (None, None, None));
+    }
 
     #[test]
     fn a_turn_is_known_by_what_was_asked() {

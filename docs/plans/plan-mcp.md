@@ -51,6 +51,12 @@ Deviations from the design below:
   runtime also writes its own list. Every board write emits a `tasks` invalidate hint
   (`onBoardWrite` beside `onBoardChange`), so another device's ring moves with it.
 
+- **A todo may have sub-steps, one level** (feature `planSubsteps`). Stored flat, each sub-step
+  carrying `ChecklistItem.parentId`, so counting, ticking and mentions work as before; `plan_set`
+  takes and every answer gives `todos[].steps`, and `plan_step` takes `sub` beside `index`. A
+  saved item that says no `parentId` keeps its own, so an older client cannot flatten the plan, and
+  one whose parent is gone becomes a top-level item.
+
 ## Goal
 
 An agent's plan and its todo list should be a durable, trackable record on the harness's own task

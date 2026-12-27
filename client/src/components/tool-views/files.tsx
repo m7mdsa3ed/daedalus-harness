@@ -19,6 +19,7 @@ import {
   PANE_MAX_H,
   SHELL_COMMAND,
   SHELL_FOOTER,
+  SUBJECT,
   ShellWaiting,
   ShellPane,
   ShellScript,
@@ -292,7 +293,7 @@ export function SearchDetail({ item }: { item: ToolItem }) {
 
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+      <div className={SUBJECT}>
         {pattern && <code className="font-mono text-foreground">{pattern}</code>}
         {scope && (
           <span className="font-mono text-muted-foreground">in {shortPath(scope, 44)}</span>

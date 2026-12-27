@@ -1,7 +1,7 @@
 //! A call into the project's browser: what was done to the page and where it ended up. A port of
 //! client/src/lib/tools/browser.ts, which also says which answers each tool gives.
 
-use super::{Tool, bare, clip, display_url, mcp, reply};
+use super::{Tool, bare, display_url, mcp, reply};
 use crate::fold::{Item, text};
 use regex::Regex;
 use serde_json::Value;
@@ -98,7 +98,7 @@ fn node(line: &str) -> Option<(String, String)> {
     let id = found.get(1).or_else(|| found.get(2))?.as_str().to_string();
     let name = found.get(4).map(|n| serde_json::from_str::<String>(n.as_str()).unwrap_or_else(|_| n.as_str().trim_matches('"').into())).filter(|n| !n.is_empty());
     let role = &found[3];
-    Some((id, name.map_or_else(|| role.to_string(), |name| format!("{role} \"{}\"", clip(&name, 40)))))
+    Some((id, name.map_or_else(|| role.to_string(), |name| format!("{role} \"{name}\""))))
 }
 
 /// The element an id stands for, from the newest page read before the call. The call's own answer is
@@ -173,7 +173,7 @@ impl Browser {
     /// What was typed, pressed or sent.
     pub fn input(&self) -> Option<String> {
         let a = &self.args;
-        let quoted = |key: &str| text(&a[key]).map(|t| format!("\"{}\"", clip(&t, 40)));
+        let quoted = |key: &str| text(&a[key]).map(|t| format!("\"{t}\""));
         match (self.tool.as_str(), a["action"].as_str()) {
             ("fill", _) => quoted("value"),
             ("type_text", _) | ("act", Some("fill" | "type")) => quoted("text"),
@@ -199,8 +199,8 @@ impl Browser {
             "navigate_page" | "navigate" => if url.is_some() { ("Open", url) } else { (self.verb(), None) },
             "take_snapshot" | "snapshot" => ("Read the page", None),
             "take_screenshot" | "screenshot" => (if node.is_some() { "Screenshot an element" } else { "Screenshot the page" }, node),
-            "evaluate_script" | "evaluate" => ("Run JavaScript in the page", text(&a["function"]).and_then(|f| f.trim().lines().next().map(|l| clip(l, 48)))),
-            "wait_for" => ("Wait for", list(&a["text"], " | ").or_else(|| text(&a["text"])).map(|t| format!("\"{}\"", clip(&t, 40))).or(node)),
+            "evaluate_script" | "evaluate" => ("Run JavaScript in the page", text(&a["function"]).map(|f| f.trim().to_string())),
+            "wait_for" => ("Wait for", list(&a["text"], " | ").or_else(|| text(&a["text"])).map(|t| format!("\"{t}\"")).or(node)),
             "list_console_messages" => ("Read the console", None),
             "get_console_message" => ("Read a console message", nth("msgid")),
             "list_network_requests" => ("Read the network log", None),

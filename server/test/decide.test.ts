@@ -9,6 +9,8 @@
 import "./require-temp-data.js";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { Hono } from "hono";
+import { sideModelRoutes } from "../src/routes/side-models.js";
 import { decide, decisionUrl, readDecision, type DecisionWire } from "../src/decide.js";
 import { HttpError } from "../src/http-error.js";
 import { appSettings, db, profiles as profilesTable } from "../src/db/index.js";
@@ -254,6 +256,20 @@ await test("side-models: each question's thresholds default, store, merge and re
   await assert.rejects(setDecisionThresholds("persona", { margin: Number.NaN }), (e) => e instanceof HttpError && e.status === 400);
   assert.equal((await readDecisionThresholds("persona")).margin, 0.3, "a refusal stores nothing");
   await setDecisionThresholds("persona", DECISION_DEFAULTS.persona);
+});
+
+await test("long commands: the switch and the wait default, store apart, and refuse what is out of range", async () => {
+  const app = new Hono();
+  sideModelRoutes(app);
+  const path = "/api/decision/long-commands";
+  const read = async () => await (await app.request(path)).json();
+  const put = (body: unknown) => app.request(path, { method: "PUT", body: JSON.stringify(body) });
+  assert.deepEqual(await read(), { enabled: true, afterMs: 60_000 });
+  assert.deepEqual(await (await put({ afterMs: 30_000 })).json(), { enabled: true, afterMs: 30_000 });
+  assert.deepEqual(await (await put({ enabled: false })).json(), { enabled: false, afterMs: 30_000 });
+  for (const afterMs of [9_999, 600_001, 30_000.5, "60000"]) assert.equal((await put({ afterMs })).status, 400);
+  assert.deepEqual(await read(), { enabled: false, afterMs: 30_000 }, "a refusal stores nothing");
+  await put({ enabled: true, afterMs: 60_000 });
 });
 
 server.close();

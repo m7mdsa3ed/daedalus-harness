@@ -66,6 +66,9 @@ export interface McpHandle {
   failures: string[];
   /** Media returned by tool calls, drained at the next step boundary. */
   media: McpMedia[];
+  /** The images a call returned, by the call's id, until its row says it is
+      done (`takeImages`). `media` is the model's copy; this is the reader's. */
+  images: Map<string, acp.ToolCallContent[]>;
   close(): Promise<void>;
 }
 
@@ -106,6 +109,7 @@ export async function connectMcpServers(servers: acp.McpServer[], hooks: McpHook
     instructions: [],
     failures: [],
     media: [],
+    images: new Map(),
     close: async () => {
       await Promise.allSettled(clients.map((c) => c.close()));
     },
@@ -137,10 +141,10 @@ export async function connectMcpServers(servers: acp.McpServer[], hooks: McpHook
       owned = [];
       for (const t of listed) {
         const key = toolKey(name, t.name);
-        handle.tools[key] = mcpTool(client, name, key, t, handle.media);
+        handle.tools[key] = mcpTool(client, name, key, t, handle);
         owned.push(key);
       }
-      if (resourceTools) owned.push(...addResourceTools(handle.tools, client, name, handle.media));
+      if (resourceTools) owned.push(...addResourceTools(handle, client, name));
     };
     const setPrompts = (listed: Prompt[]) => {
       const prefix = `${name}:`;
@@ -229,7 +233,7 @@ export async function connectMcpServers(servers: acp.McpServer[], hooks: McpHook
   }
 }
 
-function mcpTool(client: Client, server: string, key: string, t: McpTool, media: McpMedia[]): Tool {
+function mcpTool(client: Client, server: string, key: string, t: McpTool, handle: McpHandle): Tool {
   return dynamicTool({
     description: t.description ?? `${t.name} (MCP tool from ${server})`,
     inputSchema: jsonSchema((t.inputSchema ?? { type: "object" }) as never),
@@ -252,7 +256,7 @@ function mcpTool(client: Client, server: string, key: string, t: McpTool, media:
             : undefined,
         },
       );
-      return mcpResult(result as McpToolResult, key, media);
+      return mcpResult(result as McpToolResult, key, options.toolCallId, handle);
     },
   });
 }
@@ -302,12 +306,8 @@ function promptCommand(client: Client, server: string, p: Prompt): CommandDef {
    model needs the list in front of it to pick a uri, not every uri in its
    context window. A server that already ships a tool of the same name keeps
    it — its own is the more specific thing. Answers the keys it added. */
-function addResourceTools(
-  tools: Record<string, Tool>,
-  client: Client,
-  server: string,
-  media: McpMedia[],
-): string[] {
+function addResourceTools(handle: McpHandle, client: Client, server: string): string[] {
+  const { tools } = handle;
   const list = toolKey(server, "list_resources");
   const templates = toolKey(server, "list_resource_templates");
   const read = toolKey(server, "read_resource");
@@ -353,7 +353,7 @@ function addResourceTools(
         properties: { uri: { type: "string", description: "The resource uri" } },
         required: ["uri"],
       } as never),
-      execute: async (input) => {
+      execute: async (input, options) => {
         const uri = String((input as { uri?: unknown })?.uri ?? "");
         if (!uri) throw new Error("uri is required");
         const result = await withTimeout(
@@ -361,7 +361,7 @@ function addResourceTools(
           CALL_TIMEOUT_MS,
           `read resource ${uri} from ${server}`,
         );
-        return mcpResult({ content: result.contents }, read, media);
+        return mcpResult({ content: result.contents }, read, options.toolCallId, handle);
       },
     });
   }
@@ -452,7 +452,7 @@ export function blocksText(blocks: unknown[]): { text: string; media: Omit<McpMe
    and handing a model (or a code-mode script) a JSON *string* it must parse
    again is the text block for a value that was already structured. Servers
    without an output schema fall back to their text as before. */
-function mcpResult(result: McpToolResult, tool: string, sink: McpMedia[]): unknown {
+function mcpResult(result: McpToolResult, tool: string, callId: string, handle: McpHandle): unknown {
   const { text, media } = blocksText(Array.isArray(result.content) ? result.content : []);
   const structured = result.structuredContent;
   const out =
@@ -463,8 +463,23 @@ function mcpResult(result: McpToolResult, tool: string, sink: McpMedia[]): unkno
     // The message is text whatever the payload was.
     throw new Error(typeof out === "string" ? out : JSON.stringify(out));
   }
-  for (const m of media) sink.push({ tool, ...m });
+  for (const m of media) handle.media.push({ tool, ...m });
+  const images = media.filter((m) => m.mediaType.startsWith("image/"));
+  if (images.length) {
+    handle.images.set(
+      callId,
+      images.map((m) => ({ type: "content", content: { type: "image", data: m.data, mimeType: m.mediaType } })),
+    );
+  }
   return out;
+}
+
+/** The images a finished call returned, for the update that says it is done.
+    Taken once: they are large, and nothing else reads them. */
+export function takeImages(mcp: McpHandle | null, callId: string): acp.ToolCallContent[] {
+  const images = mcp?.images.get(callId) ?? [];
+  mcp?.images.delete(callId);
+  return images;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {

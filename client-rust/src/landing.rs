@@ -3,12 +3,13 @@
 
 use crate::theme::px;
 use crate::{
-    alive,
+    alive, coming,
     dock::{self, go},
     float::{self, Contextual}, i, keys,
     motion::{Glider, Ground},
     route::Route,
-    store::{Activity, Connection, Store, store},
+    signals::rows::{self, Row},
+    store::{Activity, Connection, Listed, Store, store},
     theme::{Colors, colors},
     thread::ThreadView,
     ui::{self, Dim, Glyph, Look, button, col, icon, row},
@@ -41,7 +42,7 @@ fn order(lines: &mut [Line]) {
     lines.sort_by_key(|l| {
         let rank = match l.state {
             Activity::Waiting => 0,
-            Activity::Running | Activity::Opening => 1,
+            Activity::Running | Activity::Background | Activity::Opening => 1,
             // An old failure is not news, so it keeps its place in time.
             Activity::Failed | Activity::Idle => 2,
         };
@@ -61,6 +62,11 @@ fn lines(s: &Store, cx: &App) -> Vec<Line> {
     s.sessions.iter().filter(shown).map(|t| Line { id: t.id.clone(), title: t.title.clone().into(), project: t.project_id.clone(), at: t.activity_at(), state: s.activity(t, cx), unread: s.unread(t, cx) }).collect()
 }
 
+/// Whether a draft's first message has been sent. Its row is a draft's until the server answers.
+fn started(s: &Store, id: &str, cx: &App) -> bool {
+    s.session(id).is_none_or(|s| !s.draft) || s.open_thread(id).is_some_and(|t| t.read(cx).data.turn_active)
+}
+
 impl Landing {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self { draft: None, under: None, over: Default::default() };
@@ -68,19 +74,22 @@ impl Landing {
         cx.observe_in(&store(cx), window, |this, shared, window, cx| {
             this.mint(window, cx);
             // Its first message was taken, so this tab is that thread now.
-            if let Some((id, _)) = &this.draft {
-                let store = shared.read(cx);
-                let started = store.session(id).is_none_or(|s| !s.draft) || store.open_thread(id).is_some_and(|t| t.read(cx).data.turn_active);
-                if started {
-                    let route = Route::Thread(id.clone());
-                    this.draft = None;
-                    window.defer(cx, move |window, cx| dock::navigate(route, false, window, cx));
-                }
+            if let Some((id, thread)) = &this.draft
+                && started(shared.read(cx), id, cx)
+            {
+                let (route, sent) = (Route::Thread(id.clone()), thread.read(cx).composer.read(cx).sending());
+                this.draft = None;
+                dock::begun(cx.entity_id(), route, sent, window, cx);
             }
             cx.notify();
         })
         .detach();
         this
+    }
+
+    /// The conversation it is about to start, whose message box this page has.
+    pub(crate) fn thread(&self) -> Option<Entity<ThreadView>> {
+        self.draft.as_ref().map(|(_, thread)| thread.clone())
     }
 
     fn mint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -90,8 +99,10 @@ impl Landing {
             s.connection == Connection::Online && !s.projects.is_empty() && !s.profiles.is_empty()
         };
         if self.draft.is_none() && ready {
-            // An unsent draft with nothing in it is the one to use again.
-            let spare = shared.read(cx).sessions.iter().find(|s| s.draft && crate::platform::storage_get(&format!("daedalus.draft.{}", s.id)).is_none()).map(|s| s.id.clone());
+            // An unsent draft with nothing in it is the one to use again. One that is being sent has an
+            // empty box too, and taking it would bring the reader back to its tab.
+            let s = shared.read(cx);
+            let spare = s.sessions.iter().find(|d| !started(s, &d.id, cx) && crate::platform::storage_get(&format!("daedalus.draft.{}", d.id)).is_none()).map(|d| d.id.clone());
             let id = spare.or_else(|| shared.update(cx, |s, cx| s.new_draft(None, cx)));
             self.draft = id.map(|id| (id.clone(), cx.new(|cx| ThreadView::new(id, window, cx))));
             // The caret is in the box from the start. On a phone that would bring up the keyboard, and
@@ -112,15 +123,11 @@ impl Landing {
         }
     }
 
-    /// Something here that leads somewhere: a tile or a row, in the `n`th box.
-    fn way(&self, n: usize, id: SharedString, name: impl Into<SharedString>, route: Route, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let c = colors(cx);
-        let focus = window.use_keyed_state((ElementId::from(id.clone()), "focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+    /// Something here that leads somewhere: a tile or a row, in the `n`th box. The keys come to it through its box.
+    fn way(&self, n: usize, id: SharedString, name: impl Into<SharedString>, route: Route, cx: &mut Context<Self>) -> Stateful<Div> {
         let (own, middle) = (id.clone(), route.clone());
-        let ring = c.tint.opacity(0.4);
         div()
             .id(id.clone())
-            .track_focus(&focus.tab_stop(true))
             .role(Role::Link)
             .aria_label(name.into())
             .relative()
@@ -129,7 +136,6 @@ impl Landing {
             .min_w_0()
             .rounded(px(10.))
             .cursor_pointer()
-            .focus_visible(move |s| s.shadow(vec![BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(2.)).inset()]))
             .active(|s| s.opacity(0.75))
             .when(self.under.as_ref() == Some(&id), |d| d.child(self.over[n].mark(&id)))
             .on_hover(cx.listener(move |this, on: &bool, _, cx| {
@@ -146,7 +152,7 @@ impl Landing {
     /// Four places side by side in one box, under what they have in common.
     fn shelf(&self, n: usize, title: AnyElement, places: Vec<(Glyph, &'static str, Route, usize)>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
-        let tiles: Vec<AnyElement> = places
+        let tiles: Vec<Row> = places
             .into_iter()
             .map(|(glyph, label, route, count)| {
                 let id: SharedString = format!("open-{n}-{label}").into();
@@ -154,8 +160,9 @@ impl Landing {
                 let warm = crate::motion::follow((ElementId::from(id.clone()), "warm"), if lit { 1. } else { 0. }, crate::motion::QUICK, window, cx).clamp(0., 1.);
                 let mark = alive::icon((ElementId::from(id.clone()), "mark"), glyph, 18., ui::blend(c.muted_fg, c.foreground, warm), lit, window, cx);
                 let spoken = if count > 0 { format!("{label}, {count} need you") } else { label.to_string() };
-                let menu = route.clone();
-                self.way(n, id, spoken, route, window, cx)
+                let (menu, to) = (route.clone(), route.clone());
+                let tile = self
+                    .way(n, id.clone(), spoken, route, cx)
                     .flex_col()
                     .justify_center()
                     .gap(px(7.))
@@ -163,12 +170,12 @@ impl Landing {
                     .child(mark)
                     .child(div().max_w_full().px(px(4.)).truncate().text_size(px(12.5)).line_height(px(16.)).text_color(ui::blend(c.foreground.opacity(0.8), c.foreground, warm)).child(label))
                     .when(count > 0, |d| d.child(row().absolute().top(px(6.)).left(relative(0.5)).ml(px(8.)).justify_center().h(px(16.)).min_w(px(16.)).px(px(4.)).rounded_full().bg(c.warning.opacity(0.18)).text_color(c.warning).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).child(count.to_string())))
-                    .context(move |m, _, _| float::opens(m, menu.clone()))
-                    .into_any_element()
+                    .context(move |m, _, _| float::opens(m, menu.clone()));
+                rows::row(id, tile).to(to)
             })
             .collect();
         self.group(title, 320., 1., &c).child(
-            div().relative().rounded(px(14.)).bg(c.well).p(px(4.)).child(self.over[n].ground(Ground::new(c.hover, 10.))).child(div().relative().grid().grid_cols(4).gap(px(2.)).children(tiles)),
+            div().relative().rounded(px(14.)).bg(c.well).p(px(4.)).child(self.over[n].ground(Ground::new(c.hover, 10.))).child(rows::list(("landing-shelf", n), tiles, |tiles| div().relative().grid().grid_cols(4).gap(px(2.)).children(tiles)).across()),
         )
     }
 
@@ -177,7 +184,7 @@ impl Landing {
         col().flex_grow(grow).flex_shrink_1().flex_basis(px(least)).min_w_0().gap(px(6.)).child(row().h(px(20.)).px(px(10.)).gap(px(7.)).min_w_0().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child(title))
     }
 
-    fn thread_row(&self, line: Line, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn thread_row(&self, line: Line, cx: &mut Context<Self>) -> Row {
         let c = colors(cx);
         let shared = store(cx);
         let s = shared.read(cx);
@@ -188,6 +195,7 @@ impl Landing {
             Activity::Waiting => ("needs you", ui::state("Needs you", c.warning).into_any_element()),
             Activity::Failed => ("failed", ui::state("Failed", c.destructive).into_any_element()),
             Activity::Running | Activity::Opening => ("running", row().w(px(30.)).justify_end().child(ui::beat(SharedString::from(format!("beat-{}", line.id)), 7., c.tint)).into_any_element()),
+            Activity::Background => ("working in the background", row().w(px(30.)).justify_end().child(ui::behind(8., c.tint)).into_any_element()),
             Activity::Idle => (if line.unread { "unread" } else { "" }, div().w(px(30.)).text_right().text_size(px(12.)).text_color(c.muted_fg).child(ui::time::age(line.at)).into_any_element()),
         };
         let spoken = [line.title.as_ref(), &project, said].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(", ");
@@ -196,7 +204,9 @@ impl Landing {
         } else {
             div().truncate().when(line.unread, |d| d.font_weight(FontWeight::MEDIUM)).child(line.title.clone()).into_any_element()
         };
-        self.way(2, format!("recent-{}", line.id).into(), spoken, Route::Thread(line.id), window, cx)
+        let (id, to) = (line.id.clone(), Route::Thread(line.id));
+        let el = self
+            .way(2, format!("recent-{id}").into(), spoken, to.clone(), cx)
             .h(crate::theme::fit(34., 40.))
             .px(px(10.))
             .gap(px(10.))
@@ -206,22 +216,23 @@ impl Landing {
             .when(line.unread, |d| d.child(div().flex_shrink_0().size(px(6.)).rounded_full().bg(c.tint)))
             .child(div().flex_shrink_0().max_w(px(120.)).truncate().text_size(px(12.5)).text_color(c.muted_fg).child(project))
             .child(div().flex_shrink_0().child(end))
-            .when_some(session, |d, session| d.context(move |m, _, _| crate::sidebar::thread_menu(m, &session)))
-            .into_any_element()
+            .when_some(session, |d, session| d.context(move |m, _, _| crate::sidebar::thread_menu(m, &session)));
+        rows::row(id, el).to(to)
     }
 
-    fn project_row(&self, id: String, name: SharedString, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn project_row(&self, id: String, name: SharedString, cx: &mut Context<Self>) -> Row {
         let route = Route::Project(id.clone());
-        let menu = route.clone();
-        self.way(3, format!("project-{id}").into(), name.clone(), route, window, cx)
+        let (menu, to) = (route.clone(), route.clone());
+        let el = self
+            .way(3, format!("project-{id}").into(), name.clone(), route, cx)
             .h(crate::theme::fit(34., 40.))
             .px(px(10.))
             .gap(px(10.))
             .text_size(px(14.))
             .child(ui::project_face(&id, 18., cx))
             .child(div().flex_1().min_w_0().truncate().child(name))
-            .context(move |m, _, _| float::opens(m, menu.clone()))
-            .into_any_element()
+            .context(move |m, _, _| float::opens(m, menu.clone()));
+        rows::row(id, el).to(to)
     }
 }
 
@@ -245,7 +256,7 @@ impl Render for Landing {
             if let Connection::Offline(why) = &s.connection {
                 return page.child(div().my_auto().flex_shrink_0().child(ui::empty(i!("unplug"), "Not connected", format!("{why}. It is tried again on its own."), &c)));
             }
-            if s.connection != Connection::Online || (s.projects.is_empty() && s.profiles.is_empty()) {
+            if s.arriving() {
                 return page.child(waiting(&c));
             }
             // First run, measured: what is missing is what is offered.
@@ -267,7 +278,7 @@ impl Render for Landing {
         // The box says which project it is aimed at, and what opens beside it opens there.
         let aim = s.session(id).map(|d| d.project_id.clone()).unwrap_or_default();
         let named = s.project(&aim).map_or_else(|| "Project".to_string(), |p| p.name.clone());
-        let signals = s.has("signals");
+        let (signals, listed) = (s.has("signals"), s.listed);
         let mut threads = lines(s, cx);
         let needs = threads.iter().filter(|l| matches!(l.state, Activity::Waiting | Activity::Failed)).count();
         let mut projects = lately(&s.projects, &threads);
@@ -284,10 +295,14 @@ impl Render for Landing {
         let here = self.shelf(0, title, here, window, cx);
         let work = self.shelf(1, "Workspace".into_any_element(), work, window, cx);
 
-        let threads: Vec<AnyElement> = threads.into_iter().map(|l| self.thread_row(l, window, cx)).collect();
-        let projects: Vec<AnyElement> = projects.into_iter().map(|(id, name)| self.project_row(id, name, window, cx)).collect();
-        let box_of = |n: usize, rows: Vec<AnyElement>| col().relative().child(self.over[n].ground(Ground::new(c.hover, 10.))).children(rows);
+        let threads: Vec<Row> = threads.into_iter().map(|l| self.thread_row(l, cx)).collect();
+        let projects: Vec<Row> = projects.into_iter().map(|(id, name)| self.project_row(id, name, cx)).collect();
+        let box_of = |n: usize, lines: Vec<Row>| {
+            let ground = self.over[n].ground(Ground::new(c.hover, 10.));
+            rows::list(("landing-list", n), lines, move |lines| col().relative().child(ground).children(lines))
+        };
         let more = (all > PROJECTS).then(|| button("all-projects", format!("All {all}")).look(Look::Ghost).dim(Dim::Xs).mr(px(-6.)).on_click(|e, window, cx| go(Route::Settings("projects".into()), e, window, cx)));
+        let threads = if threads.is_empty() && listed == Listed::Coming { coming::names("recent-coming", 4, crate::theme::fit(34., 40.), &c).into_iter().map(rows::still).collect() } else { threads };
         let recent = (!threads.is_empty()).then(|| self.group("Pick up a thread".into_any_element(), 380., 1_000., &c).child(box_of(2, threads)));
         let homes = self.group(row().w_full().child(div().flex_1().child("Projects")).children(more).into_any_element(), 200., 1., &c).child(box_of(3, projects));
         let pair = || div().relative().flex().flex_wrap().items_start().w_full().gap_x(px(16.)).gap_y(px(20.));
@@ -320,9 +335,9 @@ mod tests {
 
     #[test]
     fn what_needs_the_reader_comes_first() {
-        let mut rows = [line("old", "a", 1, Activity::Idle), line("new", "a", 9, Activity::Idle), line("broke", "a", 5, Activity::Failed), line("runs", "a", 3, Activity::Running), line("asks", "a", 2, Activity::Waiting)];
+        let mut rows = [line("old", "a", 1, Activity::Idle), line("new", "a", 9, Activity::Idle), line("broke", "a", 5, Activity::Failed), line("runs", "a", 3, Activity::Running), line("behind", "a", 4, Activity::Background), line("asks", "a", 2, Activity::Waiting)];
         order(&mut rows);
-        assert_eq!(rows.map(|l| l.id), ["asks", "runs", "new", "broke", "old"]);
+        assert_eq!(rows.map(|l| l.id), ["asks", "behind", "runs", "new", "broke", "old"]);
     }
 
     #[test]

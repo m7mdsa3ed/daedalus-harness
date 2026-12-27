@@ -3,7 +3,7 @@
 
 use super::{
     bits::{eyebrow, hint, mono, spoken, tile},
-    chooser::{self, Face, Opt},
+    chooser::{self, Face},
     completion::Scope,
     fields::{Place, Step, drawn_fields, drop_stale, field},
     form::{self, Choice, Style, choose, section, small},
@@ -12,13 +12,14 @@ use super::{
     meta,
     model::{self, list, put as set, text, unique_id},
     schema::{Both, Edit, adder, both, scoped},
-    sources,
+    sources::{self, Again, Found},
     state::{Builder, META},
     structure::{SECTION_COLORS, new_section_id, paint, remove_section, sections},
     table::moved,
     values::{Ctx, flag, flip, number_of},
 };
 use crate::{
+    chips::press,
     float::{self, From},
     i,
     pages::fetch,
@@ -166,8 +167,9 @@ impl Events {
         let away = self.builder.clone();
         let places = self.places.clone();
         let mark = id.clone();
-        let head = row()
-            .id(SharedString::from(format!("{key}-head")))
+        let head = press::stop(row().id(SharedString::from(format!("{key}-head"))), &c)
+            .role(Role::Button)
+            .aria_expanded(on)
             .min_w_0()
             .gap(px(8.))
             .px(px(10.))
@@ -190,8 +192,11 @@ impl Events {
             let ctx = Ctx { builder: self.builder.clone(), env, ink: *ink, own: None, wide: self.wide.get() - 60. };
             let def = self.builder.read(cx).def().clone();
             let platform = sources::options("events", None, &ctx, cx);
-            let all: Vec<Opt> = sources::own_events(&def).into_iter().chain(platform.all.into_iter().map(|o| o.group("Platform"))).collect();
-            let events = chooser::field(format!("{key}-event"), &event, all, Face { hint: "agent.follow_up_later".into(), none: platform.none, ..Default::default() }, Rc::new(move |v, _, cx| b("event", Some(json!(v.unwrap_or_default())), cx)), ink, window, cx);
+            let own = sources::own_events(&def);
+            let beside = move |found: Found| Found { all: own.iter().cloned().chain(found.all.into_iter().map(|o| o.group("Platform"))).collect(), ..found };
+            let again = platform.coming.clone().map(|again| -> Again { let beside = beside.clone(); Rc::new(move |cx: &App| beside(again(cx))) });
+            let Found { all, none, .. } = beside(platform);
+            let events = chooser::field(format!("{key}-event"), &event, all, Face { hint: "agent.follow_up_later".into(), none, coming: again, ..Default::default() }, Rc::new(move |v, _, cx| b("event", Some(json!(v.unwrap_or_default())), cx)), ink, window, cx);
             let when = super::values::expression(&format!("{key}-when"), h.get("when"), "event.reason != null", true, &ctx, Rc::new(move |v, _, cx| d("when", v, cx)), window, cx);
             let own = steps(&key, &self.builder, list(h, "steps"), |s| Place::Handler(n, s), Rc::new(move |v, cx| w("steps", Some(v.into()), cx)), "", self.wide.get() - 58., ink, window, cx);
             col()
@@ -365,14 +370,26 @@ impl Settings {
 fn swatches(builder: &Entity<Builder>, id: &str, cx: &mut App) -> AnyElement {
     let ink = Ink::new(&colors(cx));
     let now = sections(builder.read(cx).def()).into_iter().find(|s| s.id == id).map(|s| ink.paint(&s.paint));
-    div()
+    let wear = {
+        let (builder, id) = (builder.clone(), id.to_string());
+        move |n: usize, window: &mut Window, cx: &mut App| {
+            let color = SECTION_COLORS[n].0;
+            define(&builder, "sections", |all| all.iter_mut().filter(|s| s["id"] == *id).for_each(|s| s["color"] = json!(color)), cx);
+            window.refresh();
+        }
+    };
+    let worn = SECTION_COLORS.iter().enumerate().position(|(n, (color, ..))| now == Some(ink.paint(&paint(color, n))));
+    press::choices(div().id("swatches"), worn, SECTION_COLORS.len(), &ink.c, wear.clone())
+        .role(Role::RadioGroup)
+        .aria_label("Colour")
+        .rounded(px(9.))
         .grid()
         .grid_cols(4)
         .gap(px(6.))
         .p(px(8.))
         .children(SECTION_COLORS.iter().enumerate().map(|(n, (color, label, _))| {
             let tone = ink.paint(&paint(color, n));
-            let (builder, id, color) = (builder.clone(), id.to_string(), *color);
+            let wear = wear.clone();
             let on = now == Some(tone);
             row()
                 .id(("swatch", n))
@@ -385,10 +402,7 @@ fn swatches(builder: &Entity<Builder>, id: &str, cx: &mut App) -> AnyElement {
                 .hover(move |s| s.border_color(ink.line_strong))
                 .tooltip(ui::tip_of(*label))
                 .child(div().size(px(16.)).rounded_full().bg(tone))
-                .on_click(move |_, window, cx| {
-                    define(&builder, "sections", |all| all.iter_mut().filter(|s| s["id"] == *id).for_each(|s| s["color"] = json!(color)), cx);
-                    window.refresh();
-                })
+                .on_click(move |_, window, cx| wear(n, window, cx))
         }))
         .into_any_element()
 }

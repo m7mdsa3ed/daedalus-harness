@@ -444,7 +444,7 @@ test("frames are paced by the viewer's acks, and Chrome waits with them", async 
   const hello = s.json[0] as Extract<BrowserServerMessage, { type: "hello" }>;
   assert.equal(hello.frameAcks, true);
   const start = cdp.sent.find((c) => c.method === "Page.startScreencast")!.params as { everyNthFrame: number; quality: number };
-  assert.equal(start.everyNthFrame, 2);
+  assert.equal(start.everyNthFrame, 1);
 
   // Before the first ack the viewer may be an old panel: frames flow, Chrome is acked at once.
   castFrame(cdp, 1);
@@ -581,6 +581,84 @@ test("real Chrome: status, frames to a viewer, input, tabs.json reopen", { skip,
     s.command({ type: "text", tabId, text: "hello" });
     await sleep(300);
     assert.equal(await tab.page.$eval("#i", (el) => (el as HTMLInputElement).value), "hello");
+
+    // What an input method composes is in the page before it is committed, a word is
+    // written over in place, and the viewer hears what the focus is in.
+    type FieldMessage = Extract<BrowserServerMessage, { type: "field" }>;
+    const field = (seq: number) => until(() => s.json.find((m): m is FieldMessage => m.type === "field" && m.seq === seq));
+    const value = () => tab.page.$eval("#i", (el) => (el as HTMLInputElement).value);
+    s.command({ type: "compose", tabId, text: " wor", seq: 1 });
+    assert.deepEqual((await field(1)).field, { text: "hello wor", offset: 0, start: 9, end: 9, password: false, multiline: false });
+    s.command({ type: "text", tabId, text: " wrold", seq: 2 });
+    await field(2);
+    assert.equal(await value(), "hello wrold");
+    s.command({ type: "replace", tabId, text: "world", range: { start: 6, end: 11 }, seq: 3 });
+    assert.equal((await field(3)).field?.text, "hello world");
+    s.command({ type: "replace", tabId, text: "", range: { start: 5, end: 11 }, seq: 4 });
+    assert.equal((await field(4)).field?.text, "hello");
+    await tab.page.$eval("#i", (el) => ((el as HTMLInputElement).type = "password"));
+    s.command({ type: "text", tabId, text: "!", seq: 5 });
+    assert.deepEqual((await field(5)).field, { text: "", offset: 0, start: 0, end: 0, password: true, multiline: false });
+    await tab.page.$eval("#i", (el) => (el as HTMLInputElement).blur());
+    s.command({ type: "key", tabId, event: "keyUp", key: "a", code: "KeyA", modifiers: 0, seq: 6 });
+    assert.equal((await field(6)).field, null);
+
+    // Cast frames are soft at any density. A page that stands still comes sharp, once, and the
+    // shot leaves the page's density and its zoom as they were.
+    const jpegWidth = (jpeg: Uint8Array) => {
+      const at = Buffer.from(jpeg);
+      for (let i = 2; i < at.length; i += 2 + at.readUInt16BE(i + 2)) if (at[i + 1]! >= 0xc0 && at[i + 1]! <= 0xc3) return at.readUInt16BE(i + 7);
+      return 0;
+    };
+    const widths = () => s.frames.map((f) => decodeBrowserFrame(f)!).filter((f) => f.header.tabId === tabId).map((f) => jpegWidth(f.jpeg));
+    const page = () => tab.page.evaluate("[devicePixelRatio, visualViewport.scale]");
+    s.command({ type: "viewport", width: 400, height: 600, dpr: 2 });
+    await until(() => widths().at(-1) === 400, 5_000);
+    await until(() => widths().at(-1) === 800, 5_000);
+    await sleep(600);
+    assert.equal(widths().at(-1), 800, "nothing the shot caused was shown after it");
+    assert.deepEqual(await page(), [2, 1]);
+    // A caret goes between two pictures, and after a while both are sharp.
+    await tab.page.focus("#i");
+    await sleep(3_000);
+    assert.deepEqual(widths().slice(-2), [800, 800]);
+    // Two fingers as the panel says them: the page is as much larger as they are further apart.
+    const fingers = (event: string, ...x: number[]) => s.command({ type: "touch", tabId, event, points: x.map((x, id) => ({ x, y: 400, id })) });
+    fingers("start", 150, 250);
+    for (let i = 1; i <= 12; i++) {
+      fingers("move", 150 - i * 5, 250 + i * 5);
+      await sleep(20);
+    }
+    fingers("end");
+    const zoomed = await until(() => {
+      const f = decodeBrowserFrame(s.frames.at(-1)!)!;
+      return f.header.pageScaleFactor > 1.2 && f.header.pageScaleFactor < 2.3 && jpegWidth(f.jpeg) >= 798 ? f.header.pageScaleFactor : null;
+    }, 8_000);
+    await sleep(500);
+    const [density, scale] = (await page()) as number[];
+    assert.equal(density, 2);
+    assert.ok(Math.abs(scale! - zoomed) < 0.01, `zoom ${scale} after a shot at ${zoomed}`);
+    await tab.cdp.send("Emulation.resetPageScaleFactor");
+    // What a finger is on: a slider, a map, a carousel, a list that only listens.
+    await tab.page.evaluate(`document.body.insertAdjacentHTML("beforeend", '<div id="grips" style="position:fixed;inset:200px 0 auto 0"><input id="range" type="range" value="0" style="display:block;margin:0;width:400px;height:40px"><div style="height:40px;touch-action:none"></div><div style="height:40px;touch-action:pan-y"></div><div id="js" style="height:40px"></div><div id="calm" style="height:40px"></div></div>');
+      js.addEventListener("touchmove", (e) => e.preventDefault()); calm.addEventListener("touchmove", () => {}, { passive: true })`);
+    const grips: unknown[] = [];
+    for (let ask = 1; ask <= 5; ask++) {
+      s.command({ type: "grip", tabId, x: 200, y: 180 + ask * 40, ask });
+      grips.push((await until(() => s.json.find((m): m is Extract<BrowserServerMessage, { type: "grip" }> => m.type === "grip" && m.ask === ask))).takes);
+    }
+    assert.deepEqual(grips, ["all", "all", "x", "all", null]);
+    const drag = (event: string, x?: number) => s.command({ type: "touch", tabId, event, points: x === undefined ? [] : [{ id: 0, x, y: 220 }] });
+    drag("start", 10);
+    for (let x = 50; x <= 210; x += 40) drag("move", x);
+    await sleep(300);
+    const slid = Number(await tab.page.$eval("#range", (el) => (el as HTMLInputElement).value));
+    assert.ok(slid > 40 && slid < 60, `the slider is at ${slid}`);
+    drag("end");
+    await tab.page.evaluate("grips.remove()");
+    await tab.page.$eval("#i", (el) => (el as HTMLInputElement).blur());
+    s.command({ type: "viewport", width: 800, height: 600, dpr: 1 });
+    await until(() => widths().at(-1) === 800 && tab.viewport?.dpr === 1);
 
     // A target=_blank link (noopener by default) opens a tab that comes to the front.
     s.command({ type: "mouse", tabId, event: "mousePressed", x: 20, y: 128, button: "left", buttons: 1, clickCount: 1, modifiers: 0 });

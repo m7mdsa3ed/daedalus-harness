@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// `agent/src/cli-config.ts`'s built-in provider (`scripts/assets.mjs`).
+/// The built-in provider.
 const BUILTIN: &str = include_str!("../assets/providers.json");
 
 pub struct Config {

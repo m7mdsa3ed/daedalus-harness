@@ -21,6 +21,7 @@ pub mod preview;
 mod scm;
 mod state;
 mod tree;
+pub mod walk;
 mod workbench;
 mod working;
 
@@ -77,6 +78,13 @@ impl Ide {
     pub fn aim(&mut self, goal: Goal, window: &mut Window, cx: &mut Context<Self>) {
         if let View::Files(files) = &self.0 {
             files.update(cx, |f, cx| f.aim(goal, window, cx));
+        }
+    }
+
+    /// The same for a key, which takes the keyboard there. Without a goal it is asked which file to go to.
+    pub fn reach(&mut self, goal: Option<Goal>, window: &mut Window, cx: &mut Context<Self>) {
+        if let View::Files(files) = &self.0 {
+            files.update(cx, |f, cx| f.reach(goal, window, cx));
         }
     }
 
@@ -190,7 +198,7 @@ mod tests {
                 let (_, cx) = cx.add_window_view(move |window, cx| Stand(cx.new(|cx| Ide::beside("thread", goal, window, cx)).into(), width));
                 cx.run_until_parked();
             }
-            let (_, cx) = cx.add_window_view(move |window, cx| Stand(cx.new(|cx| crate::library::Library::new(window, cx)).into(), width));
+            let (_, cx) = cx.add_window_view(move |window, cx| Stand(cx.new(|cx| crate::library::Library::new(|_, _, _| {}, window, cx)).into(), width));
             cx.run_until_parked();
         }
     }

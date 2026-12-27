@@ -828,6 +828,17 @@ const INTERFACE_GROUPS: Category[] = [
         title: "Marks on tabs",
         description:
           "Each tab's own mark at its start: a thread's agent (the same one its sidebar row wears), a page's section, a terminal's kind. Off, a tab starts at its title.",
+        children: [
+          {
+            /* Under the marks and not a row of its own: it makes the agent's
+               mark a pair, and with the marks off there is none to pair. */
+            key: "tabProjectIcon",
+            icon: FolderOpen,
+            title: "Project mark on tabs",
+            description:
+              "A thread's project beside its agent. A project with no logo draws its initial. The sidebar has its own switch, under Rows.",
+          },
+        ],
       },
       {
         key: "browserAutoOpen",
@@ -939,14 +950,14 @@ const INTERFACE_GROUPS: Category[] = [
       },
       {
         /* Beside the agent's, not instead of it: a row is one (profile, agent)
-           pair in one project, and the two marks are the pair a chat tab's
-           face already wears. Off by default — the title is what the row is
-           for, and a second disc costs it width on a phone. */
+           pair in one project, and the two marks are the pair a chat tab can
+           wear too (`tabProjectIcon`). Off by default — the title is what the
+           row is for, and a second disc costs it width on a phone. */
         key: "sidebarProjectIcon",
         icon: FolderOpen,
         title: "Project mark",
         description:
-          "The project's mark beside the agent's, on each thread's row — the same pair a chat tab wears. A project with no logo draws its initial.",
+          "The project's mark beside the agent's, on each thread's row. A project with no logo draws its initial. Tabs have their own switch, under Marks on tabs.",
       },
       {
         key: "sidebarShowAge",

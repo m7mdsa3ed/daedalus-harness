@@ -1,10 +1,10 @@
 //! A new signal: from a template or a blank canvas, on a project. It asks for what the template says
 //! it cannot do without, and lands in the builder as a draft.
 
-use super::{STALE, kit, signal, words::{slug, text}};
+use super::{STALE, kit, rows::{self, Row}, signal, words::{slug, text}};
 use crate::{
     dock, float, i,
-    pages::fetch,
+    pages::{failed, fetch, waiting},
     store::{Tone, store},
     theme::{Colors, MONO, colors, px},
     ui::{self, Dim, Glyph, Input, Look, button, col, icon, key, row},
@@ -183,11 +183,11 @@ impl Create {
         cx.notify();
     }
 
-    fn tile(&self, id: String, mark: Glyph, blank: bool, title: String, taken: bool, says: String, foot: String, c: &Colors, cx: &Context<Self>) -> AnyElement {
+    fn tile(&self, id: String, mark: Glyph, blank: bool, title: String, taken: bool, says: String, foot: String, c: &Colors, cx: &Context<Self>) -> Row {
         let on = self.chosen == id;
-        let pick = id.clone();
+        let (pick, key) = (id.clone(), id.clone());
         let hover = c.hover;
-        kit::inset(c)
+        let el = kit::inset(c)
             .id(SharedString::from(format!("template-{id}")))
             .role(Role::RadioButton)
             .aria_label(title.clone())
@@ -206,8 +206,8 @@ impl Create {
                     .child(row().gap(px(8.)).child(div().min_w_0().truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(title)).when(taken, |d| d.child(div().flex_shrink_0().text_size(px(11.)).text_color(c.muted_fg).child("installed"))))
                     .child(kit::small(says, c).line_clamp(2).text_ellipsis())
                     .when(!foot.is_empty(), |d| d.child(div().mt(px(4.)).text_size(px(11.)).line_height(px(16.)).text_color(c.muted_fg.opacity(0.8)).child(foot))),
-            )
-            .into_any_element()
+            );
+        if taken { rows::still(el) } else { rows::row(key, el) }
     }
 
     /// Everything the chosen template says about itself, and what it asks for.
@@ -266,6 +266,19 @@ impl Create {
     }
 }
 
+/// A template that is not known yet, as `tile` draws one.
+fn coming(n: usize, c: &Colors) -> AnyElement {
+    let bar = |k: usize, w: f32, h: f32| ui::skeleton(("template-coming", n * 5 + k), w, h, c);
+    kit::inset(c)
+        .flex_row()
+        .items_start()
+        .gap(px(12.))
+        .p(px(12.))
+        .child(div().flex_shrink_0().child(bar(0, 32., 32.)))
+        .child(col().flex_1().min_w_0().pt(px(4.)).gap(px(8.)).child(bar(1, 104. + ((n * 37) % 60) as f32, 12.)).child(bar(2, 260., 10.)).child(bar(3, 200. - ((n * 23) % 70) as f32, 10.)).child(bar(4, 90., 9.)))
+        .into_any_element()
+}
+
 impl Render for Create {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
@@ -286,11 +299,15 @@ impl Render for Create {
             let foot = [t["trigger"].as_str().map(started), (steps > 0).then(|| format!("{steps} steps")), (scenarios > 0).then(|| ui::plural(scenarios, "scenario"))].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
             self.tile(own.clone(), glyph(&own), false, text(&t["name"]), !t["existing"].is_null(), text(&t["description"]), foot, &c, cx)
         }));
+        let refused = answer.is_none() && failed(PATH, cx).is_some();
+        if answer.is_none() && !refused {
+            tiles.extend((0..5).map(|n| rows::still(coming(n, &c))));
+        }
         let about = chosen.as_ref().map(|t| self.about(t, window, &c, cx)).unwrap_or_default();
-        let kinds = row().flex_wrap().gap(px(4.)).children(KINDS.iter().enumerate().map(|(n, (_, label))| {
+        let kinds = KINDS.iter().enumerate().map(|(n, (_, label))| {
             let on = n == self.kind;
             let (hover, fg) = (c.muted, c.foreground);
-            row()
+            rows::row(*label, row()
                 .id(("kind", n))
                 .role(Role::Tab)
                 .aria_label(*label)
@@ -303,8 +320,9 @@ impl Render for Create {
                 .font_weight(FontWeight::MEDIUM)
                 .map(|d| if on { d.bg(c.foreground).text_color(c.background) } else { d.text_color(c.muted_fg).hover(move |s| s.bg(hover).text_color(fg)) })
                 .child(*label)
-                .on_click(cx.listener(move |this, _, _, cx| { this.kind = n; cx.notify(); }))
-        }));
+                .on_click(cx.listener(move |this, _, _, cx| { this.kind = n; cx.notify(); })))
+        }).collect();
+        let kinds = rows::list("kinds", kinds, |kinds| row().flex_wrap().gap(px(4.)).children(kinds)).across().round();
         let search = row().when(narrow, |d| d.w_full()).when(!narrow, |d| d.w(px(192.))).h(px(32.)).px(px(10.)).gap(px(8.)).rounded(px(10.)).bg(c.well).child(icon(i!("search"), 14., c.muted_fg)).child(div().flex_1().min_w_0().child(Input::new(&self.query).appearance(false)));
         let shared = store(cx);
         let projects: Vec<(String, String)> = shared.read(cx).projects.iter().map(|p| (p.id.clone(), p.name.clone())).collect();
@@ -314,17 +332,26 @@ impl Render for Create {
         let (this, picked) = (cx.entity().downgrade(), self.project.clone());
         let choices = ui::fold("projects", opened, window, cx, |_, cx| {
             let hover = c.hover;
-            kit::inset(&c).id("project-list").mt(px(4.)).max_h(px(180.)).overflow_y_scroll().p(px(4.)).children(projects.iter().enumerate().map(|(n, (id, name))| {
+            let lines = projects.iter().enumerate().map(|(n, (id, name))| {
                 let (this, id, on) = (this.clone(), id.clone(), *id == picked);
-                row().id(("project", n)).h(px(30.)).flex_shrink_0().px(px(8.)).gap(px(8.)).rounded(px(8.)).cursor_pointer().hover(move |s| s.bg(hover)).text_size(px(13.5)).child(ui::project_face(&id, 16., cx)).child(div().flex_1().min_w_0().truncate().child(name.clone())).when(on, |d| d.child(icon(i!("check"), 14., c.tint)))
-                    .on_click(move |_, _, cx| { let _ = this.update(cx, |this, cx| { this.project = id.clone(); this.projects_open = false; cx.notify(); }); })
-            })).into_any_element()
+                rows::row(id.clone(), row().id(("project", n)).role(Role::ListBoxOption).aria_label(name.clone()).aria_selected(on).h(px(30.)).flex_shrink_0().px(px(8.)).gap(px(8.)).rounded(px(8.)).cursor_pointer().hover(move |s| s.bg(hover)).text_size(px(13.5)).child(ui::project_face(&id, 16., cx)).child(div().flex_1().min_w_0().truncate().child(name.clone())).when(on, |d| d.child(icon(i!("check"), 14., c.tint)))
+                    .on_click(move |e, window, cx| {
+                        // The list goes, and the keyboard with it: back to the box it came out of, which is the stop before it.
+                        if matches!(e, ClickEvent::Keyboard(_)) {
+                            window.focus_prev(cx);
+                        }
+                        let _ = this.update(cx, |this, cx| { this.project = id.clone(); this.projects_open = false; cx.notify(); });
+                    }))
+            }).collect();
+            let at = opened.then(|| picked.clone());
+            rows::list("project-list", lines, move |lines| div().child(kit::inset(&c).id("project-lines").mt(px(4.)).max_h(px(180.)).overflow_y_scroll().p(px(4.)).children(lines))).from(at).into_any_element()
         });
         let project = col().gap(px(4.)).child(kit::small("Project", &c)).child(kit::select("project-box", named.clone().unwrap_or("Pick one".into()), named.is_some(), &c).w_full().on_click(cx.listener(|this, _, _, cx| { this.projects_open = !this.projects_open; cx.notify(); }))).children(choices);
         let address = slug(&self.name.read(cx).value());
         let note = div().text_size(px(11.)).line_height(px(16.)).text_color(c.muted_fg).child("Each Agent turn step picks its own agent and profile; empty uses the project's default.");
         let ready = self.ready(chosen.as_ref(), cx) && !self.busy;
         let made = chosen.clone();
+        let cols = if narrow { 1 } else { 2 };
         col()
             .w_full()
             .h((window.viewport_size().height - gpui_kit::px(48.)).min(px(700.)))
@@ -351,9 +378,9 @@ impl Render for Create {
                         .py(px(20.))
                         .gap(px(12.))
                         .child(row().flex_wrap().gap(px(8.)).child(kinds).when(!narrow, |d| d.child(div().flex_1())).child(search))
-                        .child(kit::tiles(if narrow { 1 } else { 2 }, 8., tiles))
+                        .child(rows::list("templates", tiles, move |tiles| kit::tiles(cols, 8., tiles)).grid(cols).round())
                         .when(nobody, |d| d.child(kit::small("No template matches.", &c).p(px(12.))))
-                        .when(answer.is_none(), |d| d.child(crate::pages::waiting(PATH, &c, cx)))
+                        .when(refused, |d| d.child(waiting(PATH, Empty, &c, cx)))
                         .children(about)
                         .when(chosen.is_none(), |d| d.child(col().gap(px(4.)).child(kit::small("Name", &c)).child(Input::new(&self.name)).when(!address.is_empty(), |d| d.child(kit::small(address, &c).font_family(MONO)))))
                         .child(if narrow { col().gap(px(8.)).child(project).child(note) } else { row().items_end().gap(px(12.)).child(project.flex_1()).child(note.flex_1()) }),

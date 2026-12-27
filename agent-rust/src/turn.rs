@@ -176,9 +176,7 @@ pub async fn prompt(agent: &Rc<Agent>, session: &Rc<Session>, blocks: &[Value], 
     session.turn_active.set(false);
     session.abort.replace(None);
     // Media from a tool the model never got another step to look at.
-    if let Some(mcp) = &*session.mcp.borrow() {
-        mcp.media.borrow_mut().clear();
-    }
+    session.returned.clear();
     /* Steering too late to join a step is context for the next turn rather than
        words that vanish. A job's notice is not: nothing would act on it, so it
        goes out as one between turns does. */
@@ -361,14 +359,10 @@ impl Root<'_> {
     }
 }
 
-/// The media MCP tools returned since the last step, as a message: a tool's own
-/// carries text only. A model whose catalog lists what it takes is sent nothing
-/// else; one the catalog is silent on is.
+/// The media tools returned since the last step, as a message: a tool's own
+/// carries text only.
 fn media_message(rt: &Rt) -> Option<Value> {
-    let pending = rt.session.mcp.borrow().as_ref()?.media.take();
-    let accepts = rt.agent.env.model_modalities.get(&*rt.session.model.borrow());
-    let takes = |media: &str| accepts.is_none_or(|kinds| kinds.iter().any(|k| media.split('/').next() == Some(k)));
-    let shown: Vec<_> = pending.into_iter().filter(|m| takes(&m.media_type)).collect();
+    let shown: Vec<_> = rt.session.returned.take_media().into_iter().filter(|m| rt.takes(&m.media_type)).collect();
     if shown.is_empty() {
         return None;
     }

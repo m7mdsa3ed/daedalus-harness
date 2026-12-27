@@ -115,6 +115,34 @@ await test("a row written before status existed reads as its done", async () => 
   assert.deepEqual(plan.progress, { done: 1, total: 2 });
 });
 
+await test("sub-steps: written nested, stored flat, moved by position, and kept by a sender that drops them", async () => {
+  await reset();
+  const t = thread();
+  const { adopt } = adopting(t);
+  const todos = [
+    { ...todo("server", "in_progress"), steps: [todo("Add tests", "in_progress"), todo("docs")] },
+    { ...todo("client"), steps: [todo("Add tests")] },
+  ];
+  const first = await setPlan(t, { todos }, ACTOR, adopt);
+  assert.deepEqual(first.plan.todos.map((x) => [x.text, x.steps?.map((s) => s.text)]), [["server", ["Add tests", "docs"]], ["client", ["Add tests"]]]);
+  assert.deepEqual(first.plan.progress, { done: 0, total: 5 });
+
+  const again = await setPlan(t, { todos }, ACTOR, adopt);
+  assert.deepEqual(again.plan.todos, first.plan.todos, "an unchanged write keeps every id");
+
+  const stepped = await stepPlan(t, { index: 2, sub: 1, status: "completed" }, ACTOR);
+  assert.deepEqual([stepped.todos[0]!.steps![0]!.status, stepped.todos[1]!.steps![0]!.status], ["in_progress", "completed"]);
+  await assert.rejects(stepPlan(t, { index: 1, sub: 3, status: "completed" }, ACTOR), /no todo at position 1\.3/);
+  assert.equal((await stepPlan(t, { index: 2, status: "in_progress" }, ACTOR)).todos[1]!.status, "in_progress", "index counts todos only");
+
+  const stored = (await getTask(t.taskId!))!.checklist;
+  await updateTask(t.taskId!, { checklist: stored.map(({ parentId: _, ...item }) => item) });
+  assert.deepEqual((await getPlan(t)).todos.map((x) => x.steps?.length), [2, 1], "a sender that knows nothing of steps");
+
+  await updateTask(t.taskId!, { checklist: stored.filter((i) => i.text !== "server") });
+  assert.deepEqual((await getPlan(t)).todos.map((x) => [x.text, x.steps?.length]), [["Add tests", undefined], ["docs", undefined], ["client", 1]], "orphans are lifted");
+});
+
 await test("no plan: reading creates nothing", async () => {
   await reset();
   const plan = await getPlan(thread());

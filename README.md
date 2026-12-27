@@ -45,7 +45,12 @@ cd client && pnpm electron:dist:win            # package for Windows (nsis + zip
 
 The client stores server URL + token in localStorage (connect screen) — no build-time env.
 
-The Rust client (`client-rust/`) is hosted, packaged and updated as `docs/client-rust-release.md` says.
+**The frontend is now the Rust client in `client-rust/`, and the React client in `client/` is deprecated.** `setup.sh` and
+Docker still ship the React one, which gets no new features. `client-rust/README.md` says how to run the Rust client, and
+`docs/client-rust-release.md` how to host, package and update it.
+
+**The Daedalus agent is now the Rust one in `agent-rust/`, and the Node one in `agent/` is deprecated.** `setup.sh` and
+Docker still ship the Node one. `agent-rust/README.md` says how to build the Rust agent and point an agent row at it.
 
 ## In-thread controls & metrics
 

@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import { z } from "zod";
 import { personas } from "../library.js";
 import { classifyState } from "../classify/pipeline.js";
+import { LONG_COMMAND_RANGE_MS } from "../command-watch.js";
 import { personaQuestion } from "../classify/persona.js";
 import { modelQuestion } from "../classify/model.js";
 import { listProfiles } from "../profiles.js";
@@ -9,8 +10,10 @@ import {
   DECISION_QUESTIONS,
   readDecisionRouting,
   readDecisionThresholds,
+  readLongCommands,
   setDecisionRouting,
   setDecisionThresholds,
+  setLongCommands,
   sideCandidates,
   sideDefault,
   SIDE_LANES,
@@ -91,6 +94,19 @@ export function sideModelRoutes(app: Hono): void {
     const parsed = RoutingSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "combine is a boolean; each question is { profileId, model } or null" }, 400);
     return c.json(await setDecisionRouting(parsed.data));
+  });
+
+  /* Whether the decision model is asked about a command that runs long, and
+     after how many milliseconds. A PUT names only what it changes (`classify/long-command.ts`). */
+  const LongCommandsSchema = z.object({
+    enabled: z.boolean().optional(),
+    afterMs: z.number().int().min(LONG_COMMAND_RANGE_MS.min).max(LONG_COMMAND_RANGE_MS.max).optional(),
+  });
+  app.get("/api/decision/long-commands", async (c) => c.json(await readLongCommands()));
+  app.put("/api/decision/long-commands", async (c) => {
+    const parsed = LongCommandsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: `enabled is a boolean; afterMs is a whole number from ${LONG_COMMAND_RANGE_MS.min} to ${LONG_COMMAND_RANGE_MS.max}` }, 400);
+    return c.json(await setLongCommands(parsed.data));
   });
 
   /* What the decision model is sent, built by the same functions the pipeline

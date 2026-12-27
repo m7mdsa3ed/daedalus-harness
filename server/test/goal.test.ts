@@ -14,6 +14,8 @@
 //     in flight reads as `background` (Codex's continuation turns), ORed with
 //     the async-task term, and cleared by a prompt, a non-active snapshot, a
 //     clear, or a Stop; `requestGoal` is bounded
+//   - the same bridge's clock on a command that holds the turn for a minute, and
+//     who the host tells about it
 //   - a bridge ATTACHED to a session an adopted process still holds: the agent
 //     is asked nothing, and the saved mode, hold and goal are what it stands on
 // Run: pnpm test:goal
@@ -21,14 +23,20 @@ import "./require-temp-data.js";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { mock } from "node:test";
 import type { QueuedMessage, ThreadEvent, ThreadGoal } from "../src/protocol.js";
 import type { BridgeHost, BridgeOptions } from "../src/acp-bridge.js";
+import type { BridgeHostOwner } from "../src/bridge-host.js";
+import type { LongCommand } from "../src/command-watch.js";
+import type { Session } from "../src/sessions.js";
 import type { Handle } from "../src/sandbox/index.js";
 
 const { AcpBridge, GOAL_METHOD, GOAL_OBJECTIVE_MAX, isGoalCommand, parseGoalActions, parseGoalSnapshot, planGoalAction, sameGoal } =
   await import("../src/acp-bridge.js");
 const { AcpConnection } = await import("../src/acp-connection.js");
 const { sendNowBatch } = await import("../src/session-queue.js");
+const { makeBridgeHost } = await import("../src/bridge-host.js");
+const { LONG_COMMAND_MS } = await import("../src/command-watch.js");
 
 let passed = 0;
 const failures: string[] = [];
@@ -330,6 +338,7 @@ async function liveBridge(answers: Record<string, (params: any) => unknown> = {}
   });
   const events: ThreadEvent[] = [];
   const settled: { interrupted: boolean }[] = [];
+  const long: { command: LongCommand; running: () => boolean }[] = [];
   const host = {
     threadId: "t-goal",
     emit: (event: ThreadEvent) => void events.push(event),
@@ -340,6 +349,8 @@ async function liveBridge(answers: Record<string, (params: any) => unknown> = {}
     onElicitationRequest: () => {},
     onSessionTitle: () => {},
     onBackgroundNotice: () => {},
+    onLongCommand: (command, running) => void long.push({ command, running }),
+    longCommandAfter: async () => LONG_COMMAND_MS,
     autonomy: () => null,
     deliveryContext: async () => ({ modalities: undefined, hasCatalog: false }),
     onAutonomyBlocked: () => {},
@@ -357,7 +368,7 @@ async function liveBridge(answers: Record<string, (params: any) => unknown> = {}
   const backgrounds = () => events.flatMap((e) => (e.ev === "background" ? [e.active] : []));
   const say = (goal: Record<string, unknown> | null) =>
     agent.update(SID, { sessionUpdate: "session_info_update", _meta: air(goal) });
-  return { agent, bridge, events, settled, backgrounds, say };
+  return { agent, bridge, events, settled, long, backgrounds, say };
 }
 
 const ACTIVE = { objective: "port the parser", status: "active", controlMethod: GOAL_METHOD };
@@ -427,6 +438,57 @@ await test("a cancelled turn stands the goal term down until the runtime says so
   say({ ...ACTIVE, iterations: 4 });
   await settle();
   assert.equal(bridge.background, true, "a fresh snapshot is the runtime at work again");
+});
+
+await test("a movable command that holds the turn for a minute reaches the host, and its end is seen", async () => {
+  const { agent, bridge, long } = await liveBridge();
+  await bridge.prompt("start it", undefined, "turn-1");
+  const prompt = await agent.next("session/prompt");
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const flush = async () => {
+      for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    };
+    agent.update(SID, { sessionUpdate: "tool_call", toolCallId: "c1", title: "dev", kind: "execute", status: "in_progress", rawInput: { command: "pnpm dev" } });
+    agent.update(SID, { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "in_progress", _meta: { daedalus: { canBackground: true } } });
+    await flush();
+    mock.timers.tick(LONG_COMMAND_MS - 1);
+    assert.equal(long.length, 0);
+    mock.timers.tick(1);
+    assert.deepEqual(long.map((l) => l.command), [{ toolCallId: "c1", command: "pnpm dev", ranMs: LONG_COMMAND_MS }]);
+    assert.equal(long[0].running(), true);
+    agent.reply(prompt.id, { stopReason: "end_turn" });
+    await flush();
+    assert.equal(long[0].running(), false, "the turn is over");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+await test("a long command is offered to who is attached, else notified, and never for a step or one that ended", async () => {
+  const run = async (peers: number, opts: { can?: boolean; running?: boolean; parent?: string } = {}) => {
+    const said: string[] = [];
+    const session = {
+      id: "t-long",
+      parentSessionId: opts.parent ?? null,
+      peers: new Set(Array.from({ length: peers }, () => ({ background: false }))),
+    } as unknown as Session;
+    const host = makeBridgeHost(session, {
+      emit: (_s: Session, event: ThreadEvent) => void said.push(event.ev),
+      events: {
+        canGoToBackground: async () => opts.can ?? true,
+        onBackgroundSuggested: async (_s: Session, label: string) => void said.push(`notice: ${label}`),
+      },
+    } as unknown as BridgeHostOwner);
+    host.onLongCommand({ toolCallId: "c1", command: "pnpm dev", ranMs: LONG_COMMAND_MS }, () => opts.running ?? true);
+    await settle();
+    return said;
+  };
+  assert.deepEqual(await run(1), ["background_suggestion"]);
+  assert.deepEqual(await run(0), ["notice: pnpm dev"]);
+  assert.deepEqual(await run(1, { can: false }), []);
+  assert.deepEqual(await run(1, { running: false }), []);
+  assert.deepEqual(await run(0, { parent: "p" }), []);
 });
 
 await test("the goal term is ORed with an async task, never clobbering it", async () => {

@@ -60,17 +60,22 @@ export function libraryRoutes(app: Hono, deps: { sessions: SessionManager }): vo
     app.post(`/api/${base}`, async (c) => {
       const parsed = schema.safeParse(await c.req.json());
       if (!parsed.success) return c.json({ error: parsed.error.issues }, 400);
-      return c.json(await reg.create(parsed.data as never), 201);
+      const created = await reg.create(parsed.data as never);
+      if (base === "skills" && "source" in parsed.data && parsed.data.source === "managed") await deps.sessions.refreshSkillWorkspaces();
+      return c.json(created, 201);
     });
     app.put(`/api/${base}/:id`, async (c) => {
       const parsed = schema.safeParse(await c.req.json());
       if (!parsed.success) return c.json({ error: parsed.error.issues }, 400);
       const updated = await reg.update(c.req.param("id"), parsed.data as never);
+      if (updated && base === "skills") await deps.sessions.refreshSkillWorkspaces();
       return updated ? c.json(updated) : c.json({ error: "not found" }, 404);
     });
-    app.delete(`/api/${base}/:id`, async (c) =>
-      (await reg.remove(c.req.param("id"))) ? c.json({ ok: true }) : c.json({ error: "not found" }, 404),
-    );
+    app.delete(`/api/${base}/:id`, async (c) => {
+      const removed = await reg.remove(c.req.param("id"));
+      if (removed && base === "skills") await deps.sessions.refreshSkillWorkspaces();
+      return removed ? c.json({ ok: true }) : c.json({ error: "not found" }, 404);
+    });
   }
 
   /* ── A skill's body ──

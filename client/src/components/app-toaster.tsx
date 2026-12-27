@@ -158,7 +158,17 @@ export function AppToaster({
     <ToastProvider toastManager={toastManager} {...props}>
       {children}
       <ToastPortal>
-        <ToastViewport className={top ? VIEWPORT_TOP : VIEWPORT_BOTTOM}>
+        {/* A press on a toast leaves the caret where it is, most often in the
+            composer: it used to move to the toast, and was nowhere once that
+            closed. The click is kept from Base UI because it asks there whether
+            the page's focused element shows a ring, and takes a yes to mean the
+            toasts have focus. A composer always shows one, so the toasts that
+            came after a press never timed out. F6 is still the keyboard's way in. */}
+        <ToastViewport
+          className={top ? VIEWPORT_TOP : VIEWPORT_BOTTOM}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => event.preventBaseUIHandler()}
+        >
           <ToastList top={top} />
         </ToastViewport>
       </ToastPortal>

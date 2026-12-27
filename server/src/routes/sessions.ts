@@ -10,7 +10,7 @@ import { defaultProfileFor, getProfile, profileSupports, resolveProfileAgent } f
 import { mcpServers, personas } from "../library.js";
 import { ahead, draftFacts } from "../classify/index.js";
 import { classifyFirstMessage, INLINE_TIMEOUT_MS, type Classification } from "../classify/pipeline.js";
-import { getProject } from "../projects.js";
+import { getProject, HelperModelsSchema } from "../projects.js";
 import { getTask } from "../tasks-board.js";
 import { archiveFilterOf, listAgentSessions } from "../session-list.js";
 import { listCalls } from "../model-calls/index.js";
@@ -43,7 +43,6 @@ function clampInt(raw: string | undefined, fallback: number, min: number, max: n
 /* The thread's role → model assignment (`docs/model-roles.md`): a role id and a
    profile model id (`""` = the session model). Shared by the create route and
    the config route, which both carry it as a spawn input. */
-const helperModelsSchema = z.array(z.object({ role: z.string(), model: z.string() }));
 
 /** Threads: list, create, respawn/revive, stderr, delete/restore. */
 /** What `POST /api/sessions` answers: the thread, and — when the create carried
@@ -202,7 +201,7 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
     /* The draft's role → model assignment (`docs/model-roles.md`): a spawn input
        like model and effort, so it is written on the row at create. Absent reads
        as no helpers; a malformed one is refused rather than silently dropped. */
-    const parsedHelpers = helperModelsSchema.safeParse(rawHelperModels ?? []);
+    const parsedHelpers = HelperModelsSchema.safeParse(rawHelperModels ?? []);
     if (!parsedHelpers.success) {
       return c.json({ error: "helperModels must be an array of { role, model }" }, 400);
     }
@@ -594,7 +593,7 @@ export function sessionRoutes(app: Hono, deps: { sessions: SessionManager }): vo
     };
     /* The thread's role → model map, patched like model and effort: spawn-time,
        so it stages and costs a respawn. Absent means unchanged. */
-    const parsedHelpers = helperModels === undefined ? null : helperModelsSchema.safeParse(helperModels);
+    const parsedHelpers = helperModels === undefined ? null : HelperModelsSchema.safeParse(helperModels);
     if (parsedHelpers && !parsedHelpers.success) {
       return c.json({ error: "helperModels must be an array of { role, model }" }, 400);
     }

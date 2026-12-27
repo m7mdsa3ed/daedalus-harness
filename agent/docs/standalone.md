@@ -1,5 +1,8 @@
 # Running Daedalus Agent without the harness
 
+> This guide is for both runtimes. The one that is worked on is [`agent-rust/`](../../agent-rust/README.md); the
+> paths under `src/` here are those of `agent/`, the deprecated Node one. Its own command is `daedalus-rs`, installed by `agent-rust/scripts/install.sh`.
+
 The agent is an ordinary **ACP agent binary**. It speaks the Agent Client
 Protocol over ndJSON on stdin/stdout and knows nothing about the harness: the
 harness is simply the ACP *client* that usually spawns it. Anything else that
@@ -256,7 +259,9 @@ What the agent's MCP client does with each server (`src/mcp.ts`,
   `resource_link` and embedded resources are read as text. **Images and audio**
   are named in the tool result and attached to the *next* model step as a user
   message, because an OpenAI-compatible tool message carries text only; a model
-  whose catalog entry lists modalities without `image` is not sent them.
+  whose catalog entry lists modalities without `image` is not sent them. An
+  image is also a content block of the call's own completed update, so a client
+  can show it on the step whatever the model takes.
   Progress notifications show on the tool's row and restart its timeout; a
   cancelled turn cancels the call.
 - **Prompts** are slash commands, `/<server>:<prompt>`.

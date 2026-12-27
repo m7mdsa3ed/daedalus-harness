@@ -1,7 +1,9 @@
 /* A scripted ACP agent for the landing page's screenshots. It plays one of the
    scenes below for the prompt it is sent, edits the demo project's real files,
    and stops where the scene stops. No model is called.
-   Spawned by the harness: node demo-agent.mjs <agent id>. */
+   Spawned by the harness: node demo-agent.mjs <agent id> [clock=<folder>].
+   With a folder, which is for record.mjs, every pause is measured on the clock the recorder keeps there,
+   and the scenes that wait for ever end instead. */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
@@ -20,7 +22,15 @@ let next = 1
 
 const out = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
 const reply = (id, result) => out({ id, result })
-const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+const CLOCK = process.argv[3] && join(process.argv[3].replace("clock=", ""), `clock-${agentId}`)
+const FINISH = Boolean(CLOCK)
+/** Of the recorder's clock: milliseconds, and a scene reads well with half the pauses. */
+const clock = () => Number(readFileSync(CLOCK, "utf8")) || 0
+const sleep = async (ms) => {
+  if (!CLOCK) return void (await new Promise((done) => setTimeout(done, ms)))
+  const until = clock() + ms / 2
+  while (clock() < until) await new Promise((done) => setTimeout(done, 8))
+}
 const forever = () => new Promise(() => {})
 
 const setup = () => ({
@@ -60,7 +70,14 @@ function stage(sessionId) {
   return {
     mcpServers,
     call,
-    say: (text) => update({ sessionUpdate: "agent_message_chunk", messageId: `message-${next++}`, content: { type: "text", text } }),
+    say: async (text) => {
+      const messageId = `message-${next++}`
+      for (const piece of text.match(/(\S+\s*){1,2}/g)) {
+        update({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text: piece } })
+        await sleep(28)
+      }
+      await sleep(200)
+    },
     context: (used) => update({ sessionUpdate: "usage_update", used, size: 200000 }),
     search: (pattern, text) => call("Grep", "search", `Grep ${pattern}`, { pattern, path: "src" }, { text }),
     read: (path) => call("Read", "read", `Read ${path}`, { file_path: join(cwd, path) }, { path, text: readFileSync(join(cwd, path), "utf8") }),
@@ -129,39 +146,43 @@ const CART_TABLE = `create table cart_items (
 
 /** The first scene whose pattern the prompt matches is played. */
 const SCENES = [
+  [/task-notification/, async (s) => {
+    s.context(29800)
+    await s.say("All 38 routes are checked. Two of them skip the permission check: `DELETE /sessions/:id` lets anyone end a session, and `POST /invites` lets anyone send an invite. Shall I add the checks?")
+  }],
   [/logged out after a week/, async (s) => {
     s.context(18400)
-    s.say("I’ll look for every place that sets a session lifetime.")
+    await s.say("I’ll look for every place that sets a session lifetime.")
     await s.search("maxAge|expiresIn", 'src/auth/session.ts:6:  maxAge: SESSION_TTL,\nsrc/auth/token.ts:7:    expiresIn: "7d",')
     await s.read("src/auth/session.ts")
     await s.read("src/auth/token.ts")
-    s.say("The cookie lives for 30 days, but the token inside it expires after 7. After a week the browser still sends the cookie and the server turns it away. Both should read the same setting.")
+    await s.say("The cookie lives for 30 days, but the token inside it expires after 7. After a week the browser still sends the cookie and the server turns it away. Both should read the same setting.")
     await s.edit("src/auth/token.ts", 'import { KEY } from "../config"', 'import { KEY, SESSION_TTL } from "../config"')
     await s.edit("src/auth/token.ts", '    expiresIn: "7d",', "    // one lifetime for the cookie and the token\n    expiresIn: SESSION_TTL,")
     s.context(31200)
-    s.say("Now I’ll run the auth tests.")
+    await s.say("Now I’ll run the auth tests.")
     const allowed = await s.ask("pnpm test auth", "Test Files  3 passed (3)\n     Tests  18 passed (18)")
-    s.say(allowed ? "All 18 auth tests pass. People who tick “Keep me signed in” now stay signed in for 30 days." : "The tests were not run.")
+    await s.say(allowed ? "All 18 auth tests pass. People who tick “Keep me signed in” now stay signed in for 30 days." : "The tests were not run.")
   }],
   [/cart .*Postgres/, async (s) => {
     s.context(42800)
-    s.say("The cart is read in one place, so I can move the storage without touching the pages.")
+    await s.say("The cart is read in one place, so I can move the storage without touching the pages.")
     await s.read("src/cart/store.ts")
     await s.write("src/db/cart.sql", CART_TABLE)
     await s.edit("src/cart/store.ts", 'export const load = (): Item[] => JSON.parse(localStorage.getItem("cart") ?? "[]")', "export const load = (userId: string): Promise<Item[]> =>\n  sql`select product_id, quantity from cart_items where user_id = ${userId}`")
-    s.say("Next, the migration on the development database.")
+    await s.say("Next, the migration on the development database.")
     await s.run("pnpm db:migrate", "Applying 0007_cart_items.sql", { open: true })
     await forever()
   }],
   [/build time go/, async (s) => {
     s.context(12100)
     await s.run("pnpm build --profile", "types   92s\nbundle  58s\nimages  41s\ntests   33s")
-    s.say(`Type checking takes the largest share, and it checks files that did not change.\n\n\`\`\`openui-lang\n${CHART}\n\`\`\`\n\nShall I make both changes?`)
+    await s.say(`Type checking takes the largest share, and it checks files that did not change.\n\n\`\`\`openui-lang\n${CHART}\n\`\`\`\n\nShall I make both changes?`)
   }],
   [/install page/, async (s) => {
     s.context(9600)
     await s.read("content/install.md")
-    s.say("The page still asks for Node 18. I’ll check which release is current before I rewrite it.")
+    await s.say("The page still asks for Node 18. I’ll check which release is current before I rewrite it.")
     const url = "https://nodejs.org/en/about/previous-releases"
     await s.ask(`Fetch ${url}`, "Node 24 is the active LTS release.", { name: "WebFetch", kind: "fetch", rawInput: { url } })
   }],
@@ -170,30 +191,34 @@ const SCENES = [
     await s.read("package.json")
     await s.edit("package.json", '"vite": "^7.1.0"', '"vite": "^8.0.0"')
     await s.run("pnpm install && pnpm build", "dependencies updated\nbuilt in 2.31s")
-    s.say("The storefront now builds on Vite 8. One line changed in `package.json`, and the build passes.")
+    await s.say("The storefront now builds on Vite 8. One line changed in `package.json`, and the build passes.")
   }],
   [/missing permission checks/, async (s) => {
     s.context(22300)
-    s.say("There are three groups of routes. I’ll have each one audited in its own thread, then judge the findings together.")
+    await s.say("There are three groups of routes. I’ll have each one audited in its own thread, then judge the findings together.")
     const url = s.mcpServers.flatMap((server) => server.env ?? []).find((entry) => entry.name === "AGENTS_URL")?.value
     const response = await fetch(`${url}/scripts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ script: AUDIT }) })
     const run = await response.text()
     if (!response.ok) throw new Error(run)
     await s.call("mcp__agents__agent", "other", "mcp__agents__agent", { script: AUDIT }, { text: run })
-    await forever()
+    if (!FINISH) await forever()
   }],
   [/List every API route/, async (s) => {
     await s.search("router\\.(get|post|put|delete)", "38 matches in 9 files")
-    s.say("38 routes in 9 files: 11 for auth, 15 for billing and 12 for uploads.")
+    await s.say("38 routes in 9 files: 11 for auth, 15 for billing and 12 for uploads.")
   }],
   [/Audit the auth routes/, async (s) => {
     await s.read("src/routes/auth.ts")
-    s.say("Two routes skip the permission check: `DELETE /sessions/:id` and `POST /invites`.")
+    await s.say("Two routes skip the permission check: `DELETE /sessions/:id` and `POST /invites`.")
   }],
-  [/Audit the (billing|upload) routes/, async (s) => {
+  [/Audit the (billing|upload) routes/, async (s, text) => {
     await s.read("src/routes/billing.ts")
-    await s.run("rg -L requirePermission src/routes", "", { open: true })
-    await forever()
+    await s.run("rg -L requirePermission src/routes", "", { open: !FINISH, ms: /billing/.test(text) ? 2600 : 3800 })
+    if (!FINISH) await forever()
+    await s.say("Every route here checks a permission.")
+  }],
+  [/Judge the findings/, async (s) => {
+    await s.say("Two routes need a check: `DELETE /sessions/:id` and `POST /invites`. The other 36 are covered.")
   }],
 ]
 
@@ -201,8 +226,8 @@ async function prompt(id, { sessionId, prompt: blocks }) {
   const text = blocks.map((block) => block.text ?? "").join("\n")
   const s = stage(sessionId)
   const scene = SCENES.find(([when]) => when.test(text))?.[1]
-  if (scene) await scene(s)
-  else s.say("Done.")
+  if (scene) await scene(s, text)
+  else await s.say("Done.")
   reply(id, { stopReason: "end_turn" })
 }
 

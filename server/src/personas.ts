@@ -4,7 +4,7 @@ import { DATA_DIR } from "./config.js";
 import { OPENUI_FRAME_HEAD, OPENUI_FRAME_TAIL, OPENUI_GROUP_ORDER, OPENUI_GROUPS } from "./openui-prompt.js";
 import { personaMayUseEnv, usesPersonaFile, type AgentDef } from "./registry.js";
 import { globalRules, projectRules, type Rule } from "./rules.js";
-import type { Plan } from "./plan-board.js";
+import type { Plan, PlanStep } from "./plan-board.js";
 import type { TaskBrief } from "./task-threads.js";
 
 /**
@@ -374,15 +374,17 @@ const PLAN_MARK = { pending: " ", in_progress: "~", completed: "x" } as const;
  * (`task`) — a thread started on a task is told to finish it, as before.
  */
 export function planInstructions(plan: Plan, task: TaskBrief | null): string {
+  const line = (t: PlanStep) => `- [${PLAN_MARK[t.status]}] ${t.text} (id ${t.id})`;
   const state = plan.task
     ? `Your plan is on task ${plan.task.key}, "${plan.task.title}" (now in "${plan.task.status}"), ${plan.progress.done} of ${plan.progress.total} todos done${
-        plan.todos.length ? ":\n" + plan.todos.map((t) => `- [${PLAN_MARK[t.status]}] ${t.text} (id ${t.id})`).join("\n") : "."
+        plan.todos.length ? ":\n" + plan.todos.flatMap((t) => [line(t), ...(t.steps ?? []).map((s) => `  ${line(s)}`)]).join("\n") : "."
       }`
     : "You have no plan yet; the first plan_set makes the task card it lives on.";
   const text = `## Your plan
 Your plan and todos are kept on the harness's task board, through the plan MCP server (plan_get, plan_set, plan_step, plan_note) — use them instead of a todo list of your own, and instead of a plan file. ${state}
 - plan_set writes the whole list: do it when the work has several steps, with one item in_progress, and put the reasoning in \`markdown\` (### for subheadings). Rewrite it when it turns out wrong.
-- plan_step moves one item the moment it is done, by id or by its 1-based position. Never stop with an item left in_progress.
+- A todo too big to tick at once takes \`steps\` (one level) in plan_set; a todo sent without them loses them.
+- plan_step moves one item the moment it is done, by id or by its 1-based position (\`sub\` for a step inside it). Never stop with an item left in_progress.
 - plan_note says something on the card: a finding that changes the plan or a blocker, and once, when you finish, a summary of what you did. Close the plan before you finish: every item completed, or blocked with a one-sentence reason in a plan_note.
 - Another thread may be on the same card. Pass plan_set the \`rev\` you last read as expectedRev; a refused write comes back as {applied: false, plan} with nothing written — read it and write again.`;
   return task ? `${text}\n\n${taskInstructions(task)}` : text;

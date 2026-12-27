@@ -137,6 +137,22 @@ await test("searchModelsDev matches names too, and misses stay misses", async ()
   assert.deepEqual(await searchModelsDev("no-such-model-anywhere"), []);
 });
 
+await test("searchModelsDev smartly matches gateway prefixes, suffixes, separators, and provider tokens", async () => {
+  const prefixed = await searchModelsDev("vendor/smart-2");
+  assert.equal(prefixed[0]?.id, "smart-2");
+  const dated = await searchModelsDev("smart-2-20250514");
+  assert.equal(dated[0]?.id, "smart-2");
+  const tagged = await searchModelsDev("smart-2:free");
+  assert.equal(tagged[0]?.id, "smart-2");
+  const spaced = await searchModelsDev("smart 2 pro");
+  assert.equal(spaced[0]?.id, "smart-2-pro");
+  const compacted = await searchModelsDev("smart2");
+  assert.equal(compacted[0]?.id, "smart-2");
+  const withProvider = await searchModelsDev("Provider A clever");
+  assert.equal(withProvider[0]?.providerId, "provA");
+  assert.equal(withProvider[0]?.id, "clever-1");
+});
+
 await test("modelsDevProviders lists providers by name", async () => {
   assert.deepEqual(await modelsDevProviders(), [
     { id: "provA", name: "Provider A" },

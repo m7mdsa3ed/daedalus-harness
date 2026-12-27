@@ -440,6 +440,7 @@ export function useInbox(source?: NotificationSource) {
   return {
     inbox: query.data,
     isPending: query.isPending,
+    isFetching: query.isFetching,
     error: query.error,
     refetch: () => void query.refetch(),
   }
@@ -490,7 +491,15 @@ export function useReport(key: string) {
   return { ...found, report }
 }
 
-/** Open what a notice is about — its thread, or its signal run — and mark it
+/** One signal notice by id, picked from the signal slice: it reaches further
+    back than the whole inbox, whose newest rows are shared with every thread. */
+export function useSignalNotice(id: string) {
+  const found = useInbox("signal")
+  const notice = React.useMemo(() => found.inbox?.items.find((n) => n.id === id) ?? null, [found.inbox, id])
+  return { ...found, notice }
+}
+
+/** Open what a notice is about — its thread, or a signal's own message — and mark it
     read on the way: reading a notification is the acknowledgement. */
 export function useOpenNotification() {
   const mark = useMarkNotificationsRead()

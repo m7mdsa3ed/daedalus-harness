@@ -2,13 +2,14 @@
 
 use crate::theme::px;
 use crate::{
+    asks::{self, Place},
     fold::{Item, Kind, Role, Thread},
     i,
-    live::LiveThread,
+    live::{LiveThread, Phase},
     prefs,
     float::{Contextual as _, Item as MenuItem, Menu},
     groups::{self, Group, Rules},
-    steps::{self, Step},
+    steps::{self, Joined, Joint, Step},
     theme::{Colors, MONO, colors, mix},
     thread::ThreadView,
     tools::{self, Edit},
@@ -58,6 +59,12 @@ fn owner<'a>(item: &'a Item, scripts: &std::collections::HashSet<&str>) -> Optio
     (item.tool().is_some() && n.bytes().all(|b| b.is_ascii_digit()) && scripts.contains(script)).then_some(script)
 }
 
+/// The calls that script made.
+pub fn calls_of<'a>(items: &'a [Item], script: &'a str) -> impl Iterator<Item = &'a Item> {
+    let one = std::collections::HashSet::from([script]);
+    items.iter().filter(move |i| owner(i, &one) == Some(script))
+}
+
 fn scripts(thread: &Thread) -> std::collections::HashSet<&str> {
     thread.items.iter().filter(|i| i.tool().is_some_and(tools::is_script)).map(|i| i.id.as_str()).collect()
 }
@@ -85,6 +92,7 @@ pub fn rows(thread: &Thread, items: &[Item], rules: &Rules) -> Vec<RowKey> {
     let mut flows: HashMap<&str, usize> = HashMap::new();
     let mut calls: HashMap<&str, Vec<usize>> = HashMap::new();
     let scripts = scripts(thread);
+    let native = crate::workflow::placed(items);
     for (n, item) in items.iter().enumerate() {
         if let Some(parent) = owner(item, &scripts) {
             *children.entry(parent).or_default() += item.rev as u64 + 1;
@@ -122,18 +130,21 @@ pub fn rows(thread: &Thread, items: &[Item], rules: &Rules) -> Vec<RowKey> {
             Kind::Text { role: Role::Agent, text, .. } if crate::suggest::offers(text) => offering = Some(n),
             _ => {}
         }
+        // A run that a runtime does by itself stands where the call that started it did.
+        if let Some(run) = native.get(&n) {
+            out.extend((!run.is_empty()).then(|| Row::Flow(run.clone())));
+            continue;
+        }
         // A run's steps start as each becomes ready, so they are gathered where the first one stood.
-        if let Kind::Subagent(s) = &item.kind {
-            if let Some(run) = s.run_id.as_deref().filter(|_| s.workflow.is_some()) {
-                match flows.get(run) {
-                    Some(at) => if let Row::Flow(steps) = &mut out[*at] { steps.push(n) },
-                    None => {
-                        flows.insert(run, out.len());
-                        out.push(Row::Flow(vec![n]));
-                    }
+        if let Some(run) = crate::workflow::run_id(item).filter(|_| matches!(item.kind, Kind::Subagent(_))) {
+            match flows.get(run) {
+                Some(at) => if let Row::Flow(steps) = &mut out[*at] { steps.push(n) },
+                None => {
+                    flows.insert(run, out.len());
+                    out.push(Row::Flow(vec![n]));
                 }
-                continue;
             }
+            continue;
         }
         out.push(if scripts.contains(item.id.as_str()) { groups::script(n, calls.remove(item.id.as_str()).unwrap_or_default(), items, rules) } else { Row::Item(n) });
     }
@@ -147,7 +158,7 @@ pub fn rows(thread: &Thread, items: &[Item], rules: &Rules) -> Vec<RowKey> {
             let (id, rev) = match &row {
                 Row::Item(n) => (items[*n].id.clone(), rev(*n)),
                 Row::Group(g) => (g.id.clone(), g.all().into_iter().map(rev).sum()),
-                Row::Flow(steps) => (format!("flow-{}", items[steps[0]].tool().map_or_else(|| run_of(&items[steps[0]]), |_| items[steps[0]].id.clone())), steps.iter().map(|n| rev(*n)).sum()),
+                Row::Flow(steps) => (format!("flow-{}", crate::workflow::run_id(&items[steps[0]]).unwrap_or(&items[steps[0]].id)), steps.iter().map(|n| rev(*n)).sum()),
                 Row::Footer(turn) => (format!("footer-{turn}"), 0),
                 Row::Offers(n) => (format!("offers-{}", items[*n].id), rev(*n)),
                 _ => (String::new(), 0),
@@ -166,10 +177,6 @@ pub fn rows(thread: &Thread, items: &[Item], rules: &Rules) -> Vec<RowKey> {
         }
     }
     out
-}
-
-fn run_of(item: &Item) -> String {
-    if let Kind::Subagent(s) = &item.kind { s.run_id.clone().unwrap_or_default() } else { item.id.clone() }
 }
 
 pub fn kind_glyph(kind: &str) -> Glyph {
@@ -200,6 +207,11 @@ pub const COMMON_CODE: &[(&str, &str)] = &[
     ("diff", "--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-old\n+new\n"),
     ("python", "def f(a, b=1):\n    return [x for x in a if x != \"b\"]  # why\n"),
 ];
+
+/// Whether a message is so long that only the start of it is shown.
+pub fn runs_on(words: &str) -> bool {
+    words.lines().count() > 14 || words.len() > 1600
+}
 
 pub fn warm_code(lang: &'static str, line: &'static str, cx: &App) {
     if let Some(highlight) = cx.try_global::<TextViewDefaults>().and_then(|d| d.code_block_highlighter()) {
@@ -268,7 +280,10 @@ fn sent_image(file: &crate::wire::AttachmentRef, alone: bool, c: &Colors, cx: &A
     let Some(Some(image)) = ui::kept_image(&file.id, ui::INLINE, cx) else { return base.child(ui::attached(&file.id, 96., cx)).into_any_element() };
     let shown = if alone { img(image.clone()).max_h(px(288.)).max_w_full().object_fit(ObjectFit::Contain) } else { img(image.clone()).size(px(112.)).object_fit(ObjectFit::Cover) };
     let id = file.id.clone();
-    base.cursor_pointer()
+    // The picture would lie over a ring inside its edges.
+    let ring = ui::ring(c);
+    steps::reach(base.cursor_pointer(), c)
+        .focus_visible(move |s| s.shadow(ring))
         .child(shown)
         .on_click(move |_, window, cx| {
             let (image, name, id) = (image.clone(), name.clone(), id.clone());
@@ -302,46 +317,15 @@ pub fn diff(id: impl Into<SharedString>, edits: &[Edit], c: &Colors) -> AnyEleme
 }
 
 impl ThreadView {
-    /// A workflow run: its steps under one line, each a thread of its own.
-    fn flow(&mut self, items: Vec<Item>, id: String, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let c = colors(cx);
-        let steps: Vec<&crate::fold::Subagent> = items.iter().filter_map(|i| if let Kind::Subagent(s) = &i.kind { Some(&**s) } else { None }).collect();
-        let running = steps.iter().any(|s| s.state == "running");
-        let done = steps.iter().filter(|s| s.state == "completed").count();
-        let failed = !running && steps.iter().any(|s| s.state == "failed");
-        let name = steps.iter().find_map(|s| s.workflow.as_ref()?["name"].as_str()).unwrap_or("Workflow").to_string();
-        let now = steps.iter().filter(|s| s.state == "running").map(|s| s.title()).collect::<Vec<_>>().join(", ");
-        let tokens: i64 = steps.iter().filter_map(|s| s.usage.as_ref()).map(|u| u.total_tokens).sum();
-        let turned = self.unfolding(&id, running, false, crate::steps::DEAL, window, cx);
-        let step = Step::new(id, i!("workflow"), c.kind_harness, name)
-            .rtl(steps::run_reads_rtl(items.iter()))
-            .state(running, false, failed)
-            .server(Some("Workflow".into()))
-            .caption(Some(now))
-            .figure(Some(format!("{done} of {}", steps.len())))
-            .figure((tokens > 0).then(|| format!("{} tok", ui::tokens(tokens))))
-            .open(running);
-        let mut step = step.detail(true, move |this, window, cx| {
-            let count = items.len();
-            let steps: Vec<AnyElement> = items.iter().enumerate().map(|(n, item)| {
-                this.among = crate::steps::Among { hidden: crate::steps::hidden(turned, n, count), ..Default::default() };
-                this.item(item, window, cx)
-            }).collect();
-            this.among = Default::default();
-            col().children(steps).into_any_element()
-        });
-        step.holds = true;
-        self.step(step, window, cx)
-    }
-
     fn user(&self, item: &Item, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let c = colors(cx);
         let Kind::Text { text, sending, attachments, turn_id, .. } = &item.kind else { return Empty.into_any_element() };
         // As it reads: a paste is one chip, however long, and what was added for the agent is not words.
         let said = crate::chips::said(text);
-        let long = said.sent.text.lines().count() > 14 || said.sent.text.len() > 1600;
+        let long = runs_on(&said.sent.text);
         let open = self.is_open(&item.id, false);
         let marks = self.marks(cx);
+        let held = self.walk.held(&item.id, window, cx);
         let ground = mix(c.background, if c.dark { 84. } else { 90. }, c.tint);
         let (images, files): (Vec<_>, Vec<_>) = attachments.iter().partition(|a| a.mime_type.starts_with("image/"));
         let face = {
@@ -354,7 +338,7 @@ impl ThreadView {
         let rewind = turn_id.clone().filter(|_| self.live.read(cx).data.can_rewind && !self.live.read(cx).data.turn_active);
         let edited = text.clone();
         let menu = {
-            let (this, text, turn, thread) = (cx.entity().downgrade(), copy.clone(), rewind.clone(), self.id.clone());
+            let (this, text, turn, thread, asides) = (cx.entity().downgrade(), copy.clone(), rewind.clone(), self.id.clone(), marks.0.clone());
             let branch = turn_id.clone().filter(|_| !self.live.read(cx).data.turn_active);
             move |menu: Menu, _: &mut Window, _: &mut App| {
                 let menu = menu.item(crate::float::copies("Copy text", text.clone()));
@@ -367,16 +351,17 @@ impl ThreadView {
                     }
                     None => menu,
                 };
-                match branch.clone() {
+                let menu = match branch.clone() {
                     Some(turn) => {
                         let thread = thread.clone();
                         menu.item(MenuItem::new("Fork from here").glyph(i!("git-branch")).on_click(move |_, window, cx| crate::sidebar::fork(&thread, Some(turn.clone()), window, cx)))
                     }
                     None => menu,
-                }
+                };
+                crate::asides::lines(menu, &this, &text, &asides)
             }
         };
-        col()
+        self.walk.seated(col(), &item.id, window, &c)
             .context(menu)
             .group("message")
             .w_full()
@@ -387,7 +372,8 @@ impl ThreadView {
                 row().max_w(relative(0.8)).flex_wrap().justify_end().gap(px(4.)).children(images.iter().map(|a| sent_image(a, alone, &c, cx)))
             }))
             .child(
-                crate::motion::landing(("said", &item.id), text.clone(), face, col()
+                // Every thread numbers its messages from one, and a landing is known by its name in the whole app.
+                crate::motion::landing(("said", &self.id, &item.id), text.clone(), face, col()
                     .max_w(relative(0.8))
                     .px(px(14.))
                     .py(px(10.))
@@ -407,6 +393,7 @@ impl ThreadView {
                             row().id(SharedString::from(format!("{id}-more"))).mt(px(4.)).gap(px(2.)).cursor_pointer().text_size(px(12.)).text_color(c.muted_fg).hover(|s| s.text_color(c.foreground))
                                 .child(icon(if open { i!("chevron-up") } else { i!("chevron-down") }, 12., c.muted_fg))
                                 .child(if open { "Show less" } else { "Show more" })
+                                .map(|d| steps::reach(d, &c))
                                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle, !open, cx))),
                         )
                     })),
@@ -419,11 +406,12 @@ impl ThreadView {
                     .text_color(c.muted_fg)
                     .child(
                         row()
-                            .opacity(ui::resting())
+                            // The menu says the same, so the Tab key comes to them only while the cursor brings them out.
+                            .opacity(if held { 1. } else { ui::resting() })
                             .group_hover("message", |s| s.opacity(1.))
-                            .child(key(SharedString::from(format!("{id}-copy")), i!("copy"), "Copy").dim(ui::Dim::Xs).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
+                            .child(key(SharedString::from(format!("{id}-copy")), i!("copy"), "Copy").dim(ui::Dim::Xs).when(!held, |k| k.skip()).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
                             .when_some(rewind, |d, turn| {
-                                d.child(key(SharedString::from(format!("{id}-rewind")), i!("undo-2"), "Rewind to before this message").dim(ui::Dim::Xs).on_click(cx.listener(move |this, _, window, cx| this.rewind(turn.clone(), edited.clone(), window, cx))))
+                                d.child(key(SharedString::from(format!("{id}-rewind")), i!("undo-2"), "Rewind to before this message").dim(ui::Dim::Xs).when(!held, |k| k.skip()).on_click(cx.listener(move |this, _, window, cx| this.rewind(turn.clone(), edited.clone(), window, cx))))
                             }),
                     )
                     .when(*sending, |d| d.child("Sending..."))
@@ -442,10 +430,11 @@ impl ThreadView {
         let say: crate::openui::Say = std::rc::Rc::new(move |text, window, cx| {
             let _ = composer.update(cx, |composer, cx| composer.set_text(&text, window, cx));
         });
-        let menu = text.to_string();
         let marks = self.marks(cx);
-        col()
-            .context(move |m, _, _| m.item(crate::float::copies("Copy text", menu.clone())))
+        let (this, menu, asides) = (cx.entity().downgrade(), text.to_string(), marks.0.clone());
+        let held = self.walk.held(id, window, cx);
+        self.walk.seated(col(), id, window, &c)
+            .context(move |m, _, _| crate::asides::lines(m.item(crate::float::copies("Copy text", menu.clone())), &this, &menu, &asides))
             .group("message")
             .w_full()
             .gap(px(6.))
@@ -458,8 +447,8 @@ impl ThreadView {
                         .text_size(px(12.))
                         .text_color(c.muted_fg)
                         .when_some(item.at.filter(|_| prefs::get(cx).show_timestamps), |d, at| d.child(time::clock(at)))
-                        .child(div().opacity(ui::resting()).group_hover("message", |s| s.opacity(1.)).child(
-                            key(SharedString::from(format!("{id}-copy")), i!("copy"), "Copy").dim(ui::Dim::Xs).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+                        .child(div().opacity(if held { 1. } else { ui::resting() }).group_hover("message", |s| s.opacity(1.)).child(
+                            key(SharedString::from(format!("{id}-copy")), i!("copy"), "Copy").dim(ui::Dim::Xs).when(!held, |k| k.skip()).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
                         )),
                 )
             })
@@ -503,16 +492,12 @@ impl ThreadView {
                 let running = s.state == "running";
                 let spent = s.duration_ms.or_else(|| s.running_since.filter(|_| running).map(|at| crate::platform::now_ms() - at));
                 let ended = (!running && s.state != "completed").then(|| div().text_color(c.destructive).child(s.state.clone()));
-                let kids = self.children_of(&id, cx);
-                let (session, can_cancel) = (s.session_id.clone(), s.can_cancel && running);
-                let prompt = s.prompt.clone();
                 let asked = s.ask.as_ref().map(|a| ["agent", "profile"].iter().filter_map(|k| a[*k].as_str()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")).filter(|t| !t.is_empty());
-                let newest = kids.last().cloned().filter(|_| running);
+                let newest = self.children_of(&id, cx).pop().filter(|_| running);
                 let place = s.cwd.as_deref().map(|at| format!("in {}", tools::short_path(at, 32)));
                 let who = [s.model.clone(), place].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
                 let default = prefs::get(cx).show_tool_details;
-                let thread = self.id.clone();
-                let mut step = Step::new(id.clone(), if s.workflow.is_some() { i!("workflow") } else { i!("bot") }, c.kind_harness, s.title())
+                let mut step = Step::new(id.clone(), if s.workflow.is_some() { i!("workflow") } else { i!("bot") }, c.muted_fg, s.title())
                     .state(running, false, s.state == "failed")
                     .server(s.workflow.as_ref().and_then(|w| w["name"].as_str().map(str::to_string)).or(asked))
                     .caption(if ui::narrow() { Some(tools::first_line(&s.task)) } else { Some(who) })
@@ -520,41 +505,21 @@ impl ThreadView {
                     .figure(s.usage.as_ref().map(|u| format!("{} tok", ui::tokens(u.total_tokens))))
                     .figure(ended)
                     .open(default)
-                    .detail(true, move |this, window, cx| {
-                        let steps: Vec<AnyElement> = kids.iter().map(|item| this.item(item, window, cx)).collect();
-                        let known = crate::store::store(cx).read(cx).session(&session).is_some();
-                        let open = session.clone();
-                        // Its steps are rows of its own card, and what is said about it stands with their titles.
-                        let said = || div().w_full().pl(px(steps::TITLE)).pr(px(steps::PAD));
-                        col()
-                            .py(px(4.))
-                            .gap(px(8.))
-                            .when_some(prompt, |d, p| d.child(said().pt(px(4.)).child(crate::panes::part("Brief", c.muted_fg, prose(SharedString::from(format!("{id}-prompt")), p, false, cx).text_size(px(13.)).line_height(px(20.))))))
-                            .when(!steps.is_empty(), |d| d.child(col().children(steps)))
-                            .when(known || can_cancel, |d| {
-                                d.child(said().pb(px(4.)).child(
-                                    row()
-                                        .gap(px(8.))
-                                        .when(known, |d| d.child(button("open-child", "Open thread").look(Look::Outline).on_click(move |e, window, cx| crate::dock::go(crate::route::Route::Thread(open.clone()), e, window, cx))))
-                                        .when(can_cancel, |d| d.child(button("stop-child", "Stop").look(Look::Danger).on_click(move |_, _, cx| {
-                                            let path = format!("/api/sessions/{thread}/subagents/{session}/cancel");
-                                            crate::store::store(cx).update(cx, |s, cx| s.write("POST", &path, Some(serde_json::json!({})), &[], "Couldn't stop the subagent", cx));
-                                        }))),
-                                ))
-                            })
-                            .into_any_element()
-                    });
-                step.bare = true;
+                    .detail(true, |this, window, cx| this.work_of(item, window, cx));
+                (step.bare, step.rows) = (true, true);
                 if !ui::narrow() {
                     step.now = Some(tools::first_line(&s.task)).filter(|t| !t.trim().is_empty());
                 }
                 // Folded and at work, it shows the step it is on.
                 if let Some(newest) = newest.filter(|_| !self.is_open(&item.id, default)) {
                     let (among, was) = (std::mem::take(&mut self.among), std::mem::replace(&mut self.inside, true));
-                    let under = self.item(&newest, window, cx);
+                    let (joined, one) = (among.joined, steps::is_one(&newest));
+                    let under = self.placed(&newest, Default::default(), steps::reads_rtl(&newest), window, cx);
+                    let at = steps::Nested { step: one, reached: one || joined.below, passed: joined.below, seen: 1. };
+                    let under = steps::design(cx).nested(under, at, self.from_right.contains(&item.id), &c);
                     self.inside = was;
                     self.among = among;
-                    step.peek = Some(div().w_full().pb(px(4.)).child(under).into_any_element());
+                    step.peek = Some(div().w_full().pb(px(steps::PEEKED)).child(under).into_any_element());
                 }
                 self.step(step, window, cx)
             }
@@ -604,7 +569,7 @@ impl ThreadView {
                         }))
                     }
                 };
-                ui::notice(glyph, tone, title.clone(), body, &c)
+                self.walk.seated(ui::notice(glyph, tone, title.clone(), body, &c), &item.id, window, &c)
                     .context(menu)
                     .child(
                         row()
@@ -644,7 +609,7 @@ impl ThreadView {
                 let done = agents.iter().filter(|a| a["state"] == "done").count();
                 let running = state == "running";
                 let figure = (!agents.is_empty()).then(|| format!("{done} of {}", agents.len()));
-                let step = Step::new(id, i!("workflow"), c.kind_harness, name.clone())
+                let step = Step::new(id, i!("workflow"), c.muted_fg, name.clone())
                     .state(running, false, state == "failed")
                     .server(Some("Workflow".into()))
                     .caption(summary.clone().or(Some(description.clone())))
@@ -664,9 +629,8 @@ impl ThreadView {
                 let failed = !running && exit_code.is_some_and(|code| code != 0);
                 let (output, line, running, code) = (tools::strip_ansi(output), command.clone(), *running, *exit_code);
                 let pane = id.clone();
-                let title = tools::describe(command);
-                let typed = title.is_some().then(|| tools::first_line(command)).filter(|_| prefs::get(cx).show_tool_command);
-                let mut step = Step::new(id, i!("square-terminal"), c.kind_execute, title.unwrap_or_else(|| command.clone()))
+                let typed = Some(command.trim().to_string()).filter(|_| prefs::get(cx).show_tool_command);
+                let mut step = Step::new(id, i!("square-terminal"), c.kind_execute, tools::command_title(command))
                     .caption(typed)
                     .state(running, false, failed)
                     .server(Some("You ran".into()))
@@ -680,63 +644,70 @@ impl ThreadView {
         }
     }
 
-    /// Work that went on by itself, saying how it ended.
-    /// A run or a command that outlived its call, reporting back: what ended, how, and what it left.
-    fn reported(&mut self, item: &Item, n: tools::Notice, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// What a worker was asked and what it did, under the line that names it.
+    pub fn work_of(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Kind::Subagent(s) = &item.kind else { return Empty.into_any_element() };
         let c = colors(cx);
-        let failed = n.status == "failed" || !n.failures.is_empty();
-        let tone = if failed { c.destructive } else { c.foreground };
-        let open = self.is_open(&item.id, false);
-        let turned = crate::motion::follow(SharedString::from(format!("{}-told", item.id)), if open { 1. } else { 0. }, crate::motion::Feel(0.32, 0.92), window, cx).clamp(0., 1.);
-        let summary = if n.summary.is_empty() { "A background task reported back".to_string() } else { n.summary.clone() };
-        let facts: Vec<String> = [n.agents.map(|k| ui::plural(k as usize, "agent")), n.duration_ms.map(ui::elapsed), item.at.filter(|_| prefs::get(cx).show_timestamps).map(time::short_clock)].into_iter().flatten().collect();
-        // Every stage of a run usually fails for one reason, so each reason is said once.
-        let mut why: Vec<(String, Vec<String>)> = Vec::new();
-        for (who, reason) in n.failures.iter().filter(|(_, r)| !summary.contains(r.as_str())) {
-            match why.iter_mut().find(|(r, _)| r == reason) {
-                Some((_, all)) => all.push(who.clone()),
-                None => why.push((reason.clone(), vec![who.clone()])),
-            }
-        }
-        let (flip, has) = (item.id.clone(), n.result.is_some());
-        let body = n.result.filter(|_| open || turned > 0.004).map(|text| {
-            // A command's output keeps its lines; an answer is written to be read.
-            let log = text.trim_start().starts_with(['{', '[']) || (text.lines().count() > 3 && !text.contains("\n\n"));
-            let id = SharedString::from(format!("{}-result", item.id));
-            let words = if log {
-                div().rounded(px(10.)).bg(c.well).overflow_hidden().child(ui::scroller(id, div().p(px(10.)).font_family(MONO).text_size(px(12.)).line_height(px(18.)).child(text)).tall(280.)).into_any_element()
-            } else {
-                prose(id, text, false, cx).text_size(px(14.)).line_height(px(22.)).into_any_element()
-            };
-            ui::folded(SharedString::from(format!("{}-fold", item.id)), turned, div().w_full().pt(px(10.)).child(words).into_any_element())
-        });
-        // Its mark stands under the steps' and its words under theirs.
-        div()
-            .flex()
-            .w_full()
-            .items_start()
-            .gap(px(steps::GAP))
-            .px(px(steps::PAD))
-            .py(px(10.))
-            .rounded(px(14.))
-            .bg(if failed { c.destructive.opacity(0.07) } else { c.well })
-            .child(row().flex_shrink_0().size(px(steps::MARK)).mt(px(2.)).justify_center().child(icon(if failed { i!("triangle-alert") } else { i!("list-todo") }, 15., if failed { c.destructive } else { c.muted_fg })))
-            .child(
-                col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_size(px(14.)).line_height(px(21.)).font_weight(FontWeight::MEDIUM).text_color(tone).when(gpui_kit::reads_rtl(&summary), |d| d.text_right()).child(summary))
-                    .when(!facts.is_empty(), |d| d.child(div().text_size(px(12.)).line_height(px(18.)).text_color(c.muted_fg).child(facts.join(" \u{b7} "))))
-                    .children(why.into_iter().map(|(reason, who)| div().mt(px(4.)).text_size(px(13.)).line_height(px(19.)).when(gpui_kit::reads_rtl(&reason), |d| d.text_right()).child(format!("{}: {reason}", who.join(", ")))))
-                    .when(has, |d| {
-                        d.child(row().mt(px(4.)).child(button(SharedString::from(format!("{}-show", item.id)), if open { "Hide result" } else { "Show result" }).look(Look::Ghost).dim(ui::Dim::Xs).ml(px(-8.)).on_click(cx.listener(move |this, _, _, cx| {
-                            this.open.insert(flip.clone(), !open);
-                            cx.notify();
-                        }))))
-                    })
-                    .children(body),
-            )
+        let kids = self.children_of(&item.id, cx);
+        let steps = self.listed(&kids, window, cx);
+        let (session, can_cancel) = (s.session_id.clone(), s.can_cancel && s.state == "running");
+        let known = crate::store::store(cx).read(cx).session(&session).is_some();
+        let (open, thread, prompt) = (session.clone(), self.id.clone(), s.prompt.clone());
+        // Its steps are rows of its own card, and what is said about it stands with their titles.
+        let said = || div().w_full().pl(px(steps::TITLE)).pr(px(steps::PAD));
+        col()
+            .py(px(4.))
+            .gap(px(8.))
+            .when_some(prompt, |d, p| d.child(said().pt(px(4.)).child(crate::panes::part("Brief", c.muted_fg, prose(SharedString::from(format!("{}-prompt", item.id)), p, false, cx).text_size(px(13.)).line_height(px(20.))))))
+            .when(!steps.is_empty(), |d| d.child(col().children(steps)))
+            .when(known || can_cancel, |d| {
+                d.child(said().pb(px(4.)).child(
+                    row()
+                        .gap(px(8.))
+                        .when(known, |d| d.child(button("open-child", "Open thread").look(Look::Outline).on_click(move |e, window, cx| crate::dock::go(crate::route::Route::Thread(open.clone()), e, window, cx))))
+                        .when(can_cancel, |d| d.child(button("stop-child", "Stop").look(Look::Danger).on_click(move |_, _, cx| {
+                            let path = format!("/api/sessions/{thread}/subagents/{session}/cancel");
+                            crate::store::store(cx).update(cx, |s, cx| s.write("POST", &path, Some(serde_json::json!({})), &[], "Couldn't stop the subagent", cx));
+                        }))),
+                ))
+            })
             .into_any_element()
+    }
+
+    /// Whether two rows are both steps, read from the same side. While a turn runs the line that says what
+    /// it is doing counts as one: it comes right after the newest.
+    fn meets(&self, a: usize, b: usize, cx: &App) -> bool {
+        let live = self.live.read(cx);
+        let as_steps = prefs::get(cx).thought_step;
+        let hangs = |n: usize| {
+            self.rows.get(n).is_some_and(|key| match &key.row {
+                Row::Status => says_what(live),
+                // A thought that is a block is read as an answer is.
+                Row::Item(n) if !as_steps && live.data.items.get(*n).is_some_and(|i| matches!(&i.kind, Kind::Text { role: Role::Thought, .. })) => false,
+                row => is_step(row, &live.data.items),
+            })
+        };
+        let right = |n: usize| self.rows.get(n).is_some_and(|key| self.from_right.contains(&key.id));
+        hangs(a) && hangs(b) && right(a) == right(b)
+    }
+
+    /// Which of the rows round this one are steps as well.
+    pub fn joined(&self, index: usize, cx: &App) -> Joined {
+        Joined { above: index > 0 && self.meets(index - 1, index, cx), below: self.meets(index, index + 1, cx) }
+    }
+
+    /// Whether the row over the status line is a strip that says all of it: what the turn is on, and for how
+    /// long. What is wrong, held or asked is never left to the strip.
+    fn strip_says(&self, index: usize, cx: &App) -> bool {
+        let live = self.live.read(cx);
+        let d = &live.data;
+        steps::design(cx).chapters()
+            && says_what(live)
+            && d.retry.is_none()
+            && !(d.paused || d.paused_by_error)
+            && d.permissions.is_empty()
+            && d.elicitations.is_empty()
+            && index.checked_sub(1).and_then(|n| self.rows.get(n)).is_some_and(|over| over.live && matches!(over.row, Row::Group(_)))
     }
 
     pub fn draw_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -747,71 +718,114 @@ impl ThreadView {
         let items = &self.live.read(cx).data.items;
         let steps_ = is_step(&key.row, items);
         let close = steps_ && self.rows.get(index + 1).is_some_and(|next| is_step(&next.row, items));
-        self.among = Default::default();
+        let joined = self.joined(index, cx);
+        self.among = steps::Among { joined, ..Default::default() };
         let at = |this: &Self, n: usize, cx: &App| this.live.read(cx).data.items.get(n).cloned();
         // The first thing said starts clear of the key that opens the panels.
         let gap = if index == 0 { px(46.) + self.cover } else { Pixels::ZERO };
+        // How much there is of a line that makes way for the strip over it.
+        let mut seen = 1.;
         let content = match key.row.clone() {
             Row::Item(n) => match at(self, n, cx) {
                 Some(item) => self.item(&item, window, cx),
                 None => Empty.into_any_element(),
             },
             Row::Group(g) => self.group(&g, key.live, window, cx),
-            Row::Flow(ns) => {
-                let items: Vec<Item> = ns.iter().filter_map(|n| at(self, *n, cx)).collect();
-                self.flow(items, key.id.clone(), window, cx)
-            }
+            Row::Flow(ns) => self.run_row(&ns, &key.id, window, cx),
             Row::Footer(_) if !prefs::get(cx).show_costs => return div().h(px(8.)).into_any_element(),
-            Row::Footer(turn) => footer(&turn, self.live.read(cx), &colors(cx)).into_any_element(),
+            Row::Footer(turn) => {
+                // The end of a chapter is told a figure at a time.
+                let told = steps::design(cx).chapters().then(|| {
+                    let from = if self.fresh.contains_key(&key.id) { 0. } else { 1. };
+                    crate::motion::arrive(SharedString::from(format!("{}-told", key.id)), from, 1., crate::motion::Feel(0.9, 1.), window, cx).clamp(0., 1.)
+                });
+                footer(&turn, self.live.read(cx), told, &colors(cx)).into_any_element()
+            }
             Row::Offers(n) => match at(self, n, cx).and_then(|item| self.suggestions(&item, window, cx)) {
                 Some(offers) => offers,
                 None => return Empty.into_any_element(),
             },
-            Row::Status => match self.status(window, cx) {
-                Some(status) => status,
-                None => return Empty.into_any_element(),
-            },
+            Row::Status => {
+                let told = self.strip_says(index, cx);
+                seen = crate::motion::follow("status-seen", if told { 0. } else { 1. }, crate::motion::GLIDE, window, cx).clamp(0., 1.);
+                if told && seen < 0.01 {
+                    return Empty.into_any_element();
+                }
+                match self.status(window, cx) {
+                    Some(status) if seen < 1. => crate::motion::opening((cx.entity_id(), "status"), seen, div().opacity(seen).child(status)).into_any_element(),
+                    Some(status) => status,
+                    None => return Empty.into_any_element(),
+                }
+            }
             Row::Asks => {
                 let asks = self.asks.clone();
                 if asks.is_empty() {
                     return Empty.into_any_element();
                 }
-                col().gap(px(12.)).children(asks).into_any_element()
+                let (shared, own): (Vec<_>, Vec<_>) = asks.into_iter().partition(|card| card.read(cx).shares(cx));
+                let many = shared.len() > 1;
+                for (n, card) in shared.iter().enumerate() {
+                    card.update(cx, |card, _| card.place = if many { Place::Shared(n) } else { Place::Alone });
+                }
+                let shared: Vec<AnyElement> = if many { vec![asks::together(shared, cx)] } else { shared.into_iter().map(|card| card.into_any_element()).collect() };
+                col().gap(px(12.)).children(shared).children(own).into_any_element()
             }
             // The box floats over the end of the conversation, so the end stands clear of it.
             Row::Tail => return div().h(self.foot.get().max(gpui_kit::px(0.)) + px(36.)).into_any_element(),
         };
         self.among = Default::default();
-        let foot = if close { 8. } else { 14. };
+        let look = steps::design(cx);
+        let foot = if close { look.gap() } else { 14. };
         // The room under the last step is handed on to the one that comes after it.
         let foot = {
             let items = &self.live.read(cx).data.items;
             let new = |n: usize| self.rows.get(n).is_some_and(|r| self.arrivals.all_new(&r.row, items));
             match (steps_ && new(index), close && new(index + 1)) {
                 (false, false) => foot,
-                (own, _) => crate::motion::arrive(SharedString::from(format!("{}-foot", key.id)), if own { 0. } else { 14. }, foot, crate::steps::COME, window, cx).max(0.),
+                (own, _) => crate::motion::arrive(SharedString::from(format!("{}-foot", key.id)), if own { 0. } else { 14. }, foot, crate::steps::come(cx), window, cx).max(0.),
             }
         };
         // What has just been said comes in; what was here when the page opened is simply there. A step
         // brings itself in.
+        let chapters = look.chapters();
+        let spoken = matches!(&key.row, Row::Item(n) if matches!(self.live.read(cx).data.items.get(*n).map(|i| &i.kind), Some(Kind::Text { role: Role::Agent, .. })));
         let content = match self.fresh.get(&key.id).filter(|_| !steps_) {
+            // An answer unfolds under the work, and what stands under it makes way.
+            Some(at) if chapters && spoken && crate::platform::now_ms() - at < 900 => {
+                let part = crate::motion::arrive(SharedString::from(format!("{}-unfolds", key.id)), 0., 1., crate::motion::Feel(0.5, 0.95), window, cx);
+                ui::opened((cx.entity_id(), &key.id, "unfolds"), part, content)
+            }
+            Some(_) if chapters && matches!(key.row, Row::Footer(_)) => content,
             Some(at) if crate::platform::now_ms() - at < 700 => ui::enter(SharedString::from(format!("new-{}", key.id)), 420, div().relative().w_full().child(content)).into_any_element(),
             _ => content,
         };
-        column(div().pt(gap).pb(px(foot)).child(content)).into_any_element()
+        let joint = match &key.row {
+            Row::Status => joined.above.then_some(Joint::Status),
+            _ => joined.below.then_some(Joint::Foot(foot)),
+        };
+        let joint = joint.and_then(|at| look.joint(at, joined, self.from_right.contains(&key.id), &colors(cx)));
+        // A run that is over is closed off from what the thread went on to say.
+        let parted = crate::workflow::parted(&self.rows, index, &self.live.read(cx).data).then(|| div().w_full().h(px(1.)).mb(px(14.)).bg(colors(cx).border));
+        column(div().relative().pt(gap).pb(px(foot * seen)).children(joint).children(parted).child(content)).into_any_element()
     }
+}
+
+/// Whether the line under the last row says what a turn is doing, and not what is wrong with the thread.
+fn says_what(live: &LiveThread) -> bool {
+    live.data.turn_active && !matches!(live.phase, Phase::Failed { .. } | Phase::Reconnecting { .. } | Phase::Parked { .. })
 }
 
 /// Whether a row is a step, or several of them.
 fn is_step(row: &Row, items: &[Item]) -> bool {
     match row {
-        Row::Item(n) => items.get(*n).is_some_and(|i| !matches!(&i.kind, Kind::Text { role: Role::User | Role::Agent | Role::Notice, .. } | Kind::Error { .. })),
+        Row::Item(n) => items.get(*n).is_some_and(steps::is_one),
         Row::Group(_) | Row::Flow(_) => true,
         _ => false,
     }
 }
 
-fn footer(turn: &str, live: &LiveThread, c: &Colors) -> Div {
+/// `told` is how much of it has been told, for one that closes a chapter.
+fn footer(turn: &str, live: &LiveThread, told: Option<f32>, c: &Colors) -> Div {
     let Some(facts) = live.data.turn_facts.get(turn) else { return div() };
     let mut parts: Vec<(Glyph, String)> = Vec::new();
     if let Some(ms) = facts.duration_ms {
@@ -832,15 +846,24 @@ fn footer(turn: &str, live: &LiveThread, c: &Colors) -> Div {
         let sum = |k: &str| f.iter().filter_map(|x| x[k].as_i64()).sum::<i64>();
         (f.len(), sum("added").max(sum("additions")), sum("removed").max(sum("deletions")))
     });
+    let count = parts.len() + 1;
+    let comes = move |n: usize, d: Div| match told {
+        Some(told) if told < 1. => {
+            let gone = steps::hidden(told, n, count);
+            d.relative().opacity(1. - gone).left(px(-10. * gone))
+        }
+        _ => d,
+    };
     row()
         .flex_wrap()
         .gap(px(12.))
         .text_size(px(12.))
         .text_color(c.muted_fg)
-        .children(parts.into_iter().map(|(g, t)| row().gap(px(4.)).child(icon(g, 12., c.muted_fg)).child(t)))
+        // How long it took leads, in the voice of what was said.
+        .children(parts.into_iter().enumerate().map(|(n, (g, t))| comes(n, row().gap(px(4.)).when(told.is_some() && n == 0, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(c.foreground)).child(icon(g, 12., c.muted_fg)).child(t))))
         .when_some(changes, |d, (n, added, removed)| {
             let review = crate::route::Route::Turn(live.id.clone(), turn.to_string());
-            d.child(row().id(SharedString::from(format!("review-{turn}"))).gap(px(4.)).cursor_pointer().hover(|s| s.text_color(c.foreground)).on_click(move |_, window, cx| crate::dock::beside(review.clone(), crate::dock::Side::Right, window, cx)).child(icon(i!("git-compare"), 12., c.muted_fg)).child(ui::plural(n, "file")).child(div().text_color(c.success).child(format!("+{added}"))).child(div().text_color(c.destructive).child(format!("-{removed}"))))
+            d.child(row().id(SharedString::from(format!("review-{turn}"))).gap(px(4.)).rounded(px(6.)).cursor_pointer().hover(|s| s.text_color(c.foreground)).map(|d| steps::reach(d, c)).on_click(move |_, window, cx| crate::dock::beside(review.clone(), crate::dock::Side::Right, window, cx)).child(icon(i!("git-compare"), 12., c.muted_fg)).child(ui::plural(n, "file")).child(div().text_color(c.success).child(format!("+{added}"))).child(div().text_color(c.destructive).child(format!("-{removed}"))))
         })
 }
 
@@ -898,5 +921,119 @@ mod tests {
         let after = rows(&t, &t.items, &Rules::default());
         assert_eq!(after.len(), 1);
         assert_ne!(before, after);
+    }
+
+    /// A long text in a box that scrolls, as an open thought is.
+    struct Boxed {
+        state: Entity<gpui_kit::component::text::TextViewState>,
+        at: ScrollHandle,
+        wide: f32,
+    }
+
+    impl Render for Boxed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().id("box").w(gpui_kit::px(self.wide)).h(gpui_kit::px(120.)).overflow_y_scroll().track_scroll(&self.at).child(gpui_kit::base::TextSelectionLayer).child(TextView::new(&self.state).selectable(true))
+        }
+    }
+
+    fn boxed<'a>(text: &str, cx: &'a mut gpui_kit::TestAppContext) -> (Entity<Boxed>, &'a mut gpui_kit::VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| Boxed { state: cx.new(|cx| gpui_kit::component::text::TextViewState::markdown(text, cx)), at: ScrollHandle::new(), wide: 300. });
+        cx.run_until_parked();
+        cx.simulate_mouse_move(point(gpui_kit::px(400.), gpui_kit::px(400.)), None, Modifiers::default());
+        (view, cx)
+    }
+
+    fn again(view: &Entity<Boxed>, cx: &mut gpui_kit::VisualTestContext) {
+        for _ in 0..4 {
+            view.update(cx, |v, cx| {
+                v.state.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    /// How many blocks are drawn, of how many, and how far the box scrolls.
+    fn drawn(view: &Entity<Boxed>, cx: &mut gpui_kit::VisualTestContext) -> (usize, usize, f32) {
+        again(view, cx);
+        view.read_with(cx, |v, cx| {
+            let (drawn, all) = v.state.read(cx).blocks_drawn();
+            (drawn, all, f32::from(v.at.max_offset().y))
+        })
+    }
+
+    /// Only what is in sight is drawn, and the text is as tall as when all of it is.
+    fn only_in_sight(view: &Entity<Boxed>, cx: &mut gpui_kit::VisualTestContext) {
+        // For the keyboard everything is drawn, since the Tab key goes to links out of sight.
+        cx.simulate_keystrokes("f7");
+        let whole = drawn(view, cx);
+        assert_eq!(whole.0, whole.1);
+        cx.simulate_mouse_move(point(gpui_kit::px(401.), gpui_kit::px(400.)), None, Modifiers::default());
+        cx.simulate_mouse_move(point(gpui_kit::px(400.), gpui_kit::px(400.)), None, Modifiers::default());
+        let some = drawn(view, cx);
+        assert!(some.0 > 0 && some.0 < 20, "{some:?}");
+        assert_eq!((some.1, some.2), (whole.1, whole.2));
+    }
+
+    fn long_text() -> String {
+        (0..200).map(|n| if n % 10 == 0 { format!("## Part {n}") } else if n % 10 == 5 { format!("- one of {n}\n- two of {n}") } else { format!("Paragraph {n} has words enough to be cut into more than one line in a box this narrow.") }).collect::<Vec<_>>().join("\n\n")
+    }
+
+    #[gpui_kit::test]
+    fn a_long_text_is_drawn_where_it_is_seen(cx: &mut gpui_kit::TestAppContext) {
+        let (view, cx) = boxed(&long_text(), cx);
+        only_in_sight(&view, cx);
+        for down in [3_000., 9_000., 0.] {
+            view.update(cx, |v, _| v.at.set_offset(point(Pixels::ZERO, gpui_kit::px(-down))));
+            only_in_sight(&view, cx);
+        }
+        // Another width has other heights.
+        view.update(cx, |v, _| v.wide = 220.);
+        let narrow = drawn(&view, cx).2;
+        only_in_sight(&view, cx);
+        assert_eq!(drawn(&view, cx).2, narrow);
+        // One that scrolls sideways would lose its place.
+        let code = "```rust\nfn long() {}\n```\n\n".repeat(30);
+        view.update(cx, |v, cx| v.state.update(cx, |s, cx| s.set_text(&code, cx)));
+        cx.run_until_parked();
+        let (some, all, _) = drawn(&view, cx);
+        assert_eq!((some, all), (30, 30));
+    }
+
+    #[gpui_kit::test]
+    fn a_long_text_that_is_still_written_keeps_its_height(cx: &mut gpui_kit::TestAppContext) {
+        let (view, cx) = boxed(&long_text(), cx);
+        only_in_sight(&view, cx);
+        // Into the last paragraph, a new one, and a heading under it.
+        for more in [" And more words that make the last one longer than it was.", "\n\nA new one", " that goes on.\n\n### And", " a heading"] {
+            view.update(cx, |v, cx| v.state.update(cx, |s, cx| s.push_str(more, cx)));
+            cx.run_until_parked();
+            only_in_sight(&view, cx);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn what_is_selected_past_the_box_is_copied_whole(cx: &mut gpui_kit::TestAppContext) {
+        let (view, cx) = boxed(&long_text(), cx);
+        only_in_sight(&view, cx);
+        let at = |x: f32, y: f32| point(gpui_kit::px(x), gpui_kit::px(y));
+        cx.simulate_mouse_down(at(4., 60.), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(at(80., 90.), MouseButton::Left, Modifiers::default());
+        view.update(cx, |v, _| v.at.set_offset(point(Pixels::ZERO, gpui_kit::px(-4_000.))));
+        again(&view, cx);
+        cx.simulate_mouse_move(at(90., 60.), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at(90., 60.), MouseButton::Left, Modifiers::default());
+        let (some, all, _) = drawn(&view, cx);
+        assert_eq!(some, all);
+        let said = cx.update(gpui_kit::base::TextSelection::selected_text);
+        for n in [2, 7, 23, 31] {
+            assert!(said.contains(&format!("Paragraph {n} has words enough to be cut into more than one line in a box this narrow.")), "{n} is missing");
+        }
+        assert!(!said.contains("Paragraph 199"));
     }
 }

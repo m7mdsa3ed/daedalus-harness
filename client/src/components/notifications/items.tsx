@@ -5,7 +5,7 @@
    thing in the popover and another on the page is two inboxes.
 
    The row *is* the acknowledgement: opening it goes where the notice points
-   (its thread, or its signal run — `notificationHref`) and marks it read. The
+   (its thread, or a signal's own message — `notificationHref`) and marks it read. The
    tick that appears beside an unread row is the other half — "I saw this, and
    there is nothing to go and look at".
 

@@ -1,0 +1,57 @@
+{
+ "runs": [
+  {
+   "id": "r",
+   "name": "Ship it",
+   "finished": false,
+   "phases": [
+    {
+     "name": "gather",
+     "steps": [
+      {
+       "key": "subagent:s0",
+       "name": "Read code",
+       "state": "completed",
+       "now": "Look for the entry",
+       "result": "Found the entry in main.rs. It is small.",
+       "tokens": 12400,
+       "said": "completed"
+      },
+      {
+       "key": "subagent:s1",
+       "name": "Read the docs",
+       "state": "running",
+       "now": "Read the first chapter",
+       "result": null,
+       "tokens": 0,
+       "said": "running"
+      }
+     ]
+    },
+    {
+     "name": "Write it",
+     "steps": [
+      {
+       "key": "plan:1:0",
+       "name": "Write the draft",
+       "state": "pending",
+       "now": null,
+       "result": null,
+       "tokens": 0,
+       "said": "awaiting_approval"
+      },
+      {
+       "key": "plan:1:1",
+       "name": "Check all",
+       "state": "pending",
+       "now": null,
+       "result": null,
+       "tokens": 0,
+       "said": "pending"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

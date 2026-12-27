@@ -3,7 +3,6 @@
    side: an MCP server whose call the harness can read gets the layout below,
    and an unrecognised one falls through to `GenericDetail`. */
 import * as React from "react"
-import { ChevronRightIcon, PlugZapIcon } from "lucide-react"
 import { McpIcon } from "@/components/entity-icon"
 import { ToolCallSkeleton } from "@/components/ui/skeletons"
 import {
@@ -22,7 +21,6 @@ import {
   extractBackgroundTask,
   extractMcpCall,
   mcpAnswer,
-  mcpCallLabel,
   mcpServerKey,
   safeJson,
   toolIdentity,
@@ -111,14 +109,13 @@ export function McpServerChip({ label }: { label: string }) {
 }
 
 /**
- * A call into an MCP server: which server, which tool, the arguments as
- * arguments, and the answer underneath.
+ * A call into an MCP server: the arguments as arguments, and the answer
+ * underneath. Which server and which tool are the row's own title and chip, so
+ * the body does not say them again.
  *
  * Codex reports these as `kind: "execute"`, which used to route them into the
  * shell layout — a `$` prompt in front of `{"server":"…","tool":"…"}` — and the
  * `{result, error}` envelope printed as JSON rather than the result inside it.
- * Naming the server is the point of the header: the question a reader has about
- * an MCP call is which integration acted.
  *
  * The answer is `mcpAnswer`'s: MCP hands back `{content:[{type:"text",text}],
  * structuredContent, isError}`, and drawn as it arrived the reply was an
@@ -145,7 +142,6 @@ export function McpDetail({ item, active }: { item: ToolItem; active: boolean })
   const args = call.arguments
   const hasArgs = args !== undefined && args !== null && JSON.stringify(args) !== "{}"
   const answer = mcpAnswer(call, item.rawOutput)
-  const label = mcpCallLabel(call)
   const failed = answer.failed || error !== null || item.status === "failed"
   /* The failure the server reported lives beside the result in MCP's envelope,
      and Codex hoists it into the call's own output — either way it is the
@@ -156,16 +152,6 @@ export function McpDetail({ item, active }: { item: ToolItem; active: boolean })
 
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm leading-5">
-        <PlugZapIcon className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="font-mono text-foreground">{label.server}</span>
-        {label.tool && (
-          <>
-            <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="font-mono text-muted-foreground">{label.tool}</span>
-          </>
-        )}
-      </div>
       {hasArgs && (
         <DetailSection label="Arguments">
           {/* The same flat-table-or-JSON reader an ordinary input gets, pointed
@@ -197,6 +183,9 @@ export function McpDetail({ item, active }: { item: ToolItem; active: boolean })
       )}
       {failed && item.content.length > 0 && <ToolContentBlocks item={item} />}
       {active && !text.trim() && item.content.length === 0 && <ToolCallSkeleton className="py-1" />}
+      {!active && !hasArgs && !text.trim() && item.content.length === 0 && structured == null && (
+        <p className="text-xs text-muted-foreground">No output.</p>
+      )}
     </div>
   )
 }

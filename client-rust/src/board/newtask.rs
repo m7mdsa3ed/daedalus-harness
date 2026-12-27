@@ -236,7 +236,7 @@ impl Render for NewTask {
             chips.push(boxed("n-points", "Points", points_menu(number("estimate"), self.set("estimate", cx))).child(format!("{} points", number("estimate").map_or("\u{2013}".into(), |n| n.to_string()))).into_any_element());
         }
         let more = self.more;
-        chips.push(row().id("n-more").h(px(28.)).px(px(6.)).gap(px(6.)).rounded(px(8.)).cursor_pointer().text_size(px(13.5)).text_color(c.muted_fg).hover(|s| s.bg(c.lift)).child(icon(if more { i!("chevron-up") } else { i!("chevron-down") }, 14., c.muted_fg)).child(if more { "Fewer" } else { "More" }).on_click(cx.listener(move |this, _, _, cx| {
+        chips.push(stop(row().id("n-more"), &c).h(px(28.)).px(px(6.)).gap(px(6.)).rounded(px(8.)).cursor_pointer().text_size(px(13.5)).text_color(c.muted_fg).hover(|s| s.bg(c.lift)).child(icon(if more { i!("chevron-up") } else { i!("chevron-down") }, 14., c.muted_fg)).child(if more { "Fewer" } else { "More" }).on_click(cx.listener(move |this, _, _, cx| {
             this.more = !more;
             cx.notify();
         })).into_any_element());

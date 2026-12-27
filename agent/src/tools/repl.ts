@@ -3,6 +3,7 @@ import { asSchema, tool, type Tool } from "ai";
 import { z } from "zod";
 import type { ToolMeta, ToolRuntime } from "./context.js";
 import { inputOf } from "./context.js";
+import { takeImages } from "../mcp.js";
 import { SEARCH_TOOL } from "./tool-search.js";
 
 /* ── Code mode: one tool call that makes many ──
@@ -249,7 +250,10 @@ async function callInner(
       sessionUpdate: "tool_call_update",
       toolCallId,
       status: "completed",
-      content: [{ type: "content", content: { type: "text", text: display(value) } }],
+      content: [
+        { type: "content", content: { type: "text", text: display(value) } },
+        ...takeImages(rt.session.mcp, toolCallId),
+      ],
     });
     return { t: "result", id: call.id, value };
   } catch (err) {

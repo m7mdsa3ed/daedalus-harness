@@ -13,7 +13,6 @@
 use super::{CallCtx, Exec, Rt, SEARCH_TOOL, Tool, ToolSet, definition, kind, locations, schema, title};
 use crate::error::Failure;
 use crate::tools::DISPLAY_LIMIT;
-use crate::updates::text_content;
 use crate::util::{Json, chars, head};
 use indexmap::IndexMap;
 use rquickjs::{CatchResultExt, Context, Function, Runtime};
@@ -263,7 +262,7 @@ async fn call(rt: &Rt, inner: &IndexMap<String, Tool>, name: &str, input: Value,
         Err(why) => ("failed", why.clone()),
     };
     rt.emit.update(json!({
-        "sessionUpdate": "tool_call_update", "toolCallId": id, "status": status, "content": text_content(&text),
+        "sessionUpdate": "tool_call_update", "toolCallId": id, "status": status, "content": rt.shown(&id, &text),
     }));
     answer
 }

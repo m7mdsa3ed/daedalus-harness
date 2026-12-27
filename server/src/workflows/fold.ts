@@ -98,6 +98,8 @@ export function foldRun(header: RunHeaderInput, events: JournalEvent[]): RunView
   );
   let finished: Extract<JournalEvent["payload"], { kind: "run_finished" }> | null = null;
   let finishedAt: number | null = null;
+  /** The last `phase()` so far: a gate has no phase option of its own, so this is the one it is in. */
+  let current: string | null = null;
 
   const step = (key: string, name: string): StepView => {
     let view = steps.get(key);
@@ -174,6 +176,8 @@ export function foldRun(header: RunHeaderInput, events: JournalEvent[]): RunView
           status: "waiting",
           text: payload.text,
           options: payload.options,
+          phase: current,
+          at: event.at,
         });
         break;
       }
@@ -182,6 +186,7 @@ export function foldRun(header: RunHeaderInput, events: JournalEvent[]): RunView
         const gate: GateView = gates.get(gateKey) ?? { key: gateKey, kind: "approval", status: "waiting" };
         gate.status = payload.choice === null ? "timed_out" : "resolved";
         gate.choice = payload.choice;
+        gate.endedAt = event.at;
         gates.set(gateKey, gate);
         break;
       }
@@ -193,6 +198,8 @@ export function foldRun(header: RunHeaderInput, events: JournalEvent[]): RunView
           status: "waiting",
           text: payload.reason,
           fireAt: payload.fireAt,
+          phase: current,
+          at: event.at,
         });
         break;
       }
@@ -200,12 +207,13 @@ export function foldRun(header: RunHeaderInput, events: JournalEvent[]): RunView
         const gateKey = key ?? `timer:${event.seq}`;
         const gate: GateView = gates.get(gateKey) ?? { key: gateKey, kind: "timer", status: "waiting" };
         gate.status = "resolved";
+        gate.endedAt ??= event.at;
         gates.set(gateKey, gate);
         break;
       }
       case "signal_waiting": {
         const gateKey = key ?? `signal:${payload.name}`;
-        gates.set(gateKey, { key: gateKey, kind: "signal", status: "waiting", signal: payload.name });
+        gates.set(gateKey, { key: gateKey, kind: "signal", status: "waiting", signal: payload.name, phase: current, at: event.at });
         break;
       }
       case "signal_received": {
@@ -217,6 +225,7 @@ export function foldRun(header: RunHeaderInput, events: JournalEvent[]): RunView
           signal: payload.name,
         };
         gate.status = "resolved";
+        gate.endedAt ??= event.at;
         gates.set(gateKey, gate);
         break;
       }
@@ -231,6 +240,7 @@ export function foldRun(header: RunHeaderInput, events: JournalEvent[]): RunView
         if (logs.length > LOG_CAP) logs.splice(0, logs.length - LOG_CAP);
         break;
       case "phase":
+        current = payload.title;
         if (!phases.some((phase) => phase.name === payload.title)) phases.push({ name: payload.title });
         break;
       case "run_finished":
