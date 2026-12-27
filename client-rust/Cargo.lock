@@ -1585,7 +1585,7 @@ dependencies = [
 
 [[package]]
 name = "daedalus-client"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "android-activity",
  "android_logger",

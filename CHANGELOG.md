@@ -15,6 +15,8 @@ line: keep each bullet on a single line.
 
 ### 2026-12-27
 
+- **The Android and Windows apps are version 0.1.13, and the Android wrapper is number 11.** 0.1.12 is already published, so installed apps need the higher version to take the native app, which reaches them as an APK.
+- **The emoji font in the Android APK ships with its licence.** `OFL-NotoColorEmoji.txt` sits beside the font in the app's assets.
 - **The web build of `client-rust/` no longer carries the old Android wrapper's hooks, which are removed.** The page and the wasm no longer look for `DaedalusPhone` or `Capacitor` (system bars, updates, notifications, keyboard following, frame rates, Back, start-up trial and screen capture), and the code those names fed is built for the native Android app only.
 - **A skill that is added, edited or deleted reaches threads that are already running.** The server rewrites the linked skill folders in the working directory of every live thread, one write per directory at a time and without touching commands (`refreshSkillWorkspaces`, `materializeSkillsUnion`), and the Rust Daedalus agent reads its skill list again on every turn, so a change made straight in the folder shows on the next one too (`refresh_skills` in `session.rs`).
 - **A project's default skills can be picked on its page in `client-rust/`.** `Skills` among the defaults lists the library's skills with a search past 8 of them and `Clear default skills`, and new threads in the project start with the ones that are ticked (`project.rs`).
