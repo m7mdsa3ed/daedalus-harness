@@ -24,7 +24,7 @@ use crate::{
 };
 use gpui_kit::{prelude::FluentBuilder as _, px as raw, *};
 use std::{cell::Cell, collections::HashMap, rc::Rc};
-use web_time::Instant;
+use crate::instant::Instant;
 
 #[derive(Clone, Default, PartialEq)]
 pub struct Node {

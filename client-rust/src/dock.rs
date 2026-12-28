@@ -219,7 +219,7 @@ pub(crate) struct Pull {
     pub spent: bool,
     /// How fast it goes down, in pixels a millisecond, and when that was last seen.
     pub speed: f32,
-    pub when: web_time::Instant,
+    pub when: crate::instant::Instant,
 }
 
 impl Pull {
@@ -231,7 +231,7 @@ impl Pull {
     const TURN: f32 = 48.;
 
     pub fn new(open: bool) -> Self {
-        Self { open, gone: (0., 0.), ours: false, across: false, spent: false, speed: 0., when: web_time::Instant::now() }
+        Self { open, gone: (0., 0.), ours: false, across: false, spent: false, speed: 0., when: crate::instant::Instant::now() }
     }
 
     /// One more piece of the way. False once it is somebody else's: away from the list, or across it while it is open.
@@ -240,7 +240,7 @@ impl Pull {
         let past = self.when.elapsed().as_secs_f32() * 1_000.;
         if past >= 8. {
             self.speed = y / past;
-            self.when = web_time::Instant::now();
+            self.when = crate::instant::Instant::now();
         }
         let (across, down) = (self.gone.0.abs(), self.gone.1);
         if !self.ours && across.max(down.abs()) >= Self::LOCK {
@@ -398,6 +398,8 @@ pub struct Dock {
     /// A pinned tab that was asked to show something else, and how often one has been.
     pub(crate) flash: (u64, u64),
     space: String,
+    /// It stands in a performance test (`staged`), and nothing of it is kept.
+    staged: bool,
     /// The list of every tab, on a phone.
     pub(crate) overview: bool,
     /// A finger is pulling that list down out of the strip, or back up into it.
@@ -426,8 +428,10 @@ pub enum DockEvent {
 impl EventEmitter<DockEvent> for Dock {}
 
 impl Dock {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut dock = Self {
+    /// One pane with nothing in it, which hears nothing yet.
+    fn blank(cx: &mut Context<Self>) -> Self {
+        Self {
+            staged: false,
             titled: String::new(),
             root: Node::Pane(0),
             panes: vec![Pane::new(0, Vec::new(), 0)],
@@ -456,7 +460,35 @@ impl Dock {
             me: cx.entity().downgrade(),
             focus: cx.focus_handle(),
             lost: 0,
-        };
+        }
+    }
+
+    /// Threads side by side for a performance test: the dock as it is drawn, kept nowhere and hearing no keys.
+    pub(crate) fn staged(pages: Vec<(String, AnyView)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut dock = Self::blank(cx);
+        dock.staged = true;
+        let mut layout = None;
+        for (at, (session, _)) in pages.iter().enumerate().rev() {
+            let tab = SavedTab { path: Route::Thread(session.clone()).path(), pinned: false, group: None };
+            let pane = SavedNode::Pane { tabs: vec![tab], active: 0, groups: Vec::new() };
+            layout = Some(match layout {
+                None => pane,
+                Some(rest) => SavedNode::Split { row: true, ratio: 1. / (pages.len() - at) as f32, a: Box::new(pane), b: Box::new(rest) },
+            });
+        }
+        if let Some(layout) = layout {
+            dock.restore(Saved { layout, focused: 0, bottom: None, floats: Vec::new() });
+        }
+        let tabs: Vec<u64> = dock.order().into_iter().filter_map(|pane| Some(dock.at(pane)?.front()?.id)).collect();
+        for (id, (_, view)) in tabs.into_iter().zip(pages) {
+            dock.hold(id, view, window, cx);
+        }
+        cx.observe(&store(cx), |_, _, cx| cx.notify()).detach();
+        dock
+    }
+
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut dock = Self::blank(cx);
         if let Some(saved) = platform::load_json::<Saved>(&key_of(&dock.space)).filter(|_| !platform::popped()) {
             dock.restore(saved);
             // A phone shows one pane, so a desktop's splits come back as one run of tabs.
@@ -711,7 +743,7 @@ impl Dock {
     // ---- keeping ----
 
     pub(crate) fn save(&self) {
-        if !platform::popped() {
+        if !self.staged && !platform::popped() {
             platform::save_json(&key_of(&self.space), &self.packed());
         }
     }
@@ -2591,7 +2623,7 @@ mod tests {
     /// Long enough for every tab to have the width it goes to.
     fn settle(view: &Entity<Strip>, cx: &mut gpui_kit::VisualTestContext) {
         for _ in 0..40 {
-            std::thread::sleep(std::time::Duration::from_millis(16));
+            crate::instant::pass(16);
             view.update(cx, |_, cx| cx.notify());
             cx.run_until_parked();
         }

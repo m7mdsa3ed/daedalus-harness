@@ -1,9 +1,10 @@
-use std::ops::Range;
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{
-    App, BorderStyle, Bounds, Corners, Edges, Element, ElementId, GlobalElementId, HighlightStyle,
-    Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, PaintQuad, Pixels, Point,
-    SharedString, StyledText, Subscription, TextStyleRefinement, Window, transparent_black,
+    AnyElement, App, BorderStyle, Bounds, Corners, Edges, Element, ElementId, GlobalElementId,
+    HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
+    MouseButton, MouseDownEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, StyledText,
+    Subscription, TextPainter, TextStyleRefinement, Window, px, transparent_black,
 };
 
 use crate::{
@@ -335,15 +336,192 @@ impl Element for SelectableText {
         for range in projection.ranges().iter().flatten().cloned() {
             Self::paint_selection(&layout, range, color, window);
         }
-        self.styled_text.paint(
-            global_id,
-            inspector_id,
-            bounds,
-            &mut (),
-            &mut (),
-            window,
-            cx,
+        // It selects itself, so an area around it is not to select it again.
+        window.with_text_painter(None, |window| {
+            self.styled_text.paint(
+                global_id,
+                inspector_id,
+                bounds,
+                &mut (),
+                &mut (),
+                window,
+                cx,
+            );
+        });
+    }
+}
+
+/// Makes the plain text painted inside `child` selectable, as one participant of the window's
+/// [`TextSelection`](crate::TextSelection). Rich text selects itself and is left alone.
+///
+/// A drag that starts on such text and selects some is not also a click on what it stands in.
+pub struct SelectableArea {
+    id: ElementId,
+    child: AnyElement,
+}
+
+impl SelectableArea {
+    pub fn new(id: impl Into<ElementId>, child: impl IntoElement) -> Self {
+        Self {
+            id: id.into(),
+            child: child.into_any_element(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Painted {
+    runs: Vec<TextSelectionRun>,
+    /// The selected text of `runs`, one line for each row of them on screen.
+    copy: String,
+    pressed: Option<Point<Pixels>>,
+}
+
+#[derive(Clone)]
+pub struct AreaState {
+    handle: TextSelectionHandle,
+    painted: Rc<RefCell<Painted>>,
+    _refresh: Rc<Subscription>,
+}
+
+impl Element for SelectableArea {
+    type RequestLayoutState = ();
+    type PrepaintState = (Hitbox, AreaState);
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let state = window.with_element_state(
+            global_id.expect("SelectableArea has an id"),
+            |retained: Option<AreaState>, window| {
+                let state = retained.unwrap_or_else(|| {
+                    let handle = TextSelectionHandle::new("", cx);
+                    let painted = Rc::new(RefCell::new(Painted::default()));
+                    let copied = painted.clone();
+                    handle.copy_with(move |_| copied.borrow().copy.clone(), cx);
+                    let _refresh = Rc::new(handle.refresh_window_on_change(window, cx));
+                    AreaState {
+                        handle,
+                        painted,
+                        _refresh,
+                    }
+                });
+                (state.clone(), state)
+            },
         );
+        // Under the child's own hitboxes, so what is in it is pressed first.
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        self.child.prepaint(window, cx);
+        (hitbox, state)
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        (hitbox, state): &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // Registered ahead of the child, so it reads before the rich text inside it, with where
+        // the text stood in the last frame.
+        let text_bounds = state.painted.borrow().runs.iter().map(|run| run.bounds()).collect();
+        let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
+            .with_text_bounds(text_bounds)
+            .with_rendered_element(&state.handle, window, cx)
+            .in_paint_order();
+        state.handle.register(registration, window, cx);
+
+        let before = std::mem::take(&mut state.painted.borrow_mut().runs);
+        let (handle, painted) = (state.handle.clone(), state.painted.clone());
+        let painter: TextPainter = Rc::new(move |text, layout, window, cx| {
+            let order = painted.borrow().runs.len() as u64;
+            let run = TextSelectionRun::new(text.to_string(), layout.clone(), layout.bounds())
+                .with_document_order(order);
+            let projection = handle.update_runs(std::slice::from_ref(&run), cx);
+            let color = crate::Theme::global(cx).tokens.colors.selection;
+            for range in projection.ranges().iter().flatten().cloned() {
+                SelectableText::paint_selection(layout, range, color, window);
+            }
+            painted.borrow_mut().runs.push(run);
+        });
+        window.with_text_painter(Some(painter), |window| self.child.paint(window, cx));
+
+        let runs = state.painted.borrow().runs.clone();
+        let projection = state.handle.update_runs(&runs, cx);
+        let mut copy = String::new();
+        let mut last: Option<Bounds<Pixels>> = None;
+        for (run, range) in runs.iter().zip(projection.ranges()) {
+            let Some(range) = range.clone().filter(|range| !range.is_empty()) else {
+                continue;
+            };
+            if let Some(last) = last {
+                let same_row = run.bounds().top() < last.bottom() && last.top() < run.bounds().bottom();
+                copy.push(if same_row { ' ' } else { '\n' });
+            }
+            copy.push_str(&run.text()[range]);
+            last = Some(run.bounds());
+        }
+        state.painted.borrow_mut().copy = copy;
+        // The text bounds registered above are a frame old where the text has moved.
+        if before.len() != runs.len()
+            || before.iter().zip(&runs).any(|(a, b)| a.bounds() != b.bounds())
+        {
+            window.request_animation_frame();
+        }
+
+        let (down, painted) = (hitbox.clone(), state.painted.clone());
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
+            if phase.capture() {
+                let mut painted = painted.borrow_mut();
+                let on_text = event.button == MouseButton::Left
+                    && down.is_hovered(window)
+                    && painted.runs.iter().any(|run| run.bounds().contains(&event.position));
+                painted.pressed = on_text.then_some(event.position);
+            }
+        });
+        let painted = state.painted.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if !phase.capture() || event.button != MouseButton::Left {
+                return;
+            }
+            let Some(pressed) = painted.borrow_mut().pressed.take() else {
+                return;
+            };
+            let moved = event.position - pressed;
+            if (moved.x.abs() > px(3.) || moved.y.abs() > px(3.))
+                && crate::TextSelection::has_selection(window, cx)
+            {
+                crate::TextSelection::end(window, cx);
+                cx.stop_propagation();
+            }
+        });
     }
 }
 
@@ -353,11 +531,54 @@ mod tests {
 
     use gpui::{
         AppContext as _, Bounds, Context, IntoElement, Modifiers, MouseButton, ParentElement as _,
-        Render, Styled as _, TestAppContext, Window, div, point, px, size,
+        Render, StatefulInteractiveElement as _, Styled as _, TestAppContext, Window, div, point, px,
+        size,
     };
 
-    use super::SelectableText;
+    use super::{SelectableArea, SelectableText};
     use crate::{TextSelection, TextSelectionHandle, TextSelectionLayer};
+
+    struct AreaTestView(Rc<Cell<usize>>);
+
+    impl Render for AreaTestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.0.clone();
+            div().size_full().child(TextSelectionLayer).child(SelectableArea::new(
+                "area",
+                div()
+                    .id("row")
+                    .w(px(240.))
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                    .child(div().h(px(32.)).child("alpha beta"))
+                    .child(div().h(px(32.)).child("gamma")),
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn plain_text_in_an_area_is_selected_and_the_drag_is_not_a_click(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let seen = clicks.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| AreaTestView(seen));
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+
+        let start = point(px(1.), px(12.));
+        let end = point(px(220.), px(44.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            assert_eq!(TextSelection::selected_text(window, cx), "alpha beta\ngamma");
+        });
+        assert_eq!(clicks.get(), 0);
+
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::default());
+        assert_eq!(clicks.get(), 1);
+    }
 
     struct SelectableTextTestView;
 

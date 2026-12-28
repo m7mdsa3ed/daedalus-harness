@@ -626,7 +626,7 @@ impl Render for Appearance {
             .child(rail)
             .child(ui::block("Diagnostics", "For finding out why something is slow.", &c, ui::rows(&c, [
                 Some(ui::setting("Frame times", "A live count over the page: how often the screen asks for a frame, how many the app draws, and how long each takes.", &c, toggle("frame-times", p.frame_times, |p, on| p.frame_times = on)).into_any_element()),
-                crate::store::store(cx).read(cx).has("perfTests").then(|| ui::setting("Performance testing", "Let an agent play tests on this device: scrolling, streaming, panels, switching and typing, on sample threads, while the app is open. It sends back how long frames took. A test shows a Stop button and takes the page while it runs.", &c, toggle("perf-tests", p.perf_tests, |p, on| p.perf_tests = on)).into_any_element()),
+                crate::store::store(cx).read(cx).has("perfTests").then(|| ui::setting("Performance testing", "Let an agent play tests on this device: scrolling, streaming, panels, switching, typing and threads side by side, on sample threads, while the app is open. It sends back how long frames took. A test shows a Stop button and takes the page while it runs.", &c, toggle("perf-tests", p.perf_tests, |p, on| p.perf_tests = on)).into_any_element()),
             ].into_iter().flatten().collect())));
         let transcript = page()
             .child(ui::block("Messages", "What stands beside the answers.", &c, ui::rows(&c, vec![

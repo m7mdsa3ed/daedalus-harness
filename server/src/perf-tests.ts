@@ -18,7 +18,7 @@ import { z } from "zod";
 import { HttpError } from "./http-error.js";
 import type { PerfTest, ServerEvent } from "./protocol.js";
 
-export const PERF_TESTS = ["scroll", "stream", "panels", "switch", "type"] as const satisfies readonly PerfTest[];
+export const PERF_TESTS = ["scroll", "stream", "panels", "switch", "type", "split"] as const satisfies readonly PerfTest[];
 
 /** Longer than every test together takes, with its own watchdog in the app. */
 const RUN_TIMEOUT_MS = 3 * 60_000;

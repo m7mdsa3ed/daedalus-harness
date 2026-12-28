@@ -123,7 +123,7 @@ export type NodeServices = {
   };
   notify(input: NotificationInput): Promise<void>;
   /** Hand work to a person: an approval or a form (signal_tasks). Its answer arrives as ask.answered keyed by the task id. */
-  createAsk(input: Omit<AskRecord, "id" | "instanceId" | "signalId" | "status" | "outcome" | "values" | "completedBy" | "createdAt" | "completedAt">): Promise<string>;
+  createAsk(input: Omit<AskRecord, "id" | "instanceId" | "signalId" | "status" | "outcome" | "values" | "completedBy" | "createdAt" | "completedAt"> & { /** Fill a locked phone's screen; false is an ordinary push. */ fullScreen: boolean }): Promise<string>;
   /** Atomic counter ops: add while staying within a maximum, or set a value. */
   countersAtomic: {
     incrementIfBelow(key: string, by: number, max: number): Promise<number | null>;
@@ -339,6 +339,8 @@ export type FieldSpec = {
   /** One line under the field: what it is. */
   help?: string;
   required?: boolean;
+  /** boolean: what the step does while the key is absent, which the builder draws. Default false. */
+  default?: boolean;
   /** Whether the value may be an expression ("=..."). */
   expression?: boolean;
   /** Live choices in the builder. */

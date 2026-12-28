@@ -85,6 +85,8 @@ const trunk = spawn("trunk", ["serve", "--dist", dist, "--ignore", "target", ...
   stdio: "inherit",
   env: {
     ...process.env,
+    // Without line numbers there is less wasm to link and read again at each save.
+    CARGO_PROFILE_DEV_DEBUG: process.env.CARGO_PROFILE_DEV_DEBUG ?? "0",
     PATH: join(scripts, "serve/bin") + delimiter + process.env.PATH,
     DAEDALUS_CARGO: cargo,
     DAEDALUS_BUILD_STATUS: join(dist, "build-status.json"),

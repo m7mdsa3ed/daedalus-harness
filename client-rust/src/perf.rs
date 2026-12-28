@@ -9,12 +9,16 @@
 use crate::theme::px;
 use crate::{
     composer,
+    dock::Dock,
+    groups,
     live::{LiveHandle, LiveThread, Phase},
     platform::{self, now_ms},
     prefs,
     store::{Tone, store},
     theme::colors,
     thread::ThreadView,
+    thread_dock::ThreadDock,
+    transcript::Row,
     ui::{self, Look, button, row},
 };
 use gpui_kit::*;
@@ -52,7 +56,11 @@ pub fn introduction(cx: &App) -> Vec<(&'static str, String)> {
     #[cfg(target_family = "wasm")]
     let name = if crate::web::phone().is_some() { "Android app" } else { "Web app" }.to_string();
     #[cfg(not(target_family = "wasm"))]
-    let name = format!("Desktop app ({})", std::env::consts::OS);
+    let name = {
+        // A second copy with a folder of its own stands beside the installed one (`windows.sh --perf`).
+        let copy = if std::env::var_os("DAEDALUS_CLIENT_DIR").is_some() { "test build" } else { "app" };
+        format!("Desktop {copy} ({})", std::env::consts::OS)
+    };
     let build = if cfg!(debug_assertions) { "debug" } else { "release" };
     vec![("perf", "1".into()), ("device", id), ("name", name), ("build", build.into()), ("version", env!("CARGO_PKG_VERSION").into())]
 }
@@ -64,10 +72,15 @@ enum Test {
     Panels,
     Switch,
     Type,
+    Split,
 }
 
+/// How many threads stand side by side, and how long each has gone on.
+const PANES: usize = 3;
+const LONG: usize = 60;
+
 impl Test {
-    const ALL: [Self; 5] = [Self::Scroll, Self::Stream, Self::Panels, Self::Switch, Self::Type];
+    const ALL: [Self; 6] = [Self::Scroll, Self::Stream, Self::Panels, Self::Switch, Self::Type, Self::Split];
 
     fn name(self) -> &'static str {
         match self {
@@ -76,6 +89,7 @@ impl Test {
             Self::Panels => "panels",
             Self::Switch => "switch",
             Self::Type => "type",
+            Self::Split => "split",
         }
     }
 
@@ -86,6 +100,7 @@ impl Test {
             Self::Panels => "Opening panels",
             Self::Switch => "Switching threads",
             Self::Type => "Typing",
+            Self::Split => "Threads side by side",
         }
     }
 
@@ -97,6 +112,9 @@ impl Test {
             Self::Panels => &[("sidebar", 4.), ("palette", 4.)],
             Self::Switch => &[("threads", 4.)],
             Self::Type => &[("message", 5.)],
+            // Turns that run with only their clocks moving, words into one and into all, one pane scrolled while
+            // the others write, the sidebar opened and closed, and news of the app.
+            Self::Split => &[("at work", 6.), ("one writing", 6.), ("all writing", 6.), ("scroll beside", 4.), ("fling beside", 4.), ("sidebar", 4.), ("app news", 5.)],
         }
     }
 }
@@ -204,6 +222,38 @@ fn events(turns: usize, now: i64) -> Vec<Value> {
     out
 }
 
+/// A file's worth of code, which a long answer now and then holds.
+const CODE: &str = "fn attach(&mut self, code: Option<u16>) -> Result<(), Error> {\n    let Some(socket) = self.socket.take() else {\n        return Ok(());\n    };\n    for frame in self.queue.drain(..).filter(|frame| frame.seq > self.cursor) {\n        socket.send(frame.encode()?)?;\n    }\n    self.socket = Some(socket);\n    Ok(())\n}\n";
+
+/// The same conversation as it gets in real use: every answer ends in a long block of code.
+fn heavy(events: Vec<Value>) -> Vec<Value> {
+    let code = json!({"ev": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("```rust\n{}```\n", CODE.repeat(4))}}});
+    events.into_iter().flat_map(|event| if event["ev"] == "turn_ended" { vec![code.clone(), event] } else { vec![event] }).collect()
+}
+
+/// Every step of a page and every group of them, open.
+fn open_all(page: &Entity<ThreadView>, cx: &mut Context<Lab>) {
+    fn within(group: &groups::Group, ids: &mut Vec<String>) {
+        ids.push(group.id.clone());
+        for part in &group.parts {
+            if let groups::Part::Group(inner) = part {
+                within(inner, ids);
+            }
+        }
+    }
+    page.update(cx, |page, cx| {
+        let mut ids: Vec<String> = page.live.read(cx).data.items.iter().map(|item| item.id.clone()).collect();
+        for key in &page.rows {
+            if let Row::Group(group) = &key.row {
+                within(group, &mut ids);
+            }
+        }
+        page.open.extend(ids.into_iter().map(|id| (id, true)));
+        page.list.remeasure();
+        cx.notify();
+    });
+}
+
 pub enum LabEvent {
     Started,
     /// Put the sidebar the other way than it was, or back.
@@ -226,9 +276,22 @@ struct Run {
     lives: Vec<LiveHandle>,
     pages: Vec<Entity<ThreadView>>,
     front: usize,
+    /// The dock of the test that stands threads side by side.
+    dock: Option<Entity<Dock>>,
+    /// How often the sidebar was turned in this step.
+    turned: usize,
     /// How many pieces of this step were played.
     played: usize,
     _watchdog: Task<()>,
+}
+
+/// Words that came into a sample thread.
+fn write(live: &LiveHandle, text: &str, cx: &mut Context<Lab>) {
+    live.update(cx, |live, cx| {
+        let now = now_ms();
+        live.data.event(&json!({"ev": "update", "at": now, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}), now, false);
+        cx.notify();
+    });
 }
 
 #[derive(Default)]
@@ -252,19 +315,21 @@ impl Lab {
             let _ = this.update_in(cx, |this, window, cx| this.end("failed", Some("The screen stopped asking for frames. The app may be in the background."), window, cx));
         });
         RUNNING.store(true, Ordering::Relaxed);
-        self.run = Some(Run { id, tests, test: 0, step: None, since: Instant::now(), beat: None, quiet: Vec::new(), samples: Vec::new(), parts: Vec::new(), lives: Vec::new(), pages: Vec::new(), front: 0, played: 0, _watchdog: watchdog });
+        self.run = Some(Run { id, tests, test: 0, step: None, since: Instant::now(), beat: None, quiet: Vec::new(), samples: Vec::new(), parts: Vec::new(), lives: Vec::new(), pages: Vec::new(), front: 0, dock: None, turned: 0, played: 0, _watchdog: watchdog });
         cx.emit(LabEvent::Started);
         self.prepare(window, cx);
         cx.on_next_frame(window, Self::beat);
         cx.notify();
     }
 
-    fn sample(n: usize, turns: usize, cx: &mut Context<Self>) -> LiveHandle {
+    fn sample(n: usize, turns: usize, long: bool, cx: &mut Context<Self>) -> LiveHandle {
         let shared = store(cx).downgrade();
         cx.new(|_| {
             let mut live = LiveThread::alone(format!("performance-test-{n}"), shared);
             let now = now_ms();
-            live.data.event(&json!({"ev": "replay", "events": events(turns, now)}), now, true);
+            let events = events(turns, now);
+            let events = if long { heavy(events) } else { events };
+            live.data.event(&json!({"ev": "replay", "events": events}), now, true);
             live.loaded = true;
             live.phase = Phase::Read;
             live
@@ -284,15 +349,26 @@ impl Lab {
             Test::Stream => &[4],
             Test::Switch => &[20, 20],
             Test::Panels | Test::Type => &[20],
+            Test::Split => &[LONG; PANES],
         };
-        let lives: Vec<LiveHandle> = turns.iter().enumerate().map(|(n, turns)| Self::sample(n, *turns, cx)).collect();
+        let lives: Vec<LiveHandle> = turns.iter().enumerate().map(|(n, turns)| Self::sample(n, *turns, test == Test::Split, cx)).collect();
         let pages: Vec<_> = if test == Test::Scroll { Vec::new() } else { lives.iter().map(|live| Self::page(live, window, cx)).collect() };
+        let dock = (test == Test::Split).then(|| {
+            let docked = pages.iter().map(|page| {
+                open_all(page, cx);
+                let (id, page) = (page.read(cx).id.clone(), page.clone());
+                let panels = cx.new(|cx| ThreadDock::over(id.clone(), page, window, cx));
+                (id, AnyView::from(panels))
+            });
+            let docked: Vec<_> = docked.collect();
+            cx.new(|cx| Dock::staged(docked, window, cx))
+        });
         // A page takes the caret as it opens. Only the typing is about one.
         if test != Test::Type {
             window.blur(cx);
         }
         if let Some(run) = &mut self.run {
-            (run.lives, run.pages, run.front) = (lives, pages, 0);
+            (run.lives, run.pages, run.dock, run.front) = (lives, pages, dock, 0);
         }
         cx.notify();
     }
@@ -334,7 +410,7 @@ impl Lab {
                 step + 1
             }
         };
-        (run.since, run.played) = (Instant::now(), 0);
+        (run.since, run.played, run.turned) = (Instant::now(), 0, 0);
         if step < test.script().len() {
             run.step = Some(step);
             return self.begin(test, step, window, cx);
@@ -372,6 +448,22 @@ impl Lab {
                     });
                 }
             }
+            (Test::Split, 3) => {
+                if let Some(page) = run.pages.first() {
+                    page.read(cx).list.set_follow_mode(FollowMode::Normal);
+                }
+            }
+            (Test::Split, 0) => {
+                for live in &run.lives {
+                    live.update(cx, |live, cx| {
+                        live.phase = Phase::Live;
+                        let now = now_ms();
+                        live.data.event(&json!({"ev": "turn_started", "turnId": "beside", "text": "And what does that change beside other threads?", "at": now}), now, false);
+                        live.data.event(&json!({"ev": "update", "at": now, "update": {"sessionUpdate": "tool_call", "toolCallId": "beside-run", "title": "cargo test", "kind": "execute", "status": "in_progress", "rawInput": {"command": "cargo test"}}}), now, false);
+                        cx.notify();
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -396,11 +488,7 @@ impl Lab {
                 let Some(live) = run.lives.first().filter(|_| due > run.played) else { return };
                 let text: String = ANSWER.chars().cycle().skip(run.played * 12 % ANSWER.chars().count()).take((due - run.played) * 12).collect();
                 run.played = due;
-                live.update(cx, |live, cx| {
-                    let now = now_ms();
-                    live.data.event(&json!({"ev": "update", "at": now, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}), now, false);
-                    cx.notify();
-                });
+                write(live, &text, cx);
             }
             Test::Panels => {
                 let due = due(0.6);
@@ -426,12 +514,42 @@ impl Lab {
                 let input = page.read(cx).composer.read(cx).input.clone();
                 input.update(cx, |input, cx| input.replace(text, window, cx));
             }
+            Test::Split => {
+                // Who writes: one thread, all of them, or those beside the one that is scrolled.
+                let writers = match step { 1 => 0..1, 2 | 5 => 0..PANES, 3 | 4 => 1..PANES, _ => 0..0 };
+                let chunks = due(1. / CHUNKS);
+                if !writers.is_empty() && chunks > run.played {
+                    let text: String = ANSWER.chars().cycle().skip(run.played * 12 % ANSWER.chars().count()).take((chunks - run.played) * 12).collect();
+                    run.played = chunks;
+                    for live in &run.lives[writers] {
+                        write(live, &text, cx);
+                    }
+                }
+                let speed = match step { 3 => -SLOW, 4 if t < 2. => -FAST, 4 => FAST, _ => 0. };
+                if let Some(page) = run.pages.first().filter(|_| speed != 0.) {
+                    page.update(cx, |page, cx| {
+                        page.list.scroll_by(gpui_kit::px(speed * passed));
+                        cx.notify();
+                    });
+                }
+                let turns = due(0.6);
+                if step == 5 && turns > run.turned {
+                    run.turned = turns;
+                    cx.emit(LabEvent::Sidebar { turned: turns % 2 == 1 });
+                }
+                // What a thread elsewhere that starts or ends a turn sets off: the app says it has changed.
+                let news = due(0.25);
+                if step == 6 && news > run.played {
+                    run.played = news;
+                    store(cx).update(cx, |_, cx| cx.notify());
+                }
+            }
         }
     }
 
     /// What was typed was kept as a draft is, and nobody will come back to it.
     fn tidy(&self) {
-        for n in 0..2 {
+        for n in 0..PANES {
             composer::drop_draft(&format!("performance-test-{n}"));
         }
     }
@@ -485,7 +603,11 @@ impl Render for Lab {
         let base = div().relative().size_full().bg(c.background);
         let Some(run) = &self.run else { return base };
         let label = run.tests.get(run.test).map_or("Finishing", |t| t.label());
-        base.children(run.pages.get(run.front).cloned())
+        let page = match &run.dock {
+            Some(dock) => Some(dock.clone().into_any_element()),
+            None => run.pages.get(run.front).map(|page| page.clone().into_any_element()),
+        };
+        base.children(page)
             // The sample is there to be looked at: what is pressed on it goes nowhere.
             .child(div().absolute().inset_0().occlude())
             .child(

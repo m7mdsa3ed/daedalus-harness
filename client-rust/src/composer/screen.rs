@@ -62,8 +62,10 @@ mod page {
 
     const NAME: &str = "screen-recording";
 
-    /// A recording that runs, and since when.
+    /// A recording that runs, and since when. There is one for the whole app, so every thread's box can end it.
     pub struct Recording(Running, i64);
+
+    impl Global for Recording {}
 
     fn shoots(menu: Menu, of: &Entity<Composer>, why: &'static str) -> Menu {
         let of = of.clone();
@@ -79,7 +81,7 @@ mod page {
         let why = if shares || phone { "" } else { "Only on a page that came over https" };
         // A phone has keys of its own for a picture of its screen.
         let menu = if phone { menu } else { shoots(menu, of, why) };
-        if let Some(Recording(running, _)) = &of.read(cx).recording {
+        if let Some(Recording(running, _)) = cx.try_global::<Recording>() {
             let running = running.clone();
             return menu.item(Item::new("Stop recording the screen").glyph(i!("square")).on_click(move |_, _, _| running.halt()));
         }
@@ -162,7 +164,7 @@ mod page {
                     }
                 };
                 let began = this.update(cx, |this, cx| {
-                    this.recording = Some(Recording(running.clone(), platform::now_ms()));
+                    cx.set_global(Recording(running.clone(), platform::now_ms()));
                     this.count(running.clone(), cx);
                     cx.notify();
                 });
@@ -170,9 +172,14 @@ mod page {
                     running.halt();
                 }
                 let taken = running.taken().await;
-                let _ = this.update_in(cx, |this, window, cx| {
-                    this.recording = None;
-                    cx.notify();
+                // Also when the box that started it is gone by now.
+                let _ = cx.update(|_, cx| {
+                    if cx.has_global::<Recording>() {
+                        cx.remove_global::<Recording>();
+                    }
+                    cx.refresh_windows();
+                });
+                let _ = this.update_in(cx, |_, window, cx| {
                     match taken {
                         Ok((take, full)) => {
                             if full {
@@ -195,9 +202,10 @@ mod page {
             cx.spawn(async move |this, cx| {
                 loop {
                     platform::sleep(500, cx).await;
-                    match this.update(cx, |this, cx| {
-                        cx.notify();
-                        this.recording.is_some()
+                    match this.update(cx, |_, cx| {
+                        // Whichever thread's box is looked at.
+                        cx.refresh_windows();
+                        cx.has_global::<Recording>()
                     }) {
                         Ok(true) => {}
                         Ok(false) => return,
@@ -211,7 +219,7 @@ mod page {
 
         /// The line over the box while the screen is recorded.
         pub(in crate::composer) fn capturing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-            let Recording(running, since) = self.recording.as_ref()?;
+            let Recording(running, since) = cx.try_global::<Recording>()?;
             let (running, since) = (running.clone(), *since);
             let c = colors(cx);
             let size = running.size();

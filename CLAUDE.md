@@ -38,8 +38,8 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   prompt or its tools means this one**: do it there without asking which, and do not copy it into
   `deprecated/agent/`. → `agent-rust/README.md`; how it is prompted and managed is `deprecated/agent/docs/`.
 - **`deprecated/agent/` is the same runtime on Node, and it is deprecated.** Change it only when the user names
-  it, or when a server change would break it: the `daedalus` row and new installs (`setup.sh`)
-  still run it. Do not delete it: the parity runs of `agent-rust/` hold their conversations with it and
+  it, or when a server change would break it: a checkout with no built `agent-rust/` binary, which is
+  what `setup.sh` leaves, still runs it (`daedalusRuntime` in `registry.ts`). Do not delete it: the parity runs of `agent-rust/` hold their conversations with it and
   use its test servers.
 - **No build-time client config**: server URL and token are entered at runtime.
 
@@ -69,7 +69,9 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   live threads spawn, a running `trunk serve` owns
   `client-rust/target/{wasm32-unknown-unknown/debug,wasm-bindgen,serve-dist}`, and
   `client-rust/target/windows-release` holds the built installer. Build only the target you need, one
-  build at a time, with `CARGO_INCREMENTAL=0` for a one-off check.
+  build at a time, with `CARGO_INCREMENTAL=0` for a one-off check. **Never with it for `cargo test` in
+  `client-rust/`**: all its tests are in the one app crate, so without the cache every run compiles the whole
+  of it again (about 3 minutes, against 30 seconds after a small change). The cache is about 1.7 GB.
 - `tsconfig` uses `erasableSyntaxOnly` — no TS constructor parameter properties.
 - eslint crashes at startup (typescript-eslint vs typescript 7 — pre-existing).
 - **Schema change: edit `server/src/db/schema.ts`, run `pnpm db:push`.** No migration files

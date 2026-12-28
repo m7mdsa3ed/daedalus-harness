@@ -135,6 +135,26 @@ fn tone(name: &str, c: &Colors) -> Option<Hsla> {
     })
 }
 
+/// The words a component draws, its children's too. Names, tones and code are not its language.
+fn said(v: &Value, out: &mut String) {
+    match v {
+        Value::String(s) => {
+            out.push_str(s);
+            out.push(' ');
+        }
+        Value::Array(items) => items.iter().for_each(|v| said(v, out)),
+        Value::Object(map) => ["title", "subtitle", "footer", "text", "meta", "label", "hint", "caption", "columns", "rows", "items", "children", "tabs"].iter().filter_map(|key| map.get(*key)).for_each(|v| said(v, out)),
+        _ => {}
+    }
+}
+
+/// Whether a component is written right to left, and so is mirrored.
+fn mirrored(v: &Value) -> bool {
+    let mut out = String::new();
+    said(v, &mut out);
+    gpui_kit::reads_rtl(&out)
+}
+
 /// What a state word says about how it went.
 fn state_tone(word: &str) -> Option<&'static str> {
     Some(match word.to_lowercase().as_str() {
@@ -672,7 +692,7 @@ impl View {
                 let across = v["direction"] == "row";
                 let kids = self.all(list(v, "children"), path, deep, c, window, cx);
                 if across {
-                    row().w_full().flex_wrap().gap(gap).map(|d| match v["align"].as_str() { Some("center") => d.justify_center(), Some("end") => d.justify_end(), Some("between") => d.justify_between(), _ => d }).children(kids).into_any_element()
+                    row().when(mirrored(v), |d| d.flex_row_reverse()).w_full().flex_wrap().gap(gap).map(|d| match v["align"].as_str() { Some("center") => d.justify_center(), Some("end") => d.justify_end(), Some("between") => d.justify_between(), _ => d }).children(kids).into_any_element()
                 } else {
                     col().w_full().gap(gap).children(kids).into_any_element()
                 }
@@ -682,7 +702,9 @@ impl View {
                 let t = tone(&text(v, "tone"), c);
                 let (title, subtitle, footer) = (text(v, "title"), text(v, "subtitle"), text(v, "footer"));
                 let kids = self.all(list(v, "children"), path, deep + 1, c, window, cx);
+                let rtl = mirrored(v);
                 col()
+                    .when(rtl, |d| d.text_right())
                     .w_full()
                     .h_full()
                     .min_w_0()
@@ -700,7 +722,7 @@ impl View {
                         d.child(
                             col()
                                 .gap(px(1.))
-                                .child(row().gap(px(8.)).when_some(t, |d, t| d.child(div().size(px(8.)).rounded_full().flex_shrink_0().bg(t))).child(div().min_w_0().font_weight(FontWeight::MEDIUM).child(rich(format!("{path}-title"), &title, 15., c.foreground, cx))))
+                                .child(row().when(rtl, |d| d.flex_row_reverse()).gap(px(8.)).when_some(t, |d, t| d.child(div().size(px(8.)).rounded_full().flex_shrink_0().bg(t))).child(div().min_w_0().font_weight(FontWeight::MEDIUM).child(rich(format!("{path}-title"), &title, 15., c.foreground, cx))))
                                 .when(!subtitle.is_empty(), |d| d.child(rich(format!("{path}-sub"), &subtitle, 13., c.muted_fg, cx))),
                         )
                     })
@@ -721,7 +743,8 @@ impl View {
                 });
                 let body = tabs.get(on).map(|t| list(t, "children").to_vec()).unwrap_or_default();
                 let body = self.all(&body, &format!("{path}.{on}"), deep, c, window, cx);
-                col().w_full().gap(px(12.)).child(row().child(heads)).child(col().w_full().gap(px(12.)).children(body)).into_any_element()
+                let rtl = mirrored(v);
+                col().when(rtl, |d| d.text_right()).w_full().gap(px(12.)).child(row().when(rtl, |d| d.flex_row_reverse()).child(heads)).child(col().w_full().gap(px(12.)).children(body)).into_any_element()
             }
             "Accordion" => {
                 let items = list(v, "items").to_vec();
@@ -734,7 +757,8 @@ impl View {
                         let open = self.seen.get(&id).map_or(item["open"] == true, |s| *s == 1);
                         let kids = if open { self.all(list(item, "children"), &id, deep + 1, c, window, cx) } else { Vec::new() };
                         let toggle = id.clone();
-                        let body = ui::fold(SharedString::from(id.clone()), open, window, cx, |_, _| col().w_full().gap(px(10.)).px(px(16.)).pb(px(14.)).children(kids).into_any_element());
+                        let rtl = mirrored(item);
+                        let body = ui::fold(SharedString::from(id.clone()), open, window, cx, |_, _| col().when(rtl, |d| d.text_right()).w_full().gap(px(10.)).px(px(16.)).pb(px(14.)).children(kids).into_any_element());
                         col()
                             .w_full()
                             .when(n < last, |d| d.border_b_1().border_color(c.border))
@@ -742,13 +766,14 @@ impl View {
                                 press::stop(row().id(SharedString::from(id)), c)
                                     .role(Role::Button)
                                     .aria_expanded(open)
+                                    .when(rtl, |d| d.flex_row_reverse())
                                     .min_h(px(42.))
                                     .px(px(16.))
                                     .gap(px(10.))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(c.hover))
-                                    .child(div().flex_1().min_w_0().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(text(item, "title")))
-                                    .child(icon(if open { i!("chevron-down") } else { i!("chevron-right") }, 15., c.muted_fg))
+                                    .child(div().flex_1().min_w_0().when(rtl, |d| d.text_right()).text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(text(item, "title")))
+                                    .child(icon(if open { i!("chevron-down") } else if rtl { i!("chevron-left") } else { i!("chevron-right") }, 15., c.muted_fg))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.seen.insert(toggle.clone(), !open as usize);
                                         cx.notify();
@@ -766,12 +791,12 @@ impl View {
                     3 => (13., FontWeight::MEDIUM, c.muted_fg),
                     _ => (16., FontWeight::MEDIUM, c.foreground),
                 };
-                div().w_full().font_weight(weight).when(v["align"] == "center", |d| d.text_center()).child(rich(path.into(), &text(v, "text"), size, color, cx)).into_any_element()
+                div().w_full().font_weight(weight).when(mirrored(v), |d| d.text_right()).when(v["align"] == "center", |d| d.text_center()).child(rich(path.into(), &text(v, "text"), size, color, cx)).into_any_element()
             }
             "Text" => {
                 let size = if v["size"] == "small" { 13. } else { 15. };
                 let color = if v["tone"] == "muted" { c.muted_fg } else { tone(&text(v, "tone"), c).unwrap_or(c.foreground) };
-                div().min_w_0().when(v["align"] == "center", |d| d.text_center()).child(rich(path.into(), &text(v, "text"), size, color, cx)).into_any_element()
+                div().min_w_0().when(mirrored(v), |d| d.text_right()).when(v["align"] == "center", |d| d.text_center()).child(rich(path.into(), &text(v, "text"), size, color, cx)).into_any_element()
             }
             "Markdown" => prose(SharedString::from(path.to_string()), text(v, "text"), false, cx).into_any_element(),
             "Table" => self.table(v, path, c, cx),
@@ -787,7 +812,7 @@ impl View {
                         .child(div().text_size(px(13.)).text_color(c.muted_fg).child(text(v, "caption")))
                         .into_any_element();
                 }
-                row().flex_wrap().gap(px(6.)).children(items.iter().map(|item| chip(&text(item, "text"), &text(item, "tone"), c))).into_any_element()
+                row().when(mirrored(v), |d| d.flex_row_reverse()).flex_wrap().gap(px(6.)).children(items.iter().map(|item| chip(&text(item, "text"), &text(item, "tone"), c))).into_any_element()
             }
             "Callout" => {
                 let t = tone(&text(v, "tone"), c);
@@ -795,7 +820,9 @@ impl View {
                 let (title, body) = (text(v, "title"), text(v, "text"));
                 let mark = match v["tone"].as_str() { Some("success") => i!("circle-check"), Some("warn") => i!("triangle-alert"), Some("error") => i!("circle-alert"), _ => i!("info") };
                 let lead = v["lead"] == true;
+                let rtl = mirrored(v);
                 row()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .items_start()
                     .w_full()
                     .gap(px(12.))
@@ -808,6 +835,7 @@ impl View {
                         col()
                             .flex_1()
                             .min_w_0()
+                            .when(rtl, |d| d.text_right())
                             .gap(px(2.))
                             .when(!title.is_empty(), |d| d.child(div().font_weight(if lead { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).child(rich(format!("{path}-t"), &title, if lead { 18. } else { 14. }, c.foreground, cx))))
                             .child(rich(format!("{path}-b"), &body, 14., if title.is_empty() { c.foreground } else { c.muted_fg }, cx)),
@@ -823,6 +851,7 @@ impl View {
                     let ticks = "`".repeat(3.max(body.split(|ch| ch != '`').map(str::len).max().unwrap_or(0) + 1));
                     return col()
                         .w_full()
+                        .text_left()
                         .gap(px(6.))
                         .when(!title.is_empty(), |d| d.child(div().text_size(px(12.)).font_family(MONO).text_color(c.muted_fg).child(title)))
                         .child(prose(SharedString::from(path.to_string()), format!("{ticks}{language}\n{body}\n{ticks}"), false, cx))
@@ -830,6 +859,7 @@ impl View {
                 };
                 col()
                     .w_full()
+                    .text_left()
                     .rounded(px(12.))
                     .bg(c.well)
                     .overflow_hidden()
@@ -861,7 +891,9 @@ impl View {
                 let (delta, hint) = (text(v, "delta"), text(v, "hint"));
                 let up = if delta.starts_with('-') { c.destructive } else { c.success };
                 let trend: Vec<f32> = list(v, "values").iter().filter_map(num).map(|n| n as f32).collect();
+                let rtl = mirrored(v);
                 row()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .w_full()
                     .gap(px(12.))
                     .when(deep == 0, |d| d.px(px(16.)).py(px(13.)).rounded(px(14.)).bg(c.well))
@@ -869,8 +901,9 @@ impl View {
                         col()
                             .flex_1()
                             .min_w_0()
+                            .when(rtl, |d| d.text_right())
                             .child(div().text_size(px(12.5)).text_color(c.muted_fg).child(text(v, "label")))
-                            .child(row().items_baseline().gap(px(8.)).child(div().text_size(px(24.)).line_height(px(32.)).font_weight(FontWeight::MEDIUM).child(text(v, "value"))).when(!delta.is_empty(), |d| d.child(div().text_size(px(13.)).text_color(up).child(delta))))
+                            .child(row().when(rtl, |d| d.flex_row_reverse()).items_baseline().gap(px(8.)).child(div().text_size(px(24.)).line_height(px(32.)).font_weight(FontWeight::MEDIUM).child(text(v, "value"))).when(!delta.is_empty(), |d| d.child(div().text_size(px(13.)).text_color(up).child(delta))))
                             .when(!hint.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(c.muted_fg).child(hint))),
                     )
                     .when(trend.len() > 1, |d| {
@@ -911,11 +944,13 @@ impl View {
                         .when(!hint.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(c.muted_fg).child(hint)))
                         .into_any_element();
                 }
+                let rtl = mirrored(v);
                 col()
+                    .when(rtl, |d| d.text_right())
                     .w_full()
                     .gap(px(6.))
-                    .child(row().text_size(px(13.5)).child(div().flex_1().min_w_0().child(label)).child(div().text_color(c.muted_fg).child(reading)))
-                    .child(div().w_full().h(px(8.)).rounded_full().bg(c.muted).child(div().h_full().w(relative(share)).rounded_full().bg(color)))
+                    .child(row().when(rtl, |d| d.flex_row_reverse()).text_size(px(13.5)).child(div().flex_1().min_w_0().child(label)).child(div().text_color(c.muted_fg).child(reading)))
+                    .child(div().w_full().h(px(8.)).rounded_full().bg(c.muted).child(div().h_full().when(rtl, |d| d.ml_auto()).w(relative(share)).rounded_full().bg(color)))
                     .when(!hint.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(c.muted_fg).child(hint)))
                     .into_any_element()
             }
@@ -923,7 +958,7 @@ impl View {
             "FormControl" => {
                 let (label, hint) = (text(v, "label"), text(v, "hint"));
                 let kid = self.draw(&v["children"].clone(), &format!("{path}.c"), deep, c, window, cx);
-                col().w_full().gap(px(5.)).child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(label)).child(kid).when(!hint.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(c.muted_fg).child(hint))).into_any_element()
+                col().when(mirrored(v), |d| d.text_right()).w_full().gap(px(5.)).child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(label)).child(kid).when(!hint.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(c.muted_fg).child(hint))).into_any_element()
             }
             "Form" => {
                 let mut own = Vec::new();
@@ -940,7 +975,7 @@ impl View {
                     .w_full()
                     .gap(px(14.))
                     .children(kids)
-                    .child(row().child(submit))
+                    .child(row().when(mirrored(v), |d| d.flex_row_reverse()).child(submit))
                     .when(!unseen.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(c.destructive).child(format!("Not right yet, and out of sight: {}", unseen.join(", ")))))
                     .into_any_element()
             }
@@ -953,6 +988,7 @@ impl View {
         let items = list(v, "children").to_vec();
         let kids = self.all(&items, path, deep, c, window, cx);
         let narrow = ui::narrow();
+        let rtl = mirrored(v);
         let phone = num(&v["phone"]).unwrap_or(1.).clamp(1., 2.);
         let share = v["split"].as_str().and_then(|s| s.split_once(':')).and_then(|(a, b)| Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?)));
         let columns = match (narrow, v["min"].as_str()) {
@@ -964,7 +1000,7 @@ impl View {
             let mut rows = Vec::new();
             let mut kids = kids.into_iter();
             while let Some(first) = kids.next() {
-                rows.push(div().flex().w_full().gap(gap).child(div().w(relative(a / (a + b))).min_w_0().child(first)).children(kids.next().map(|k| div().flex_1().min_w_0().child(k))));
+                rows.push(div().flex().when(rtl, |d| d.flex_row_reverse()).w_full().gap(gap).child(div().w(relative(a / (a + b))).min_w_0().child(first)).children(kids.next().map(|k| div().flex_1().min_w_0().child(k))));
             }
             return col().w_full().gap(gap).children(rows).into_any_element();
         }
@@ -989,7 +1025,7 @@ impl View {
             .gap(gap)
             .children(rows.into_iter().enumerate().filter(|(_, r)| !r.is_empty()).map(|(n, cells)| {
                 let blanks = if wide.contains(&n) { 0 } else { per.saturating_sub(cells.len()) };
-                div().flex().w_full().gap(gap).children(cells.into_iter().map(|cell| div().flex_1().flex_basis(px(0.)).min_w_0().child(cell))).children((0..blanks).map(|_| div().flex_1().flex_basis(px(0.))))
+                div().flex().when(rtl, |d| d.flex_row_reverse()).w_full().gap(gap).children(cells.into_iter().map(|cell| div().flex_1().flex_basis(px(0.)).min_w_0().child(cell))).children((0..blanks).map(|_| div().flex_1().flex_basis(px(0.))))
             }))
             .into_any_element()
     }
@@ -1003,6 +1039,7 @@ impl View {
         let figure = |n: usize| !rows.is_empty() && rows.iter().all(|r| words(&r[n]).trim_start_matches(['+', '-', '~', '$']).starts_with(|c: char| c.is_ascii_digit()) && words(&r[n]).len() < 16);
         let right: Vec<bool> = (0..columns.len()).map(|n| n > 0 && figure(n)).collect();
         let app: &App = cx;
+        let rtl = mirrored(v);
         let still = self.streaming;
         let draw = |r: usize, n: usize, value: &str| {
             let ink = if muted { c.muted_fg } else if accent && n > 0 { c.foreground.opacity(0.85) } else { c.foreground };
@@ -1032,6 +1069,7 @@ impl View {
                 let lead = mark.map_or_else(|| div().text_size(px(11.)).text_color(t).child(answer).into_any_element(), |mark| icon(mark, 14., t).into_any_element());
                 let ink = if mark.is_none() { c.muted_fg } else { ink };
                 return row()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .items_start()
                     .min_w_0()
                     .gap(px(6.))
@@ -1040,7 +1078,7 @@ impl View {
                     .into_any_element();
             }
             match Some(value).filter(|_| tones).and_then(stated) {
-                Some((word, t, rest)) => row().flex_wrap().gap(px(6.)).child(chip(word, t, c)).when(!rest.is_empty(), |d| d.child(rich(format!("{path}-{r}-{n}"), rest, 13.5, ink, app))).into_any_element(),
+                Some((word, t, rest)) => row().when(rtl, |d| d.flex_row_reverse()).flex_wrap().gap(px(6.)).child(chip(word, t, c)).when(!rest.is_empty(), |d| d.child(rich(format!("{path}-{r}-{n}"), rest, 13.5, ink, app))).into_any_element(),
                 None => rich(format!("{path}-{r}-{n}"), value, 13.5, ink, app),
             }
         };
@@ -1061,7 +1099,7 @@ impl View {
                             let label = div().text_size(px(12.5)).line_height(px(21.)).text_color(c.muted_fg).child(columns[n].clone());
                             // A word ends its label's line; a sentence goes under it.
                             let long = shown(&columns[n]) + shown(&value) > 36;
-                            Some(if long { col().w_full().child(label).child(draw(r, n, &value)) } else { row().w_full().items_start().justify_between().gap(px(12.)).child(label.flex_shrink_0()).child(draw(r, n, &value)) }.into_any_element())
+                            Some(if long { col().w_full().child(label).child(draw(r, n, &value)) } else { row().when(rtl, |d| d.flex_row_reverse()).w_full().items_start().justify_between().gap(px(12.)).child(label.flex_shrink_0()).child(draw(r, n, &value)) }.into_any_element())
                         })
                         .collect();
                     col()
@@ -1072,17 +1110,18 @@ impl View {
                         .into_any_element()
                 })
                 .collect();
-            return col().w_full().rounded(px(12.)).bg(c.well).overflow_hidden().children(blocks).into_any_element();
+            return col().when(rtl, |d| d.text_right()).w_full().rounded(px(12.)).bg(c.well).overflow_hidden().children(blocks).into_any_element();
         }
         let widths = column_widths(&columns, rows, tones || verdicts);
         let least: f32 = widths.iter().map(|w| w.0).sum();
-        let cell = |n: usize| div().flex_basis(px(widths[n].0)).flex_grow(widths[n].1).flex_shrink_0().min_w_0().px(px(12.)).py(px(8.)).when(right[n], |d| d.text_right());
+        let cell = |n: usize| div().flex_basis(px(widths[n].0)).flex_grow(widths[n].1).flex_shrink_0().min_w_0().px(px(12.)).py(px(8.)).when(right[n] != rtl, |d| d.text_right());
         let body: Vec<AnyElement> = rows
             .iter()
             .enumerate()
             .map(|(r, entry)| {
                 div()
                     .flex()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .w_full()
                     .when(r < last, |d| d.border_b_1().border_color(c.border))
                     .children((0..columns.len()).map(|n| cell(n).when(accent && n == 0, |d| d.font_weight(FontWeight::MEDIUM)).child(draw(r, n, &words(&entry[n])))))
@@ -1100,7 +1139,7 @@ impl View {
                 col()
                     .w_full()
                     .min_w(px(least))
-                    .when(v["header"] != false, |d| d.child(div().flex().w_full().rounded_t(px(12.)).bg(c.muted.opacity(0.6)).border_b_1().border_color(c.border).text_size(px(12.5)).text_color(c.muted_fg).font_weight(FontWeight::MEDIUM).children(columns.iter().enumerate().map(|(n, name)| cell(n).child(name.clone())))))
+                    .when(v["header"] != false, |d| d.child(div().flex().when(rtl, |d| d.flex_row_reverse()).w_full().rounded_t(px(12.)).bg(c.muted.opacity(0.6)).border_b_1().border_color(c.border).text_size(px(12.5)).text_color(c.muted_fg).font_weight(FontWeight::MEDIUM).children(columns.iter().enumerate().map(|(n, name)| cell(n).child(name.clone())))))
                     .children(body),
             )
             .into_any_element()
@@ -1110,6 +1149,7 @@ impl View {
         let numbered = v["numbered"] == true;
         let items = list(v, "items");
         let last = items.len().saturating_sub(1);
+        let rtl = mirrored(v);
         let lines: Vec<AnyElement> = items
             .iter()
             .enumerate()
@@ -1120,6 +1160,7 @@ impl View {
                 let link = href.starts_with("http://") || href.starts_with("https://");
                 row()
                     .id(SharedString::from(format!("{path}-{n}")))
+                    .when(rtl, |d| d.flex_row_reverse())
                     .items_start()
                     .w_full()
                     .gap(px(10.))
@@ -1131,10 +1172,11 @@ impl View {
                         col()
                             .flex_1()
                             .min_w_0()
+                            .when(rtl, |d| d.text_right())
                             .gap(px(3.))
                             .child(rich(format!("{path}-{n}-x"), &body, 14., c.foreground, cx))
                             .when(!meta.is_empty(), |d| d.child(rich(format!("{path}-{n}-m"), &meta, 12.5, c.muted_fg, cx)))
-                            .when(!code.is_empty(), |d| d.child(prose(SharedString::from(format!("{path}-{n}-c")), format!("```{}\n{code}\n```", text(item, "language")), false, cx))),
+                            .when(!code.is_empty(), |d| d.child(div().text_left().child(prose(SharedString::from(format!("{path}-{n}-c")), format!("```{}\n{code}\n```", text(item, "language")), false, cx)))),
                     )
                     .when(!state.is_empty(), |d| d.child(chip(&state, &mood, c)))
                     .when(link, |d| press::stop(d, c).role(Role::Link).cursor_pointer().hover(|s| s.bg(c.hover)).child(div().pt(px(3.)).child(icon(i!("arrow-up-right"), 14., c.muted_fg))).on_click(move |_, _, cx| cx.open_url(&href)))

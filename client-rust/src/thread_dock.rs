@@ -341,6 +341,11 @@ struct Gone {
 impl ThreadDock {
     pub fn new(session: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let thread = cx.new(|cx| ThreadView::new(session.clone(), window, cx));
+        Self::over(session, thread, window, cx)
+    }
+
+    /// The panels round a page that is already at hand.
+    pub(crate) fn over(session: String, thread: Entity<ThreadView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let p = prefs::get(cx);
         let mut this = Self {
             session,
@@ -1703,7 +1708,7 @@ mod tests {
                 }
             });
             for _ in 0..120 {
-                std::thread::sleep(std::time::Duration::from_millis(16));
+                crate::instant::pass(16);
                 view.update(cx, |_, cx| cx.notify());
                 cx.run_until_parked();
             }

@@ -1,7 +1,7 @@
 # Daedalus Agent
 
 > **Deprecated.** Work on the agent goes into [`agent-rust/`](../../agent-rust/README.md). This runtime gets no new
-> features, but it has to keep working: the `daedalus` agent row and new installs still run it.
+> features, but it has to keep working: an install with no built `agent-rust/` binary still runs it.
 
 The harness's first-party ACP agent runtime: a full agent loop on the Vercel AI
 SDK, speaking OpenAI-compatible chat completions to whatever endpoint the

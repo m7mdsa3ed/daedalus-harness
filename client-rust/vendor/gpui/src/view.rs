@@ -325,7 +325,7 @@ impl<V: View> ViewElement<V> {
     }
 }
 
-struct ViewElementState {
+pub(crate) struct ViewElementState {
     /// Not in upstream: the draw the ranges below were last true in.
     drawn: u64,
     /// Not in upstream: the draw its contents are from.

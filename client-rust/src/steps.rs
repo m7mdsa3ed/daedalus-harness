@@ -1317,7 +1317,7 @@ mod tests {
             view.update(cx, |view, cx| view.toggle(&id, open, cx));
             let mut seen = Vec::new();
             for _ in 0..80 {
-                std::thread::sleep(std::time::Duration::from_millis(16));
+                crate::instant::pass(16);
                 view.update(cx, |_, cx| cx.notify());
                 cx.run_until_parked();
                 seen.push(tall(cx));
@@ -1363,7 +1363,7 @@ mod tests {
             view.toggle("page", true, cx);
         });
         for _ in 0..60 {
-            std::thread::sleep(std::time::Duration::from_millis(16));
+            crate::instant::pass(16);
             view.update(cx, |_, cx| cx.notify());
             cx.run_until_parked();
         }
@@ -1403,7 +1403,7 @@ mod tests {
             });
         });
         let settle = |cx: &mut gpui_kit::VisualTestContext| for _ in 0..60 {
-            std::thread::sleep(std::time::Duration::from_millis(16));
+            crate::instant::pass(16);
             view.update(cx, |_, cx| cx.notify());
             cx.run_until_parked();
         };
@@ -1430,7 +1430,7 @@ mod tests {
                 cx.notify();
             }));
             for _ in 0..60 {
-                std::thread::sleep(std::time::Duration::from_millis(16));
+                crate::instant::pass(16);
                 view.update(cx, |_, cx| cx.notify());
                 cx.run_until_parked();
             }
@@ -1449,7 +1449,8 @@ mod tests {
         let head = cx.debug_bounds("head-mail-letter-0").expect("the letters are not drawn").center();
         assert!(cx.debug_bounds("letter-mail-letter-0").is_none());
         cx.simulate_click(head, Modifiers::default());
-        cx.run_until_parked();
+        // It unfolds over a few frames.
+        told(cx, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " Opened."}}));
         assert!(cx.debug_bounds("letter-mail-letter-0").is_some(), "a letter does not open");
         view.update(cx, |view, cx| view.toggle("mail", false, cx));
         told(cx, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " Folded."}}));
@@ -1487,7 +1488,7 @@ mod tests {
             assert_eq!(cx.debug_bounds("google-it").is_some(), n != last, "{name}");
             view.update(cx, |view, cx| view.toggle("it", true, cx));
             for _ in 0..40 {
-                std::thread::sleep(std::time::Duration::from_millis(16));
+                crate::instant::pass(16);
                 view.update(cx, |_, cx| cx.notify());
                 cx.run_until_parked();
             }

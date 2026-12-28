@@ -48,8 +48,9 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
 - **`agent-rust/` is the Daedalus agent, and all work on it goes there**: one binary that does what is
   described below, spawned as `daedalus acp`. Its prompts and tool schemas are its own
   (`agent-rust/assets/`). See `agent-rust/README.md`, which also lists what still needs `deprecated/agent/`.
-- `deprecated/agent/` — **the same runtime on Node, deprecated**, and still what is seeded ("Daedalus Agent", registry id
-  `daedalus`, seed 14), an independent package like the other two: an agent loop on the
+- `deprecated/agent/` — **the same runtime on Node, deprecated**. The "Daedalus Agent" row (registry id
+  `daedalus`, seed 14) is seeded on the Rust binary where it is built and on this one where it
+  is not (`daedalusRuntime` in `registry.ts`). It is an independent package like the other two: an agent loop on the
   Vercel AI SDK (`streamText` + tools), OpenAI-compatible chat completions only, spawned
   as `node deprecated/agent/dist/index.js` (`{daedalusAgentEntry}` in `registry.ts`;
   `DAEDALUS_AGENT_ENTRY` overrides, and `scripts/build.sh agent` builds it).

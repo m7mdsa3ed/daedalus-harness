@@ -2,8 +2,7 @@
 
 The Daedalus agent, as one binary with a terminal UI. All work on the agent goes
 here. `deprecated/agent/` is the same runtime in TypeScript and is deprecated, but it is
-still what the `daedalus` row and a new install run (see
-[Not here yet](#not-here-yet)).
+still what a new install runs (see [Not here yet](#not-here-yet)).
 
 ```
 scripts/install.sh           build the release binary, link it as ~/.local/bin/daedalus-rs
@@ -17,10 +16,10 @@ It reads what `deprecated/agent/` reads: the same `DAEDALUS_AGENT_*` environment
 `~/.daedalus-agent/config.json`, and the same session store, so a conversation
 begun in one goes on in the other. Do not have both open on one session at once.
 
-**In the harness**: Settings › Agents, set the row's command to
-`<repo>/agent-rust/target/release/daedalus` and its arguments to `acp`. Threads
-take it at their next spawn. Put `node` and `<repo>/deprecated/agent/dist/index.js` back to
-undo it.
+**In the harness**: the `daedalus` row ("Daedalus Agent") is seeded on this binary
+where it is built. A row seeded before it was built keeps its command: Settings ›
+Agents, Reset. Threads take it at their next spawn. `DAEDALUS_AGENT_ENTRY` asks for
+a Node entry instead.
 
 **Building** needs cargo, a C compiler, `pkg-config` and OpenSSL's headers.
 `.cargo/config.toml` names `gcc` as the linker rather than trusting whatever `cc`
@@ -103,10 +102,10 @@ entry that is done leaves the list.
 
 1. **A new install** has Node and no cargo, so `setup.sh` needs a built binary to
    fetch for its platform.
-2. **The `daedalus` row** is seeded as `node {daedalusAgentEntry}`
-   (`server/src/registry.ts`), and `setup.sh` builds `deprecated/agent/`. Seeding never
-   replaces a row's command, so existing installs need a way over. Change the
-   row's command and keep its id: threads and projects point at it.
+2. **The `daedalus` row** falls back to `node {daedalusAgentEntry}` where no binary is
+   built (`daedalusRuntime` in `server/src/registry.ts`). Seeding never replaces a
+   row's command, so an existing install moves over by a Reset of the row, which
+   keeps its id: threads and projects point at it.
 3. **The parity runs** use `deprecated/agent/` as the other side, and the MCP servers in
    `deprecated/agent/test/helpers`. The scenarios need recorded answers, and the servers a
    place here.

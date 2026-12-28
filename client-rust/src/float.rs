@@ -17,7 +17,7 @@ use gpui_kit::{
     *,
 };
 use std::{cell::Cell, rc::Rc};
-use web_time::Instant;
+use crate::instant::Instant;
 
 // The Tab key in a panel. Bound for its own context, which is nearer than the window's: what is not wanted here
 // goes on to that one, and the trap keeps it inside.

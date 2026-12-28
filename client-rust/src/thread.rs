@@ -27,7 +27,8 @@ use std::{
 /// page while a turn runs, leaves it as it was drawn.
 ///
 /// Each of its rows is one too, and stays as it was drawn while words come into another (`written`).
-/// Everything else the thread says may be about any of them, so all are measured and drawn again.
+/// Everything else the thread says may be about any of them, so all are measured and drawn again. A second
+/// that went by is only about the rows that count time (`ThreadView::tick`).
 struct Rows {
     thread: WeakEntity<ThreadView>,
     made: Rc<RefCell<HashMap<String, Entity<OneRow>>>>,
@@ -37,7 +38,11 @@ struct Rows {
 
 impl Rows {
     fn new(thread: Entity<ThreadView>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&thread, |this, _, cx| this.all_again(cx)).detach();
+        cx.observe(&thread, |this, thread, cx| match thread.update(cx, |thread, _| thread.ticked.take()) {
+            Some(counting) => this.written(&counting, cx),
+            None => this.all_again(cx),
+        })
+        .detach();
         Self { thread: thread.downgrade(), made: Default::default(), draws: 0 }
     }
 
@@ -46,7 +51,7 @@ impl Rows {
         cx.notify();
     }
 
-    /// Words came into these rows, and nothing else changed.
+    /// Something changed in these rows and in no other: words came into them, or time went by.
     fn written(&mut self, ids: &[String], cx: &mut Context<Self>) {
         let made = self.made.borrow();
         ids.iter().filter_map(|id| made.get(id)).for_each(|row| row.read(cx).size.set(None));
@@ -132,9 +137,52 @@ const UNASKED: u8 = 3;
 /// was not words, its phase, and whether it was read.
 type Heard = (u64, Phase, bool, [usize; 5], [bool; 4]);
 
+/// Whether the whole page is on its way to another width, as the sidebar opens or closes.
+pub struct PageResize(pub bool);
+
+impl Global for PageResize {}
+
+fn resizing(cx: &App) -> bool {
+    cx.try_global::<PageResize>().is_some_and(|resize| resize.0)
+}
+
+/// Lies over the conversation while the page changes its width. Once it is down the conversation is left out,
+/// and it goes up again from one that is drawn at the new width. It is a view of its own, so that it moves
+/// without the conversation being drawn again.
+struct Veil {
+    thread: WeakEntity<ThreadView>,
+    down: bool,
+}
+
+impl Render for Veil {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let falls = resizing(cx);
+        let feel = crate::motion::Feel(if falls { 0.12 } else { 0.26 }, 1.);
+        let seen = crate::motion::follow("veil", if falls { 1. } else { 0. }, feel, window, cx).clamp(0., 1.);
+        let down = falls && seen > 0.98;
+        if down && !self.down {
+            cx.defer_in(window, |this, window, cx| {
+                let _ = this.thread.update(cx, |thread, cx| thread.leave_out(window, cx));
+            });
+        }
+        self.down = down;
+        if seen <= 0. {
+            return Empty.into_any_element();
+        }
+        div().absolute().inset_0().bg(colors(cx).background.opacity(if down { 1. } else { seen })).into_any_element()
+    }
+}
+
 pub struct ThreadView {
+    /// The width the conversation keeps while the page's changes, until it is out of sight.
+    held: Option<Pixels>,
+    /// It is out of sight, and not drawn.
+    away: bool,
+    veil: Entity<Veil>,
     page: Entity<Rows>,
     heard: Option<Heard>,
+    /// The rows a second that went by is about, until the conversation has heard of it.
+    ticked: Option<Vec<String>>,
     /// Which rows were drawn, for a test to see that the others were not.
     #[cfg(test)]
     pub drawn: Vec<usize>,
@@ -261,7 +309,7 @@ impl ThreadView {
                     let live = this.live.read(cx);
                     if live.data.turn_active || live.data.background || this.loading_since.is_some() || matches!(live.phase, Phase::Reconnecting { .. }) {
                         this.composer.update(cx, |_, cx| cx.notify());
-                        cx.notify();
+                        this.tick(cx);
                     }
                 });
                 if ok.is_err() {
@@ -270,15 +318,52 @@ impl ThreadView {
             }
         })
         .detach();
+        // It may begin and end with a step too small to draw this page again.
+        cx.observe_global::<PageResize>(|_, cx| cx.notify()).detach();
         live.update(cx, |live, cx| live.open(cx));
         let list = ListState::new(0, ListAlignment::Top, px(600.));
         list.set_follow_mode(FollowMode::Tail);
         let this = cx.entity();
-        let page = cx.new(|cx| Rows::new(this, cx));
-        let mut this = Self { tucked: Default::default(), travel: Default::default(), page, heard: None, #[cfg(test)] drawn: Vec::new(), id, live, composer, rows: Vec::new(), open: HashMap::new(), asks: Vec::new(), asking: HashSet::new(), list, moving: HashMap::new(), inside: false, among: Default::default(), side: None, from_right: HashSet::new(), runs: HashMap::new(), live_until: HashMap::new(), status_open: false, agents_shown: 0, agents_all: false, finder: None, turn_since: None, loading_since: None, from: 0, unasked: UNASKED, looks: 0, going_back: None, found: 0, fresh: HashMap::new(), arrivals: Default::default(), shown: 0, kids: HashMap::new(), beat: None, place: Default::default(), pressed: None, question: None, quoted: None, aside: None, rail_: Default::default(), seeking: None, rung: None, homing: None, paging: None, walk: crate::steps::Walk::new(cx), cover: Pixels::ZERO, stuck_open: None, foot: std::rc::Rc::new(std::cell::Cell::new(gpui_kit::px(110.))) };
+        let page = cx.new(|cx| Rows::new(this.clone(), cx));
+        let veil = cx.new(|_| Veil { thread: this.downgrade(), down: false });
+        let mut this = Self { held: None, away: false, veil, tucked: Default::default(), travel: Default::default(), page, heard: None, ticked: None, #[cfg(test)] drawn: Vec::new(), id, live, composer, rows: Vec::new(), open: HashMap::new(), asks: Vec::new(), asking: HashSet::new(), list, moving: HashMap::new(), inside: false, among: Default::default(), side: None, from_right: HashSet::new(), runs: HashMap::new(), live_until: HashMap::new(), status_open: false, agents_shown: 0, agents_all: false, finder: None, turn_since: None, loading_since: None, from: 0, unasked: UNASKED, looks: 0, going_back: None, found: 0, fresh: HashMap::new(), arrivals: Default::default(), shown: 0, kids: HashMap::new(), beat: None, place: Default::default(), pressed: None, question: None, quoted: None, aside: None, rail_: Default::default(), seeking: None, rung: None, homing: None, paging: None, walk: crate::steps::Walk::new(cx), cover: Pixels::ZERO, stuck_open: None, foot: std::rc::Rc::new(std::cell::Cell::new(gpui_kit::px(110.))) };
         this.sync(window, cx);
         this.answer_first(window, cx);
         this
+    }
+
+    /// A second went by. The page is drawn again, and of its rows only those that count time: a thread that
+    /// is at work beside others must not draw its whole conversation for a clock.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let items = &self.live.read(cx).data.items;
+        let counts = |key: &&RowKey| {
+            key.live
+                || match &key.row {
+                    Row::Status | Row::Asks | Row::Tail | Row::Flow(_) => true,
+                    Row::Item(n) => self.at_work(items, *n),
+                    Row::Group(group) => group.all().into_iter().any(|n| self.at_work(items, n)),
+                    _ => false,
+                }
+        };
+        self.ticked = Some(self.rows.iter().filter(counts).map(|key| key.id.clone()).collect());
+        cx.notify();
+    }
+
+    /// The veil is down. What has the keyboard has to stay where the keys can find it, so then it is drawn on.
+    fn leave_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if resizing(cx) && !window.focus_within_view(self.page.entity_id()) {
+            self.away = true;
+            cx.notify();
+        }
+    }
+
+    /// Whether an item, or one that is drawn under it, is still running.
+    fn at_work(&self, items: &[crate::fold::Item], n: usize) -> bool {
+        items.get(n).is_some_and(|item| {
+            item.tool().is_some_and(|tool| tool.active())
+                || matches!(&item.kind, crate::fold::Kind::Subagent(agent) if agent.state == "running")
+                || self.kids.get(&item.id).is_some_and(|kids| kids.iter().any(|kid| self.at_work(items, *kid)))
+        })
     }
 
     pub fn toggle(&mut self, id: &str, open: bool, cx: &mut Context<Self>) {
@@ -1110,10 +1195,18 @@ impl Render for ThreadView {
         let tall = self.composer.read(cx).tall.get();
         self.composer.read(cx).stands.set(tall > Pixels::ZERO);
         let boxed = if tall > Pixels::ZERO { self.composer.clone().kept(StyleRefinement::default().w_full().h(tall)).into_any_element() } else { self.composer.clone().into_any_element() };
+        // Every line is wrapped again for a new width, and every row drawn again in a new place. So while the page
+        // moves the conversation keeps its width until it is out of sight, and is not drawn after that.
+        let (moves, wide) = (resizing(cx), self.place.get().size.width);
+        self.held = if moves && wide > Pixels::ZERO { Some(self.held.unwrap_or(wide)) } else { None };
+        // A question that came meanwhile may have taken the keyboard.
+        self.away &= moves && !self.asks.iter().any(|card| card.read(cx).focus.contains_focused(window, cx));
+        let away = self.away;
+        self.list.set_follow_glide(!moves && !crate::motion::calm());
         let finder = self.finder_bar(cx);
         let rail = if loading { None } else { self.turn_rail(window, cx) };
         let stuck = if loading { None } else { self.stuck(window, cx) };
-        let (offer, aside) = (self.quote_offer(window, cx), self.aside_window(window, cx));
+        let (offer, aside) = (self.quote_offer(window, cx).filter(|_| !moves), self.aside_window(window, cx));
         let runs = self.run_docks(window, cx);
         col()
             .size_full()
@@ -1131,8 +1224,18 @@ impl Render for ThreadView {
                     })
                     .when(!loading, |d| {
                         // What is held at the top of the page goes down with it.
-                        let page = div().relative().size_full().child(self.page.clone().kept(StyleRefinement::default().size_full())).children(stuck);
-                        d.child(refresh::pulled("pull", page).under(self.cover).thread(self.live.clone()).long(self.list.clone()))
+                        let page = div().relative().size_full().overflow_hidden();
+                        let page = if away {
+                            let rows = self.page.entity_id();
+                            page.child(canvas(move |_, window, _| window.keep_unseen(rows), |_, _, _, _| {}).absolute().inset_0())
+                        } else {
+                            let rows = self.page.clone().kept(StyleRefinement::default().size_full());
+                            page.child(div().absolute().top_0().left_0().h_full().map(|d| match self.held {
+                                Some(wide) => d.w(wide),
+                                None => d.w_full(),
+                            }).child(rows)).children(stuck)
+                        };
+                        d.child(refresh::pulled("pull", page).under(self.cover).thread(self.live.clone()).long(self.list.clone())).child(self.veil.clone())
                     })
                     .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, cx| {
                         this.pressed = Some(e.position);
@@ -1260,6 +1363,194 @@ mod tests {
         }
         // All of it is here, and nothing says that there is more.
         assert!(view.read_with(cx, |view, _| !view.rows.iter().any(|r| r.row == Row::Earlier)));
+    }
+
+    /// A clock that counts beside other threads must not cost a drawing of the whole conversation.
+    #[gpui_kit::test]
+    fn a_second_that_goes_by_draws_only_what_counts_it(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let shared = store(cx).downgrade();
+            let live = cx.new(|_| crate::live::LiveThread::alone("ticking".into(), shared));
+            ThreadView::over("ticking".into(), live, window, cx)
+        });
+        cx.simulate_resize(size(gpui_kit::px(900.), gpui_kit::px(600.)));
+        view.update(cx, |view, cx| {
+            view.live.update(cx, |live, cx| {
+                for n in 1..3 {
+                    live.data.event(&json!({"ev": "turn_started", "turnId": format!("t{n}"), "text": format!("Message {n}"), "at": n}), n, true);
+                }
+                live.loaded = true;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        // A row is only kept from the second time it is drawn at its height.
+        view.update(cx, |view, cx| view.tick(cx));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.drawn.clear();
+            view.tick(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(!view.drawn.contains(&0), "the first message was drawn again: {:?}", view.drawn);
+            assert!(view.drawn.contains(&(view.rows.len() - 3)), "the status was not: {:?}", view.drawn);
+        });
+    }
+
+    /// A pane that the sidebar makes narrower, in a window that stays as it is.
+    struct Sliding(f32, Entity<ThreadView>);
+    impl Render for Sliding {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(gpui_kit::px(self.0)).h_full().child(self.1.clone())
+        }
+    }
+
+    /// Something that counts how often it was made, beside or without a view that is left out.
+    struct Remembers(bool, Entity<Counts>);
+    struct Counts(Rc<Cell<usize>>);
+    impl Render for Counts {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let made = self.0.clone();
+            window.use_keyed_state("kept", cx, move |_, _| made.set(made.get() + 1));
+            div().size_full()
+        }
+    }
+    impl Render for Remembers {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let view = self.1.entity_id();
+            if self.0 { div().size_full().child(self.1.clone()) } else { div().size_full().child(canvas(move |_, window, _| window.keep_unseen(view), |_, _, _, _| {})) }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn what_is_left_out_forgets_nothing(cx: &mut gpui_kit::TestAppContext) {
+        let made = Rc::new(Cell::new(0));
+        let counts = made.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| Remembers(true, cx.new(|_| Counts(counts))));
+        for shown in [true, false, false, false, true] {
+            view.update(cx, |view, cx| {
+                view.0 = shown;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(made.get(), 1);
+    }
+
+    /// The sidebar moving must not draw every conversation again in each of its frames.
+    #[gpui_kit::test]
+    fn a_conversation_is_left_out_while_the_page_changes_its_width(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+        });
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let shared = store(cx).downgrade();
+            let live = cx.new(|_| crate::live::LiveThread::alone("sliding".into(), shared));
+            Sliding(900., cx.new(|cx| ThreadView::over("sliding".into(), live, window, cx)))
+        });
+        cx.simulate_resize(size(gpui_kit::px(900.), gpui_kit::px(600.)));
+        let view = pane.read_with(cx, |pane, _| pane.1.clone());
+        let narrow = |cx: &mut gpui_kit::VisualTestContext, wide: f32| {
+            pane.update(cx, |pane, cx| {
+                pane.0 = wide;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        view.update(cx, |view, cx| {
+            view.live.update(cx, |live, cx| {
+                for n in 1..3 {
+                    live.data.event(&json!({"ev": "turn_started", "turnId": format!("t{n}"), "text": format!("Message {n}"), "at": n}), n, true);
+                }
+                live.loaded = true;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let wrapped = |cx: &mut gpui_kit::VisualTestContext| view.read_with(cx, |view, _| view.list.viewport_bounds().size.width);
+        // Until it is out of sight it is as wide as it was.
+        cx.update(|_, cx| cx.set_global(PageResize(true)));
+        narrow(cx, 880.);
+        assert_eq!(wrapped(cx), gpui_kit::px(900.));
+        for n in 0..20 {
+            crate::instant::pass(16);
+            narrow(cx, 880. - n as f32);
+        }
+        view.update(cx, |view, _| {
+            assert!(view.away, "it is still drawn");
+            view.drawn.clear();
+        });
+        // Words that come meanwhile do not bring it back.
+        view.update(cx, |view, cx| view.live.update(cx, |live, cx| {
+            live.data.event(&json!({"ev": "turn_started", "turnId": "t3", "text": "Message 3", "at": 3}), 3, true);
+            cx.notify();
+        }));
+        for wide in [840., 800., 780.] {
+            narrow(cx, wide);
+        }
+        assert_eq!((wrapped(cx), view.read_with(cx, |view, _| view.drawn.len())), (gpui_kit::px(900.), 0));
+        cx.update(|_, cx| cx.set_global(PageResize(false)));
+        cx.run_until_parked();
+        assert_eq!(wrapped(cx), gpui_kit::px(780.));
+        view.read_with(cx, |view, _| assert!(!view.away && view.drawn.contains(&0), "it did not come back"));
+    }
+
+    /// A conversation that is followed goes to a new line over a few frames.
+    #[gpui_kit::test]
+    fn a_followed_answer_glides_to_its_end(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            prefs::pretend(Default::default(), cx);
+            crate::theme::apply(None, cx);
+            crate::store::init(cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let shared = store(cx).downgrade();
+            let live = cx.new(|_| crate::live::LiveThread::alone("gliding".into(), shared));
+            ThreadView::over("gliding".into(), live, window, cx)
+        });
+        cx.simulate_resize(size(gpui_kit::px(900.), gpui_kit::px(600.)));
+        let said = |cx: &mut gpui_kit::VisualTestContext, event: serde_json::Value| {
+            view.update(cx, |view, cx| {
+                view.live.update(cx, |live, cx| {
+                    live.data.event(&event, 1, true);
+                    live.loaded = true;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+        };
+        for n in 0..30 {
+            said(cx, json!({"ev": "turn_started", "turnId": format!("t{n}"), "text": format!("Message {n}"), "at": n}));
+        }
+        // To be at its end and at rest, a frame at a time.
+        let settle = |cx: &mut gpui_kit::VisualTestContext| {
+            for _ in 0..60 {
+                cx.executor().advance_clock(std::time::Duration::from_millis(16));
+                view.update(cx, |view, cx| view.page.update(cx, |_, cx| cx.notify()));
+                cx.run_until_parked();
+            }
+        };
+        settle(cx);
+        let at = |cx: &mut gpui_kit::VisualTestContext| view.read_with(cx, |view, _| view.scrolled());
+        let before = at(cx);
+        cx.executor().advance_clock(std::time::Duration::from_millis(16));
+        said(cx, json!({"ev": "turn_started", "turnId": "long", "text": "one\ntwo\nthree\nfour", "at": 31}));
+        let first = at(cx);
+        settle(cx);
+        let end = at(cx);
+        assert!(end - before > gpui_kit::px(60.), "nothing was added: {before:?} {end:?}");
+        assert!(first > before && end - first > gpui_kit::px(20.), "it was there at once: {before:?} {first:?} {end:?}");
     }
 
     /// What this device kept of a thread looks like all of it. That more is on its way is said at once where a

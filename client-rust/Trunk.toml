@@ -2,6 +2,12 @@
 target = "index.html"
 dist = "dist"
 
+# Without a list Trunk watches this whole folder, `target/` included: `--ignore` drops its events and still follows
+# each of its folders. A file named here is followed until something replaces it, as most editors and git do;
+# after that its changes wait for the next save in one of the folders.
+[watch]
+watch = ["src", "assets", "vendor", "web", "scripts/serve", "index.html", "Cargo.toml", "Cargo.lock"]
+
 [serve]
 addresses = ["0.0.0.0"]
 port = 4003

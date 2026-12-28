@@ -1492,7 +1492,7 @@ dependencies = [
 
 [[package]]
 name = "daedalus-client"
-version = "0.1.14"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

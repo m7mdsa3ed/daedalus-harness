@@ -1,5 +1,5 @@
 //! The New tab page: a draft's composer, what can be opened from it, and what was being worked on.
-//! A phone's is the composer alone, where a thread has it. The rest is in the sidebar.
+//! A phone's has the composer at its foot, where a thread has it, and over it what is near at hand.
 
 use crate::theme::px;
 use crate::{
@@ -7,11 +7,13 @@ use crate::{
     dock::{self, go},
     float::{self, Contextual}, i, keys,
     motion::{Glider, Ground},
+    prefs,
     route::Route,
     signals::rows::{self, Row},
     store::{Activity, Connection, Listed, Store, store},
     theme::{Colors, colors},
     thread::ThreadView,
+    thread_row::{self, Says},
     ui::{self, Dim, Glyph, Look, button, col, icon, row},
 };
 use gpui_kit::{prelude::FluentBuilder as _, *};
@@ -220,6 +222,47 @@ impl Landing {
         rows::row(id, el).to(to)
     }
 
+    /// The same on two lines, as a phone's page of tabs has it.
+    fn tall_row(&self, line: Line, cx: &mut Context<Self>) -> Option<Row> {
+        let c = colors(cx);
+        let p = prefs::get(cx);
+        let (look, ages) = (p.row_look.panel(), p.sidebar_ages);
+        let shared = store(cx);
+        let s = shared.read(cx);
+        let session = s.session(&line.id)?.clone();
+        let home = s.project(&line.project);
+        let tone = thread_row::tone(s, &session, cx);
+        let loud = thread_row::loud(tone, &c);
+        let title: SharedString = if line.title.is_empty() { "Untitled thread".into() } else { line.title };
+        let detail = thread_row::about(&session, home.map(|p| p.name.as_str()), look);
+        let spoken = [&*title, tone.map_or("", thread_row::word), &*detail].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(", ");
+        let mark = ui::agent_mark(s.agent(&session.agent_id).map_or("", |a| a.icon.as_str()), 16., loud.unwrap_or(c.muted_fg));
+        let says = Says {
+            key: SharedString::from(format!("recent-says-{}", line.id)).into(),
+            title,
+            ink: c.foreground,
+            strong: line.unread,
+            struck: false,
+            copy: 0,
+            state: tone.map(|tone| (tone, thread_row::word(tone).into())),
+            project: home.filter(|_| look.project).map(|p| p.id.clone()),
+            detail,
+            notes: Vec::new(),
+        }
+        .draw(&c, cx);
+        let (id, to) = (line.id.clone(), Route::Thread(line.id));
+        let el = self
+            .way(2, format!("recent-{id}").into(), spoken, to.clone(), cx)
+            .h(thread_row::tall())
+            .px(px(8.))
+            .gap(px(12.))
+            .child(thread_row::tile(mark, loud, look, &c))
+            .child(says)
+            .when(ages, |d| d.child(div().flex_shrink_0().text_size(px(12.)).text_color(c.muted_fg).child(ui::time::age(line.at))))
+            .context(move |m, _, _| crate::sidebar::thread_menu(m, &session));
+        Some(rows::row(id, el).to(to))
+    }
+
     fn project_row(&self, id: String, name: SharedString, cx: &mut Context<Self>) -> Row {
         let route = Route::Project(id.clone());
         let (menu, to) = (route.clone(), route.clone());
@@ -240,7 +283,8 @@ impl Landing {
 fn waiting(c: &Colors) -> Div {
     let bar = |id: &'static str, w: f32, h: f32| ui::skeleton(id, w, h, c);
     if ui::narrow() {
-        return col().w_full().mt_auto().flex_shrink_0().child(bar("wait-box", 2_000., 92.));
+        let near = col().w_full().flex_1().min_h_0().overflow_hidden().justify_center().gap(px(24.)).child(bar("wait-title", 250., 26.)).child(bar("wait-open", 2_000., 96.)).child(col().children(coming::doubles("wait-recent", 4, thread_row::tall(), c)));
+        return col().size_full().gap(px(12.)).child(near).child(div().flex_shrink_0().child(bar("wait-box", 2_000., 92.)));
     }
     col().w_full().max_w(crate::theme::composer_width()).my_auto().flex_shrink_0().gap(px(24.)).child(bar("wait-title", 280., 30.)).child(bar("wait-box", 2_000., 132.)).child(bar("wait-open", 2_000., 70.)).child(col().gap(px(12.)).child(bar("wait-1", 420., 18.)).child(bar("wait-2", 360., 18.)).child(bar("wait-3", 390., 18.)))
 }
@@ -272,9 +316,6 @@ impl Render for Landing {
         };
         thread.read(cx).composer.read(cx).stands.set(false);
         let composer = crate::motion::shared(("composer", id), "welcome", thread.read(cx).composer.clone()).within(2.);
-        if ui::narrow() {
-            return page.child(ui::enter_after("welcome-box", 0, 520, div().relative().w_full().max_w(crate::theme::composer_width()).mt_auto().flex_shrink_0().child(composer)));
-        }
         // The box says which project it is aimed at, and what opens beside it opens there.
         let aim = s.session(id).map(|d| d.project_id.clone()).unwrap_or_default();
         let named = s.project(&aim).map_or_else(|| "Project".to_string(), |p| p.name.clone());
@@ -295,17 +336,45 @@ impl Render for Landing {
         let here = self.shelf(0, title, here, window, cx);
         let work = self.shelf(1, "Workspace".into_any_element(), work, window, cx);
 
-        let threads: Vec<Row> = threads.into_iter().map(|l| self.thread_row(l, cx)).collect();
+        let phone = ui::narrow();
+        let threads: Vec<Row> = threads.into_iter().filter_map(|l| if phone { self.tall_row(l, cx) } else { Some(self.thread_row(l, cx)) }).collect();
         let projects: Vec<Row> = projects.into_iter().map(|(id, name)| self.project_row(id, name, cx)).collect();
         let box_of = |n: usize, lines: Vec<Row>| {
             let ground = self.over[n].ground(Ground::new(c.hover, 10.));
             rows::list(("landing-list", n), lines, move |lines| col().relative().child(ground).children(lines))
         };
         let more = (all > PROJECTS).then(|| button("all-projects", format!("All {all}")).look(Look::Ghost).dim(Dim::Xs).mr(px(-6.)).on_click(|e, window, cx| go(Route::Settings("projects".into()), e, window, cx)));
-        let threads = if threads.is_empty() && listed == Listed::Coming { coming::names("recent-coming", 4, crate::theme::fit(34., 40.), &c).into_iter().map(rows::still).collect() } else { threads };
+        let threads = if threads.is_empty() && listed == Listed::Coming {
+            let bars = if phone { coming::doubles("recent-coming", 4, thread_row::tall(), &c) } else { coming::names("recent-coming", 4, crate::theme::fit(34., 40.), &c) };
+            bars.into_iter().map(rows::still).collect()
+        } else {
+            threads
+        };
         let recent = (!threads.is_empty()).then(|| self.group("Pick up a thread".into_any_element(), 380., 1_000., &c).child(box_of(2, threads)));
         let homes = self.group(row().w_full().child(div().flex_1().child("Projects")).children(more).into_any_element(), 200., 1., &c).child(box_of(3, projects));
         let pair = || div().relative().flex().flex_wrap().items_start().w_full().gap_x(px(16.)).gap_y(px(20.));
+
+        if phone {
+            // The sidebar has the workspace too, so here it only stands in for threads there are none of yet.
+            let work = recent.is_none().then_some(work);
+            let search = ui::key("search", i!("search"), "Search threads and commands").size(px(36.)).on_click(|_, window, cx| window.dispatch_action(Box::new(keys::TogglePalette), cx));
+            let title = row().relative().w_full().gap(px(12.)).pl(px(10.)).child(div().flex_1().min_w_0().text_size(px(22.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child("What are we working on?")).child(search);
+            let near = col()
+                .w_full()
+                .max_w(crate::theme::composer_width())
+                .my_auto()
+                .flex_shrink_0()
+                .gap(px(20.))
+                .child(ui::enter_after("landing-title", 0, 520, title))
+                .child(ui::enter_after("landing-open", 2, 520, pair().child(here).children(work)))
+                .children(recent.map(|recent| ui::enter_after("landing-lists", 4, 520, pair().child(recent))));
+            // What is over the box scrolls by itself, so the box stays in reach when the keyboard is up.
+            return col()
+                .id("landing")
+                .size_full()
+                .child(col().id("landing-near").w_full().flex_1().min_h_0().overflow_y_scroll().items_center().px(px(16.)).pt(px(12.)).pb(px(16.)).child(near))
+                .child(row().w_full().flex_shrink_0().justify_center().px(px(16.)).pb(px(12.)).child(ui::enter_after("welcome-box", 0, 520, div().relative().w_full().max_w(crate::theme::composer_width()).child(composer))));
+        }
 
         let search = ui::Button::new("search").look(Look::Ghost).glyph(i!("search")).tip("Search threads and commands").content(row().gap(px(6.)).child("Search").child(ui::kbd(ui::chord(&keys::spoken("palette", cx)), &c))).on_click(|_, window, cx| window.dispatch_action(Box::new(keys::TogglePalette), cx));
         page.child(

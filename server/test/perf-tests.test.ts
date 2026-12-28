@@ -72,7 +72,7 @@ assert.equal((await app.request("/api/perf/runs/none")).status, 404);
 
 // Every test, when none is named.
 await start("desk");
-assert.deepEqual(desk.frames.map((f) => (f.ev === "perf_run" ? f.tests : f.ev)), [["scroll", "stream", "panels", "switch", "type"]]);
+assert.deepEqual(desk.frames.map((f) => (f.ev === "perf_run" ? f.tests : f.ev)), [["scroll", "stream", "panels", "switch", "type", "split"]]);
 
 // A device that says nothing does not hold its run open.
 const silent = connect("perf=1&device=silent");

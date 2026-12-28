@@ -161,9 +161,9 @@ mod tests {
         assert!(!a.is_new("b") && !a.is_new("c"));
 
         let t = thread(&["a", "b", "c", "d"]);
-        let (_, wait) = a.admit(&t.items, true, true, ArrivalVisibility::InView, 1_100);
-        assert!(wait.is_some());
-        assert!(!a.is_new("d"));
+        // What was passed over holds nothing back: the next one in sight comes at once.
+        assert_eq!(a.admit(&t.items, true, true, ArrivalVisibility::InView, 1_100), (4, None));
+        assert!(a.is_new("d"));
     }
 
     #[test]

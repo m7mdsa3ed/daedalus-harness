@@ -497,7 +497,7 @@ mod tests {
             if flight.step(to, None).1 {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(1));
+            crate::instant::pass(1);
         }
         panic!("it never came to rest");
     }

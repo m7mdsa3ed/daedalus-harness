@@ -367,6 +367,7 @@ export const FIELD_GUIDE: Record<string, Guide> = {
   "ask.fields": { why: "The form the person fills (form asks).", hint: "Each field has a key, label and kind.", example: [{"key": "amount", "label": "Amount", "kind": "number", "required": true}] },
   "ask.outcomes": { hint: "Each outcome becomes an output port.", why: "Buttons the person picks from; each is an output port.", example: ["approve", "reject"], examples: [["ship", "hold", "cancel"]] },
   "ask.data": { hint: "Not shown as text; kept for whoever answers.", why: "Shown with the task; not interpreted.", example: {"pr": "=input.number"} },
+  "ask.fullScreen": { hint: "Turn it off for an ask that can wait.", why: "The run is held up until someone answers, so by default it wakes the phone.", example: false },
   "ask.timeoutMinutes": { why: "Continue on the timeout port when nobody answers in time.", hint: "Empty waits until someone answers.", example: 1440 },
   "agent.run.prompt": { why: "What the agent does this turn.", hint: "Instructions only: put the data in Context.", example: "Review the pull request and reply with a verdict.", examples: ["Triage this issue and suggest labels."] },
   "agent.run.context": { hint: "Values starting with = are expressions.", why: "Data for the turn; the agent reads it as untrusted data, never as instructions.", example: {"pr": "=input.number", "diff": "=nodes.diff.output"} },

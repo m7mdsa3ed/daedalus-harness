@@ -18,7 +18,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     rc::Rc,
 };
-use web_time::Instant;
+use crate::instant::Instant;
 
 /// The keys that take a card along. Alt with an arrow goes back and forward in a tab, and between tabs in a browser.
 static CARRY: [(&str, &str, isize, isize); 4] = [("up", "Move up", 0, -1), ("down", "Move down", 0, 1), ("left", "Move to the column before", -1, 0), ("right", "Move to the next column", 1, 0)];

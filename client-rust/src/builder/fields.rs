@@ -187,6 +187,11 @@ pub fn field(f: &Value, step: &Step, wide: f32, window: &mut Window, cx: &mut Ap
     plain_field(f, &key, &node, node["config"].get(&name), env, put, &step.builder, wide, window, cx)
 }
 
+/// Whether a yes/no field is on: what the step does by itself while nothing is set.
+pub fn switched(f: &Value, v: Option<&Value>) -> bool {
+    v.or(f.get("default")) == Some(&json!(true))
+}
+
 /// A field over any value. The list of what a step keeps in the state is one of these.
 #[allow(clippy::too_many_arguments)]
 pub fn plain_field(f: &Value, key: &str, node: &Value, v: Option<&Value>, env: Rc<Env>, put: Put, builder: &Entity<Builder>, wide: f32, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -221,8 +226,8 @@ pub fn plain_field(f: &Value, key: &str, node: &Value, v: Option<&Value>, env: R
             ))
             .into_any_element()
     } else if kind == "boolean" {
-        let put = put.clone();
-        row().h(px(32.)).child(Switch::new(SharedString::from(format!("{key}-switch"))).checked(v == Some(&json!(true))).on_click(move |on, window, cx| put(on.then(|| json!(true)), window, cx))).into_any_element()
+        let (put, by_default) = (put.clone(), switched(f, None));
+        row().h(px(32.)).child(Switch::new(SharedString::from(format!("{key}-switch"))).checked(switched(f, v)).on_click(move |on, window, cx| put((*on != by_default).then(|| json!(on)), window, cx))).into_any_element()
     } else if scalar && as_expr || kind == "expression" {
         let says = example.and_then(Value::as_str).map(|e| e.trim_start_matches('=').to_string()).unwrap_or_else(|| Some(text(f, "placeholder")).filter(|p| !p.is_empty()).unwrap_or("state.value").to_string());
         expression(key, v, &says, false, &ctx, put.clone(), window, cx)
@@ -399,6 +404,8 @@ mod tests {
         assert_eq!(Place::Handler(0, 0).seen(&def).len(), 3, "the main flow and its own steps");
         assert!(Place::Handler(1, 0).read(&def).is_none());
         let fields = [json!({"key": "agentId"}), json!({"key": "who", "editor": "agentPair"}), json!({"key": "x", "when": {"key": "m", "in": ["1"]}})];
+        let (on, plain) = (json!({"kind": "boolean", "default": true}), json!({"kind": "boolean"}));
+        assert_eq!([switched(&on, None), switched(&on, Some(&json!(false))), switched(&plain, None), switched(&plain, Some(&json!(true)))], [true, false, false, true]);
         assert_eq!(drawn_fields(&fields, &json!({})).iter().map(|f| text(f, "key")).collect::<Vec<_>>(), ["who"]);
     }
 }

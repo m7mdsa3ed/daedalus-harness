@@ -1,6 +1,6 @@
 [package]
 name = "daedalus-client"
-version = "0.1.14"
+version = "0.1.17"
 edition = "2024"
 publish = false
 description = "The Daedalus Harness client on GPUI: desktop and web (PWA) from one crate."
@@ -34,7 +34,7 @@ vt100 = "0.18"
 base64 = "0.22"
 # For the frame a picture is handed to GPUI in, and to crop one before it is sent (`composer/picture`). It is the
 # version GPUI itself decodes with, which has these formats on already.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp"] }
 rust-embed = { version = "8", features = ["debug-embed", "include-exclude"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
 
@@ -89,9 +89,22 @@ debug = "line-tables-only"
 opt-level = 2
 debug = false
 
+# Optimizing the app is most of what a test run waits for. What it depends on stays optimized, as in dev.
+[profile.test]
+opt-level = 0
+debug = false
+
 [profile.release]
 opt-level = "s"
 lto = "thin"
 codegen-units = 4
 # Not the whole of it: wasm-opt reads which features the module uses from a section `true` drops.
 strip = "debuginfo"
+
+# A release that is quick to build again, for trying a change: `--quick` of the scripts. Larger and slower than
+# what ships, so nothing is measured or published from it.
+[profile.quick]
+inherits = "release"
+lto = "off"
+codegen-units = 256
+incremental = true

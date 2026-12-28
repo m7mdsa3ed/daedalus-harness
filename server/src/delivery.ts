@@ -100,6 +100,11 @@ export function resolveDelivery(
   }
 
   if (type.startsWith("image/")) {
+    /* Providers take these four and refuse the whole request over any other,
+       on every turn after it too: the block stays in the history. */
+    if (!["image/jpeg", "image/png", "image/gif", "image/webp"].includes(type)) {
+      return { delivery: "link", reason: "sent as a file path — models read only JPEG, PNG, GIF and WebP" };
+    }
     /* 4. The agent. A negative here is authoritative: the runtime will drop or
           reject the block whatever the model could do with it. */
     if (!ctx.caps?.image) {

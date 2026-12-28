@@ -107,6 +107,11 @@ await test("the redirect base comes from this server's own host, never the clien
     redirectBase(req({ host: "internal:4001", "x-forwarded-host": "daedalus.example.com", "x-forwarded-proto": "https" })),
     "https://daedalus.example.com",
   );
+  // A Cloudflare tunnel sends the public name as `Host` and only the scheme beside it.
+  assert.equal(
+    redirectBase(req({ host: "daedalus.example.com", "x-forwarded-proto": "https" })),
+    "https://daedalus.example.com",
+  );
 });
 
 /* ── the stand-in authorization server ── */

@@ -158,7 +158,7 @@ const askNode: NodeTypeSpec = {
   category: "people",
   label: "Ask a person",
   description:
-    "Hand an approval or a form to a person (Signals > Asks, plus a notification) and wait for the answer, however long it takes unless a timeout is set. Ports: one per outcome (approve / reject, or submit for a form) and timeout. Output: { outcome, values, by }.",
+    "Hand an approval or a form to a person (Signals > Asks, plus a push that fills a locked Android phone's screen unless fullScreen is false) and wait for the answer, however long it takes unless a timeout is set. Ports: one per outcome (approve / reject, or submit for a form) and timeout. Output: { outcome, values, by }.",
   ports: (config) => [...outcomesOf(config).map((o) => ({ id: o, label: o })), { id: "timeout", label: "timeout" }],
   optionalPorts: ["timeout"],
   simulate: { kind: "person" },
@@ -208,6 +208,7 @@ const askNode: NodeTypeSpec = {
     { key: "outcomes", label: "Outcomes", kind: "list", help: "Default: approve, reject (approval) or submit (form)" },
     { key: "data", label: "Data", kind: "json", help: "Shown with the task; not interpreted" },
     { key: "timeoutMinutes", label: "Give up after (minutes)", kind: "number", help: "Empty: wait until someone answers" },
+    { key: "fullScreen", label: "Fill the screen", kind: "boolean", default: true, help: "On a locked Android phone, over the lock screen. Off: an ordinary push" },
   ],
   execute: (ctx) =>
     runOperation(ctx, {
@@ -223,6 +224,7 @@ const askNode: NodeTypeSpec = {
           outcomes: outcomesOf(c.config),
           assignee: c.config.assignee ? String(c.config.assignee) : null,
           data: c.config.data ?? null,
+          fullScreen: c.config.fullScreen !== false,
           dueAt: c.config.timeoutMinutes ? c.services.now() + Number(c.config.timeoutMinutes) * 60_000 : null,
         }),
       idOf: (askId) => askId,

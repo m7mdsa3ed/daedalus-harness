@@ -282,7 +282,7 @@ fn begin(cx: &mut TestAppContext) {
 fn settle(cx: &mut VisualTestContext) {
     for _ in 0..40 {
         cx.run_until_parked();
-        std::thread::sleep(std::time::Duration::from_millis(16));
+        crate::instant::pass(16);
         cx.update(|window, _| window.refresh());
     }
     cx.run_until_parked();

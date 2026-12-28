@@ -216,11 +216,12 @@ fn draw(id: &str, groups: Vec<Group>, say: Say, doors: Doors, window: &mut Windo
             let kind = sort.id;
             let folded = !held.read(cx).open.contains(kind) && offers.len() > FOLDED + 1;
             let more = if folded { offers.split_off(FOLDED).len() } else { 0 };
-            let ctx = Ctx { id: format!("{id}-{kind}"), kind, held: held.clone(), say: say.clone(), doors: doors.clone() };
+            let rtl = gpui_kit::reads_rtl(&offers.iter().flat_map(|o| [o.title.as_deref().unwrap_or_default(), o.text.as_str()]).collect::<Vec<_>>().join(" "));
+            let ctx = Ctx { rtl, id: format!("{id}-{kind}"), kind, held: held.clone(), say: say.clone(), doors: doors.clone() };
             col()
                 .w_full()
                 .gap(px(6.))
-                .child(row().gap(px(6.)).text_size(px(12.)).line_height(px(16.)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child(icon(glyph(kind), 12., c.muted_fg.opacity(0.7))).child(sort.caption))
+                .child(row().when(rtl, |d| d.flex_row_reverse()).gap(px(6.)).text_size(px(12.)).line_height(px(16.)).font_weight(FontWeight::MEDIUM).text_color(c.muted_fg).child(icon(glyph(kind), 12., c.muted_fg.opacity(0.7))).child(sort.caption))
                 .child(match kind {
                     "prompts" => ctx.cards(offers, more, window, cx),
                     "commands" => ctx.commands(offers, window, cx),
@@ -236,6 +237,8 @@ fn draw(id: &str, groups: Vec<Group>, say: Say, doors: Doors, window: &mut Windo
 struct Ctx {
     id: String,
     kind: &'static str,
+    /// Whether what is offered is written right to left, and the cards are mirrored.
+    rtl: bool,
     held: Entity<Held>,
     say: Say,
     doors: Doors,
@@ -295,6 +298,7 @@ impl Ctx {
     /// Follow-ups: numbered cards, two across where there is room.
     fn cards(&self, offers: Vec<Offer>, more: usize, window: &mut Window, cx: &mut App) -> Div {
         let c = colors(cx);
+        let rtl = self.rtl;
         let cell = || col().flex_1().min_w(px(230.));
         let foot = if c.dark { mix(c.card, 70., c.muted) } else { mix(c.card, 60., c.muted) };
         let mut cells: Vec<AnyElement> = Vec::new();
@@ -306,6 +310,7 @@ impl Ctx {
                 .w_full()
                 .flex_1()
                 .flex()
+                .when(rtl, |d| d.flex_row_reverse())
                 .items_start()
                 .gap(px(10.))
                 .px(px(12.))
@@ -334,6 +339,7 @@ impl Ctx {
                     col()
                         .flex_1()
                         .min_w_0()
+                        .when(rtl, |d| d.text_right())
                         .gap(px(2.))
                         .children(offer.title.clone().map(|t| div().w_full().truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(t)))
                         .child(
@@ -359,7 +365,7 @@ impl Ctx {
                     .shadow(shadow_edge())
                     .hover(move |s| s.border_color(edge).shadow(lifted.clone()))
                     .child(face)
-                    .children(self.fork(n, offer, cx).map(|fork| row().w_full().justify_end().px(px(6.)).py(px(4.)).border_t_1().border_color(c.foreground.opacity(0.05)).child(fork)))
+                    .children(self.fork(n, offer, cx).map(|fork| row().w_full().map(|d| if rtl { d.justify_start() } else { d.justify_end() }).px(px(6.)).py(px(4.)).border_t_1().border_color(c.foreground.opacity(0.05)).child(fork)))
                     .into_any_element(),
             );
         }
@@ -402,7 +408,7 @@ impl Ctx {
         let mut cells = cells.into_iter();
         while let Some(first) = cells.next() {
             let second = cells.next().unwrap_or_else(|| cell().mt(px(-8.)).into_any_element());
-            pairs.push(div().w_full().flex().flex_wrap().items_stretch().gap(px(8.)).child(first).child(second));
+            pairs.push(div().w_full().flex().when(rtl, |d| d.flex_row_reverse()).flex_wrap().items_stretch().gap(px(8.)).child(first).child(second));
         }
         col().w_full().gap(px(8.)).children(pairs)
     }
@@ -410,6 +416,7 @@ impl Ctx {
     /// Commands: what the project calls each, over the line itself on a prompt.
     fn commands(&self, offers: Vec<Offer>, window: &mut Window, cx: &mut App) -> Div {
         let c = colors(cx);
+        let rtl = self.rtl;
         let foot = if c.dark { mix(c.card, 70., c.muted) } else { mix(c.card, 60., c.muted) };
         let tiles: Vec<AnyElement> = offers
             .iter()
@@ -421,6 +428,7 @@ impl Ctx {
                     .press(n, format!("Insert into the composer: {}", offer.fill), 12., window, cx)
                     .w_full()
                     .flex()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .items_center()
                     .gap(px(12.))
                     .px(px(12.))
@@ -442,7 +450,7 @@ impl Ctx {
                         col()
                             .flex_1()
                             .min_w_0()
-                            .children(offer.title.clone().map(|t| div().w_full().truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(t)))
+                            .children(offer.title.clone().map(|t| div().w_full().when(rtl, |d| d.text_right()).truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(t)))
                             .child(
                                 row()
                                     .w_full()
@@ -487,23 +495,26 @@ impl Ctx {
     fn list(&self, offers: Vec<Offer>, window: &mut Window, cx: &mut App) -> Div {
         let c = colors(cx);
         let mono = self.kind == "files";
+        // A path is read from the left whatever stands round it.
+        let rtl = self.rtl && !mono;
         let last = offers.len().saturating_sub(1);
         let rows: Vec<AnyElement> = offers
             .iter()
             .enumerate()
             .map(|(n, offer)| {
                 let ink = c.foreground;
-                let words = div().id("words").flex_1().min_w_0().text_color(c.muted_fg).line_height(px(20.)).group_hover("offer", move |s| s.text_color(ink));
+                let words = div().id("words").when(rtl, |d| d.text_right()).flex_1().min_w_0().text_color(c.muted_fg).line_height(px(20.)).group_hover("offer", move |s| s.text_color(ink));
                 let words = if mono { words.truncate().font_family(MONO).text_size(px(12.)) } else { words.line_clamp(2).text_ellipsis().text_size(px(14.)) };
                 let fork = if mono { None } else { self.fork(n, offer, cx) };
                 let (keys, near) = self.near(n, window, cx);
                 row()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .w_full()
                     .group("offer")
                     .when(n < last, |d| d.border_b_1().border_color(c.rim))
                     .hover(|s| s.bg(c.hover))
                     .child(self.press(n, offer.text.clone(), 11., window, cx).flex_1().min_w_0().flex().px(px(12.)).py(px(8.)).child(words.child(offer.text.clone())).on_click(self.fills(offer)))
-                    .children(fork.map(|fork| div().track_focus(&keys).flex_shrink_0().pr(px(6.)).opacity(if near { 1. } else { ui::resting() }).group_hover("offer", |s| s.opacity(1.)).child(fork)))
+                    .children(fork.map(|fork| div().track_focus(&keys).flex_shrink_0().map(|d| if rtl { d.pl(px(6.)) } else { d.pr(px(6.)) }).opacity(if near { 1. } else { ui::resting() }).group_hover("offer", |s| s.opacity(1.)).child(fork)))
                     .into_any_element()
             })
             .collect();
@@ -513,6 +524,7 @@ impl Ctx {
     /// Other agents: who, what, and a key that asks them now.
     fn asks(&self, offers: Vec<Offer>, window: &mut Window, cx: &mut App) -> Div {
         let c = colors(cx);
+        let rtl = self.rtl;
         let last = offers.len().saturating_sub(1);
         let rows: Vec<AnyElement> = offers
             .iter()
@@ -534,7 +546,7 @@ impl Ctx {
                     row()
                         .flex_shrink_0()
                         .gap(px(2.))
-                        .pr(px(6.))
+                        .map(|d| if rtl { d.pl(px(6.)) } else { d.pr(px(6.)) })
                         .child(now.on_click(move |_, window, cx| match &pair {
                             Some((agent, profile)) => launch(&thread, agent, profile, &task, &line, &held, cx),
                             None => sheet(window, cx),
@@ -542,6 +554,7 @@ impl Ctx {
                         .child(key(SharedString::from(format!("{}-set-{n}", self.id)), i!("chevron-down"), "Configure this ask").dim(Dim::Xs).disabled(locked).on_click(move |_, window, cx| more(window, cx)))
                 });
                 row()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .w_full()
                     .group("offer")
                     .when(n < last, |d| d.border_b_1().border_color(c.rim))
@@ -551,6 +564,7 @@ impl Ctx {
                             .flex_1()
                             .min_w_0()
                             .flex()
+                            .when(rtl, |d| d.flex_row_reverse())
                             .items_start()
                             .gap(px(10.))
                             .px(px(12.))
@@ -560,6 +574,7 @@ impl Ctx {
                                 col()
                                     .flex_1()
                                     .min_w_0()
+                                    .when(rtl, |d| d.text_right())
                                     .gap(px(2.))
                                     .children(offer.title.clone().map(|t| div().w_full().truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).child(t)))
                                     .child(div().w_full().line_clamp(2).text_ellipsis().text_size(px(13.)).line_height(px(20.)).text_color(c.muted_fg).child(offer.text.clone())),

@@ -875,7 +875,7 @@ mod tests {
         });
         let settle = |cx: &mut gpui_kit::VisualTestContext| {
             for _ in 0..40 {
-                std::thread::sleep(std::time::Duration::from_millis(16));
+                crate::instant::pass(16);
                 // No frames come by themselves here, so what moves in the box is asked for.
                 view.update(cx, |view, cx| view.composer.update(cx, |_, cx| cx.notify()));
                 cx.run_until_parked();

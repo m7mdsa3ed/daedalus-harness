@@ -4,8 +4,19 @@
 #
 #   scripts/android.sh             build it
 #   scripts/android.sh --install   and put it on the phone adb sees
+#   scripts/android.sh --quick     the web files without the slow optimizations, for trying a change
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+flags=(--release)
+install=
+for arg in "$@"; do
+  case $arg in
+    --quick) flags=(--cargo-profile quick) ;;
+    --install) install=1 ;;
+    *) echo "Unknown flag: $arg" >&2; exit 1 ;;
+  esac
+done
 
 export PATH="$HOME/.cargo/bin:$PATH"
 # The one a distribution installs is often without a platform, so the first that has it is taken.
@@ -29,7 +40,7 @@ export DAEDALUS_UPDATE_URL=${DAEDALUS_UPDATE_URL:-}
 
 # In a folder of its own: a dev server that is open builds in the usual one, and each takes the
 # other's result away.
-CARGO_TARGET_DIR=$PWD/target/android trunk build --release --dist target/android-dist
+CARGO_TARGET_DIR=$PWD/target/android trunk build "${flags[@]}" --dist target/android-dist
 
 assets=android/app/src/main/assets
 rm -rf "$assets"
@@ -41,4 +52,4 @@ echo '[]' > "$assets/capacitor.plugins.json"
 ../deprecated/client/android/gradlew -p android assembleDebug
 apk=android/app/build/outputs/apk/debug/app-debug.apk
 echo "$PWD/$apk"
-if [ "${1:-}" = --install ]; then "$ANDROID_HOME/platform-tools/adb" install -r "$apk"; fi
+if [ -n "$install" ]; then "$ANDROID_HOME/platform-tools/adb" install -r "$apk"; fi

@@ -14,7 +14,7 @@
 use crate::motion::{self, Clock, Feel, Moving};
 use gpui_kit::*;
 use std::cell::RefCell;
-use web_time::Instant;
+use crate::instant::Instant;
 
 /// How a push goes out. It gathers speed before it loses it: fastest at once, its first frame was the
 /// largest, and every notch of a slow wheel was a jerk.
