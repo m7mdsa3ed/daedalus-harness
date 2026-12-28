@@ -148,6 +148,7 @@ async function tools(ctx: HelperContext): Promise<Record<string, HelperTool>> {
             label: f.label,
             kind: f.kind,
             ...(f.required ? { required: true } : {}),
+            ...(f.default !== undefined ? { default: f.default } : {}),
             ...(f.expression === false ? { expression: false } : {}),
             ...(f.options ? { options: f.options.map((o) => o.value) } : {}),
             ...(f.help ? { help: f.help } : {}),

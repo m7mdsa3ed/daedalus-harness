@@ -36,7 +36,7 @@ use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
 };
-use web_time::Instant;
+use crate::instant::Instant;
 
 const LEAST: f32 = 0.05;
 const MOST: f32 = 1.75;

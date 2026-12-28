@@ -423,7 +423,7 @@ impl Global for Palette {}
 struct Turning {
     from: Colors,
     to: Colors,
-    since: web_time::Instant,
+    since: crate::instant::Instant,
 }
 impl Global for Turning {}
 
@@ -471,7 +471,7 @@ pub fn apply(window: Option<&mut Window>, cx: &mut App) {
     let c = worn(&id, dark, &saved);
     let before = cx.try_global::<Palette>().map(|p| p.0).filter(|b| *b != c && !crate::motion::calm());
     match before {
-        Some(from) => cx.set_global(Turning { from, to: c, since: web_time::Instant::now() }),
+        Some(from) => cx.set_global(Turning { from, to: c, since: crate::instant::Instant::now() }),
         None => cx.set_global(Palette(c)),
     }
     #[cfg(any(target_family = "wasm", target_os = "android"))]

@@ -1617,6 +1617,7 @@ pub struct Window {
     pub(crate) root: Option<AnyView>,
     pub(crate) element_id_stack: ElementIdStack,
     pub(crate) text_style_stack: Vec<TextStyleRefinement>,
+    pub(crate) text_painter: Option<crate::TextPainter>,
     pub(crate) rendered_entity_stack: Vec<EntityId>,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
@@ -2872,6 +2873,7 @@ impl Window {
             root: None,
             element_id_stack: ElementIdStack::default(),
             text_style_stack: Vec::new(),
+            text_painter: None,
             rendered_entity_stack: Vec::new(),
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
@@ -5170,6 +5172,18 @@ impl Window {
         );
     }
 
+    /// Run `f` with `painter` told of the plain text it paints, or with none told.
+    pub fn with_text_painter<R>(
+        &mut self,
+        painter: Option<crate::TextPainter>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let outer = std::mem::replace(&mut self.text_painter, painter);
+        let result = f(self);
+        self.text_painter = outer;
+        result
+    }
+
     /// Push a text style onto the stack, and call a function with that style active.
     /// Use [`Window::text_style`] to get the current, combined text style. This method
     /// should only be called as part of element drawing.
@@ -6732,6 +6746,26 @@ impl Window {
     /// at the height it had has to be measured again then.
     pub fn draws_again(&self, view: EntityId) -> bool {
         self.refreshing || self.dirty_views.contains(&view)
+    }
+
+    /// Not in upstream: keeps what the elements in this view remember through a frame that leaves the view out,
+    /// as where a box in it is scrolled to. Every such frame has to ask, while it is prepainted. What the view
+    /// had drawn is not kept, so it is drawn anew when it is back.
+    pub fn keep_unseen(&mut self, view: EntityId) {
+        self.invalidator.debug_assert_prepaint();
+        let view = ElementId::View(view);
+        let drawn = TypeId::of::<crate::view::ViewElementState>();
+        let kept = self.rendered_frame.accessed_element_states.iter();
+        let kept = kept.filter(|(id, kind)| *kind != drawn && id.contains(&view)).cloned();
+        self.next_frame.accessed_element_states.extend(kept);
+    }
+
+    /// Not in upstream: whether what has the keyboard is in this view, as it was last drawn.
+    pub fn focus_within_view(&self, view: EntityId) -> bool {
+        let tree = &self.rendered_frame.dispatch_tree;
+        self.focus
+            .and_then(|focus| tree.focusable_node_id(focus))
+            .is_some_and(|node| tree.is_within_view(node, view))
     }
 
     /// Get the entity ID for the currently rendering view

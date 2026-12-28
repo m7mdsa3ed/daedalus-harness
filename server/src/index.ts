@@ -307,7 +307,10 @@ signals.store.onNotified = (n, options) => {
   if (ref?.dryRun) return;
   const title = n.title ?? "Signal";
   const where = ref?.signalName && ref.signalName !== title ? `${ref.signalName} — ` : "";
-  const path = ref?.signalId
+  // An ask is answered on the Asks tab; its notice alone has no buttons.
+  const path = ref?.askId
+    ? "/signals?tab=asks"
+    : ref?.signalId
     ? `/signals/${encodeURIComponent(ref.signalId)}${ref.runId ? `/runs/${encodeURIComponent(ref.runId)}` : ""}`
     : n.ref?.source === "report"
       ? `/reports/${encodeURIComponent(n.ref.reportKey)}`

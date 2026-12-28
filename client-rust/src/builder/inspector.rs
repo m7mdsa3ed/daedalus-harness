@@ -89,7 +89,7 @@ fn field_glyph(f: &Value) -> Glyph {
 
 /// What a field holds, in a few words, and whether that is nothing.
 fn holds(f: &Value, v: Option<&Value>) -> (String, bool) {
-    let words = match v {
+    let words = match v.or(f.get("default")) {
         None | Some(Value::Null) => return ("not set".into(), true),
         Some(Value::String(s)) if s.is_empty() => return ("not set".into(), true),
         Some(Value::Bool(b)) => if *b { "on" } else { "off" }.into(),
@@ -641,6 +641,7 @@ mod tests {
         assert_eq!(of(json!({}), json!(true)), "on");
         assert_eq!(of(json!({}), json!("a\n  b")), "a b");
         assert_eq!(holds(&json!({}), None), ("not set".into(), true));
+        assert_eq!(holds(&json!({"kind": "boolean", "default": true}), None), ("on".into(), false));
         assert_eq!(trigger_scope(&json!({"type": "event", "event": "x"})), Scope::Event("x".into()));
     }
 }

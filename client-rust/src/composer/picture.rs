@@ -155,8 +155,13 @@ fn encoded(image: &DynamicImage, jpeg: bool) -> image::ImageResult<Vec<u8>> {
     Ok(out.into_inner())
 }
 
+/// A BMP's pixels as a PNG, or nothing if it cannot be read.
+pub(super) fn from_bmp(bytes: &[u8]) -> Option<Vec<u8>> {
+    encoded(&image::load_from_memory_with_format(bytes, image::ImageFormat::Bmp).ok()?, false).ok()
+}
+
 /// What the file is called and what kind it is, now that it may be another.
-fn named(name: &str, jpeg: bool) -> (String, &'static str) {
+pub(super) fn named(name: &str, jpeg: bool) -> (String, &'static str) {
     if jpeg {
         return (name.into(), "image/jpeg");
     }

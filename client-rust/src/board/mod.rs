@@ -1307,7 +1307,7 @@ mod tests {
         let carry = if cx.update(|_, cx| cx.platform_info().is_mac()) { "cmd-shift-" } else { "ctrl-shift-" };
         assert_eq!(press(cx, &format!("{carry}up {carry}right")), at("t3", 0));
         let stands = board.read_with(cx, |b, _| b.cells.borrow().iter().map(|own| own.iter().map(|r| task_of(r).to_string()).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>());
-        assert_eq!(stands, ["t1 t2", "t3", ""]);
+        assert_eq!(stands, ["t1 t2", "t3", "t4"]);
         press(cx, "escape");
         assert!(cx.update(|window, cx| board.read(cx).modes.is_focused(window)));
     }

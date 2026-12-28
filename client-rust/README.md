@@ -16,7 +16,11 @@ trunk build --release                                         # web, into dist/
 
 Trunk tells the page only that cargo failed. `scripts/serve.mjs` takes the flags of `trunk serve`, builds into
 `target/serve-dist`, and puts the compiler's errors in `build-status.json` there for `scripts/serve/overlay.js` to draw.
-Anyone who can open the page can read them, source lines and paths included.
+Anyone who can open the page can read them, source lines and paths included. It also builds without line numbers, which
+is quicker; `CARGO_PROFILE_DEV_DEBUG=line-tables-only` in front of it, or plain `trunk serve`, has them in a panic's stack.
+
+Both watch only what `[watch]` in `Trunk.toml` lists. A new folder the build reads has to be added there. After an editor
+or git has replaced `Cargo.toml`, `Cargo.lock` or `index.html` once, a later change to it waits for the next save in a listed folder.
 
 It also compresses what another device downloads (`scripts/serve/front.mjs`): brotli over https, gzip over plain http,
 which is all a browser asks for there. A debug wasm of 73 MB is 15 MB or 19 MB on the way. Trunk listens on a free port
@@ -41,7 +45,9 @@ back, and `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0` keeps every target tog
 ```bash
 cargo install cargo-xwin --locked   # once; the first build then downloads Microsoft's CRT and SDK libraries (1.2 GB)
 scripts/windows.sh                  # target/x86_64-pc-windows-msvc/release/daedalus-client.exe
+scripts/windows.sh --quick          # a release without its slow optimizations, in target/x86_64-pc-windows-msvc/quick/
 scripts/windows.sh --debug          # quicker to rebuild, and it logs to a console
+scripts/windows.sh --perf           # build, and start a second copy for performance tests
 node scripts/release-windows.mjs    # the installer, in target/windows-release/; needs `nsis` and the signing key
 ```
 
@@ -60,6 +66,8 @@ and open no `file:` address. When the app closes they go on in the server's brow
 
 ```bash
 scripts/android.sh                        # the test build, com.daedalus.rust.gpui
+scripts/android.sh --install              # and onto the phone adb sees
+scripts/android.sh --quick                # without the slow optimizations; goes with --install
 DAEDALUS_APP_SUFFIX= scripts/android.sh   # the app under its real id
 node scripts/release-android.mjs          # the signed release, in target/android-release/; needs `zip` and the signing key
 ```
@@ -120,6 +128,12 @@ cargo check --target wasm32-unknown-unknown
 cargo check --target x86_64-pc-windows-msvc
 ```
 
+Tests build without optimization or line numbers (`[profile.test]`), and quickly only with the incremental cache: leave
+`CARGO_INCREMENTAL=0` off. A failed test still says its file and line; `CARGO_PROFILE_TEST_DEBUG=line-tables-only` gives a backtrace its lines.
+
+No test sleeps for a movement. What is drawn reads its time from `src/instant.rs`, and a test moves that on with
+`instant::pass(16)` for each frame it draws. Something new that moves takes its `Instant` from there too, or a test cannot see it arrive.
+
 After adding an `i!("name")` run `node scripts/icons.mjs`, which copies that icon into `assets/`.
 `i!("name+0-2")` is only the first and third shapes of it, for an icon that moves in parts (`alive`).
 
@@ -129,7 +143,11 @@ its longest of the last half second. What the GPU does afterwards is not in it.
 
 `Performance testing`, under it, lets an agent run fixed tests on this device while the app is open (`perf`). The harness
 operations are `perf_devices`, `perf_run` and `perf_result`. A test plays on sample threads and moves the page itself, so
-the delay of a real finger and the phone's own keyboard are not in it. Compare runs of a release build on one device: a debug
+the delay of a real finger and the phone's own keyboard are not in it. `split` stands three long threads, with their steps open and code in
+every answer, in three panes of the dock, and measures them while they only count time, while one or all of them write, while
+one is scrolled beside the others, while the sidebar opens and closes, and on news of the app. Its panes have no message box. On Windows,
+`scripts/windows.sh --perf` puts a new build beside the installed app to be measured; run it again after each change and
+compare with the run before, on the same window size. Compare runs of a release build on one device: a debug
 build says `debug`, and its times are not the app's. A page that is reloaded during a test never answers, and its run fails
 after three minutes.
 
@@ -312,6 +330,9 @@ Rules that are easy to break:
     or not: each blink draws the whole pane again, and boxes that open together take the focus from one another before any is told of a blur;
   - `gpui-base` lays out and paints only the paragraphs in sight of a long text that stands in something that scrolls (`kept_blocks.rs`). What has
     to be drawn to be found switches that off: a selection, the keyboard, a screen reader, a reveal (`skips_blocks` in `state.rs`);
+  - `gpui` lets a list that follows its end glide there as it grows (`ListState::set_follow_glide`), which a thread turns off for calm motion;
+  - `gpui` tells whoever asked of the plain text it paints (`Window::with_text_painter`), and `gpui-base` makes that text
+    selectable with it (`SelectableArea`), which every row of a thread stands in;
   - `gpui_platform_web` takes what is being composed from the `input` event and finds the word it stands in for
     (`composition.rs`). An Android keyboard composes a finished word again to edit it, and it was written a second time.
     It also keeps the fractions of where a pointer is (`FinePosition` in `events.rs`): without them a slow drag on a phone goes in hops.

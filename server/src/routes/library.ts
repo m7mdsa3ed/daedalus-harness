@@ -520,12 +520,12 @@ export function redirectBase(req: Request): string {
   if (configured) return configured;
   const headers = req.headers;
   const forwardedHost = headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-  if (forwardedHost) {
-    const proto = headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
-    return `${proto}://${forwardedHost}`;
-  }
+  const forwardedProto = headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  if (forwardedHost) return `${forwardedProto || "https"}://${forwardedHost}`;
+  /* A Cloudflare tunnel keeps the public name in `Host` and forwards only the
+     scheme, so the scheme counts without a forwarded host too. */
   const host = headers.get("host");
-  if (host) return `${new URL(req.url).protocol}//${host}`;
+  if (host) return `${forwardedProto || new URL(req.url).protocol.slice(0, -1)}://${host}`;
   return new URL(req.url).origin;
 }
 

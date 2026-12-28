@@ -15,7 +15,7 @@ import { agentOptions as agentOptionsTable, agents as agentsTable, db } from "..
 import type { Profile } from "../src/profiles.js";
 import type { Project } from "../src/projects.js";
 import { configureGatewayShim } from "../src/gateway-shim.js";
-import { getAgent, isBuiltInAgent, modelRoleDefs, resetAgent, withoutSubagentModelKey, resolveSpawn, seedAgents, updateAgent } from "../src/registry.js";
+import { daedalusRuntime, getAgent, isBuiltInAgent, modelRoleDefs, resetAgent, withoutSubagentModelKey, resolveSpawn, seedAgents, updateAgent } from "../src/registry.js";
 import type { PersonaSpawn } from "../src/personas.js";
 import { checkInstalled, locateCommand, npmPackage } from "../src/agent-status.js";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -526,7 +526,7 @@ test("seed 14 brings the first-party Daedalus agent to fresh and seeded installs
   seedAgents();
   const daedalus = await getAgent("daedalus");
   assert.ok(daedalus, "fresh install gets it");
-  assert.equal(daedalus?.command, "node");
+  assert.equal(daedalus?.command, daedalusRuntime().command);
   assert.equal(daedalus?.liveConfig, "acp");
   assert.equal(daedalus?.personaVia, "env");
 
@@ -546,7 +546,9 @@ test("the Daedalus agent's spawn resolves the entry path and prunes like the res
   seedAgents();
   const daedalus = await getAgent("daedalus");
   assert.ok(daedalus);
-  const spawn = resolveSpawn(daedalus, profileWith(), project, "gw-model", "high");
+  // The Node runtime, which is what a checkout with no built binary gets.
+  const node = { ...daedalus, ...daedalusRuntime("/nonexistent/daedalus", undefined) };
+  const spawn = resolveSpawn(node, profileWith(), project, "gw-model", "high");
   // The args placeholder resolves to a real path ending in the built entry.
   assert.match(spawn.args[0] ?? "", /agent[/\\]dist[/\\]index\.js$/);
   assert.equal(spawn.env.DAEDALUS_AGENT_MODEL, "gw-model");
@@ -557,6 +559,20 @@ test("the Daedalus agent's spawn resolves the entry path and prunes like the res
   const bare = resolveSpawn(daedalus, virtualProfile, project);
   assert.equal(bare.env.DAEDALUS_AGENT_BASE_URL, undefined);
   assert.equal(bare.env.DAEDALUS_AGENT_API_KEY, undefined);
+});
+
+test("the Daedalus agent is the Rust binary where one is built, and Node only where it is not", () => {
+  const built = daedalusRuntime(process.execPath, undefined);
+  assert.equal(built.command, process.execPath);
+  assert.deepEqual(built.args, ["acp"]);
+  // Run from the server's directory, so the script is named by its full path.
+  assert.match(built.install, /^"[/\\].*build\.sh" agent-rust$|^"[A-Z]:.*build\.sh" agent-rust$/);
+
+  const unbuilt = daedalusRuntime("/nonexistent/daedalus", undefined);
+  assert.equal(unbuilt.command, "node");
+  assert.deepEqual(unbuilt.args, ["{daedalusAgentEntry}"]);
+  // A deploy that names a Node entry asked for that one.
+  assert.equal(daedalusRuntime(process.execPath, "/opt/agent/index.js").command, "node");
 });
 
 test("an agent's user half is editable, and the probe cache goes with it", async () => {
@@ -607,7 +623,7 @@ test("reset puts a built-in back, and only a built-in has one", async () => {
   await updateAgent("daedalus", { name: "Mine", command: "bun", args: ["x.js"], env: { A: "1" } });
   const restored = await resetAgent("daedalus");
   assert.equal(restored?.name, original?.name);
-  assert.equal(restored?.command, "node");
+  assert.equal(restored?.command, daedalusRuntime().command);
   assert.deepEqual(restored?.args, original?.args);
   assert.deepEqual(restored?.env, original?.env);
   assert.equal(restored?.liveConfig, "acp");

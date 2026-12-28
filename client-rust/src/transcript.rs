@@ -803,6 +803,8 @@ impl ThreadView {
         let joint = joint.and_then(|at| look.joint(at, joined, self.from_right.contains(&key.id), &colors(cx)));
         // A run that is over is closed off from what the thread went on to say.
         let parted = crate::workflow::parted(&self.rows, index, &self.live.read(cx).data).then(|| div().w_full().h(px(1.)).mb(px(14.)).bg(colors(cx).border));
+        // Markdown selects itself; this is for every other text of the row.
+        let content = gpui_kit::base::SelectableArea::new(SharedString::from(format!("{}-text", key.id)), content);
         column(div().relative().pt(gap).pb(px(foot * seen)).children(joint).children(parted).child(content)).into_any_element()
     }
 }

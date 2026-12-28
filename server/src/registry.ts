@@ -705,6 +705,33 @@ const DISCOVERY: Record<string, AgentDiscovery> = {
   },
 };
 
+/* The first-party agent, resolved the same from server/src (tsx dev) and
+   server/dist (built), because both sit one level under server/. It is
+   `agent-rust/`'s binary wherever that has been built. A checkout without it (a
+   new install has Node and no cargo) gets the deprecated runtime of
+   `deprecated/agent/`, which speaks the same env and the same session store, so
+   a thread moves from one to the other at its next spawn. DAEDALUS_AGENT_ENTRY
+   points a deploy at a Node entry somewhere else, and so asks for that one. A
+   path that does not exist fails the spawn with the ENOENT the thread already
+   knows how to show — same contract as a missing global binary. */
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const DAEDALUS_AGENT_ENTRY =
+  process.env.DAEDALUS_AGENT_ENTRY ?? join(REPO_ROOT, "deprecated", "agent", "dist", "index.js");
+const DAEDALUS_BINARY = join(REPO_ROOT, "agent-rust", "target", "release", "daedalus");
+
+/** What the `daedalus` row spawns, and what builds it. The install line names
+    the script by its full path: it runs in the server's directory. */
+export function daedalusRuntime(
+  binary = DAEDALUS_BINARY,
+  nodeEntry = process.env.DAEDALUS_AGENT_ENTRY,
+): Pick<AgentDef, "command" | "args"> & { install: string } {
+  const build = `"${join(REPO_ROOT, "scripts", "build.sh")}"`;
+  return !nodeEntry && existsSync(binary)
+    ? { command: binary, args: ["acp"], install: `${build} agent-rust` }
+    : { command: "node", args: ["{daedalusAgentEntry}"], install: `${build} --install agent` };
+}
+const DAEDALUS_RUNTIME = daedalusRuntime();
+
 /** How to put each built-in's binary on the machine. Keyed by id and not by
     command, because the row's command is the user's to change and the package
     that provides the default one is not. */
@@ -712,7 +739,7 @@ const INSTALL_COMMANDS: Record<string, string> = {
   "claude-code": "npm install -g @agentclientprotocol/claude-agent-acp",
   codex: "npm install -g @agentclientprotocol/codex-acp",
   opencode: "curl -fsSL https://opencode.ai/install | bash",
-  daedalus: "pnpm --dir deprecated/agent install && pnpm --dir deprecated/agent build",
+  daedalus: DAEDALUS_RUNTIME.install,
   antigravity: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
 };
 
@@ -1092,16 +1119,6 @@ function withCodexGatewayUrl(env: Record<string, string>): Record<string, string
   return template.includes(seeded) ? { ...env, CODEX_CONFIG: template.replace(seeded, '"base_url":"{gatewayUrl}"') } : env;
 }
 
-/* The in-repo first-party agent (agent/, built to agent/dist). Resolved the
-   same from server/src (tsx dev) and server/dist (built), because both sit one
-   level under server/; DAEDALUS_AGENT_ENTRY is the escape hatch for pointing a
-   deploy somewhere else. A path that does not exist fails the spawn with the
-   ENOENT the thread already knows how to show — same contract as a missing
-   global binary. */
-const DAEDALUS_AGENT_ENTRY =
-  process.env.DAEDALUS_AGENT_ENTRY ??
-  join(dirname(fileURLToPath(import.meta.url)), "..", "..", "deprecated", "agent", "dist", "index.js");
-
 /** Model and effort are env at spawn for all three agents we ship. */
 const SPAWN_CATEGORIES: Record<string, "model" | "effort"> = {
   model: "model",
@@ -1441,8 +1458,8 @@ const DEFAULT_AGENTS: SeedAgent[] = [
     }),
     id: "daedalus",
     name: "Daedalus Agent",
-    command: "node",
-    args: ["{daedalusAgentEntry}"],
+    command: DAEDALUS_RUNTIME.command,
+    args: DAEDALUS_RUNTIME.args,
     ...seed20("daedalus"),
     spawnCategories: SPAWN_CATEGORIES,
     liveConfig: "acp",

@@ -1767,7 +1767,7 @@ export type InvalidateHint =
   | { key: "agentOptions" };
 
 /** A performance test the app knows how to play (`perf-tests.ts`). */
-export type PerfTest = "scroll" | "stream" | "panels" | "switch" | "type";
+export type PerfTest = "scroll" | "stream" | "panels" | "switch" | "type" | "split";
 
 export type ServerEvent =
   /** The first frame on every connection: one status per listed (not

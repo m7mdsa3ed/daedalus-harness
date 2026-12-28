@@ -4,7 +4,7 @@ use crate::messages::kind;
 use crate::util::Json;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, codecs::jpeg::JpegEncoder, imageops::FilterType};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
@@ -15,6 +15,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 /// from the first image on: its models see no more than 2576, and a limit that
 /// changed at the 21st would send the older images anew and lose the cache.
 const MAX_SIDE: u32 = 3000;
+
+/// The image types every provider takes.
+const TAKEN: [&str; 4] = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 
 type Fitted = Option<Arc<(String, &'static str)>>;
 
@@ -50,6 +53,10 @@ pub async fn fit(messages: &mut [Value]) {
             part["data"] = small.0.as_str().into();
             part["mediaType"] = small.1.into();
         }
+        let media = super::media_type(part);
+        if !TAKEN.contains(&media.as_str()) {
+            *part = json!({ "type": "text", "text": format!("[an image not shown: the model cannot read {media}]") });
+        }
     }
 }
 
@@ -68,23 +75,27 @@ fn shrink(data: &str) -> Option<(String, &'static str)> {
 
 fn smaller(bytes: &[u8]) -> image::ImageResult<Option<(Vec<u8>, &'static str)>> {
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-    let jpeg = reader.format() == Some(ImageFormat::Jpeg);
+    let format = reader.format();
+    let jpeg = format == Some(ImageFormat::Jpeg);
     let mut decoder = reader.into_decoder()?;
     let (width, height) = decoder.dimensions();
-    if width.max(height) <= MAX_SIDE {
+    // A BMP is redone as a PNG whatever its size: no provider takes one.
+    if width.max(height) <= MAX_SIDE && format != Some(ImageFormat::Bmp) {
         return Ok(None);
     }
     let turned = decoder.orientation()?;
     let mut picture = DynamicImage::from_decoder(decoder)?;
     picture.apply_orientation(turned);
-    let picture = picture.resize(MAX_SIDE, MAX_SIDE, FilterType::Lanczos3);
+    if width.max(height) > MAX_SIDE {
+        picture = picture.resize(MAX_SIDE, MAX_SIDE, FilterType::Lanczos3);
+    }
     let mut out = Cursor::new(Vec::new());
     if jpeg {
         picture.write_with_encoder(JpegEncoder::new_with_quality(&mut out, 85))?;
     } else {
         picture.write_to(&mut out, ImageFormat::Png)?;
     }
-    eprintln!("image of {width}x{height} made smaller: a provider takes {MAX_SIDE} a side");
+    eprintln!("image of {width}x{height} remade: a provider takes {MAX_SIDE} a side and no BMP");
     Ok(Some((out.into_inner(), if jpeg { "image/jpeg" } else { "image/png" })))
 }
 
@@ -122,5 +133,17 @@ mod tests {
         assert_eq!((&content[1], &content[2]), (&fits, &broken));
         assert_eq!((size(&content[3]), content[3].text("mediaType")), ((201, 3000), Some("image/jpeg")));
         assert_eq!((size(&content[4]), content[4].text("mediaType")), ((3000, 2), Some("image/png")));
+    }
+
+    #[tokio::test]
+    async fn a_type_no_provider_takes_is_converted_or_named() {
+        let mut messages = vec![json!({ "role": "user", "content": [
+            { "type": "file", "mediaType": "image/bmp", "data": picture(4, 5, ImageFormat::Bmp) },
+            { "type": "file", "mediaType": "image/svg+xml", "data": "PHN2Zy8+" },
+        ] })];
+        fit(&mut messages).await;
+        let content = &messages[0]["content"];
+        assert_eq!((size(&content[0]), content[0].text("mediaType")), ((4, 5), Some("image/png")));
+        assert_eq!(content[1].text("type"), Some("text"));
     }
 }

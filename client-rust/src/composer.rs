@@ -108,8 +108,6 @@ pub struct Composer {
     /// When the last rewrite landed in the box, for the flash that marks where it did. `None` until one has.
     landed: Option<u64>,
     voice: Voice,
-    #[cfg(any(windows, target_family = "wasm", target_os = "android"))]
-    recording: Option<screen::Recording>,
     /// How a completion model would finish the sentence, and the question that is out for it.
     ending: Option<String>,
     asking: Option<Task<()>>,
@@ -269,7 +267,7 @@ impl Composer {
             pasting
         };
         let (parked, last) = (std::sync::Arc::new(parked), saved);
-        Self { parked, last, unfolding: false, typing, #[cfg(any(target_family = "wasm", target_os = "android"))] _pasting, config, room: std::rc::Rc::new(std::cell::Cell::new(f32::MAX)), slot: std::rc::Rc::new(std::cell::Cell::new(400.)), lead: Default::default(), began: false, tall: Default::default(), stands: Default::default(), opened: false, applying: None, counting: None, queue: Default::default(), docks: Default::default(), near: false, id, live, input, files: Vec::new(), trigger: None, found: Vec::new(), selected: 0, picks: ScrollHandle::new(), kinds: ScrollHandle::new(), failed: false, dismissed: None, search: None, finding: false, slow: None, history: None, warmed: false, sending: false, sharpening: false, landed: None, voice: Voice::Off, #[cfg(any(windows, target_family = "wasm", target_os = "android"))] recording: None, ending: None, asking: None, stop_armed: None, glider: Default::default() }
+        Self { parked, last, unfolding: false, typing, #[cfg(any(target_family = "wasm", target_os = "android"))] _pasting, config, room: std::rc::Rc::new(std::cell::Cell::new(f32::MAX)), slot: std::rc::Rc::new(std::cell::Cell::new(400.)), lead: Default::default(), began: false, tall: Default::default(), stands: Default::default(), opened: false, applying: None, counting: None, queue: Default::default(), docks: Default::default(), near: false, id, live, input, files: Vec::new(), trigger: None, found: Vec::new(), selected: 0, picks: ScrollHandle::new(), kinds: ScrollHandle::new(), failed: false, dismissed: None, search: None, finding: false, slow: None, history: None, warmed: false, sending: false, sharpening: false, landed: None, voice: Voice::Off, ending: None, asking: None, stop_armed: None, glider: Default::default() }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -773,6 +771,11 @@ impl Composer {
     }
 
     pub fn attach(&mut self, name: String, mime: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        // Windows copies a picture as a BMP, which no model reads.
+        let (name, mime, bytes) = match (mime == "image/bmp").then(|| picture::from_bmp(&bytes)).flatten() {
+            Some(png) => (picture::named(&name, false).0, "image/png".to_string(), png),
+            None => (name, mime, bytes),
+        };
         if let Some(file) = self.upload(name, mime, bytes, cx) {
             self.files.push(file);
             cx.notify();
@@ -1867,6 +1870,8 @@ mod tests {
                 let (whole, words) = (cx.debug_bounds("composer").unwrap(), cx.debug_bounds("composer-words").unwrap());
                 (whole.size.height, words.top() - whole.top())
             });
+            // A desk gives each thing a line, and a draft has one more: in place or in a worktree.
+            let thread = if layout == Layout::Desk { (thread.0 + gpui_kit::px(29.), thread.1) } else { thread };
             assert_eq!(draft, thread, "{layout:?}");
         }
     }

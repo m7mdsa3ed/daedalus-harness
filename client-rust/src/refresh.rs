@@ -27,7 +27,7 @@ use std::{
     rc::Rc,
     time::Duration,
 };
-use web_time::Instant;
+use crate::instant::Instant;
 
 /// What a finger goes before the page comes along, and how much of its way the page makes at first. It
 /// is held back more the further it is pulled.

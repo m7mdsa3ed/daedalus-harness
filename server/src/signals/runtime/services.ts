@@ -203,10 +203,10 @@ export abstract class RuntimeServices extends RuntimeBase {
         },
       },
       notify: (n) => store.notify({ nodeId: inst.currentNode, ...(dryRun ? { dryRun: true } : {}), ...n }, now()),
-      createAsk: async (input) => {
+      createAsk: async ({ fullScreen, ...input }) => {
         const id = `wft_${crypto.randomBytes(9).toString("base64url")}`;
         await store.createAsk({ ...input, id, instanceId: inst.id, signalId: inst.signalId, status: "open", outcome: null, values: null, completedBy: null, createdAt: now(), completedAt: null });
-        await store.notify({ signalId: inst.signalId, instanceId: inst.id, nodeId: inst.currentNode, ...(dryRun ? { dryRun: true } : {}), level: "info", title: input.title, body: input.body, data: { askId: id, kind: input.kind, assignee: input.assignee } }, now());
+        await store.notify({ signalId: inst.signalId, instanceId: inst.id, nodeId: inst.currentNode, ...(dryRun ? { dryRun: true } : {}), level: "info", push: true, fullScreen, title: input.title, body: input.body, data: { askId: id, kind: input.kind, assignee: input.assignee } }, now());
         await self.timeline(inst, inst.currentNode, "ask.created", { askId: id, kind: input.kind, title: input.title });
         return id;
       },

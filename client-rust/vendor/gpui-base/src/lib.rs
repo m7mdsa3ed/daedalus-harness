@@ -199,7 +199,7 @@ pub use scrollbar::{
     ScrollbarPlacement, ScrollbarStyles, ScrollbarThumbStyle, ScrollbarTrackStyle,
 };
 pub use select::Select;
-pub use selectable_text::SelectableText;
+pub use selectable_text::{SelectableArea, SelectableText};
 pub use selection::{SelectionChange, SelectionEvents, SelectionKey};
 #[doc(hidden)]
 pub use selection::{SelectionModel, SelectionSource};

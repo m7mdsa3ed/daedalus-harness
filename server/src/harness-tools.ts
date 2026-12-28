@@ -1281,7 +1281,7 @@ export const HARNESS_TOOLS: HarnessTool[] = [
   {
     name: "perf_run",
     title: "Run a performance test on a device",
-    description: "Play tests on a device's screen, on sample data: {deviceId, tests?: (scroll|stream|panels|switch|type)[]}, all of them when tests is left out. Answers at once with the run's id; read it with perf_result.",
+    description: "Play tests on a device's screen, on sample data: {deviceId, tests?: (scroll|stream|panels|switch|type|split)[]}, all of them when tests is left out. Answers at once with the run's id; read it with perf_result.",
     method: "POST",
     path: "/api/perf/runs",
     data: true,

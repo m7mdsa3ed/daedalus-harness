@@ -40,7 +40,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use web_time::Instant;
+use crate::instant::Instant;
 
 const FILES: &str = "/api/files";
 /// What a search found is scrolled as if it were a folder of this name.

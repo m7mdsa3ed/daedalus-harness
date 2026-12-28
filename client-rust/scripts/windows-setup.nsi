@@ -27,8 +27,8 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" ""
 
-!define MUI_ICON "..\..\client\build\icon.ico"
-!define MUI_UNICON "..\..\client\build\icon.ico"
+!define MUI_ICON "..\..\deprecated\client\build\icon.ico"
+!define MUI_UNICON "..\..\deprecated\client\build\icon.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${PROGRAM}"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES

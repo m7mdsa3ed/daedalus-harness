@@ -71,6 +71,34 @@ struct StateInner {
     measuring_behavior: ListMeasuringBehavior,
     item_measurement_ready: Option<Box<dyn Fn(usize, &App) -> bool>>,
     follow_state: FollowState,
+    glide: Option<Glide>,
+}
+
+/// Not in upstream: a list that follows its end goes to where the end has got to over a few frames,
+/// instead of being there at once.
+#[derive(Default)]
+struct Glide {
+    /// Where the end was, and when that was drawn.
+    end: Option<(ListOffset, gpui_scheduler::Instant)>,
+    /// How far above the end the list still is.
+    behind: Pixels,
+}
+
+/// More than this at once is no line that was written, and is not glided over.
+const GLIDE_MOST: Pixels = px(240.);
+/// The seconds in which about two thirds of the way are gone.
+const GLIDE_SECONDS: f32 = 0.07;
+
+impl Glide {
+    /// How far above the end to be, now that the end has gone on by `by`.
+    fn step(&self, by: Pixels, seconds: f32) -> Pixels {
+        let behind = self.behind + by;
+        if by < px(-1.) || behind > GLIDE_MOST {
+            return px(0.);
+        }
+        let behind = behind * (-seconds / GLIDE_SECONDS).exp();
+        if behind < px(0.5) { px(0.) } else { behind }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -321,6 +349,7 @@ impl ListState {
             measuring_behavior: ListMeasuringBehavior::default(),
             item_measurement_ready: None,
             follow_state: FollowState::default(),
+            glide: None,
         })))
     }
 
@@ -608,6 +637,14 @@ impl ListState {
                     }));
                 }
             }
+        }
+    }
+
+    /// Not in upstream: whether a list that follows its end glides there as it grows.
+    pub fn set_follow_glide(&self, glide: bool) {
+        let state = &mut *self.0.borrow_mut();
+        if glide != state.glide.is_some() {
+            state.glide = glide.then(Glide::default);
         }
     }
 
@@ -1120,15 +1157,23 @@ impl StateInner {
         }
         rendered_height += padding.bottom;
 
+        // Not in upstream: only a list at the end it follows glides.
+        let gliding = !preserve_anchor && self.glide.is_some() && self.follow_state.is_following();
+        if let Some(glide) = self.glide.as_mut().filter(|_| !gliding) {
+            *glide = Glide::default();
+        }
+        let was = self.glide.as_ref().and_then(|glide| glide.end).map(|(end, _)| end.item_ix);
+        let lead = if gliding { GLIDE_MOST } else { px(0.) };
+
         // Prepare to start walking upward from the item at the scroll top.
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
 
         // If the rendered items do not fill the visible region, then adjust
         // the scroll top upward.
-        if !provisional && rendered_height - scroll_top.offset_in_item < available_height {
+        if !provisional && rendered_height - scroll_top.offset_in_item < available_height + lead {
             let forward_layout_count = item_layouts.len();
             let forward_focused = rendered_focused_item;
-            while rendered_height < available_height {
+            while rendered_height < available_height + lead || was.is_some_and(|was| cursor.start().0 > was) {
                 cursor.prev();
                 if let Some(item) = cursor.item() {
                     let item_index = cursor.start().0;
@@ -1163,16 +1208,16 @@ impl StateInner {
                     offset_in_item: rendered_height - available_height,
                 };
 
+                if gliding {
+                    self.glide_to(&mut scroll_top, &measured_items, &mut item_layouts, window, cx);
+                }
+
                 match self.alignment {
                     ListAlignment::Top => {
                         scroll_top.offset_in_item = scroll_top.offset_in_item.max(px(0.));
                         self.set_scroll_anchor(Some(scroll_top));
                     }
                     ListAlignment::Bottom => {
-                        scroll_top = ListOffset {
-                            item_ix: cursor.start().0,
-                            offset_in_item: rendered_height - available_height,
-                        };
                         self.set_scroll_anchor(None);
                     }
                 };
@@ -1252,6 +1297,60 @@ impl StateInner {
             max_item_width,
             scroll_top,
             item_layouts,
+        }
+    }
+
+    /// Not in upstream. `scroll_top` comes in at the top of the first of `measured`, with how far down
+    /// the end is, and goes out where the list is to be drawn.
+    fn glide_to(
+        &mut self,
+        scroll_top: &mut ListOffset,
+        measured: &VecDeque<ListItem>,
+        layouts: &mut VecDeque<ItemLayout>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(glide) = self.glide.as_mut() else {
+            return;
+        };
+        let first = scroll_top.item_ix;
+        let height = |item: &ListItem| item.size().map_or(px(0.), |size| size.height);
+        // The end as a place in an item.
+        let mut end = *scroll_top;
+        end.offset_in_item = end.offset_in_item.max(px(0.));
+        for item in measured {
+            if end.offset_in_item < height(item) {
+                break;
+            }
+            end.offset_in_item -= height(item);
+            end.item_ix += 1;
+        }
+        let now = cx.background_executor().now();
+        glide.behind = match glide.end {
+            Some((was, at)) if was.item_ix >= first => {
+                let top = |place: ListOffset| {
+                    measured.iter().take(place.item_ix - first).map(height).sum::<Pixels>()
+                        + place.offset_in_item
+                };
+                let seconds = now.duration_since(at).as_secs_f32().clamp(0.004, 0.05);
+                glide.step(top(end) - top(was), seconds)
+            }
+            _ => px(0.),
+        };
+        glide.end = Some((end, now));
+        if glide.behind > px(0.) {
+            window.request_animation_frame();
+        }
+        scroll_top.offset_in_item = (scroll_top.offset_in_item - glide.behind).max(px(0.));
+        for item in measured {
+            if scroll_top.offset_in_item < height(item) {
+                break;
+            }
+            scroll_top.offset_in_item -= height(item);
+            scroll_top.item_ix += 1;
+            if layouts.front().is_some_and(|layout| layout.index < scroll_top.item_ix) {
+                layouts.pop_front();
+            }
         }
     }
 

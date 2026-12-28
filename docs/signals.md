@@ -182,7 +182,10 @@ to the raw document when there is no view. The "GitHub issues report" template
 
 ## People
 
-`ask` (approval or form) opens a row in `signal_asks`, a notification and an Asks-tab card;
+`ask` (approval or form) opens a row in `signal_asks`, a notification and an Asks-tab card. The
+notification is always pushed and fills a locked Android phone's screen, as a thread's permission does
+(not in a dry run) unless the step's `fullScreen` is false, which leaves an ordinary push; a tap opens the Asks tab, where it is answered;
+an absent `fullScreen` is on, which the field's `default` tells the builder;
 answering emits `ask.answered` to the run. **Asks are not in `/api/pending`**, which reads
 `bridge.pending` and nothing else; a permission an Agent turn's thread asks for *is* there, as
 any thread's is.

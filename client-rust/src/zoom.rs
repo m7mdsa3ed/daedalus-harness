@@ -485,7 +485,7 @@ mod tests {
 
     fn settle(cx: &mut gpui_kit::VisualTestContext) {
         for _ in 0..60 {
-            std::thread::sleep(std::time::Duration::from_millis(16));
+            crate::instant::pass(16);
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
         }

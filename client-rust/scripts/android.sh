@@ -3,6 +3,8 @@
 # target, an SDK with platform 36 and JDK 21.
 #
 #   scripts/android.sh                        the test build: its own package, beside the WebView one
+#   scripts/android.sh --install              and put it on the phone adb sees
+#   scripts/android.sh --quick                without the slow optimizations, for trying a change
 #   DAEDALUS_APP_SUFFIX= scripts/android.sh   the app under its real id, which replaces the WebView one
 #
 # DAEDALUS_UPDATE_URL is written into the app when it is set, and without it an app never looks for updates.
@@ -10,6 +12,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+profile=release
+install=
+for arg in "$@"; do
+  case $arg in
+    --quick) profile=quick ;;
+    --install) install=1 ;;
+    *) echo "Unknown flag: $arg" >&2; exit 1 ;;
+  esac
+done
+
+export PATH="$HOME/.cargo/bin:$PATH"
 : "${ANDROID_NDK_HOME:?set it to an NDK r25 or newer}"
 # The one a distribution installs is often without a platform, so the first that has it is taken.
 sdk=
@@ -26,12 +39,12 @@ export CXX_aarch64_linux_android=$bin/aarch64-linux-android26-clang++
 export AR_aarch64_linux_android=$bin/llvm-ar
 target=${CARGO_TARGET_DIR:-$PWD/target/android}
 
-cargo rustc --release --lib --target aarch64-linux-android --target-dir "$target" --crate-type cdylib
+cargo rustc --profile "$profile" --lib --target aarch64-linux-android --target-dir "$target" --crate-type cdylib
 
 export DAEDALUS_JNI_LIBS=$target/jniLibs
 mkdir -p "$DAEDALUS_JNI_LIBS/arm64-v8a"
 so=$DAEDALUS_JNI_LIBS/arm64-v8a/libdaedalus_client.so
-cp "$target/aarch64-linux-android/release/libdaedalus_client.so" "$so"
+cp "$target/aarch64-linux-android/$profile/libdaedalus_client.so" "$so"
 "$bin/llvm-strip" --strip-unneeded "$so"
 
 export DAEDALUS_GRADLE_BUILD=${DAEDALUS_GRADLE_BUILD:-$target/gradle}
@@ -44,4 +57,6 @@ if [ -z "$DAEDALUS_APP_SUFFIX" ]; then
   [ -n "$DAEDALUS_UPDATE_URL" ] || echo "DAEDALUS_UPDATE_URL is not set: this build will never update itself." >&2
 fi
 android/gradlew -p android --project-cache-dir "$target/gradle-cache" assembleDebug
-echo "$DAEDALUS_GRADLE_BUILD/outputs/apk/debug/app-debug.apk"
+apk=$DAEDALUS_GRADLE_BUILD/outputs/apk/debug/app-debug.apk
+echo "$apk"
+if [ -n "$install" ]; then "$ANDROID_HOME/platform-tools/adb" install -r "$apk"; fi

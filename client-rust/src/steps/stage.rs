@@ -313,7 +313,7 @@ mod tests {
         }
         view.update(cx, |view, cx| view.toggle("run-a", true, cx));
         for _ in 0..70 {
-            std::thread::sleep(std::time::Duration::from_millis(16));
+            crate::instant::pass(16);
             view.update(cx, |_, cx| cx.notify());
             cx.run_until_parked();
         }

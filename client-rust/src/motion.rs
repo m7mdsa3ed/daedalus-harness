@@ -12,7 +12,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
-use web_time::Instant;
+use crate::instant::Instant;
 use gpui_kit::prelude::FluentBuilder as _;
 
 static CALM: AtomicBool = AtomicBool::new(false);
@@ -1114,7 +1114,7 @@ mod tests {
             });
             cx.run_until_parked();
             seen.push(f32::from(cx.debug_bounds("mark").expect("the mark is drawn").top()));
-            std::thread::sleep(std::time::Duration::from_millis(16));
+            crate::instant::pass(16);
         }
         assert!(seen[0] > 200., "it starts where it left from: {seen:?}");
         assert!(seen.last().unwrap().abs() < 1., "and ends in its place: {seen:?}");

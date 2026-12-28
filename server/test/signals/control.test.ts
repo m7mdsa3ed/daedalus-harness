@@ -94,9 +94,23 @@ test("ask: a person approves, the run continues on the outcome's port", async ()
   const [task] = [...store.asks.values()];
   assert.equal(task.title, "Approve 30% for D1");
   assert.deepEqual(task.outcomes, ["approve", "reject"]);
+  // The run is held up on somebody, so it reaches a locked phone.
+  assert.equal(store.notifications.at(-1)?.fullScreen, true);
   await store.answerAsk(task.id, "approve", null, "user:7", 2_000_000);
   await runtime.emit({ name: "ask.answered", key: task.id, instanceId: inst.id, payload: { askId: task.id, outcome: "approve", values: null, by: "user:7" } });
   assert.equal(store.instances.get(inst.id)!.state.approved, "user:7");
+});
+
+test("ask: fills the screen unless told not to, and is pushed either way", async () => {
+  const told = async (config: Record<string, unknown>) => {
+    const { store, runtime } = setup([["ask", { nodes: [{ id: "ask", type: "ask", config: { title: "Ship it?", ...config } }], edges: [], triggers: [{ id: "m", type: "manual" }] }]]);
+    await runtime.start({ signal: "ask", subject: { type: "deal", id: "D1" } });
+    const n = store.notifications.at(-1);
+    return [n?.push, n?.fullScreen];
+  };
+  assert.deepEqual(await told({}), [true, true]);
+  assert.deepEqual(await told({ fullScreen: true }), [true, true]);
+  assert.deepEqual(await told({ fullScreen: false }), [true, false]);
 });
 
 test("retry with backoff on throws, and on error ports when asked (HTTP 5xx)", async () => {

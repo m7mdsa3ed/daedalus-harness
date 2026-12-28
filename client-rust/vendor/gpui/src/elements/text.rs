@@ -577,6 +577,10 @@ impl Element for StyledText {
     }
 }
 
+/// Told of each text a `&str`, `SharedString` or `StyledText` element is about to paint, under
+/// [`Window::with_text_painter`]. What it paints stands behind the glyphs.
+pub type TextPainter = Rc<dyn Fn(&str, &TextLayout, &mut Window, &mut App)>;
+
 /// The Layout for TextElement. This can be used to map indices to pixels and vice versa.
 #[derive(Default, Clone)]
 pub struct TextLayout(Rc<RefCell<Option<TextLayoutInner>>>);
@@ -865,6 +869,9 @@ impl TextLayout {
     }
 
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
+        if let Some(painter) = window.text_painter.clone() {
+            painter(text, self, window, cx);
+        }
         self.paint_lines(TextPaintPass::All, window, cx)
             .with_context(|| format!("failed to paint {text}"))
             .unwrap();

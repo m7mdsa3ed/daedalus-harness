@@ -111,7 +111,7 @@ impl Scroller {
 
 thread_local! {
     /// The scroller the last push went to, and when: one swipe is not shared out at an edge.
-    static PUSHED: std::cell::Cell<Option<(u64, web_time::Instant)>> = const { std::cell::Cell::new(None) };
+    static PUSHED: std::cell::Cell<Option<(u64, crate::instant::Instant)>> = const { std::cell::Cell::new(None) };
 }
 
 impl RenderOnce for Scroller {
@@ -159,7 +159,7 @@ impl RenderOnce for Scroller {
                             let still = PUSHED.get().is_some_and(|(who, when)| who == own && when.elapsed().as_millis() < 140);
                             if went {
                                 moves.set_offset(next);
-                                PUSHED.set(Some((own, web_time::Instant::now())));
+                                PUSHED.set(Some((own, crate::instant::Instant::now())));
                                 cx.notify(view);
                             }
                             if went || still {

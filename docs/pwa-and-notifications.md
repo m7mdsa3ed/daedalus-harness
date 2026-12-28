@@ -247,7 +247,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   had left that one at, and it is deleted. A channel's vibration is fixed when it is made too, so another one
   needs another id.
 - **A permission or a question fills the screen of a locked phone, and so does a signal's notice that asks
-  for it** (`urgent: "1"` in the message, from a Notify step's `fullScreen`; `Urgent.java`, a full-screen intent on
+  for it** (`urgent: "1"` in the message, from a Notify step's `fullScreen` or an Ask a person step, unless its `fullScreen` is off; `Urgent.java`, a full-screen intent on
   the same notification). The page asks for it with `urgent` among the kinds it wants, which an older wrapper
   ignores (`notify_urgent`, on by default). Android decides: it opens the screen while the phone is locked or
   its screen is off, and otherwise shows the heads-up. Since Android 14 the reader can take the permission away

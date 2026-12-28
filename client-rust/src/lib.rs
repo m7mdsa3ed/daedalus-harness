@@ -38,6 +38,7 @@ mod gesture;
 mod groups;
 mod hints;
 mod inbox;
+mod instant;
 mod keys;
 mod landing;
 mod lang;
