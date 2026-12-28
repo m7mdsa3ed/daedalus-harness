@@ -54,6 +54,12 @@ const MAX_SYNC_FIRST_PARSE_BYTES: usize = 64 * 1024;
 // Repaint a streamed fade at about 30 fps, not at the display refresh rate.
 const STREAM_FADE_TICK: Duration = Duration::from_millis(33);
 
+/// Not in upstream: until then, on the executor's clock, streamed words stay as far faded in as they are, and
+/// no text is drawn again for them. After it they are where they would have been.
+pub struct StreamFadesWait(pub Instant);
+
+impl gpui::Global for StreamFadesWait {}
+
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys(vec![
         #[cfg(target_os = "macos")]
@@ -1492,11 +1498,21 @@ impl Render for TextViewState {
         let stream_fade = self.stream_fade.frame(Instant::now(), cx.reduce_motion());
         if stream_fade.is_some() && self.fade_tick.is_none() {
             self.fade_tick = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(STREAM_FADE_TICK).await;
-                _ = this.update(cx, |state, cx| {
-                    state.fade_tick = None;
-                    cx.notify();
-                });
+                loop {
+                    cx.background_executor().timer(STREAM_FADE_TICK).await;
+                    let waits = this.update(cx, |state, cx| {
+                        let now = cx.background_executor().now();
+                        if cx.try_global::<StreamFadesWait>().is_some_and(|wait| now < wait.0) {
+                            return true;
+                        }
+                        state.fade_tick = None;
+                        cx.notify();
+                        false
+                    });
+                    if !matches!(waits, Ok(true)) {
+                        break;
+                    }
+                }
             }));
         }
         let (reveal, reveal_block) = self.reveal_frame(cx.background_executor().now(), window);

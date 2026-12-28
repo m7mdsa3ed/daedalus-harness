@@ -1,6 +1,6 @@
 [package]
 name = "daedalus-client"
-version = "0.1.17"
+version = "0.1.18"
 edition = "2024"
 publish = false
 description = "The Daedalus Harness client on GPUI: desktop and web (PWA) from one crate."

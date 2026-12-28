@@ -1,8 +1,8 @@
 use crate::{
     AnyElement, AnyEntity, AnyWeakEntity, App, AvailableSpace, Bounds, ContentMask, Context,
     Element, ElementId, Entity, EntityId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, PaintIndex, Pixels, PrepaintStateIndex, Render, RenderOnce, SideFade, Size, Style,
-    StyleRefinement, TextStyle, WeakEntity,
+    LayoutId, PaintIndex, Pixels, Point, PrepaintStateIndex, Render, RenderOnce, ScaledPixels,
+    SideFade, Size, Style, StyleRefinement, TextStyle, WeakEntity,
 };
 use crate::{Empty, Enclosing, Window};
 use anyhow::Result;
@@ -278,6 +278,16 @@ impl<T: Render> Entity<T> {
     }
 }
 
+impl<V: View> ViewElement<V> {
+    /// Not in upstream: while this is on, a cached view that only comes to stand somewhere else is moved
+    /// there as it was drawn, and so are the ones in it. What it told itself of its place while it was drawn
+    /// is old until it is off, when everything that was moved is drawn anew. For a movement, not for good.
+    pub fn slides(mut self, slides: bool) -> Self {
+        self.slides = slides;
+        self
+    }
+}
+
 /// The element type for [`View`] implementations. Wraps a `View` and hooks it
 /// into layout, prepaint, and paint. Constructed via [`ViewElement::new`].
 #[doc(hidden)]
@@ -286,6 +296,7 @@ pub struct ViewElement<V: View> {
     entity_id: Option<EntityId>,
     cached_style: Option<StyleRefinement>,
     kept: bool,
+    slides: bool,
     #[cfg(feature = "profiler")]
     view_type_name: &'static str,
     #[cfg(debug_assertions)]
@@ -309,6 +320,7 @@ impl<V: View> ViewElement<V> {
             entity_id,
             cached_style: None,
             kept: false,
+            slides: false,
             #[cfg(feature = "profiler")]
             view_type_name,
             view: Some(view),
@@ -332,7 +344,7 @@ impl<V: View> ViewElement<V> {
     }
 }
 
-pub(crate) struct ViewElementState {
+struct ViewElementState {
     /// Not in upstream: the draw the ranges below were last true in.
     drawn: u64,
     /// Not in upstream: the draw its contents are from.
@@ -343,6 +355,11 @@ pub(crate) struct ViewElementState {
     prepaint_range: Range<PrepaintStateIndex>,
     paint_range: Range<PaintIndex>,
     cache_key: ViewElementCacheKey,
+    /// Not in upstream: where it was when its contents were drawn, how far from there they are by now, and
+    /// how far of that they went in this frame.
+    origin: Point<Pixels>,
+    slid: Point<ScaledPixels>,
+    step: Point<ScaledPixels>,
     /// The entities the view accessed while it was last drawn, in any phase,
     /// restored when its prepaint is reused so the window stays subscribed.
     accessed_entities: FxHashSet<EntityId>,
@@ -350,18 +367,69 @@ pub(crate) struct ViewElementState {
 
 impl ViewElementState {
     /// Not in upstream: where it is in the frame before. While the view around it was drawn from cache nobody
-    /// moved its ranges along, but it is still in the same place in that view.
-    fn place(&self, window: &Window) -> Option<(Range<PrepaintStateIndex>, Range<PaintIndex>)> {
+    /// moved its ranges along, but it is still in the same place in that view. The last of the three is how far
+    /// it was slid with that view.
+    fn place(
+        &self,
+        window: &Window,
+    ) -> Option<(Range<PrepaintStateIndex>, Range<PaintIndex>, Point<ScaledPixels>)> {
         if self.drawn + 1 == window.draws {
-            return Some((self.prepaint_range.clone(), self.paint_range.clone()));
+            return Some((
+                self.prepaint_range.clone(),
+                self.paint_range.clone(),
+                Point::default(),
+            ));
         }
         let (drawn_with, prepaint, paint) = self.within.as_ref()?;
-        let (rendered, to_prepaint, to_paint) = window.enclosing.as_ref()?.was.as_ref()?;
+        let (rendered, to_prepaint, to_paint, slid) = window.enclosing.as_ref()?.was.as_ref()?;
         (drawn_with == rendered).then_some(())?;
         Some((
             PrepaintStateIndex::carry(&self.prepaint_range, prepaint, to_prepaint)?,
             PaintIndex::carry(&self.paint_range, paint, to_paint)?,
+            *slid,
         ))
+    }
+
+    /// Not in upstream: how far its contents have to go from where they are in the frame before, or nothing
+    /// when they have to be drawn again.
+    fn way(
+        &self,
+        bounds: Bounds<Pixels>,
+        content_mask: &ContentMask<Pixels>,
+        slides: bool,
+        (prepaint, paint, carried): &(
+            Range<PrepaintStateIndex>,
+            Range<PaintIndex>,
+            Point<ScaledPixels>,
+        ),
+        window: &Window,
+    ) -> Option<Point<ScaledPixels>> {
+        let (was, here) = (&self.cache_key, self.slid + *carried);
+        let nowhere = Point::default();
+        if was.bounds == bounds && was.content_mask == *content_mask && here == nowhere {
+            return Some(nowhere);
+        }
+        let near = |a: Pixels, b: Pixels| (a - b).abs() < Pixels(0.01);
+        // What of it is in sight, from its own corner.
+        let seen = |bounds: Bounds<Pixels>, mask: &ContentMask<Pixels>| {
+            let seen = bounds.intersect(&mask.bounds);
+            Bounds::new(seen.origin - bounds.origin, seen.size)
+        };
+        let (old, new) = (seen(was.bounds, &was.content_mask), seen(bounds, content_mask));
+        let same = near(was.bounds.size.width, bounds.size.width)
+            && near(was.bounds.size.height, bounds.size.height)
+            && near(old.origin.x, new.origin.x)
+            && near(old.origin.y, new.origin.y)
+            && near(old.size.width, new.size.width)
+            && near(old.size.height, new.size.height);
+        if !slides || !same {
+            return None;
+        }
+        // Whole pixels, or every letter would have to be drawn for its new place between two of them.
+        let scale = window.scale_factor();
+        let far = (bounds.origin - self.origin).map(|far| ScaledPixels((far.0 * scale).round()));
+        let step = far - here;
+        (step == nowhere || window.can_slide(prepaint, paint)).then_some(step)
     }
 }
 
@@ -459,6 +527,7 @@ impl<V: View> Element for ViewElement<V> {
                 global_id,
                 bounds,
                 self.kept,
+                self.slides,
                 element,
                 window,
                 cx,
@@ -567,6 +636,7 @@ fn prepaint_view(
     global_id: Option<&GlobalElementId>,
     bounds: Bounds<Pixels>,
     kept: bool,
+    slides: bool,
     element: &mut Option<AnyElement>,
     window: &mut Window,
     cx: &mut App,
@@ -596,30 +666,41 @@ fn prepaint_view(
                 // Opacity is compared by bits so that a NaN opacity still matches itself
                 // and the view keeps using its cache.
                 let last = element_state.as_ref().map(|state| state.rendered);
+                let slides = slides || window.enclosing.as_ref().is_some_and(|view| view.slides);
+                let ranges = place.clone().or_else(|| {
+                    let state = element_state.as_ref().filter(|_| !window.rerendering)?;
+                    Some((
+                        state.prepaint_range.clone(),
+                        state.paint_range.clone(),
+                        Point::default(),
+                    ))
+                });
+                let step = element_state
+                    .as_ref()
+                    .zip(ranges.as_ref())
+                    .and_then(|(state, ranges)| {
+                        state.way(bounds, &content_mask, slides, ranges, window)
+                    });
+                let slid = element_state.as_ref().map_or(Point::default(), |state| state.slid);
                 if let Some(mut element_state) = element_state
-                    && element_state.cache_key.bounds == bounds
-                    && element_state.cache_key.content_mask == content_mask
                     && element_state.cache_key.text_style == text_style
                     && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
                     && element_state.cache_key.side_fades == side_fades
                     && !window.dirty_views.contains(&entity_id)
                     && !window.refreshing
                     && (!window.rerendering || kept)
-                    && let Some((prepaint_range, paint_range)) =
-                        place.clone().or_else(|| {
-                            (!window.rerendering).then(|| {
-                                (
-                                    element_state.prepaint_range.clone(),
-                                    element_state.paint_range.clone(),
-                                )
-                            })
-                        })
+                    && let Some((prepaint_range, paint_range, carried)) = ranges
+                    && let Some(step) = step
                 {
                     element_state.drawn = window.draws;
                     element_state.within = within;
                     element_state.paint_range = paint_range;
+                    element_state.slid = element_state.slid + carried + step;
+                    element_state.step = step;
+                    element_state.cache_key.bounds = bounds;
+                    element_state.cache_key.content_mask = content_mask;
                     let prepaint_start = window.prepaint_index();
-                    window.reuse_prepaint(prepaint_range);
+                    window.reuse_prepaint(prepaint_range, step);
                     cx.entities
                         .extend_accessed(element_state.accessed_entities.iter().copied());
                     let prepaint_end = window.prepaint_index();
@@ -637,7 +718,10 @@ fn prepaint_view(
                     paint: PaintIndex::default(),
                     was: last
                         .zip(place)
-                        .map(|(rendered, (prepaint, paint))| (rendered, prepaint, paint)),
+                        .map(|(rendered, (prepaint, paint, carried))| {
+                            (rendered, prepaint, paint, slid + carried)
+                        }),
+                    slides,
                 });
                 let (element, accessed_entities) = cx.detect_accessed_entities(|cx| {
                     let mut element = render(window, cx);
@@ -656,6 +740,9 @@ fn prepaint_view(
                         drawn: window.draws,
                         rendered: window.draws,
                         within,
+                        origin: bounds.origin,
+                        slid: Point::default(),
+                        step: Point::default(),
                         accessed_entities,
                         prepaint_range: prepaint_start..prepaint_end,
                         paint_range: PaintIndex::default()..PaintIndex::default(),
@@ -727,6 +814,7 @@ fn paint_view(
                             prepaint: element_state.prepaint_range.start.clone(),
                             paint: paint_start.clone(),
                             was: None,
+                            slides: false,
                         });
                         let ((), accessed_entities) =
                             cx.detect_accessed_entities(|cx| element.paint(window, cx));
@@ -735,7 +823,7 @@ fn paint_view(
                         window.enclosing = enclosing;
                         element_state.cache_key.opacity = opacity;
                     } else {
-                        window.reuse_paint(element_state.paint_range.clone());
+                        window.reuse_paint(element_state.paint_range.clone(), element_state.step);
                         if element_state.cache_key.opacity.to_bits() != opacity.to_bits() {
                             window.request_animation_frame();
                         }

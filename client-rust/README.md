@@ -300,6 +300,10 @@ Rules that are easy to break:
     has to notify for everything it shows. A thread's rows and its composer are kept;
   - the web platform gives the keyboard's text field what an app has changed by itself (`text_input_state_changed`). The
     Browser panel hears of a page's field from the server, and no event of the page's own follows that;
+  - `gpui` can slide a cached view (`ViewElement::slides`): while it is on, a view that only comes to stand somewhere else is moved there
+    by whole pixels as it was drawn (`Scene::replay`, `Primitive::slide`), with what can be pressed in it. A surface, a native view, a
+    tooltip or something that lies over the page has to be drawn again. A thread's rows slide while the sidebar moves (`PageResize`);
+  - `gpui-base` does not draw a `SelectableArea` again because it moved, and lets the fade of streamed words wait (`StreamFadesWait`);
   - `gpui` offers a touch as it is, second fingers too, before it makes a tap or a scroll of it (`offer_touch` in
     `window.rs`). A listener that prevents the default keeps it. The Browser panel hands fingers to its page this way;
   - `gpui` draws at once after a tap only when the tap changed the focus, which is what the web keyboard waits for;

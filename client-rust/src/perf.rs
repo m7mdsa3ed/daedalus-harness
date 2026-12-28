@@ -569,6 +569,8 @@ impl Lab {
         let mut settings = json!({
             "width": round(view.width.into()), "height": round(view.height.into()), "scale": round(window.scale_factor()),
             "touch": platform::coarse(), "blur": p.blur, "calmMotion": p.calm_motion, "textSize": p.text_size,
+            // Many a tool that is no screen reader asks for this, and what is out of sight is drawn too then.
+            "screenReader": window.is_a11y_active(),
         });
         #[cfg(target_os = "android")]
         if let Some((app, screen)) = crate::web::phone() {

@@ -470,7 +470,24 @@ impl Scene {
         }
     }
 
-    pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
+    /// Not in upstream: whether what was painted in `range` can be painted again a little to the side.
+    pub(crate) fn can_slide(&self, range: Range<usize>) -> bool {
+        !self.paint_operations[range].iter().any(|operation| match operation {
+            PaintOperation::Primitive(primitive) => primitive.is_fixed(),
+            PaintOperation::Moving(index) => {
+                self.moving[*index].now.iter().any(Primitive::is_fixed)
+            }
+            PaintOperation::StartLayer | PaintOperation::EndLayer => false,
+        })
+    }
+
+    /// `by` is not in upstream: how far from where it was all of it is painted, in whole pixels.
+    pub fn replay(
+        &mut self,
+        range: Range<usize>,
+        prev_scene: &Scene,
+        by: Point<ScaledPixels>,
+    ) {
         for operation in &prev_scene.paint_operations[range] {
             match operation {
                 PaintOperation::Primitive(primitive) => {
@@ -479,16 +496,29 @@ impl Scene {
                         && let Some(animation) =
                             prev_scene.animations.get(sprite.animation.0 as usize)
                     {
-                        self.insert_animated_sprite(*sprite, *animation);
+                        let mut animation = *animation;
+                        animation.center.x += Pixels(by.x.0 / animation.scale_factor);
+                        animation.center.y += Pixels(by.y.0 / animation.scale_factor);
+                        let mut primitive = Primitive::MonochromeSprite(*sprite);
+                        primitive.slide(by);
+                        if let Primitive::MonochromeSprite(sprite) = primitive {
+                            self.insert_animated_sprite(sprite, animation);
+                        }
                     } else {
                         // It was faded when it was first painted.
-                        self.try_insert_primitive(primitive.clone());
+                        let mut primitive = primitive.clone();
+                        primitive.slide(by);
+                        self.try_insert_primitive(primitive);
                     }
                 }
                 PaintOperation::StartLayer => self.push_layer(),
                 PaintOperation::EndLayer => self.pop_layer(),
                 PaintOperation::Moving(index) => {
-                    self.insert_moving(prev_scene.moving[*index].clone())
+                    let mut moving = prev_scene.moving[*index].clone();
+                    moving.slid = moving.slid + by;
+                    moving.bounds.origin = moving.bounds.origin + by;
+                    moving.now.iter_mut().for_each(|primitive| primitive.slide(by));
+                    self.insert_moving(moving)
                 }
             }
         }
@@ -693,6 +723,8 @@ pub(crate) struct Moving {
     pub(crate) at: Duration,
     pub(crate) mask: ContentMask<Pixels>,
     pub(crate) opacity: f32,
+    /// How far what it was painted in has been slid since. `paint` does not know.
+    pub(crate) slid: Point<ScaledPixels>,
     pub(crate) bounds: Bounds<ScaledPixels>,
     pub(crate) now: Vec<Primitive>,
     pub(crate) order: DrawOrder,
@@ -763,6 +795,62 @@ impl Primitive {
         self.transformation()
             .transform_bounds(*self.bounds())
             .intersect(&self.content_mask().bounds)
+    }
+
+    /// Not in upstream: whether it can only be painted where it is. A native view is placed by the
+    /// platform.
+    fn is_fixed(&self) -> bool {
+        matches!(self, Primitive::Surface(_) | Primitive::NativeView(_))
+    }
+
+    /// Not in upstream: moves it by whole pixels, with what it is clipped to. One that is fixed stays.
+    pub(crate) fn slide(&mut self, by: Point<ScaledPixels>) {
+        if by == Point::default() {
+            return;
+        }
+        let place = |bounds: &mut Bounds<ScaledPixels>| bounds.origin = bounds.origin + by;
+        // It turns and grows round a place of its own, which moves too.
+        let turned = |matrix: &mut TransformationMatrix| {
+            let [[xx, xy], [yx, yy]] = matrix.rotation_scale;
+            matrix.translation[0] += by.x.0 - xx * by.x.0 - xy * by.y.0;
+            matrix.translation[1] += by.y.0 - yx * by.x.0 - yy * by.y.0;
+        };
+        match self {
+            Primitive::Shadow(shadow) => {
+                place(&mut shadow.bounds);
+                place(&mut shadow.shape_bounds);
+                place(&mut shadow.content_mask.bounds);
+            }
+            Primitive::Quad(quad) => {
+                place(&mut quad.bounds);
+                place(&mut quad.content_mask.bounds);
+            }
+            Primitive::Underline(underline) => {
+                place(&mut underline.bounds);
+                place(&mut underline.content_mask.bounds);
+            }
+            Primitive::MonochromeSprite(sprite) => {
+                place(&mut sprite.bounds);
+                place(&mut sprite.content_mask.bounds);
+                turned(&mut sprite.transformation);
+            }
+            Primitive::SubpixelSprite(sprite) => {
+                place(&mut sprite.bounds);
+                place(&mut sprite.content_mask.bounds);
+                turned(&mut sprite.transformation);
+            }
+            Primitive::PolychromeSprite(sprite) => {
+                place(&mut sprite.bounds);
+                place(&mut sprite.content_mask.bounds);
+            }
+            Primitive::Path(path) => {
+                place(&mut path.bounds);
+                place(&mut path.paint.bounds);
+                place(&mut path.paint.content_mask.bounds);
+                path.slid = path.slid + by;
+            }
+            Primitive::Surface(_) | Primitive::NativeView(_) => {}
+        }
     }
 
     /// Whether it has a colour to thin out. A shadow with a blur below nothing is a
@@ -1628,6 +1716,8 @@ pub struct PaintedPath {
     bounds: Bounds<ScaledPixels>,
     tiles: Rc<PathTiles>,
     paint: PathPaint,
+    /// Not in upstream: how far it was slid since it was put into tiles, in whole pixels.
+    slid: Point<ScaledPixels>,
 }
 
 #[expect(missing_docs)]
@@ -1654,6 +1744,7 @@ impl PaintedPath {
             bounds: tiles.painted_bounds(),
             tiles: Rc::new(tiles),
             paint,
+            slid: Point::default(),
         }
     }
 
@@ -1670,10 +1761,20 @@ impl PaintedPath {
         let paint_index = paints.len() as u32;
         let curve_start = curves.len() as u32;
         paints.push(self.paint);
-        curves.extend_from_slice(self.tiles.curves());
+        let by = self.slid.map(|by| by.0);
+        curves.extend(self.tiles.curves().iter().map(|curve| PathCurve {
+            p0: curve.p0 + by,
+            p1: curve.p1 + by,
+            ..*curve
+        }));
         tiles.extend(self.tiles.tiles().iter().map(|tile| PathTile {
             paint: paint_index,
             curve_start: curve_start + tile.curve_start,
+            top_left: tile.top_left + by,
+            bottom_right: tile.bottom_right + by,
+            reference: tile.reference + by,
+            curves_top_left: tile.curves_top_left + by,
+            curves_bottom_right: tile.curves_bottom_right + by,
             ..*tile
         }));
     }

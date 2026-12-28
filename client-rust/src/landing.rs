@@ -255,7 +255,7 @@ impl Landing {
             .way(2, format!("recent-{id}").into(), spoken, to.clone(), cx)
             .h(thread_row::tall())
             .px(px(8.))
-            .gap(px(12.))
+            .gap(px(10.))
             .child(thread_row::tile(mark, loud, look, &c))
             .child(says)
             .when(ages, |d| d.child(div().flex_shrink_0().text_size(px(12.)).text_color(c.muted_fg).child(ui::time::age(line.at))))

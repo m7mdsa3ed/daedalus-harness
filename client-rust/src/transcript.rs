@@ -716,7 +716,7 @@ impl ThreadView {
         let close = steps_ && self.rows.get(index + 1).is_some_and(|next| is_step(&next.row, items));
         let joined = self.joined(index, cx);
         self.among = steps::Among { joined, ..Default::default() };
-        let at = |this: &Self, n: usize, cx: &App| this.live.read(cx).data.items.get(n).cloned();
+        let at = |this: &Self, n: usize, cx: &App| this.shown_item(n, cx);
         // The first thing said starts clear of the key that opens the panels.
         let gap = if index == 0 { px(46.) + self.cover } else { Pixels::ZERO };
         // How much there is of a line that makes way for the strip over it.
@@ -871,6 +871,7 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     use serde_json::json;
+    use std::{cell::Cell, rc::Rc, time::Duration};
 
     fn thread(updates: &[serde_json::Value]) -> Thread {
         let mut t = Thread::default();
@@ -945,6 +946,41 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_mouse_move(point(gpui_kit::px(400.), gpui_kit::px(400.)), None, Modifiers::default());
         (view, cx)
+    }
+
+    /// Words that are fading in draw their text again for each step, and none while the page is on its way.
+    #[gpui_kit::test]
+    fn words_wait_with_their_fade_while_the_page_moves(cx: &mut gpui_kit::TestAppContext) {
+        struct Written(Entity<gpui_kit::component::text::TextViewState>, Rc<Cell<usize>>);
+        impl Render for Written {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.1.set(self.1.get() + 1);
+                div().size_full().child(TextView::new(&self.0).stream_fade(true))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let drawn = Rc::new(Cell::new(0));
+        let count = drawn.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let state = cx.new(|cx| gpui_kit::component::text::TextViewState::markdown("It", cx));
+            cx.observe(&state, |_, _, cx| cx.notify()).detach();
+            Written(state, count)
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| view.0.update(cx, |state, cx| state.push_str(" is done, and so is the rest of it.", cx)));
+        cx.run_until_parked();
+        let mut later = |cx: &mut gpui_kit::VisualTestContext| {
+            drawn.set(0);
+            cx.executor().advance_clock(Duration::from_millis(40));
+            cx.run_until_parked();
+            drawn.get() > 0
+        };
+        assert!(later(cx), "they fade in");
+        cx.update(|_, cx| crate::thread::PageResize::set(Some(0.8), cx));
+        assert_eq!([later(cx), later(cx)], [false, false]);
+        cx.update(|_, cx| crate::thread::PageResize::set(None, cx));
+        assert!(!later(cx), "each conversation is wrapped first");
+        assert!((0..4).any(|_| later(cx)), "they go on");
     }
 
     fn again(view: &Entity<Boxed>, cx: &mut gpui_kit::VisualTestContext) {

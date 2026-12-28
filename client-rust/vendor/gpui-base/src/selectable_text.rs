@@ -372,6 +372,8 @@ impl SelectableArea {
 #[derive(Default)]
 struct Painted {
     runs: Vec<TextSelectionRun>,
+    /// Where the area was when `runs` were painted.
+    origin: Point<Pixels>,
     /// The selected text of `runs`, one line for each row of them on screen.
     copy: String,
     pressed: Option<Point<Pixels>>,
@@ -450,8 +452,13 @@ impl Element for SelectableArea {
         cx: &mut App,
     ) {
         // Registered ahead of the child, so it reads before the rich text inside it, with where
-        // the text stood in the last frame.
-        let text_bounds = state.painted.borrow().runs.iter().map(|run| run.bounds()).collect();
+        // the text stood in the last frame, moved along with the area.
+        let by = bounds.origin - std::mem::replace(&mut state.painted.borrow_mut().origin, bounds.origin);
+        let along = |mut text: Bounds<Pixels>| {
+            text.origin += by;
+            text
+        };
+        let text_bounds = state.painted.borrow().runs.iter().map(|run| along(run.bounds())).collect();
         let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
             .with_text_bounds(text_bounds)
             .with_rendered_element(&state.handle, window, cx)
@@ -489,9 +496,13 @@ impl Element for SelectableArea {
             last = Some(run.bounds());
         }
         state.painted.borrow_mut().copy = copy;
-        // The text bounds registered above are a frame old where the text has moved.
+        // The text bounds registered above are a frame old where the text stands somewhere else in the area.
+        let near = |a: Point<Pixels>, b: Point<Pixels>| (a.x - b.x).abs() < px(0.1) && (a.y - b.y).abs() < px(0.1);
         if before.len() != runs.len()
-            || before.iter().zip(&runs).any(|(a, b)| a.bounds() != b.bounds())
+            || before.iter().zip(&runs).any(|(a, b)| {
+                let (a, b) = (along(a.bounds()), b.bounds());
+                !near(a.origin, b.origin) || !near(a.bottom_right(), b.bottom_right())
+            })
         {
             window.request_animation_frame();
         }

@@ -137,48 +137,72 @@ const UNASKED: u8 = 3;
 /// was not words, its phase, and whether it was read.
 type Heard = (u64, Phase, bool, [usize; 5], [bool; 4]);
 
-/// Whether the whole page is on its way to another width, as the sidebar opens or closes.
-pub struct PageResize(pub bool);
+/// Said while the whole page is on its way to another width, as the sidebar opens or closes: how much of
+/// its width now it will have at the end.
+#[derive(Default, PartialEq)]
+pub struct PageResize(pub Option<f32>);
 
 impl Global for PageResize {}
 
-fn resizing(cx: &App) -> bool {
-    cx.try_global::<PageResize>().is_some_and(|resize| resize.0)
-}
-
-/// Lies over the conversation while the page changes its width. Once it is down the conversation is left out,
-/// and it goes up again from one that is drawn at the new width. It is a view of its own, so that it moves
-/// without the conversation being drawn again.
-struct Veil {
-    thread: WeakEntity<ThreadView>,
-    down: bool,
-}
-
-impl Render for Veil {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let falls = resizing(cx);
-        let feel = crate::motion::Feel(if falls { 0.12 } else { 0.26 }, 1.);
-        let seen = crate::motion::follow("veil", if falls { 1. } else { 0. }, feel, window, cx).clamp(0., 1.);
-        let down = falls && seen > 0.98;
-        if down && !self.down {
-            cx.defer_in(window, |this, window, cx| {
-                let _ = this.thread.update(cx, |thread, cx| thread.leave_out(window, cx));
-            });
-        }
-        self.down = down;
-        if seen <= 0. {
-            return Empty.into_any_element();
-        }
-        div().absolute().inset_0().bg(colors(cx).background.opacity(if down { 1. } else { seen })).into_any_element()
+impl PageResize {
+    /// An answer that is being written takes long to draw, so its words do not fade in meanwhile either.
+    pub fn set(factor: Option<f32>, cx: &mut App) {
+        // At the end each conversation is wrapped first, one in a frame.
+        let wait = std::time::Duration::from_millis(if factor.is_some() { 2_000 } else { 120 });
+        cx.set_global(gpui_kit::base::text::StreamFadesWait(cx.background_executor().now() + wait));
+        cx.set_global(Self(factor));
     }
 }
 
+/// The width a conversation is wrapped at while the page's changes: the narrower of the two ends, with a
+/// little to spare for the lines between panes, which do not shrink with them.
+fn held_width(now: Pixels, factor: f32) -> Pixels {
+    if factor >= 1. { now } else { (now * factor).floor() - gpui_kit::px(4.) }
+}
+
+/// The width a conversation keeps while the page's changes.
+#[derive(Clone, Copy)]
+struct Held {
+    at: Pixels,
+    /// What it is to be, once it is this one's turn to be wrapped.
+    to: Pixels,
+}
+
+impl Held {
+    /// `then` is how wide it was before the page last changed. It is that again when the page goes back, and
+    /// then nothing is wrapped a second time at the end.
+    fn new(at: Pixels, factor: f32, then: Option<Pixels>) -> Self {
+        let near = held_width(at, factor);
+        Self { at, to: then.filter(|then| factor < 1. && (*then - near).abs() < gpui_kit::px(8.)).unwrap_or(near) }
+    }
+}
+
+/// Whether a conversation may be wrapped for another width in this frame. One is: several side by side would
+/// take longer than a frame has.
+fn wraps_now(window: &Window) -> bool {
+    thread_local! {
+        static LAST: Cell<Option<crate::instant::Instant>> = const { Cell::new(None) };
+    }
+    // A window that is gone never says that its frame is over.
+    if LAST.get().is_some_and(|at| at.elapsed().as_millis() < 100) {
+        return false;
+    }
+    LAST.set(Some(crate::instant::Instant::now()));
+    window.on_next_frame(|_, _| LAST.set(None));
+    true
+}
+
 pub struct ThreadView {
-    /// The width the conversation keeps while the page's changes, until it is out of sight.
-    held: Option<Pixels>,
-    /// It is out of sight, and not drawn.
-    away: bool,
-    veil: Entity<Veil>,
+    /// What the conversation is wrapped at until the page has come to its width.
+    held: Option<Held>,
+    /// Words came while it did, which are shown once the page is there.
+    late: bool,
+    /// It is this one's turn to be wrapped (`wraps_now`): what waited has been let in for it.
+    turn: bool,
+    /// How wide it was when the page last began to change.
+    stood: Option<Pixels>,
+    /// What was written last, and how long it was when the rows were last told.
+    words: Option<(String, usize)>,
     page: Entity<Rows>,
     heard: Option<Heard>,
     /// The rows a second that went by is about, until the conversation has heard of it.
@@ -279,7 +303,7 @@ impl ThreadView {
     pub fn over(id: String, live: LiveHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let shared = store(cx);
         let composer = cx.new(|cx| Composer::new(id.clone(), live.clone(), window, cx));
-        cx.observe_in(&live, window, |this, _, window, cx| this.sync(window, cx)).detach();
+        cx.observe_in(&live, window, |this, _, window, cx| if this.can_wait(cx) { this.late = true } else { this.sync(window, cx) }).detach();
         cx.subscribe(&composer, |this, _, jump: &crate::composer::activity::Jump, cx| this.jump(&jump.0, cx)).detach();
         // The row may arrive after the tab does: a reload opens the page before the list.
         cx.observe(&shared, |this, shared, cx| {
@@ -318,15 +342,14 @@ impl ThreadView {
             }
         })
         .detach();
-        // It may begin and end with a step too small to draw this page again.
-        cx.observe_global::<PageResize>(|_, cx| cx.notify()).detach();
+        // It may end with a step too small to draw this page again.
+        cx.observe_global::<PageResize>(|this, cx| this.resized(cx)).detach();
         live.update(cx, |live, cx| live.open(cx));
         let list = ListState::new(0, ListAlignment::Top, px(600.));
         list.set_follow_mode(FollowMode::Tail);
         let this = cx.entity();
-        let page = cx.new(|cx| Rows::new(this.clone(), cx));
-        let veil = cx.new(|_| Veil { thread: this.downgrade(), down: false });
-        let mut this = Self { held: None, away: false, veil, tucked: Default::default(), travel: Default::default(), page, heard: None, ticked: None, #[cfg(test)] drawn: Vec::new(), id, live, composer, rows: Vec::new(), open: HashMap::new(), asks: Vec::new(), asking: HashSet::new(), list, moving: HashMap::new(), inside: false, among: Default::default(), side: None, from_right: HashSet::new(), runs: HashMap::new(), live_until: HashMap::new(), status_open: false, agents_shown: 0, agents_all: false, finder: None, turn_since: None, loading_since: None, from: 0, unasked: UNASKED, looks: 0, going_back: None, found: 0, fresh: HashMap::new(), arrivals: Default::default(), shown: 0, kids: HashMap::new(), beat: None, place: Default::default(), pressed: None, question: None, quoted: None, aside: None, rail_: Default::default(), seeking: None, rung: None, homing: None, paging: None, walk: crate::steps::Walk::new(cx), cover: Pixels::ZERO, stuck_open: None, foot: std::rc::Rc::new(std::cell::Cell::new(gpui_kit::px(110.))) };
+        let page = cx.new(|cx| Rows::new(this, cx));
+        let mut this = Self { held: None, late: false, turn: false, stood: None, words: None, tucked: Default::default(), travel: Default::default(), page, heard: None, ticked: None, #[cfg(test)] drawn: Vec::new(), id, live, composer, rows: Vec::new(), open: HashMap::new(), asks: Vec::new(), asking: HashSet::new(), list, moving: HashMap::new(), inside: false, among: Default::default(), side: None, from_right: HashSet::new(), runs: HashMap::new(), live_until: HashMap::new(), status_open: false, agents_shown: 0, agents_all: false, finder: None, turn_since: None, loading_since: None, from: 0, unasked: UNASKED, looks: 0, going_back: None, found: 0, fresh: HashMap::new(), arrivals: Default::default(), shown: 0, kids: HashMap::new(), beat: None, place: Default::default(), pressed: None, question: None, quoted: None, aside: None, rail_: Default::default(), seeking: None, rung: None, homing: None, paging: None, walk: crate::steps::Walk::new(cx), cover: Pixels::ZERO, stuck_open: None, foot: std::rc::Rc::new(std::cell::Cell::new(gpui_kit::px(110.))) };
         this.sync(window, cx);
         this.answer_first(window, cx);
         this
@@ -349,12 +372,33 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// The veil is down. What has the keyboard has to stay where the keys can find it, so then it is drawn on.
-    fn leave_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if resizing(cx) && !window.focus_within_view(self.page.entity_id()) {
-            self.away = true;
-            cx.notify();
+    /// Whether only words came, while the page is on its way to another width. That takes a moment, and a long
+    /// answer takes most of a frame to be drawn again.
+    fn can_wait(&self, cx: &App) -> bool {
+        self.held.is_some() && self.heard.as_ref() == Some(&self.hears(self.shown, cx))
+    }
+
+    /// An item as it is to be drawn: words that wait are not in it, or a row that is drawn meanwhile would go on
+    /// and on for them.
+    pub fn shown_item(&self, n: usize, cx: &App) -> Option<crate::fold::Item> {
+        let mut item = self.live.read(cx).data.items.get(n)?.clone();
+        if let (true, Some((id, long)), crate::fold::Kind::Text { text, .. }) = (self.late, &self.words, &mut item.kind) && item.id == *id && text.is_char_boundary(*long) {
+            text.truncate(*long);
         }
+        Some(item)
+    }
+
+    /// What there is besides words, with this many items let in.
+    fn hears(&self, shown: usize, cx: &App) -> Heard {
+        let live = self.live.read(cx);
+        let d = &live.data;
+        (d.told, live.phase.clone(), live.loaded, [d.items.len(), shown, d.permissions.len() + d.elicitations.len(), d.queue.len(), d.shells.len()], [d.turn_active, d.paused, d.background, d.part.as_ref().is_some_and(|p| p.loading)])
+    }
+
+    /// The page begins or ends its way to another width. No row is about that, so none is drawn again for it.
+    fn resized(&mut self, cx: &mut Context<Self>) {
+        self.ticked.get_or_insert_default();
+        cx.notify();
     }
 
     /// Whether an item, or one that is drawn under it, is still running.
@@ -485,8 +529,7 @@ impl ThreadView {
         self.loading_since = (live.loaded && live.phase == Phase::Loading).then(|| self.loading_since.unwrap_or(now));
         let wanted: Vec<(crate::fold::Ask, bool)> =
             live.data.permissions.iter().map(|a| (a.clone(), true)).chain(live.data.elicitations.iter().map(|a| (a.clone(), false))).collect();
-        let d = &live.data;
-        let heard = (d.told, live.phase.clone(), live.loaded, [d.items.len(), shown, wanted.len(), d.queue.len(), d.shells.len()], [d.turn_active, d.paused, d.background, d.part.as_ref().is_some_and(|p| p.loading)]);
+        let heard = self.hears(shown, cx);
         let quiet = self.heard.as_ref() == Some(&heard);
         self.heard = Some(heard);
         let had = self.asks.len();
@@ -551,6 +594,10 @@ impl ThreadView {
             self.fresh.extend(came.into_iter().map(|id| (id, now)));
         }
         self.rows = next;
+        self.words = self.live.read(cx).data.items.iter().rev().find_map(|item| match &item.kind {
+            crate::fold::Kind::Text { text, .. } => Some((item.id.clone(), text.len())),
+            _ => None,
+        });
         self.mend_walk(cx);
         if self.finding() {
             self.recount(paged, cx);
@@ -1195,18 +1242,40 @@ impl Render for ThreadView {
         let tall = self.composer.read(cx).tall.get();
         self.composer.read(cx).stands.set(tall > Pixels::ZERO);
         let boxed = if tall > Pixels::ZERO { self.composer.clone().kept(StyleRefinement::default().w_full().h(tall)).into_any_element() } else { self.composer.clone().into_any_element() };
-        // Every line is wrapped again for a new width, and every row drawn again in a new place. So while the page
-        // moves the conversation keeps its width until it is out of sight, and is not drawn after that.
-        let (moves, wide) = (resizing(cx), self.place.get().size.width);
-        self.held = if moves && wide > Pixels::ZERO { Some(self.held.unwrap_or(wide)) } else { None };
-        // A question that came meanwhile may have taken the keyboard.
-        self.away &= moves && !self.asks.iter().any(|card| card.read(cx).focus.contains_focused(window, cx));
-        let away = self.away;
-        self.list.set_follow_glide(!moves && !crate::motion::calm());
+        // Every line is wrapped again for a new width, so while it moves the conversation keeps one, and is only
+        // slid along.
+        let wide = self.place.get().size.width;
+        let factor = cx.try_global::<PageResize>().and_then(|r| r.0).filter(|_| wide > Pixels::ZERO);
+        let held = self.held.or_else(|| factor.map(|factor| Held::new(wide, factor, self.stood.replace(wide))));
+        let settled = held.is_none_or(|held| factor.is_some() && held.at == held.to);
+        self.held = if settled {
+            held
+        } else if self.turn || wraps_now(window) {
+            let words = factor.is_none() && self.late;
+            if words {
+                cx.on_next_frame(window, |this, window, cx| {
+                    this.late = false;
+                    this.turn = this.held.is_some() && wraps_now(window);
+                    this.sync(window, cx);
+                });
+            }
+            // The words that waited come first, or the answer would be drawn once for its width and once for them.
+            let first = words && !std::mem::take(&mut self.turn);
+            self.turn = false;
+            match held {
+                held if first => held,
+                Some(held) if factor.is_some() => Some(Held { at: held.to, ..held }),
+                _ => None,
+            }
+        } else {
+            cx.on_next_frame(window, |this, _, cx| this.resized(cx));
+            held
+        };
+        self.list.set_follow_glide(self.held.is_none() && !crate::motion::calm());
         let finder = self.finder_bar(cx);
         let rail = if loading { None } else { self.turn_rail(window, cx) };
         let stuck = if loading { None } else { self.stuck(window, cx) };
-        let (offer, aside) = (self.quote_offer(window, cx).filter(|_| !moves), self.aside_window(window, cx));
+        let (offer, aside) = (self.quote_offer(window, cx), self.aside_window(window, cx));
         let runs = self.run_docks(window, cx);
         col()
             .size_full()
@@ -1224,18 +1293,12 @@ impl Render for ThreadView {
                     })
                     .when(!loading, |d| {
                         // What is held at the top of the page goes down with it.
-                        let page = div().relative().size_full().overflow_hidden();
-                        let page = if away {
-                            let rows = self.page.entity_id();
-                            page.child(canvas(move |_, window, _| window.keep_unseen(rows), |_, _, _, _| {}).absolute().inset_0())
-                        } else {
-                            let rows = self.page.clone().kept(StyleRefinement::default().size_full());
-                            page.child(div().absolute().top_0().left_0().h_full().map(|d| match self.held {
-                                Some(wide) => d.w(wide),
-                                None => d.w_full(),
-                            }).child(rows)).children(stuck)
-                        };
-                        d.child(refresh::pulled("pull", page).under(self.cover).thread(self.live.clone()).long(self.list.clone())).child(self.veil.clone())
+                        let rows = self.page.clone().kept(StyleRefinement::default().size_full()).slides(self.held.is_some());
+                        let page = div().relative().size_full().child(div().h_full().mx_auto().map(|d| match self.held {
+                            Some(held) => d.w(held.at),
+                            None => d.w_full(),
+                        }).child(rows)).children(stuck);
+                        d.child(refresh::pulled("pull", page).under(self.cover).thread(self.live.clone()).long(self.list.clone()))
                     })
                     .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, cx| {
                         this.pressed = Some(e.position);
@@ -1412,41 +1475,113 @@ mod tests {
         }
     }
 
-    /// Something that counts how often it was made, beside or without a view that is left out.
-    struct Remembers(bool, Entity<Counts>);
-    struct Counts(Rc<Cell<usize>>);
-    impl Render for Counts {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let made = self.0.clone();
-            window.use_keyed_state("kept", cx, move |_, _| made.set(made.get() + 1));
-            div().size_full()
-        }
-    }
-    impl Render for Remembers {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let view = self.1.entity_id();
-            if self.0 { div().size_full().child(self.1.clone()) } else { div().size_full().child(canvas(move |_, window, _| window.keep_unseen(view), |_, _, _, _| {})) }
-        }
-    }
-
+    /// Text in a row says where it is for a selection, and asked for another frame whenever the row had moved.
     #[gpui_kit::test]
-    fn what_is_left_out_forgets_nothing(cx: &mut gpui_kit::TestAppContext) {
-        let made = Rc::new(Cell::new(0));
-        let counts = made.clone();
-        let (view, cx) = cx.add_window_view(|_, cx| Remembers(true, cx.new(|_| Counts(counts))));
-        for shown in [true, false, false, false, true] {
+    fn a_row_that_moves_is_drawn_once_for_it(cx: &mut gpui_kit::TestAppContext) {
+        struct Moved(f32, Rc<Cell<usize>>);
+        struct Text(Rc<Cell<usize>>);
+        impl Render for Text {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.0.set(self.0.get() + 1);
+                gpui_kit::base::SelectableArea::new("text", div().child("Some words"))
+            }
+        }
+        impl Render for Moved {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let drawn = self.1.clone();
+                let text = window.use_keyed_state("view", cx, |_, _| Text(drawn));
+                div().size_full().relative().child(div().absolute().top(gpui_kit::px(self.0)).child(text))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let drawn = Rc::new(Cell::new(0));
+        let count = drawn.clone();
+        let (view, cx) = cx.add_window_view(|_, _| Moved(0., count));
+        let mut frame = |top: f32| {
+            drawn.set(0);
             view.update(cx, |view, cx| {
-                view.0 = shown;
+                view.0 = top;
                 cx.notify();
             });
             cx.run_until_parked();
-        }
-        assert_eq!(made.get(), 1);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            drawn.get()
+        };
+        // It learns where its text is the first time.
+        frame(0.);
+        assert_eq!([frame(10.), frame(37.), frame(37.)], [1, 1, 1]);
     }
 
-    /// The sidebar moving must not draw every conversation again in each of its frames.
+    /// A box in a cached view, which is slid from place to place.
+    struct Slid {
+        left: f32,
+        slides: bool,
+        boxed: Entity<Boxed>,
+    }
+    #[derive(Default)]
+    struct Boxed {
+        drawn: usize,
+        pressed: usize,
+    }
+    impl Render for Boxed {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.drawn += 1;
+            div().size_full().child(div().id("box").debug_selector(|| "box".into()).size(gpui_kit::px(20.)).bg(gpui_kit::black()).on_click(cx.listener(|this, _, _, _| this.pressed += 1)))
+                .child(gpui_kit::canvas(|_, _, _| {}, |bounds, _, window, _| {
+                    let mut corner = gpui_kit::PathBuilder::fill();
+                    corner.move_to(bounds.origin);
+                    corner.line_to(bounds.top_right());
+                    corner.curve_to(bounds.bottom_left(), bounds.origin);
+                    corner.close();
+                    window.paint_path(corner.build().expect("it is a path"), gpui_kit::black());
+                }).size(gpui_kit::px(8.5)))
+        }
+    }
+    impl Render for Slid {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let px = gpui_kit::px;
+            div().size_full().relative().child(div().absolute().left(px(self.left)).top(px(10.)).size(px(100.)).child(self.boxed.clone().kept(StyleRefinement::default().size_full()).slides(self.slides)))
+        }
+    }
+
     #[gpui_kit::test]
-    fn a_conversation_is_left_out_while_the_page_changes_its_width(cx: &mut gpui_kit::TestAppContext) {
+    fn what_is_slid_is_where_it_went_and_not_drawn_again(cx: &mut gpui_kit::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Slid { left: 0., slides: true, boxed: cx.new(|_| Boxed::default()) });
+        let boxed = view.read_with(cx, |view, _| view.boxed.clone());
+        let put = |cx: &mut gpui_kit::VisualTestContext, left: f32, slides: bool| {
+            view.update(cx, |view, cx| {
+                (view.left, view.slides) = (left, slides);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            (cx.debug_bounds("box").expect("it is drawn").left(), boxed.read_with(cx, |boxed, _| boxed.drawn))
+        };
+        for left in [40., 90., 200.] {
+            assert_eq!(put(cx, left, true), (gpui_kit::px(left), 1));
+        }
+        let corner = |cx: &mut gpui_kit::VisualTestContext| {
+            let path = cx.update(|window, _| window.painted_paths()).pop().expect("its corner is painted");
+            let (mut paints, mut curves, mut tiles) = (Vec::new(), Vec::new(), Vec::new());
+            path.append_to(&mut paints, &mut curves, &mut tiles);
+            (paints[0].bounds, curves, tiles)
+        };
+        let slid = corner(cx);
+        // At rest it is drawn once for where it is, and then kept.
+        assert_eq!(put(cx, 200., false), (gpui_kit::px(200.), 2));
+        assert_eq!(slid, corner(cx));
+        assert_eq!(put(cx, 200., false), (gpui_kit::px(200.), 2));
+        assert_eq!(put(cx, 150., false), (gpui_kit::px(150.), 3));
+        // What is pressed is where it is seen, while it is still on its way too.
+        assert_eq!(put(cx, 200., true), (gpui_kit::px(200.), 3));
+        cx.simulate_click(point(gpui_kit::px(210.), gpui_kit::px(20.)), Modifiers::default());
+        cx.simulate_click(point(gpui_kit::px(10.), gpui_kit::px(20.)), Modifiers::default());
+        assert_eq!(boxed.read_with(cx, |boxed, _| boxed.pressed), 1);
+    }
+
+    /// The sidebar moving must not wrap every conversation again in each of its frames.
+    #[gpui_kit::test]
+    fn a_page_on_its_way_to_another_width_is_wrapped_once(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             prefs::pretend(Default::default(), cx);
@@ -1478,31 +1613,42 @@ mod tests {
         });
         cx.run_until_parked();
         let wrapped = |cx: &mut gpui_kit::VisualTestContext| view.read_with(cx, |view, _| view.list.viewport_bounds().size.width);
-        // Until it is out of sight it is as wide as it was.
-        cx.update(|_, cx| cx.set_global(PageResize(true)));
-        narrow(cx, 880.);
-        assert_eq!(wrapped(cx), gpui_kit::px(900.));
-        for n in 0..20 {
-            crate::instant::pass(16);
-            narrow(cx, 880. - n as f32);
-        }
-        view.update(cx, |view, _| {
-            assert!(view.away, "it is still drawn");
-            view.drawn.clear();
-        });
-        // Words that come meanwhile do not bring it back.
-        view.update(cx, |view, cx| view.live.update(cx, |live, cx| {
-            live.data.event(&json!({"ev": "turn_started", "turnId": "t3", "text": "Message 3", "at": 3}), 3, true);
-            cx.notify();
-        }));
-        for wide in [840., 800., 780.] {
-            narrow(cx, wide);
-        }
-        assert_eq!((wrapped(cx), view.read_with(cx, |view, _| view.drawn.len())), (gpui_kit::px(900.), 0));
-        cx.update(|_, cx| cx.set_global(PageResize(false)));
+        cx.update(|_, cx| PageResize::set(Some(0.8), cx));
         cx.run_until_parked();
+        let held = view.read_with(cx, |view, _| view.held).expect("its width is held").at;
+        assert_eq!(held, gpui_kit::px(716.));
+        view.update(cx, |view, _| view.drawn.clear());
+        for wide in [860., 830., 780.] {
+            narrow(cx, wide);
+            assert_eq!(wrapped(cx), held, "at {wide}");
+        }
+        // They stand somewhere else each time, and are not drawn again for that.
+        view.read_with(cx, |view, _| assert_eq!(view.drawn, Vec::<usize>::new()));
+        // Words wait until the page is there, and anything else is shown at once.
+        let said = |cx: &mut gpui_kit::VisualTestContext, event: serde_json::Value| {
+            view.update(cx, |view, cx| view.live.update(cx, |live, cx| {
+                live.data.event(&event, 3, false);
+                cx.notify();
+            }));
+            cx.run_until_parked();
+            view.update(cx, |view, _| (view.late, std::mem::take(&mut view.drawn).is_empty()))
+        };
+        let words = |text: &str| json!({"ev": "update", "at": 3, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}});
+        assert_eq!(said(cx, words("It ")), (false, false), "a new answer is not only words");
+        assert_eq!(said(cx, words("is done.")), (true, true));
+        // A row that is drawn meanwhile for something of its own does not go on with them.
+        view.read_with(cx, |view, cx| {
+            let last = view.live.read(cx).data.items.len() - 1;
+            let Some(crate::fold::Kind::Text { text, .. }) = view.shown_item(last, cx).map(|item| item.kind) else { panic!("no answer") };
+            assert_eq!(text, "It ");
+        });
+        crate::instant::pass(200);
+        cx.update(|_, cx| PageResize::set(None, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |view, _| view.late), "what came late is not shown");
         assert_eq!(wrapped(cx), gpui_kit::px(780.));
-        view.read_with(cx, |view, _| assert!(!view.away && view.drawn.contains(&0), "it did not come back"));
     }
 
     /// A conversation that is followed goes to a new line over a few frames.

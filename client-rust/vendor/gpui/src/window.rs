@@ -1174,8 +1174,11 @@ pub(crate) struct Enclosing {
     /// Where it begins in the frame that is being drawn.
     pub(crate) prepaint: PrepaintStateIndex,
     pub(crate) paint: PaintIndex,
-    /// The same of its last contents: the draw they are from, and where they are in the frame before.
-    pub(crate) was: Option<(u64, Range<PrepaintStateIndex>, Range<PaintIndex>)>,
+    /// The same of its last contents: the draw they are from, where they are in the frame before, and how
+    /// far they were slid since that draw.
+    pub(crate) was: Option<(u64, Range<PrepaintStateIndex>, Range<PaintIndex>, Point<ScaledPixels>)>,
+    /// What is in it may be slid, as it may.
+    pub(crate) slides: bool,
 }
 
 impl Frame {
@@ -3567,7 +3570,8 @@ impl Window {
             let paint = moving.paint.clone();
             moving.now = self.with_content_mask(Some(moving.mask.clone()), |window| {
                 let outer = mem::replace(&mut window.element_opacity, moving.opacity);
-                let painted = window.painted_by(&*paint);
+                let mut painted = window.painted_by(&*paint);
+                painted.iter_mut().for_each(|primitive| primitive.slide(moving.slid));
                 window.element_opacity = outer;
                 painted
             });
@@ -3610,6 +3614,7 @@ impl Window {
             at: self.animation_clock(cx),
             mask: self.content_mask(),
             opacity: self.element_opacity(),
+            slid: Point::default(),
             bounds,
             now,
             order: 0,
@@ -3798,6 +3803,12 @@ impl Window {
     #[cfg(any(test, feature = "test-support"))]
     pub fn painted_underlines(&self) -> Vec<Underline> {
         self.rendered_frame.scene.underlines.clone()
+    }
+
+    /// Not in upstream: the paths in the most recently rendered frame's scene.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_paths(&self) -> Vec<crate::PaintedPath> {
+        self.rendered_frame.scene.paths.clone()
     }
 
     /// Set the content size of the window.
@@ -4977,7 +4988,7 @@ impl Window {
                             .iter()
                             .copied(),
                     );
-                    self.reuse_prepaint(prepaint_range);
+                    self.reuse_prepaint(prepaint_range, Point::default());
                 }
                 let prepaint_end = self.prepaint_index();
                 self.next_frame.deferred_draws[deferred_draw_ix].prepaint_range =
@@ -5023,7 +5034,7 @@ impl Window {
                 });
                 deferred_draw.accessed_entities.extend(accessed_entities);
             } else {
-                self.reuse_paint(deferred_draw.paint_range.clone());
+                self.reuse_paint(deferred_draw.paint_range.clone(), Point::default());
             }
             let paint_end = self.paint_index();
             deferred_draw.paint_range = paint_start..paint_end;
@@ -5050,11 +5061,39 @@ impl Window {
         }
     }
 
-    pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
+    /// Not in upstream: whether what is in these places of the frame before can be taken over a little to
+    /// the side. What lies over the page is placed by itself.
+    pub(crate) fn can_slide(
+        &self,
+        prepaint: &Range<PrepaintStateIndex>,
+        paint: &Range<PaintIndex>,
+    ) -> bool {
+        let frame = &self.rendered_frame;
+        prepaint.start.deferred_draws_index == prepaint.end.deferred_draws_index
+            && frame.tooltip_requests[prepaint.start.tooltips_index..prepaint.end.tooltips_index]
+                .iter()
+                .all(Option::is_none)
+            && frame
+                .scene
+                .can_slide(paint.start.scene_index..paint.end.scene_index)
+    }
+
+    /// `by` is not in upstream: how far from where it was all of it is now, in whole device pixels.
+    pub(crate) fn reuse_prepaint(
+        &mut self,
+        range: Range<PrepaintStateIndex>,
+        by: Point<ScaledPixels>,
+    ) {
+        let by = by.map(|by| Pixels(by.0 / self.scale_factor));
         self.next_frame.hitboxes.extend(
             self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
                 .iter()
-                .cloned(),
+                .cloned()
+                .map(|mut hitbox| {
+                    hitbox.bounds.origin = hitbox.bounds.origin + by;
+                    hitbox.content_mask.bounds.origin = hitbox.content_mask.bounds.origin + by;
+                    hitbox
+                }),
         );
         self.next_frame.tooltip_requests.extend(
             self.rendered_frame.tooltip_requests
@@ -5118,14 +5157,16 @@ impl Window {
         }
     }
 
-    pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
+    pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>, by: Point<ScaledPixels>) {
         // Cached elements still exist in the frame even when their paint methods don't run.
         #[cfg(any(test, feature = "test-support"))]
         for (selector, bounds) in &self.rendered_frame.debug_bounds_records
             [range.start.debug_bounds_index..range.end.debug_bounds_index]
         {
+            let mut bounds = *bounds;
+            bounds.origin = bounds.origin + by.map(|by| Pixels(by.0 / self.scale_factor));
             self.next_frame
-                .record_debug_bounds(selector.clone(), *bounds);
+                .record_debug_bounds(selector.clone(), bounds);
         }
         self.next_frame.cursor_styles.extend(
             self.rendered_frame.cursor_styles
@@ -5165,6 +5206,7 @@ impl Window {
         self.next_frame.scene.replay(
             range.start.scene_index..range.end.scene_index,
             &self.rendered_frame.scene,
+            by,
         );
         self.next_frame.painted_images.extend_from_slice(
             &self.rendered_frame.painted_images
@@ -6746,26 +6788,6 @@ impl Window {
     /// at the height it had has to be measured again then.
     pub fn draws_again(&self, view: EntityId) -> bool {
         self.refreshing || self.dirty_views.contains(&view)
-    }
-
-    /// Not in upstream: keeps what the elements in this view remember through a frame that leaves the view out,
-    /// as where a box in it is scrolled to. Every such frame has to ask, while it is prepainted. What the view
-    /// had drawn is not kept, so it is drawn anew when it is back.
-    pub fn keep_unseen(&mut self, view: EntityId) {
-        self.invalidator.debug_assert_prepaint();
-        let view = ElementId::View(view);
-        let drawn = TypeId::of::<crate::view::ViewElementState>();
-        let kept = self.rendered_frame.accessed_element_states.iter();
-        let kept = kept.filter(|(id, kind)| *kind != drawn && id.contains(&view)).cloned();
-        self.next_frame.accessed_element_states.extend(kept);
-    }
-
-    /// Not in upstream: whether what has the keyboard is in this view, as it was last drawn.
-    pub fn focus_within_view(&self, view: EntityId) -> bool {
-        let tree = &self.rendered_frame.dispatch_tree;
-        self.focus
-            .and_then(|focus| tree.focusable_node_id(focus))
-            .is_some_and(|node| tree.is_within_view(node, view))
     }
 
     /// Get the entity ID for the currently rendering view

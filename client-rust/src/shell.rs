@@ -105,8 +105,8 @@ pub struct Shell {
     toasts: Entity<crate::toast::Toasts>,
     frames: Entity<crate::frames::Frames>,
     lab: Entity<crate::perf::Lab>,
-    /// Whether the sidebar or the project rail is moving.
-    resizing: bool,
+    /// Where the sidebar and the project rail are going, while either moves.
+    resizing: Option<(bool, bool)>,
     /// How the sidebar and the drawer were before a performance test moved them.
     before: Option<(bool, bool)>,
     /// The list is drawn once where nobody sees it, so that the first time it is wanted its icons and
@@ -186,6 +186,7 @@ impl Shell {
         })
         .detach();
         cx.observe(&shared, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<prefs::Held>(|_, cx| cx.notify()).detach();
         #[cfg(target_family = "wasm")]
         {
             use futures::StreamExt as _;
@@ -270,7 +271,7 @@ impl Shell {
             float: crate::float::init(cx),
             frames: cx.new(|_| Default::default()),
             lab: cx.new(|_| Default::default()),
-            resizing: false,
+            resizing: None,
             before: None,
             warming: None,
             toasts: {
@@ -631,11 +632,14 @@ impl Render for Shell {
         // A drawer with the rail in it is wider, but leaves some of the page to press.
         let drawer = if p.project_rail { (296. + beside).min(f32::from(window.viewport_size().width) - 56.).max(296.) } else { 296. };
         let width = if narrow { drawer } else { p.sidebar_width };
-        // The threads are out of sight until the page has come to its width (`PageResize`).
-        let resizing = !narrow && (shown != if open { 1. } else { 0. } || railed != if rails { 1. } else { 0. });
-        if resizing != self.resizing {
-            self.resizing = resizing;
-            cx.set_global(crate::thread::PageResize(resizing));
+        // The threads are told where the page is going, to be wrapped once for it (`PageResize`).
+        let resize = (!narrow && (shown != if open { 1. } else { 0. } || railed != if rails { 1. } else { 0. })).then_some((open, rails));
+        if resize != self.resizing {
+            self.resizing = resize;
+            let whole = f32::from(window.viewport_size().width);
+            let left = |rail: f32, bar: f32| whole - f32::from(px(beside * rail + width * bar));
+            let factor = resize.map(|_| left(if rails { 1. } else { 0. }, if open { 1. } else { 0. }) / left(railed, shown));
+            crate::thread::PageResize::set(factor, cx);
         }
         let inset = p.floating && !narrow && !self.zen;
         let testing = crate::perf::running().then(|| self.lab.clone());

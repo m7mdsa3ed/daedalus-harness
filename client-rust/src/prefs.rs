@@ -754,6 +754,9 @@ pub fn update(cx: &mut App, edit: impl FnOnce(&mut Prefs)) {
     let told = |p: &Prefs| (p.notify, p.notify_done, p.notify_failed, p.notify_needs, p.notify_urgent, p.notify_details);
     let notices = told(&next) != told(now);
     let (calm, wraps) = (next.calm_motion, next.wrap_code);
+    // The window's frame hears of the sidebar by itself (`Shell::new`), and no page shows it. Drawing every
+    // one of them again would hold up the first step of its movement.
+    let sidebar = Prefs { sidebar_open: next.sidebar_open, ..now.clone() } == next;
     cx.set_global(Held { prefs: next, base });
     crate::motion::set_calm(calm, cx);
     crate::ui::set_wraps(wraps);
@@ -763,7 +766,9 @@ pub fn update(cx: &mut App, edit: impl FnOnce(&mut Prefs)) {
     if notices {
         crate::push::sync(cx);
     }
-    cx.refresh_windows();
+    if !sidebar {
+        cx.refresh_windows();
+    }
 }
 
 #[cfg(test)]

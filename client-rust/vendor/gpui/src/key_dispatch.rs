@@ -604,13 +604,6 @@ impl DispatchTree {
         &mut self.nodes[active_node_id.0]
     }
 
-    /// Not in upstream.
-    pub fn is_within_view(&self, node: DispatchNodeId, view: EntityId) -> bool {
-        self.dispatch_path(node)
-            .into_iter()
-            .any(|node| self.node(node).view_id == Some(view))
-    }
-
     pub fn focusable_node_id(&self, target: FocusId) -> Option<DispatchNodeId> {
         self.focusable_node_ids.get(&target).copied()
     }
