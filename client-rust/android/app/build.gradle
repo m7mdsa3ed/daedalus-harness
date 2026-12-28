@@ -1,22 +1,44 @@
 apply plugin: 'com.android.application'
 
+// ".gpui" is the test build, which lives beside the released app.
+def suffix = System.getenv('DAEDALUS_APP_SUFFIX') ?: ''
+
 android {
     namespace = 'com.daedalus.rust'
-    compileSdk = rootProject.ext.compileSdkVersion
+    compileSdk = 36
     defaultConfig {
         applicationId 'com.daedalus.rust'
-        // The icon is drawn from shapes, which older ones cannot show.
+        applicationIdSuffix suffix
         minSdkVersion 26
-        targetSdkVersion rootProject.ext.targetSdkVersion
-        // The wrapper's own number, which only goes up when something outside the web files changes:
-        // scripts/release-android.mjs --new-wrapper.
+        targetSdkVersion 36
+        // Above the WebView wrapper's (android/wrapper.json), which this takes the place of.
         versionCode new groovy.json.JsonSlurper().parse(file('../wrapper.json')).code
         versionName file('../../Cargo.toml').text.find(/(?m)^version = "([^"]+)"/) { it[1] }
+        // The one the library is built for. Firebase's dependencies carry others.
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+        manifestPlaceholders = [label: suffix ? 'Daedalus GPUI Test' : 'Daedalus Rust']
         buildConfigField 'String', 'UPDATE_URL', "\"${System.getenv('DAEDALUS_UPDATE_URL') ?: ''}\""
         buildConfigField 'String', 'UPDATE_KEY', "\"${file('../../update.pub').text.trim()}\""
     }
     buildFeatures {
         buildConfig true
+    }
+    sourceSets {
+        main {
+            // What gpui-mobile's Rust calls into, and the library `scripts/android.sh` built.
+            java.srcDirs += ['../../vendor/gpui-mobile/src/android/java', '../../vendor/gpui-mobile/src/packages/clipboard/java']
+            // Its own activities, which are not this app's.
+            java.exclude '**/GpuiActivity.java', '**/GpuiInputActivity.java'
+            jniLibs.srcDirs = [System.getenv('DAEDALUS_JNI_LIBS') ?: 'src/main/jniLibs']
+        }
+    }
+    // One file to hand over: the library is most of it and packs to a third.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21
@@ -25,16 +47,15 @@ android {
 }
 
 dependencies {
-    implementation project(':capacitor-android')
-    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
-    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
-    implementation "androidx.core:core:$androidxCoreVersion"
-    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation 'androidx.core:core:1.17.0'
+    implementation 'androidx.core:core-splashscreen:1.2.0'
     // Without Google's plugin and its google-services.json: a server says which project is its own.
     implementation 'com.google.firebase:firebase-messaging:26.0.3'
     // Android itself checks this kind of signature only from 13 on.
     implementation 'com.google.crypto.tink:tink-android:1.24.0'
-    testImplementation "junit:junit:$junitVersion"
+    testImplementation 'junit:junit:4.13.2'
     // The SDK's own is empty outside a phone.
     testImplementation 'org.json:json:20261213'
 }
+
+if (System.getenv('DAEDALUS_GRADLE_BUILD')) layout.buildDirectory = file(System.getenv('DAEDALUS_GRADLE_BUILD'))

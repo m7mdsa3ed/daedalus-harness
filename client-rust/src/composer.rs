@@ -108,7 +108,7 @@ pub struct Composer {
     /// When the last rewrite landed in the box, for the flash that marks where it did. `None` until one has.
     landed: Option<u64>,
     voice: Voice,
-    #[cfg(any(windows, target_family = "wasm"))]
+    #[cfg(any(windows, target_family = "wasm", target_os = "android"))]
     recording: Option<screen::Recording>,
     /// How a completion model would finish the sentence, and the question that is out for it.
     ending: Option<String>,
@@ -118,7 +118,7 @@ pub struct Composer {
     config: crate::config::Config,
     /// Whether the caret is in the box, for a paste that has to be answered at once.
     typing: std::rc::Rc<std::cell::Cell<bool>>,
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
     _pasting: crate::web::Pasting,
     /// How wide the box is, which decides what the settings line has room to say.
     room: std::rc::Rc<std::cell::Cell<f32>>,
@@ -252,7 +252,7 @@ impl Composer {
         input.update(cx, |input, cx| input.focus(window, cx));
         let config = crate::config::Config::new(id.clone(), live.clone());
         let typing = std::rc::Rc::new(std::cell::Cell::new(false));
-        #[cfg(target_family = "wasm")]
+        #[cfg(any(target_family = "wasm", target_os = "android"))]
         let _pasting = {
             use futures::StreamExt as _;
             let here = typing.clone();
@@ -269,7 +269,7 @@ impl Composer {
             pasting
         };
         let (parked, last) = (std::sync::Arc::new(parked), saved);
-        Self { parked, last, unfolding: false, typing, #[cfg(target_family = "wasm")] _pasting, config, room: std::rc::Rc::new(std::cell::Cell::new(f32::MAX)), slot: std::rc::Rc::new(std::cell::Cell::new(400.)), lead: Default::default(), began: false, tall: Default::default(), stands: Default::default(), opened: false, applying: None, counting: None, queue: Default::default(), docks: Default::default(), near: false, id, live, input, files: Vec::new(), trigger: None, found: Vec::new(), selected: 0, picks: ScrollHandle::new(), kinds: ScrollHandle::new(), failed: false, dismissed: None, search: None, finding: false, slow: None, history: None, warmed: false, sending: false, sharpening: false, landed: None, voice: Voice::Off, #[cfg(any(windows, target_family = "wasm"))] recording: None, ending: None, asking: None, stop_armed: None, glider: Default::default() }
+        Self { parked, last, unfolding: false, typing, #[cfg(any(target_family = "wasm", target_os = "android"))] _pasting, config, room: std::rc::Rc::new(std::cell::Cell::new(f32::MAX)), slot: std::rc::Rc::new(std::cell::Cell::new(400.)), lead: Default::default(), began: false, tall: Default::default(), stands: Default::default(), opened: false, applying: None, counting: None, queue: Default::default(), docks: Default::default(), near: false, id, live, input, files: Vec::new(), trigger: None, found: Vec::new(), selected: 0, picks: ScrollHandle::new(), kinds: ScrollHandle::new(), failed: false, dismissed: None, search: None, finding: false, slow: None, history: None, warmed: false, sending: false, sharpening: false, landed: None, voice: Voice::Off, #[cfg(any(windows, target_family = "wasm"))] recording: None, ending: None, asking: None, stop_armed: None, glider: Default::default() }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -799,6 +799,11 @@ impl Composer {
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A phone's files come by way of `pasting`.
+        #[cfg(target_os = "android")]
+        if crate::droid::files::paste() {
+            return cx.stop_propagation();
+        }
         if let Some(item) = cx.read_from_clipboard() {
             if self.take(&item, cx) {
                 cx.stop_propagation();
@@ -860,7 +865,7 @@ impl Composer {
     #[cfg(target_family = "wasm")]
     fn take_paths(&mut self, _: &[std::path::PathBuf], _: &mut Context<Self>) {}
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     pub fn pick_files(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
         cx.spawn(async move |this, cx| {
@@ -871,10 +876,10 @@ impl Composer {
         .detach();
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     fn take_photo(&mut self, _: &mut Context<Self>) {}
 
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
     fn take_photo(&mut self, cx: &mut Context<Self>) {
         let taken = crate::web::take_photo();
         cx.spawn(async move |this, cx| {
@@ -885,7 +890,7 @@ impl Composer {
         .detach();
     }
 
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
     pub fn pick_files(&mut self, cx: &mut Context<Self>) {
         let picked = crate::web::pick_files();
         cx.spawn(async move |this, cx| {

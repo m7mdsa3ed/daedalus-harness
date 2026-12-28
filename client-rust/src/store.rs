@@ -1479,7 +1479,7 @@ impl Store {
     }
 
     /// The Android app was put away, or is back. Its connections stay open and say nothing of it.
-    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn out_of_sight(&mut self, hidden: bool, cx: &mut Context<Self>) {
         for thread in self.threads.values() {
             thread.read(cx).out_of_sight(hidden);

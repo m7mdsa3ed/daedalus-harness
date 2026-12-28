@@ -31,11 +31,11 @@ const KEY = "test-key";
 const SESSION = "sess-1";
 
 /* The real routes the browser uses, mounted beside the harness loopback so the
-   proxy forwards into them exactly as the running server would. The task and
-   library routes only reach for `sessions` / `tasks` on routes this test does
-   not call, so empty stubs stand in. */
+   proxy forwards into them exactly as the running server would. Writing a
+   managed skill refreshes the live workspaces, of which there are none here; the
+   rest of `sessions` / `tasks` is not called, so empty stubs stand in. */
 const app = new Hono();
-libraryRoutes(app, { sessions: {} as never });
+libraryRoutes(app, { sessions: { refreshSkillWorkspaces: async () => {} } as never });
 profileRoutes(app, { sessions: {} as never });
 taskRoutes(app, { sessions: {} as never, tasks: {} as never });
 const runner = {

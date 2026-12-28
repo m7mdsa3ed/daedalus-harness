@@ -61,10 +61,11 @@ impl Connect {
 }
 
 impl Render for Connect {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
+        let (above, under) = if cfg!(target_os = "android") { crate::platform::covered(window) } else { (0., 0.) };
         let label = |t: &'static str| div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(t);
-        col().size_full().items_center().justify_center().bg(c.chrome).child(ui::enter(
+        col().size_full().items_center().justify_center().pt(gpui_kit::px(above)).pb(gpui_kit::px(under)).bg(c.chrome).child(ui::enter(
             "connect",
             560,
             col()

@@ -26,7 +26,7 @@ of them cost a bug. `CLAUDE.md` is a symlink to this file.
   when a server change would stop it building (`setup.sh` still ships it), or when a
   component of generated views changes, because every agent's prompt is generated from its
   `src/lib/openui/library.tsx`. Read it, and `docs/client.md`, for how something `client-rust/` does
-  not have yet behaves. Do not delete it: the Windows and Android builds of `client-rust/` take
+  not have yet behaves. Do not delete it: the Windows build of `client-rust/` takes
   files from it. It is Vite + React 19 + Tailwind v4 + shadcn on **Base UI, NOT Radix**: compose
   triggers with `render={...}` not `asChild`; `SelectValue` needs explicit children. **The
   browser does not speak ACP** — `src/lib/thread-socket.ts` is a plain WebSocket and

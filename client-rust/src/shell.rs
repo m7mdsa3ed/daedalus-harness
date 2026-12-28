@@ -194,6 +194,10 @@ impl Shell {
                 }
             })
             .detach();
+        }
+        #[cfg(any(target_family = "wasm", target_os = "android"))]
+        {
+            use futures::StreamExt as _;
             let wants = |cx: &App| crate::web::motion_on(prefs::get(cx).assistant_gesture != prefs::Gesture::Off);
             wants(cx);
             cx.observe_global::<prefs::Held>(move |_, cx| wants(cx)).detach();
@@ -236,19 +240,22 @@ impl Shell {
                 }
             })
             .detach();
-            let mut moves = crate::web::keyboard_moves();
-            cx.spawn_in(window, async move |_, cx| {
-                while let Some(closed) = moves.next().await {
-                    let _ = cx.update(|window, _| {
-                        // Put away by the phone, it comes back for a tap only if GPUI knows it went.
-                        if closed {
-                            window.dismiss_virtual_keyboard();
-                        }
-                        window.refresh();
-                    });
-                }
-            })
-            .detach();
+            #[cfg(target_os = "android")]
+            {
+                let mut moves = crate::web::keyboard_moves();
+                cx.spawn_in(window, async move |_, cx| {
+                    while let Some(closed) = moves.next().await {
+                        let _ = cx.update(|window, _| {
+                            // Put away by the phone, it comes back for a tap only if GPUI knows it went.
+                            if closed {
+                                window.dismiss_virtual_keyboard();
+                            }
+                            window.refresh();
+                        });
+                    }
+                })
+                .detach();
+            }
         }
         cx.observe_window_appearance(window, |_, window, cx| theme::apply(Some(window), cx)).detach();
         let sidebar = cx.new(|cx| Sidebar::new(window, cx));
@@ -372,7 +379,7 @@ impl Shell {
 
     /// The phone's Back, or the browser's: whatever lies on top goes first, then the page goes back.
     /// False when there is nothing left to go back from.
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if crate::float::open() {
             crate::float::escape(window, cx);
@@ -585,7 +592,7 @@ fn shared_is_reading(id: &str, cx: &App) -> bool {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::motion::next_frame();
-        #[cfg(target_family = "wasm")]
+        #[cfg(any(target_family = "wasm", target_os = "android"))]
         crate::web::drawn(window);
         theme::turn(window, cx);
         let c = colors(cx);
@@ -633,6 +640,12 @@ impl Render for Shell {
         let guess = settled && !platform::follows_keyboard();
         let under = crate::motion::follow("keyboard", under, if guess { crate::motion::Feel(0.24, 1.) } else { crate::motion::AT_ONCE }, window, cx).max(0.);
         let asked = crate::motion::follow("assistant", if self.asking { 1. } else { 0. }, if self.asking { crate::motion::OPEN } else { crate::assistant::LEAVES }, window, cx).clamp(0., 1.);
+        #[cfg(target_os = "android")]
+        {
+            use crate::droid::panels::{Over, cover};
+            cover(Over::Drawer, narrow && shown > 0.01);
+            cover(Over::Assistant, asked > 0.01);
+        }
         // Drawn from what it drew before unless something in it changed, so a movement elsewhere in
         // the window costs only itself.
         let list = |own: &Entity<Sidebar>| own.clone().cached(StyleRefinement::default().size_full());
@@ -674,7 +687,7 @@ impl Render for Shell {
                 prefs::update(cx, |p| p.theme = if dark { prefs::ThemeChoice::Light } else { prefs::ThemeChoice::Dark });
             }))
             .on_action(cx.listener(|_, _: &Quit, _, cx| {
-                if !platform::IS_WEB {
+                if !platform::IS_WEB && !cfg!(target_os = "android") {
                     cx.quit();
                 }
             }))

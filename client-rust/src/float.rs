@@ -547,7 +547,7 @@ pub fn close(window: &mut Window, cx: &mut App) {
 }
 
 /// What Escape does: back to the page of the menu that led here, or away.
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "android"))]
 pub fn escape(window: &mut Window, cx: &mut App) {
     with(window, cx, |host, window, cx| host.escape(window, cx));
 }
@@ -558,7 +558,7 @@ pub fn busy() -> bool {
 }
 
 /// What to observe to hear of it.
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "android"))]
 pub fn host(cx: &App) -> Option<Entity<Floating>> {
     cx.try_global::<Host>().map(|h| h.0.clone())
 }

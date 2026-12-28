@@ -8,7 +8,8 @@ buildscript {
     }
 }
 
-apply from: '../../deprecated/client/android/variables.gradle'
+// Gradle's own reports too go where the app is built.
+if (System.getenv('DAEDALUS_GRADLE_BUILD')) layout.buildDirectory = file(System.getenv('DAEDALUS_GRADLE_BUILD') + '-root')
 
 allprojects {
     repositories {

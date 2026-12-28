@@ -1,6 +1,0 @@
-{
-  "appId": "com.daedalus.rust",
-  "appName": "Daedalus Rust",
-  "webDir": "public",
-  "server": { "androidScheme": "http", "cleartext": true }
-}

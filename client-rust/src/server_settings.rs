@@ -397,7 +397,7 @@ pub fn about(c: &Colors, cx: &App) -> AnyElement {
         .gap(px(32.))
         .child(ui::block("Versions", "The two are updated apart, so they can differ.", c, ui::rows(c, vec![
             ui::setting("Server", commit.unwrap_or("The harness this client is connected to.".into()), c, if reading { ui::skeleton("version-coming", 52., 22., c).into_any_element() } else { ui::chip(version, c).into_any_element() }).into_any_element(),
-            ui::setting("This client", crate::update::says(cx).unwrap_or(if crate::platform::IS_WEB { "In a browser" } else { "On the desktop" }.into()), c, ui::row().gap(px(8.)).child(ui::chip(env!("CARGO_PKG_VERSION"), c)).children(crate::update::control(cx))).into_any_element(),
+            ui::setting("This client", crate::update::says(cx).unwrap_or(if crate::platform::IS_WEB { "In a browser" } else if cfg!(target_os = "android") { "In the Android app" } else { "On the desktop" }.into()), c, ui::row().gap(px(8.)).child(ui::chip(env!("CARGO_PKG_VERSION"), c)).children(crate::update::control(cx))).into_any_element(),
         ])))
         .children(reading.then(|| ui::block("What changed", "The newest releases of the server.", c, div().px(px(16.)).py(px(18.)).rounded(px(12.)).bg(c.well).child(coming::prose("notes-coming", c)))))
         .children((!notes.is_empty()).then(|| {
@@ -461,7 +461,7 @@ pub fn notifications(c: &Colors, cx: &App) -> AnyElement {
             covers,
         ].into_iter().flatten().collect())).when(!on, |d| d.opacity(0.55)))
         // A desktop build has no sound of its own, and nothing to shake.
-        .when(crate::platform::IS_WEB, |d| {
+        .when(crate::platform::IS_WEB || cfg!(target_os = "android"), |d| {
             d.child(ui::block("In the app", "While it is open, besides the notification at its top.", c, ui::rows(c, vec![
                 ui::setting("Sound", "Two short tones: rising when a turn finishes, falling when it fails, the same twice when an agent waits.", c, toggle("notify-sound", p.notify_sound, |p, on| p.notify_sound = on)).into_any_element(),
                 ui::setting("Vibration", "On a phone that can.", c, toggle("notify-buzz", p.notify_buzz, |p, on| p.notify_buzz = on)).into_any_element(),

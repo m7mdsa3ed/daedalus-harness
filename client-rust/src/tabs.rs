@@ -1245,6 +1245,8 @@ impl Render for Dock {
         } else {
             0.
         };
+        #[cfg(target_os = "android")]
+        crate::droid::panels::cover(crate::droid::panels::Over::Tabs, open > 0.01);
         let pulls = narrow.then(|| {
             let this = cx.entity();
             canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |_, hitbox, window, _| {

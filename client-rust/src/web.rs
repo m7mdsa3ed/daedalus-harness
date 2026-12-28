@@ -191,8 +191,6 @@ pub fn drawn(window: &gpui_kit::Window) {
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
 export function say_drawn() {
   dispatchEvent(new Event("daedalus:drawn"))
-  // The Android app keeps a new build only once it has gone on for a while after its first frame.
-  setTimeout(() => globalThis.DaedalusPhone?.started?.(), 5000)
 }
 "#)]
 extern "C" {
@@ -200,10 +198,8 @@ extern "C" {
 }
 
 /// The page behind the canvas, in the app's own colour: whenever the canvas has nothing in it yet,
-/// right after it was given another size, this is what is seen. The Android app's status bar lies on it too.
+/// right after it was given another size, this is what is seen.
 pub fn ground(color: gpui_kit::Hsla) {
-    let shade = gpui_kit::Rgba::from(color);
-    phone_bars(shade.r * 0.299 + shade.g * 0.587 + shade.b * 0.114 < 0.5);
     let color = css(color);
     let Some(page) = web_sys::window().and_then(|w| w.document()) else { return };
     if let Some(body) = page.body() {
@@ -218,188 +214,28 @@ pub fn ground(color: gpui_kit::Hsla) {
     }
 }
 
-#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export const phone_bars = (dark) => globalThis.daedalusBars?.(dark)")]
-extern "C" {
-    fn phone_bars(dark: bool);
-}
-
-#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export const phone_rates = () => globalThis.DaedalusPhone?.rates()")]
-extern "C" {
-    fn phone_rates() -> Option<String>;
-}
-
-/// In the Android app: how often Android lets it draw, and what the screen is set to.
-pub fn phone() -> Option<(f32, f32)> {
-    let said = phone_rates()?;
-    let (app, screen) = said.split_once(',')?;
-    Some((app.parse().ok()?, screen.parse().ok()?))
-}
-
-#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
-export const phone_update = () => globalThis.DaedalusPhone?.update?.()
-export const phone_look = () => globalThis.DaedalusPhone?.lookForUpdate?.()
-export const phone_take = () => globalThis.DaedalusPhone?.takeUpdate?.()
-export const phone_update_watch = (moved) => { globalThis.daedalusUpdate = moved }
-"#)]
-extern "C" {
-    /// In the Android app: how its update stands, as the JSON of `update::Said`. The rest is `Updates.java`.
-    pub fn phone_update() -> Option<String>;
-    pub fn phone_look();
-    pub fn phone_take();
-    fn phone_update_watch(moved: &Closure<dyn FnMut(String)>);
-}
-
-/// Each time that has changed.
-pub fn phone_updates() -> futures::channel::mpsc::UnboundedReceiver<String> {
-    let (tx, rx) = futures::channel::mpsc::unbounded();
-    let moved = Closure::<dyn FnMut(String)>::new(move |said| {
-        let _ = tx.unbounded_send(said);
-    });
-    phone_update_watch(&moved);
-    moved.forget();
-    rx
-}
-
-#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
-export const phone_notices = () => globalThis.DaedalusPhone?.notices?.()
-export const phone_ask_notices = () => globalThis.DaedalusPhone?.askNotices?.()
-export const phone_fills_screen = () => globalThis.DaedalusPhone?.fillsScreen?.()
-export const phone_ask_fills_screen = () => globalThis.DaedalusPhone?.askFillsScreen?.()
-export const phone_covers_screen = () => globalThis.DaedalusPhone?.coversScreen?.()
-export const phone_ask_covers_screen = () => globalThis.DaedalusPhone?.askCoversScreen?.()
-export const phone_want_notices = (kinds) => globalThis.DaedalusPhone?.wantNotices?.(kinds)
-export const phone_try_notice = (title, body) => globalThis.DaedalusPhone?.tryNotice?.(title, body)
-export const phone_opened = () => globalThis.DaedalusPhone?.opened?.()
-export const phone_answer = () => globalThis.DaedalusPhone?.answer?.()
-export const phone_live = () => globalThis.DaedalusPhone?.live?.() === true
-export const page_hidden = () => document.visibilityState === "hidden"
-export function phone_news_watch(moved) {
-  globalThis.daedalusNews = () => moved()
-  document.addEventListener("visibilitychange", () => moved())
-}
-const asked = new Map()
-let last = 0
-export const phone_token = (config) => new Promise((done, fail) => {
-  const id = String(++last)
-  asked.set(id, { done, fail })
-  globalThis.daedalusToken = (id, token, why) => {
-    const one = asked.get(id)
-    asked.delete(id)
-    if (token) one?.done(token)
-    else one?.fail(new Error(why))
-  }
-  globalThis.DaedalusPhone.pushToken(id, config)
-})
-"#)]
-extern "C" {
-    /// In the Android app: whether it may show notifications, as `Notices.java` says it: "on", "ask" or "off".
-    pub fn phone_notices() -> Option<String>;
-    /// Has Android ask the reader, or opens its settings when it no longer would.
-    pub fn phone_ask_notices();
-    /// Whether Android lets an urgent one fill the screen. Nothing where the wrapper has no such screen (`Urgent.java`).
-    pub fn phone_fills_screen() -> Option<bool>;
-    /// Opens Android's setting for that.
-    pub fn phone_ask_fills_screen();
-    /// Whether it may also come up while the phone is in use. Nothing where the wrapper is older.
-    pub fn phone_covers_screen() -> Option<bool>;
-    pub fn phone_ask_covers_screen();
-    pub fn phone_want_notices(kinds: &str);
-    pub fn phone_try_notice(title: &str, body: &str);
-    /// Where the notification that was tapped leads. It is said once.
-    pub fn phone_opened() -> Option<String>;
-    /// What the reader said to a request on the full screen, as `Notices.answer` writes it. It is said once.
-    pub fn phone_answer() -> Option<String>;
-    /// Whether this wrapper draws the live card a server sends (`Notices.bar`).
-    pub fn phone_live() -> bool;
-    pub fn page_hidden() -> bool;
-    fn phone_news_watch(moved: &Closure<dyn FnMut()>);
-    #[wasm_bindgen::prelude::wasm_bindgen(catch)]
-    async fn phone_token(config: String) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>;
-}
-
-/// Each time one of those may have another answer.
-pub fn phone_news() -> futures::channel::mpsc::UnboundedReceiver<()> {
-    let (tx, rx) = futures::channel::mpsc::unbounded();
-    let moved = Closure::<dyn FnMut()>::new(move || {
-        let _ = tx.unbounded_send(());
-    });
-    phone_news_watch(&moved);
-    moved.forget();
-    rx
-}
-
-/// This phone's address at the Firebase project a server named.
-pub async fn push_token(config: String) -> Result<String, String> {
-    let said = phone_token(config).await.map_err(|e| e.dyn_ref::<js_sys::Error>().map_or_else(|| "Firebase did not answer.".into(), |e| String::from(e.message())))?;
-    said.as_string().ok_or_else(|| "Firebase did not answer.".into())
-}
-
-#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
-export function keyboard_watch(moved) {
-  if (!globalThis.DaedalusPhone?.followsKeyboard?.()) return false
-  // The page keeps its size under this keyboard, and GPUI reads here that its size says nothing about one.
-  const meta = document.querySelector("meta[name=viewport]")
-  if (meta) meta.content = meta.content.replace("resizes-content", "overlays-content")
-  globalThis.daedalusKeyboard = moved
-  return true
-}
-"#)]
-extern "C" {
-    fn keyboard_watch(moved: &Closure<dyn FnMut(f32, bool)>) -> bool;
-}
-
-thread_local! {
-    static KEYBOARD: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
-}
-
-/// In the Android app: how much of the page the keyboard covers now, wherever it is on its way.
-/// A browser only says where it is going.
-pub fn keyboard() -> Option<f32> {
-    KEYBOARD.get()
-}
-
-/// Each time it has moved, and whether it has gone for good.
-pub fn keyboard_moves() -> futures::channel::mpsc::UnboundedReceiver<bool> {
-    let (tx, rx) = futures::channel::mpsc::unbounded();
-    let moved = Closure::<dyn FnMut(f32, bool)>::new(move |height, closed| {
-        KEYBOARD.set(Some(height));
-        let _ = tx.unbounded_send(closed);
-    });
-    if keyboard_watch(&moved) {
-        KEYBOARD.set(Some(0.));
-        moved.forget();
-    }
-    rx
-}
-
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
 const GUARD = "daedalus:back"
 // One entry over the page's own, for Back to take instead of the page.
 const guard = () => { if (history.state !== GUARD) history.pushState(GUARD, "") }
 export function back_watch(press) {
-  // The Android app asks first, and leaves by itself when nobody answers (`MainActivity.java`).
-  globalThis.daedalusBack = () => { press(); return true }
-  if (globalThis.DaedalusPhone) return
   // A browser's Back passes over an entry that was made before anybody touched the page.
   addEventListener("pointerup", guard, true)
   addEventListener("keydown", guard, true)
   addEventListener("popstate", () => { if (history.state !== GUARD) press() })
 }
-export const back_stay = () => { if (!globalThis.DaedalusPhone) guard() }
-export function back_leave() {
-  if (globalThis.DaedalusPhone) globalThis.DaedalusPhone.leave?.()
-  else history.back()
-}
+export const back_stay = () => guard()
+export const back_leave = () => history.back()
 "#)]
 extern "C" {
     fn back_watch(press: &Closure<dyn FnMut()>);
     /// The press was used, and there may be another.
     pub fn back_stay();
-    /// There was nothing to go back from: out of the app, or to the page before this one.
+    /// There was nothing to go back from: to the page before this one.
     pub fn back_leave();
 }
 
-/// Each press of the phone's Back or the browser's. Every one is answered with `back_stay` or `back_leave`.
+/// Each press of the browser's Back. Every one is answered with `back_stay` or `back_leave`.
 pub fn backs() -> futures::channel::mpsc::UnboundedReceiver<()> {
     let (tx, rx) = futures::channel::mpsc::unbounded();
     let press = Closure::<dyn FnMut()>::new(move || {

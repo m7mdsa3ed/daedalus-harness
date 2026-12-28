@@ -5,6 +5,11 @@ edition = "2024"
 publish = false
 description = "The Daedalus Harness client on GPUI: desktop and web (PWA) from one crate."
 
+# Built as a shared library for Android only (`scripts/android.sh`).
+[lib]
+name = "daedalus_client"
+path = "src/lib.rs"
+
 [[bin]]
 name = "daedalus-client"
 path = "src/main.rs"
@@ -39,11 +44,25 @@ rust-embed = { version = "8", features = ["debug-embed", "include-exclude"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "stream"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
-tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
 dirs = "6"
+
+[target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "stream"] }
+tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
 env_logger = "0.11"
+
+# A phone has no OpenSSL to link to, so TLS is in the app, with the roots it was built with.
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "stream", "gzip"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "1"
+gpui-mobile = { path = "vendor/gpui-mobile", default-features = false, features = ["clipboard", "url_launcher"] }
+android-activity = { version = "0.6.1", features = ["native-activity"] }
+jni = "0.22"
+ndk = { version = "0.9", features = ["nativewindow"] }
+android_logger = "0.15"
 
 # What an update is checked with.
 [target.'cfg(windows)'.dependencies]

@@ -1,5 +1,6 @@
 package com.daedalus.rust;
 
+import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -9,6 +10,7 @@ import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 import androidx.core.content.FileProvider;
@@ -31,35 +33,33 @@ import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
 /**
- * Keeps the app up to date. Nearly every release only changes the web files, and those are swapped in place. When the
- * wrapper itself has to change the APK is brought in, and Android asks before it installs it.
+ * Keeps the app up to date (`droid/notices.rs`). Nearly every release only changes the Rust, which is one library: a
+ * newer one is brought in and loaded at the next start in place of the APK's. When what is around it has to change the
+ * APK is brought in, and Android asks before it installs it.
  *
- * All of it is out here and not in the page, so a page that is broken can still be replaced.
+ * All of it is out here and not in the library, so a library that is broken can still be replaced. There is one for the
+ * process, and everything but `state` happens on the main thread.
  */
 final class Updates {
 
-    /** What of this the activity does. */
-    interface Host {
-        /** Open the web files in this folder, or the APK's own when there is none. */
-        void open(File folder);
-
-        void tell(String state);
-    }
-
+    /** The only package releases are for. A test build beside it has a suffix, and is built by hand. */
+    private static final String RELEASED = "com.daedalus.rust";
     private static final long FIRST = 5_000;
     private static final long AGAIN = 6 * 60 * 60 * 1_000;
     /** How long a new build has, in front of the reader, to show that it starts. */
     private static final long TRIAL = 30_000;
+    /** How long it has to go on after its first frame to be kept. */
+    private static final long KEPT = 5_000;
     private static final int QUIET = 30_000;
 
-    /** One for the process: an activity that is made anew must not download beside the last one. */
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
 
+    private static Updates updates;
+
     private final Context context;
-    private final Host host;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final File downloads;
-    /** Null when this phone would not keep any. */
+    /** Null when none are kept. */
     private Builds builds;
     private int wrapper;
 
@@ -68,15 +68,19 @@ final class Updates {
     /** An APK that is here and checked. */
     private File apk;
     private long looked = -AGAIN;
-    private boolean closed;
 
     private final Runnable look = () -> look(false);
     private final Runnable late = () -> failed("It took too long.");
 
-    Updates(Context context, Host host) {
+    // `versionCode`: its successor is Android 9's, and this runs on 8.
+    @SuppressWarnings("deprecation")
+    private Updates(Context context) {
         this.context = context;
-        this.host = host;
         downloads = new File(context.getCacheDir(), "updates");
+        if (!context.getPackageName().equals(RELEASED)) {
+            put("never", "", "This is a test build, which does not update itself.");
+            return;
+        }
         try {
             PackageInfo own = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
             wrapper = own.versionCode;
@@ -97,34 +101,78 @@ final class Updates {
         }
     }
 
-    File folder() {
-        return builds == null ? null : builds.folder();
+    /** The downloaded library to load in place of the APK's, or null. Asked once for the process, before the app starts. */
+    static String library(Context context) {
+        updates = new Updates(context.getApplicationContext());
+        File library = updates.builds == null ? null : updates.builds.library();
+        return library == null ? null : library.getPath();
     }
 
-    /** What the page draws. Asked from the page's own thread. */
-    String state() {
-        return state;
+    /** The library `library` named did not load, and the APK's is loaded instead. */
+    static void unloadable(Context context, String why) {
+        String version = updates.builds.version();
+        Log.w("Daedalus", "version " + version + " did not load: " + why);
+        try {
+            updates.builds.broken();
+        } catch (IOException e) {
+            Log.w("Daedalus", "updates: " + e.getMessage());
+        }
+        updates.put("reverted", version, "");
     }
 
-    void resume() {
+    /** The app's first frame is on the screen. Said once for the process. */
+    static void drawn(Context context) {
+        updates.main.postDelayed(updates::started, KEPT);
+    }
+
+    /** Called for each activity, before anything of it is used. */
+    static void attach(Activity made) {
+        Bridge.listen(new Bridge.Listener() {
+            @Override
+            public void onResume(Activity activity) {
+                updates.resume();
+            }
+
+            @Override
+            public void onPause(Activity activity) {
+                updates.pause();
+            }
+        });
+    }
+
+    // What the app calls.
+
+    /** How it stands, as the JSON of `update::Said`. Each change is also sent as `update`. */
+    static String state(Activity activity, String text, byte[] bytes) {
+        return updates.state;
+    }
+
+    static String look(Activity activity, String text, byte[] bytes) {
+        updates.main.post(() -> updates.look(true));
+        return null;
+    }
+
+    static String take(Activity activity, String text, byte[] bytes) {
+        updates.main.post(updates::take);
+        return null;
+    }
+
+    private void resume() {
         if (stage.equals("never")) return;
-        watch();
+        main.removeCallbacks(late);
+        if (builds.onTrial()) main.postDelayed(late, TRIAL);
+        main.removeCallbacks(look);
         main.postDelayed(look, Math.max(FIRST, looked + AGAIN - SystemClock.elapsedRealtime()));
     }
 
-    void pause() {
+    private void pause() {
         main.removeCallbacks(look);
         main.removeCallbacks(late);
     }
 
-    void close() {
-        closed = true;
-        pause();
-    }
-
     /** `asked`: by the reader, who may also give one that did not start another try. */
-    void look(boolean asked) {
-        if (closed || stage.equals("never") || stage.equals("looking") || stage.equals("fetching") || stage.equals("ready") || stage.equals("install")) return;
+    private void look(boolean asked) {
+        if (stage.equals("never") || stage.equals("looking") || stage.equals("fetching") || stage.equals("ready") || stage.equals("install")) return;
         main.removeCallbacks(look);
         main.postDelayed(look, AGAIN);
         ConnectivityManager network = context.getSystemService(ConnectivityManager.class);
@@ -137,17 +185,17 @@ final class Updates {
             try {
                 Release release = Release.read(manifest(), BuildConfig.UPDATE_KEY);
                 if (!release.isNewerThan(running)) {
-                    then(() -> put("newest", "", ""));
+                    main.post(() -> put("newest", "", ""));
                 } else if (release.version.equals(refused)) {
-                    then(() -> put("reverted", refused, ""));
+                    main.post(() -> put("reverted", refused, ""));
                 } else {
-                    then(() -> put("fetching", release.version, ""));
+                    main.post(() -> put("fetching", release.version, ""));
                     fetch(release);
                 }
             } catch (IOException | Release.Refused e) {
                 Log.w("Daedalus", "update: " + e);
                 String why = e instanceof Release.Refused || e instanceof Said ? e.getMessage() : "The update address can't be reached.";
-                then(() -> put("failed", "", why));
+                main.post(() -> put("failed", "", why));
             }
         });
     }
@@ -155,10 +203,11 @@ final class Updates {
     private void fetch(Release release) throws IOException {
         Builds.delete(downloads);
         if (!downloads.mkdirs()) throw new Said("There is no folder to download into.");
-        boolean web = release.wrapper <= wrapper;
-        File file = download(web ? release.web : release.apk);
-        if (!web) {
-            then(() -> {
+        // The manifest calls the library's zip `web`, as it was for the apps before this one.
+        boolean library = release.wrapper <= wrapper;
+        File file = download(library ? release.web : release.apk);
+        if (!library) {
+            main.post(() -> {
                 apk = file;
                 put("install", release.version, "");
             });
@@ -171,7 +220,7 @@ final class Updates {
         } finally {
             file.delete();
         }
-        then(() -> {
+        main.post(() -> {
             try {
                 builds.next(release.version);
                 put("ready", release.version, "");
@@ -182,31 +231,23 @@ final class Updates {
     }
 
     /** The reader said yes. */
-    void take() {
-        if (closed) return;
+    private void take() {
         if (stage.equals("install")) {
-            Uri file = FileProvider.getUriForFile(context, context.getPackageName() + ".updates", apk);
+            Uri file = FileProvider.getUriForFile(context, context.getPackageName() + ".files", apk);
             Intent install = new Intent(Intent.ACTION_VIEW).setDataAndType(file, "application/vnd.android.package-archive");
             try {
-                context.startActivity(install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                context.startActivity(install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK));
             } catch (ActivityNotFoundException e) {
                 put("failed", "", "This phone has nothing to install an app with.");
             }
         } else if (stage.equals("ready")) {
-            try {
-                builds.take();
-            } catch (IOException e) {
-                put("failed", "", e.getMessage());
-                return;
-            }
-            put("idle", "", "");
-            host.open(builds.folder());
-            watch();
+            // The next start opens it.
+            restart();
         }
     }
 
-    /** The page has drawn, and has gone on for a while since. */
-    void started() {
+    /** The app has drawn, and has gone on for a while since. */
+    private void started() {
         if (builds == null || !builds.onTrial()) return;
         main.removeCallbacks(late);
         try {
@@ -216,30 +257,20 @@ final class Updates {
         }
     }
 
-    /** The page says it cannot go on, or has said nothing. Only one on trial is given up for that. */
-    void failed(String why) {
-        if (closed || builds == null || !builds.onTrial()) return;
-        main.removeCallbacks(late);
-        String version = builds.version();
-        Log.w("Daedalus", "version " + version + " did not start: " + why);
+    /** The app has not drawn in time. Only one on trial is given up for that. */
+    private void failed(String why) {
+        if (builds == null || !builds.onTrial()) return;
+        Log.w("Daedalus", "version " + builds.version() + " did not start: " + why);
         try {
             builds.failed();
         } catch (IOException e) {
             Log.w("Daedalus", "updates: " + e.getMessage());
         }
-        put("reverted", version, "");
-        host.open(builds.folder());
+        restart();
     }
 
-    private void watch() {
-        main.removeCallbacks(late);
-        if (builds.onTrial()) main.postDelayed(late, TRIAL);
-    }
-
-    private void then(Runnable next) {
-        main.post(() -> {
-            if (!closed) next.run();
-        });
+    private void restart() {
+        context.startActivity(new Intent(context, Restart.class).putExtra(Restart.PID, Process.myPid()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     private void put(String stage, String version, String why) {
@@ -249,7 +280,7 @@ final class Updates {
         said.put("version", version);
         said.put("why", why);
         state = new JSONObject(said).toString();
-        host.tell(state);
+        Bridge.send("update", state, null);
     }
 
     /** One whose words are for the reader. */

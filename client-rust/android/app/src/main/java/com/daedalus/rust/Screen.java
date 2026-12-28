@@ -1,13 +1,16 @@
 package com.daedalus.rust;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Point;
 import android.hardware.display.DisplayManager;
@@ -28,35 +31,28 @@ import java.io.File;
 import java.io.IOException;
 
 /**
- * Records the screen to a file. A WebView has no way to be shown the screen, so the page asks for this. It is a
- * service because the reader leaves the app to show another one, and Android lets nothing else go on then.
+ * Records the screen to a file (`recorder/droid.rs`). It is a service because the reader leaves the app to show
+ * another one, and Android lets nothing else go on then. What happens to a recording is said as `film`:
+ * "what,full,rest", where after `began` comes one of `ended` and `failed`, once.
  */
 public final class Screen extends Service {
-
-    /** What the page is told, on the main thread. After `began` comes one of the others, once. */
-    interface Heard {
-        void began();
-
-        /** Without a film nothing was recorded. */
-        void ended(File film, boolean full);
-
-        void failed(String why);
-    }
 
     /** On the intent of the notification's key: it brings the app back, where the recording is watched. */
     static final String STOP = "com.daedalus.rust.STOP_RECORDING";
 
     private static final String CHANNEL = "recording.v1";
     private static final int NOTICE = 2979;
+    private static final int CONSENT = 400;
+    private static final int MICROPHONE = 401;
 
-    /** The one that was asked for last, until its end has been said. */
-    private static Heard heard;
+    /** One was asked for, and its end has not been said. */
+    private static volatile boolean busy;
     private static int bits;
     private static boolean sound;
     private static long most;
     private static Screen running;
-    private static volatile File film;
 
+    private File film;
     private MediaProjection projection;
     private VirtualDisplay display;
     private MediaRecorder recorder;
@@ -71,38 +67,95 @@ public final class Screen extends Service {
         }
     };
 
-    static boolean busy() {
-        return heard != null;
+    /** Called for each activity, which is who Android answers. */
+    static void attach(Activity activity) {
+        Bridge.listen(new Bridge.Listener() {
+            @Override
+            public void onNewIntent(Activity on, Intent intent) {
+                if (STOP.equals(intent.getAction())) halt();
+            }
+
+            @Override
+            public void onRequestPermissionsResult(Activity on, int request, String[] permissions, int[] results) {
+                if (request != MICROPHONE) return;
+                if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) consent(on);
+                else refuse("failed", "Microphone access was refused. Turn it off under Recording settings, or allow it in Android's settings.");
+            }
+
+            @Override
+            public void onActivityResult(Activity on, int request, int result, Intent data) {
+                if (request != CONSENT) return;
+                if (result != Activity.RESULT_OK || data == null) {
+                    refuse("refused", "");
+                    return;
+                }
+                clear(on);
+                try {
+                    ContextCompat.startForegroundService(on, new Intent(on, Screen.class).putExtra(Intent.EXTRA_INTENT, data));
+                } catch (RuntimeException e) {
+                    Log.w("Daedalus", "the recorder did not start", e);
+                    refuse("failed", "Android did not let the recording start.");
+                }
+            }
+
+            /** An activity that Android only takes back leaves the recording on: the app is still there. */
+            @Override
+            public void onDestroy(Activity on) {
+                if (!on.isFinishing()) return;
+                if (running != null) halt();
+                else if (busy) refuse("refused", "");
+            }
+        });
     }
 
-    /** `consent` is what Android answered when the reader said yes. */
-    static void start(Context context, Intent consent, int bits, boolean sound, long most, Heard heard) {
-        Screen.heard = heard;
-        Screen.bits = bits;
-        Screen.sound = sound;
-        Screen.most = most;
-        film = null;
+    /** "bits,sound,most". What it returns is why not. */
+    static String record(Activity activity, String said, byte[] bytes) {
+        if (busy) return "The screen is being recorded already.";
+        busy = true;
+        String[] part = said.split(",");
+        activity.runOnUiThread(() -> {
+            bits = Integer.parseInt(part[0]);
+            sound = Boolean.parseBoolean(part[1]);
+            most = Long.parseLong(part[2]);
+            if (sound && ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                activity.requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, MICROPHONE);
+            } else {
+                consent(activity);
+            }
+        });
+        return null;
+    }
+
+    static String end(Activity activity, String said, byte[] bytes) {
+        activity.runOnUiThread(Screen::halt);
+        return null;
+    }
+
+    private static void consent(Activity activity) {
         try {
-            ContextCompat.startForegroundService(context, new Intent(context, Screen.class).putExtra(Intent.EXTRA_INTENT, consent));
-        } catch (RuntimeException e) {
-            Log.w("Daedalus", "the recorder did not start", e);
-            Screen.heard = null;
-            heard.failed("Android did not let the recording start.");
+            activity.startActivityForResult(activity.getSystemService(MediaProjectionManager.class).createScreenCaptureIntent(), CONSENT);
+        } catch (ActivityNotFoundException e) {
+            Log.w("Daedalus", "Android does not ask about the screen", e);
+            refuse("failed", "Android did not let the recording start.");
         }
+    }
+
+    /** It ends before there was anything. */
+    private static void refuse(String what, String why) {
+        busy = false;
+        tell(what, false, why);
+    }
+
+    private static void tell(String what, boolean full, String rest) {
+        Bridge.send("film", what + "," + full + "," + rest, null);
     }
 
     static void halt() {
         if (running != null) running.finish(null);
     }
 
-    /** How large the film is by now. */
-    static long size() {
-        File now = film;
-        return now == null ? 0 : now.length();
-    }
-
-    /** Films stay only until the page has read them. */
-    static void clear(Context context) {
+    /** Films stay only until the next one. */
+    private static void clear(Context context) {
         File[] old = folder(context).listFiles();
         if (old == null) return;
         for (File file : old) {
@@ -110,7 +163,7 @@ public final class Screen extends Service {
         }
     }
 
-    private static File folder(Context context) {
+    static File folder(Context context) {
         return new File(context.getCacheDir(), "recordings");
     }
 
@@ -129,10 +182,10 @@ public final class Screen extends Service {
             if (sound && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) kind |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
             // Before anything else: Android ends an app whose service does not say this at once.
             ServiceCompat.startForeground(this, NOTICE, notice(), kind);
-            if (heard == null) throw new IllegalStateException("nobody asked");
+            if (!busy) throw new IllegalStateException("nobody asked");
             record(intent.getParcelableExtra(Intent.EXTRA_INTENT));
             recording = true;
-            heard.began();
+            tell("began", false, film.getPath());
         } catch (IOException | RuntimeException e) {
             Log.w("Daedalus", "the screen was not recorded", e);
             finish("Android could not record the screen.");
@@ -224,12 +277,11 @@ public final class Screen extends Service {
         running = null;
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
         stopSelf();
-        Heard told = heard;
-        heard = null;
-        if (told == null) return;
+        if (!busy) return;
+        busy = false;
         // What was filmed before something went wrong is still worth watching.
-        if (why != null && made == null) told.failed(why);
-        else told.ended(made, full);
+        if (why != null && made == null) tell("failed", false, why);
+        else tell("ended", full, made == null ? "" : made.getPath());
     }
 
     @Override

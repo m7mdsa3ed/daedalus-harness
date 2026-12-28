@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# The Android app: the web build in a WebView. Needs an Android SDK with platform 36, JDK 21 and the
-# React client's node_modules, which hold Capacitor.
+# The native Android app (gpui-mobile). Needs ANDROID_NDK_HOME, the aarch64-linux-android Rust
+# target, an SDK with platform 36 and JDK 21.
 #
-#   scripts/android.sh             build it
-#   scripts/android.sh --install   and put it on the phone adb sees
+#   scripts/android.sh                        the test build: its own package, beside the WebView one
+#   DAEDALUS_APP_SUFFIX= scripts/android.sh   the app under its real id, which replaces the WebView one
+#
+# DAEDALUS_UPDATE_URL is written into the app when it is set, and without it an app never looks for updates.
+# The app under its real id takes it from ../deprecated/client/.env too; the test build never does.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-export PATH="$HOME/.cargo/bin:$PATH"
+: "${ANDROID_NDK_HOME:?set it to an NDK r25 or newer}"
 # The one a distribution installs is often without a platform, so the first that has it is taken.
 sdk=
 for dir in "${ANDROID_HOME:-}" "$HOME/android-sdk" "$HOME/Android/Sdk"; do
@@ -15,30 +18,30 @@ for dir in "${ANDROID_HOME:-}" "$HOME/android-sdk" "$HOME/Android/Sdk"; do
 done
 [ -n "$sdk" ] || { echo "No Android SDK with platform 36. Set ANDROID_HOME to one." >&2; exit 1; }
 export ANDROID_HOME=$sdk ANDROID_SDK_ROOT=$sdk
-[ -d ../deprecated/client/node_modules/@capacitor/android ] || { echo "Run pnpm install in deprecated/client/ first." >&2; exit 1; }
-if [ -z "${JAVA_HOME:-}" ] && [ -d /usr/lib/jvm/java-21-openjdk-amd64 ]; then
-  export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+export JAVA_HOME=${JAVA_HOME:-/usr/lib/jvm/java-21-openjdk-amd64}
+bin=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android26-clang
+export CC_aarch64_linux_android=$bin/aarch64-linux-android26-clang
+export CXX_aarch64_linux_android=$bin/aarch64-linux-android26-clang++
+export AR_aarch64_linux_android=$bin/llvm-ar
+target=${CARGO_TARGET_DIR:-$PWD/target/android}
+
+cargo rustc --release --lib --target aarch64-linux-android --target-dir "$target" --crate-type cdylib
+
+export DAEDALUS_JNI_LIBS=$target/jniLibs
+mkdir -p "$DAEDALUS_JNI_LIBS/arm64-v8a"
+so=$DAEDALUS_JNI_LIBS/arm64-v8a/libdaedalus_client.so
+cp "$target/aarch64-linux-android/release/libdaedalus_client.so" "$so"
+"$bin/llvm-strip" --strip-unneeded "$so"
+
+export DAEDALUS_GRADLE_BUILD=${DAEDALUS_GRADLE_BUILD:-$target/gradle}
+export DAEDALUS_APP_SUFFIX=${DAEDALUS_APP_SUFFIX-.gpui}
+if [ -z "$DAEDALUS_APP_SUFFIX" ]; then
+  if [ -z "${DAEDALUS_UPDATE_URL:-}" ] && [ -f ../deprecated/client/.env ]; then
+    DAEDALUS_UPDATE_URL=$(set +u; . ../deprecated/client/.env; printf %s "${DAEDALUS_UPDATE_URL:-}")
+  fi
+  export DAEDALUS_UPDATE_URL=${DAEDALUS_UPDATE_URL:-}
+  [ -n "$DAEDALUS_UPDATE_URL" ] || echo "DAEDALUS_UPDATE_URL is not set: this build will never update itself." >&2
 fi
-
-# Without the address an app never looks for updates, and one put on a phone from here would stay as it is.
-if [ -z "${DAEDALUS_UPDATE_URL:-}" ] && [ -f ../deprecated/client/.env ]; then
-  DAEDALUS_UPDATE_URL=$(set +u; . ../deprecated/client/.env; printf %s "${DAEDALUS_UPDATE_URL:-}")
-fi
-export DAEDALUS_UPDATE_URL=${DAEDALUS_UPDATE_URL:-}
-[ -n "$DAEDALUS_UPDATE_URL" ] || echo "DAEDALUS_UPDATE_URL is not set: this build will never update itself." >&2
-
-# In a folder of its own: a dev server that is open builds in the usual one, and each takes the
-# other's result away.
-CARGO_TARGET_DIR=$PWD/target/android trunk build --release --dist target/android-dist
-
-assets=android/app/src/main/assets
-rm -rf "$assets"
-mkdir -p "$assets"
-cp -r target/android-dist "$assets/public"
-cp android/capacitor.config.json "$assets/"
-echo '[]' > "$assets/capacitor.plugins.json"
-
-../deprecated/client/android/gradlew -p android assembleDebug
-apk=android/app/build/outputs/apk/debug/app-debug.apk
-echo "$PWD/$apk"
-if [ "${1:-}" = --install ]; then "$ANDROID_HOME/platform-tools/adb" install -r "$apk"; fi
+android/gradlew -p android --project-cache-dir "$target/gradle-cache" assembleDebug
+echo "$DAEDALUS_GRADLE_BUILD/outputs/apk/debug/app-debug.apk"

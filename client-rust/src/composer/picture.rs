@@ -12,8 +12,8 @@ use gpui_kit::{prelude::FluentBuilder as _, *};
 use image::DynamicImage;
 use std::{borrow::Cow, io::Cursor, sync::Arc, time::Duration};
 
-/// The longest side a page works on: a photograph of a phone at full size takes more memory than its tab has.
-#[cfg(target_family = "wasm")]
+/// The longest side a page or a phone works on: a photograph of a phone at full size takes more memory than a tab has.
+#[cfg(any(target_family = "wasm", target_os = "android"))]
 const MOST: u32 = 4_096;
 /// The longest side of what is drawn. What is saved is cut from the picture itself.
 const SEEN: u32 = 1_600;
@@ -165,7 +165,7 @@ fn named(name: &str, jpeg: bool) -> (String, &'static str) {
 }
 
 /// A picture's pixels, standing the way its camera says it was held.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 async fn pixels(bytes: Vec<u8>, executor: &BackgroundExecutor) -> Option<DynamicImage> {
     use image::ImageDecoder as _;
     executor
@@ -179,8 +179,8 @@ async fn pixels(bytes: Vec<u8>, executor: &BackgroundExecutor) -> Option<Dynamic
         .await
 }
 
-/// The same by the browser, which does it off the thread that draws.
-#[cfg(target_family = "wasm")]
+/// The same, no bigger than `MOST`: by the browser, or on a phone by `droid`.
+#[cfg(any(target_family = "wasm", target_os = "android"))]
 async fn pixels(bytes: Vec<u8>, _: &BackgroundExecutor) -> Option<DynamicImage> {
     let (width, height, pixels) = crate::web::decode_within(&bytes, MOST).await?;
     image::RgbaImage::from_raw(width, height, pixels).map(DynamicImage::ImageRgba8)

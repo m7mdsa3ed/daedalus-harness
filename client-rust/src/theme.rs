@@ -474,11 +474,11 @@ pub fn apply(window: Option<&mut Window>, cx: &mut App) {
         Some(from) => cx.set_global(Turning { from, to: c, since: web_time::Instant::now() }),
         None => cx.set_global(Palette(c)),
     }
+    #[cfg(any(target_family = "wasm", target_os = "android"))]
+    crate::web::ground(if crate::ui::narrow() { c.background } else { c.chrome });
+    // The loading page's, which only a browser has.
     #[cfg(target_family = "wasm")]
-    {
-        crate::web::ground(if crate::ui::narrow() { c.background } else { c.chrome });
-        crate::web::keep_look(&worn(&id, false, &saved), &worn(&id, true, &saved));
-    }
+    crate::web::keep_look(&worn(&id, false, &saved), &worn(&id, true, &saved));
     let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
     Theme::change(mode, window, cx);
     dress(&before.unwrap_or(c), cx);

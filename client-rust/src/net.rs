@@ -412,7 +412,10 @@ mod native {
 
     pub fn client() -> &'static reqwest::Client {
         static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-        CLIENT.get_or_init(reqwest::Client::new)
+        #[cfg(not(target_os = "android"))]
+        return CLIENT.get_or_init(reqwest::Client::new);
+        #[cfg(target_os = "android")]
+        CLIENT.get_or_init(|| reqwest::Client::builder().tls_backend_preconfigured(crate::droid::tls()).build().expect("the HTTP client could not be made"))
     }
 
     pub async fn request(server: &Server, method: &str, path: &str, body: Body) -> Result<(u16, Vec<u8>), ApiError> {

@@ -1,47 +1,47 @@
 //! The screen on a message: a picture of it, or a recording that is watched before it is attached. What records
-//! is `recorder`: a browser on the web and on Windows, and the wrapper in the Android app. The picture is the
-//! browser's too, and on Windows the system's own tool takes it. Linux and macOS have neither yet.
+//! is `recorder`: a browser on the web and on Windows, and Android itself on a phone. The picture is the
+//! browser's, and on Windows the system's own tool takes it. A phone has keys for it, and Linux and macOS have neither yet.
 
 use super::Composer;
 use crate::float::Menu;
 use gpui_kit::*;
 
-#[cfg(any(windows, target_family = "wasm"))]
+#[cfg(any(windows, target_family = "wasm", target_os = "android"))]
 pub use page::{Recording, rows};
 
 /// What the server takes of one file, less the piece that is still on its way when it is full.
-#[cfg_attr(not(any(windows, target_family = "wasm")), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_family = "wasm", target_os = "android")), allow(dead_code))]
 const MOST: u32 = 75 * 1024 * 1024 - 256 * 1024;
 /// How sharp a recording can be, by what a second of it may take.
-#[cfg_attr(not(any(windows, target_family = "wasm")), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_family = "wasm", target_os = "android")), allow(dead_code))]
 const SHARPNESS: [(&str, u32); 3] = [("Compact", 600_000), ("Balanced", 1_500_000), ("Sharp", 4_000_000)];
-#[cfg_attr(not(any(windows, target_family = "wasm")), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_family = "wasm", target_os = "android")), allow(dead_code))]
 const RATES: [u32; 3] = [5, 15, 30];
 
 /// How many minutes of a recording fit in one file. Its sound comes on top, so it is no more than that.
-#[cfg_attr(not(any(windows, target_family = "wasm")), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_family = "wasm", target_os = "android")), allow(dead_code))]
 fn minutes(bits: u32) -> u32 {
     ((MOST as f32 * 8. / bits.max(1) as f32) / 60.).round() as u32
 }
 
-#[cfg_attr(not(any(windows, target_family = "wasm")), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_family = "wasm", target_os = "android")), allow(dead_code))]
 fn named(mime: &str, stamp: &str) -> String {
     format!("screen-recording-{stamp}.{}", if mime == "video/mp4" { "mp4" } else { "webm" })
 }
 
-#[cfg(not(any(windows, target_family = "wasm")))]
+#[cfg(not(any(windows, target_family = "wasm", target_os = "android")))]
 pub fn rows(menu: Menu, _: &Entity<Composer>, _: &App) -> Menu {
     menu
 }
 
-#[cfg(not(any(windows, target_family = "wasm")))]
+#[cfg(not(any(windows, target_family = "wasm", target_os = "android")))]
 impl Composer {
     pub(super) fn capturing(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<AnyElement> {
         None
     }
 }
 
-#[cfg(any(windows, target_family = "wasm"))]
+#[cfg(any(windows, target_family = "wasm", target_os = "android"))]
 mod page {
     use super::*;
     use crate::{
@@ -104,7 +104,7 @@ mod page {
     }
 
     impl Composer {
-        #[cfg(target_family = "wasm")]
+        #[cfg(any(target_family = "wasm", target_os = "android"))]
         fn shoot(&mut self, cx: &mut Context<Self>) {
             // Asked for at once: the browser allows it for a press alone.
             let shot = recorder::shot();

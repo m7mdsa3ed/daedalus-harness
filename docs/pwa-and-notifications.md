@@ -262,9 +262,9 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   one no for this one time, never for a plan or for a text that was cut to fit. It passes through Firebase like the
   rest of a message. With `details` missing from the kinds the page wants (`notify_details`) the phone shows neither
   the text nor the two buttons.
-- **The full screen answers nothing itself.** It asks for the lock, and hands the choice to the page over
-  `DaedalusPhone.answer()`; never in the intent, because `MainActivity` is exported and any app could send one.
-  The page (`push.rs`, `settle`) posts it only while `/api/pending` still has that request with the same `askedAt`:
+- **The full screen answers nothing itself.** It asks for the lock, and hands the choice to the app over
+  `Notices.answered`; never in the intent, because `MainActivity` is exported and any app could send one.
+  The app (`push.rs`, `settle`) posts it only while `/api/pending` still has that request with the same `askedAt`:
   a bridge numbers its requests from `r1` again after a restart, and an old yes must not reach a new command.
 - **A request that was answered anywhere leaves the phone.** The live card's message carries every open request
   (`asks`) and when that was read (`at`), so `Notices.settle` drops the ones that are missing and were asked before
@@ -283,7 +283,7 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   put there was cut off.
 - **Only a token registered with `live: true` is sent the card** (`push_tokens.live`). A browser's
   worker shows every push as a notification, so it must never get one. The app asks only where
-  `GET /api/push/config` says `liveCard` and its wrapper has `DaedalusPhone.live()`. The card has one
+  `GET /api/push/config` says `liveCard`. The card has one
   tag, so two servers on one phone replace each other's.
 - **On the phone the card is one silent ongoing notification** on its own low-importance channel
   (`bar.v1`), requested as an Android 16 Live Update, with no extras of Samsung's.
@@ -308,6 +308,6 @@ _Extracted from CLAUDE.md; the rationale behind the rules summarised there._
   Intelligence". `mIsPromotion` is Samsung's advert filter, not this.
 - **The page says `background` as soon as it is hidden**, not only when frozen as the PWA does:
   it cannot raise a notification itself, so there is no second one to avoid.
-- **A tap carries a path, and the page asks for it** (`DaedalusPhone.opened`), so it is not lost
+- **A tap carries a path, and the app asks for it** (`Notices.opened`), so it is not lost
   while the app is still starting. A message does not name its server: with several, they are asked
   which one has the thread.

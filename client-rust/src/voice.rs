@@ -57,7 +57,7 @@ pub struct Clip {
 }
 
 /// What was said: a recording for the server to read, or the browser's own words.
-#[cfg_attr(not(any(windows, target_family = "wasm")), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_family = "wasm", target_os = "android")), allow(dead_code))]
 #[derive(Clone)]
 pub enum Heard {
     Audio(Rc<Clip>),
@@ -194,6 +194,8 @@ impl Line {
 
 #[cfg(target_family = "wasm")]
 pub use crate::web::{Wire, talks, buzz, can, chirp, cue, heard, hush, let_go, level, listen, motion_ask, motion_can, over, silent};
+#[cfg(target_os = "android")]
+pub use crate::web::{buzz, can, chirp, cue, heard, hush, let_go, level, listen, motion_ask, motion_can, over, silent};
 
 /// How often a second the sound is measured, which is what voice models hear with.
 #[cfg(any(windows, test))]
@@ -231,7 +233,7 @@ mod mic;
 pub use mic::*;
 
 /// A desktop build that is not for Windows has no recorder yet.
-#[cfg(not(any(windows, target_family = "wasm")))]
+#[cfg(not(any(windows, target_family = "wasm", target_os = "android")))]
 mod none {
     pub fn can() -> bool {
         false
@@ -252,7 +254,13 @@ mod none {
     pub async fn let_go() -> i64 {
         0
     }
+}
+#[cfg(not(any(windows, target_family = "wasm", target_os = "android")))]
+pub use none::*;
 
+/// Linux, macOS and the Android app have no line to speak on yet: there the assistant records, and answers in text.
+#[cfg(not(any(windows, target_family = "wasm")))]
+mod mute {
     pub fn talks() -> bool {
         false
     }
@@ -286,10 +294,10 @@ mod none {
     }
 }
 #[cfg(not(any(windows, target_family = "wasm")))]
-pub use none::*;
+pub use mute::*;
 
 /// What only a browser or a phone has.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 mod still {
     pub fn silent() -> Option<i64> {
         None
@@ -304,7 +312,7 @@ mod still {
         false
     }
 }
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub use still::*;
 
 #[cfg(test)]

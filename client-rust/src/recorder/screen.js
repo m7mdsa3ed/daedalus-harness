@@ -1,5 +1,5 @@
 // Recording the screen, and watching, cutting and muting what was recorded. The web app runs this in its own page,
-// and the Windows app in a page of its own (`edge.rs`), so it asks for nothing but a browser.
+// and the Windows and Android apps in pages of their own (`edge.rs`, `droid.rs`), so it asks for nothing but a browser.
 
 const once = (node, type) => new Promise((done, fail) => {
   const off = () => { node.removeEventListener(type, good); node.removeEventListener("error", bad) }
@@ -129,9 +129,6 @@ export async function clip_edit(blob, from, to, mute, bits) {
 
 let take
 export const screen_can = () => isSecureContext && !!navigator.mediaDevices?.getDisplayMedia && typeof MediaRecorder !== "undefined"
-// The Android app records by itself (`Screen.java`): a WebView has no way to be shown the screen.
-const phone = () => (globalThis.DaedalusPhone?.capture ? globalThis.DaedalusPhone : undefined)
-export const screen_phone = () => !!phone()
 async function share(asked) {
   try {
     // This app's own tab is left out otherwise.
@@ -173,7 +170,6 @@ export async function screen_shot() {
 }
 export async function screen_record(bits, fps, audio, most) {
   if (take) throw new Error("The screen is being recorded already.")
-  if (phone()) return phone_record(bits, audio, most)
   const mine = (take = { pieces: [], size: 0, full: false })
   let stream
   try {
@@ -197,46 +193,15 @@ export async function screen_record(bits, fps, audio, most) {
     throw e
   }
 }
-function phone_record(bits, audio, most) {
-  const mine = (take = { phone: phone(), full: false })
-  return new Promise((done, fail) => {
-    let over, began = false
-    mine.ended = new Promise((end) => { over = end })
-    globalThis.daedalusCapture = async (what, said, full) => {
-      if (what === "began") {
-        began = true
-        return done(true)
-      }
-      if (!began) {
-        if (take === mine) take = undefined
-        return what === "failed" ? fail(new Error(said)) : done(false)
-      }
-      mine.full = !!full
-      if (what === "failed") mine.trouble = said
-      // The app keeps the film as a file, which its own server hands to the page.
-      if (what === "ended" && said) {
-        try {
-          const answer = await fetch(said)
-          if (!answer.ok) throw new Error(`The app could not hand over the recording (${answer.status}).`)
-          mine.film = new Blob([await answer.blob()], { type: "video/mp4" })
-        } catch (e) { mine.trouble = e.message }
-      }
-      over()
-    }
-    mine.phone.capture(bits, audio, most)
-  })
-}
 export const screen_halt = () => {
-  if (take?.phone) return take.phone.haltCapture()
   if (take?.recorder && take.recorder.state !== "inactive") take.recorder.stop()
 }
-export const screen_size = () => take?.phone?.captureSize() ?? take?.size ?? 0
+export const screen_size = () => take?.size ?? 0
 export async function screen_taken() {
   const mine = take
   await mine?.ended
   take = undefined
   if (mine?.trouble) throw new Error(mine.trouble)
-  if (mine?.phone) return [mine.film, mine.full]
   const type = mine?.recorder.mimeType.split(";")[0] || "video/webm"
   return [mine?.pieces.length ? new Blob(mine.pieces, { type }) : undefined, !!mine?.full]
 }

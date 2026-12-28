@@ -22,6 +22,7 @@ import androidx.core.app.NotificationCompat;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
 import com.google.firebase.messaging.FirebaseMessaging;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -34,8 +35,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Notifications, which a WebView has none of. The page asks for a token and gives it to each of its servers, and
- * Firebase wakes `Messages` with what they send, whether there is a page or not.
+ * Notifications (`droid/notices.rs`). The app asks for a token and gives it to each of its servers, and Firebase wakes
+ * `Messages` with what they send, whether there is an app or not.
  */
 final class Notices {
 
@@ -60,21 +61,98 @@ final class Notices {
     /** In a notification's extras: the message it was made of. */
     private static final String DATA = "com.daedalus.rust.DATA";
 
-    /** What the reader said to a request, until the page has asked. MainActivity is open to other apps, so it is never in an intent. */
+    /** What the reader said to a request, until the app has asked. MainActivity is open to other apps, so it is never in an intent. */
     private static String answer;
 
-    interface Answer {
-        /** One of the two is null. */
-        void token(String token, String why);
-    }
+    private static final int PERMISSION = 100;
+
+    /** Where the tap on a notification leads, until the app has asked. */
+    private static String opened;
 
     private Notices() {}
+
+    /** Called for each activity, before anything of it is used. */
+    static void attach(Activity made) {
+        Bridge.listen(new Bridge.Listener() {
+            /** The reader may have changed whether there are any. The app asks. */
+            @Override
+            public void onResume(Activity activity) {
+                Bridge.send("news", "", null);
+            }
+
+            @Override
+            public void onNewIntent(Activity activity, Intent intent) {
+                String path = intent.getStringExtra(PATH);
+                // Brought back from the list of recent apps, it comes with the tap of the last time.
+                if (path == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+                synchronized (Notices.class) {
+                    opened = path;
+                }
+                Bridge.send("news", "", null);
+            }
+        });
+    }
+
+    // What the app calls.
+
+    static String state(Activity activity, String text, byte[] bytes) {
+        return state(activity);
+    }
+
+    static String ask(Activity activity, String text, byte[] bytes) {
+        activity.runOnUiThread(() -> ask(activity));
+        return null;
+    }
+
+    static String want(Activity activity, String kinds, byte[] bytes) {
+        want(activity, kinds);
+        return null;
+    }
+
+    static String tryOut(Activity activity, String title, byte[] body) {
+        show(activity, Notice.read(Map.of("title", title, "body", new String(body, StandardCharsets.UTF_8), "event", "turnFinished"), "done"));
+        return null;
+    }
+
+    static synchronized String opened(Activity activity, String text, byte[] bytes) {
+        String path = opened;
+        opened = null;
+        return path;
+    }
+
+    static String fills(Activity activity, String text, byte[] bytes) {
+        return fills(activity) ? "1" : "0";
+    }
+
+    static String askFills(Activity activity, String text, byte[] bytes) {
+        activity.runOnUiThread(() -> askFills(activity));
+        return null;
+    }
+
+    static String covers(Activity activity, String text, byte[] bytes) {
+        return covers(activity) ? "1" : "0";
+    }
+
+    static String askCovers(Activity activity, String text, byte[] bytes) {
+        activity.runOnUiThread(() -> askCovers(activity));
+        return null;
+    }
+
+    static String answered(Activity activity, String text, byte[] bytes) {
+        return takeAnswer();
+    }
+
+    /** Answered by `token` or `noToken`, under the id it was asked with. */
+    static String token(Activity activity, String id, byte[] config) {
+        token(activity.getApplicationContext(), id, new String(config, StandardCharsets.UTF_8));
+        return "asked";
+    }
 
     private static SharedPreferences kept(Context context) {
         return context.getSharedPreferences("notices", Context.MODE_PRIVATE);
     }
 
-    /** The kinds the reader wants, and "urgent" (`Notice`). Kept out here, where a message is read without the page. */
+    /** The kinds the reader wants, and "urgent" (`Notice`). Kept out here, where a message is read without the app. */
     static String wanted(Context context) {
         return kept(context).getString(WANTED, ALL);
     }
@@ -121,12 +199,12 @@ final class Notices {
         return activity.getSystemService(NotificationManager.class).areNotificationsEnabled() ? "on" : "off";
     }
 
-    /** The activity resumes once the reader has answered, and the page is told then. */
+    /** The activity resumes once the reader has answered, and the app is told then. */
     static void ask(Activity activity) {
         String state = state(activity);
         if (state.equals("ask") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             kept(activity).edit().putBoolean(ASKED, true).apply();
-            activity.requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 0);
+            activity.requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, PERMISSION);
         } else if (state.equals("off")) {
             activity.startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.getPackageName()));
         }
@@ -136,7 +214,8 @@ final class Notices {
      * This phone's address at one server's Firebase project. The project is only known once the server has said it, so
      * there is no google-services.json, and each project is an app of its own beside the others.
      */
-    static void token(Context context, String config, Answer answer) {
+    @SuppressWarnings("deprecation")
+    private static void token(Context context, String id, String config) {
         try {
             JSONObject said = new JSONObject(config);
             FirebaseOptions options = new FirebaseOptions.Builder()
@@ -148,15 +227,19 @@ final class Notices {
             // Deprecated for register(), which gives no token, and a token is what a server sends to.
             app(context, options).get(FirebaseMessaging.class).getToken().addOnCompleteListener(task -> {
                 if (task.isSuccessful()) {
-                    answer.token(task.getResult(), null);
+                    said("token", id, task.getResult());
                 } else {
                     Exception e = task.getException();
-                    answer.token(null, e == null || e.getMessage() == null ? "Firebase gave no reason." : e.getMessage());
+                    said("noToken", id, e == null || e.getMessage() == null ? "Firebase gave no reason." : e.getMessage());
                 }
             });
         } catch (JSONException | IllegalArgumentException e) {
-            answer.token(null, "The server's Firebase settings can't be used: " + e.getMessage());
+            said("noToken", id, "The server's Firebase settings can't be used: " + e.getMessage());
         }
+    }
+
+    private static void said(String kind, String id, String what) {
+        Bridge.send(kind, id, what.getBytes(StandardCharsets.UTF_8));
     }
 
     private static FirebaseApp app(Context context, FirebaseOptions options) {
@@ -243,7 +326,7 @@ final class Notices {
         Urgent.moved();
     }
 
-    /** The page looks whether the request is still the one that was read, and answers it (`push.rs`). */
+    /** The app looks whether the request is still the one that was read, and answers it (`push.rs`). */
     static synchronized void answer(Notice notice, String option) {
         try {
             answer = new JSONObject()
@@ -268,7 +351,7 @@ final class Notices {
      * What is at work now, as the server says it: the one thread that is running and how far its workflow or
      * plan has got, or how many are. An ongoing card for the status bar and One UI Now Bar, silent, replaced
      * in place as the state changes, and gone the moment nothing is at work. It comes the way an alert does, so
-     * it does not need the page, which Android stops once the reader has left it.
+     * it does not need the app, which Android stops once the reader has left it.
      */
     static synchronized void bar(Context context, String state, String at) {
         if (wanted(context).isEmpty()) return;

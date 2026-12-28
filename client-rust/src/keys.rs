@@ -210,8 +210,11 @@ fn plain(chord: &str, mac: bool) -> String {
 }
 
 pub fn chord_of(shortcut: &Shortcut, cx: &App) -> String {
-    prefs::get(cx).keys.get(shortcut.id).cloned().unwrap_or_else(|| shipped(shortcut, crate::platform::IS_WEB).into())
+    prefs::get(cx).keys.get(shortcut.id).cloned().unwrap_or_else(|| shipped(shortcut, BROWSER_CHORDS).into())
 }
+
+/// The phone app was the web build in a WebView, so the keys it had are the browser's, and they stay.
+const BROWSER_CHORDS: bool = crate::platform::IS_WEB || cfg!(target_os = "android");
 
 /// A browser keeps the usual keys for its own tabs and windows and never lets a page have them.
 fn shipped(shortcut: &Shortcut, web: bool) -> &'static str {
@@ -278,7 +281,7 @@ fn page_keeps(shortcut: &Shortcut) -> bool {
 
 pub fn init(cx: &mut App) {
     let mac = cx.platform_info().is_mac();
-    let all = held(&prefs::get(cx).keys, crate::platform::IS_WEB);
+    let all = held(&prefs::get(cx).keys, BROWSER_CHORDS);
     for (shortcut, chord) in &all {
         bind(chord, (shortcut.make)(), mac, cx);
     }
